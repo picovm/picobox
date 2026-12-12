@@ -118,8 +118,7 @@ extern "C" fn kmain() -> ! {
     *vmm::LOG_LEVEL.get() = boot.log;
     time::init(boot.boot_time_ns);
     let index = unsafe { kernook_image::index::Index::at(phys(boot.ram + boot.index)) };
-    frame::init(boot.ram, boot.index + index.span() as u64);
-    fs::init(index);
+    fs::init(index, frame::init(boot.ram, boot.index + index.span() as u64, index.inodes.len()));
     proc::init(fd::init());
     pseudo::init_proc();
 

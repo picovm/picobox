@@ -399,19 +399,22 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// The inodes made of the image's dinodes, by their place in the index, each
 /// kept while it has a name: a name not looked up yet holds no inode, and
 /// an inode made again would be a second copy of the file. A hard link's
-/// names are one dinode, so they find one inode.
-static INODES: Global<Vec<Option<InodeRef>>> = Global::new(Vec::new());
+/// names are one dinode, so they find one inode. Off the heap, in memory
+/// the host zeroed (`frame::init`): a slot reads `None` (zero) until
+/// written, and a page of slots never written is never backed.
+static INODES: Global<&mut [Option<InodeRef>]> = Global::new(&mut []);
+const _: () = assert!(size_of::<Option<InodeRef>>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 pub fn tree_root() -> InodeRef {
     ROOT.get().clone().unwrap()
 }
 
-/// The tree of the image's `index`.
-pub fn init(index: Index<'static>) {
+/// The tree of the image's `index`, `inodes` its inodes' table, all `None`.
+pub fn init(index: Index<'static>, inodes: &'static mut [Option<InodeRef>]) {
     *INDEX.get() = index;
     // The index's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = index.inodes.len() as u64;
-    *INODES.get() = alloc::vec![None; index.inodes.len()];
+    *INODES.get() = inodes;
     *ROOT.get() = Some(from_image(index.dentries[0].ino, 0, Weak::new()));
 }
 

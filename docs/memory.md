@@ -14,7 +14,7 @@ run gets the same addresses.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. Two ends use
 4 KiB pages instead: below `small_pages_end` (10 MiB with 2 GiB), where the
-kernel, the frame lists, and the start of the heap touch little, and the
+kernel, the frame lists, the inode table, and the start of the heap touch little, and the
 top 2 MiB, where programs' frames start (an idle shell's few hundred KB
 would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM.
@@ -24,7 +24,8 @@ boot block, and `HYPERCALL_BUF`. The kernel gets 512 KiB, which the host checks
 as it builds (an assert on `KERNEL`; an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 First come each frame's count and the list of free frames, each with
-room for all of RAM, then the kernel heap's frames, growing up; page frames for programs and page tables are
+room for all of RAM, and the table of the image's inodes (`fs::INODES`),
+then the kernel heap's frames, growing up; page frames for programs and page tables are
 handed out from the top of RAM down (RAM's size comes in the boot block:
 2 GiB, or `nook run -m`). The kernel heap (`linked_list_allocator`, which
 carves allocations from the bottom; a buddy allocator writes into every
@@ -60,7 +61,12 @@ list's pages cost startup 4% in guest instructions). They have room for
 all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages_end`
 counts on; the host backs only what they fill), so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
-frees GBs at once.
+frees GBs at once. The inode table (`fs::INODES`) is outside too: 8
+bytes (`INODE_SLOT_BYTES`) for each of the index's dinodes, whose count
+the VMM reads from the index's header for `small_pages_end`. Left as the
+host zeroed it, every slot reads empty, and only pages of slots an inode
+was made in are backed; on the heap, written at boot, it had been all of
+an idle shell's heap (552 KB on a SWE-bench django image).
 
 When RAM is all used, by a program's page or the kernel's, the run ends,
 killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
@@ -118,12 +124,14 @@ program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
 such a step. An image file keeps one inode until its last name goes
-(`fs::INODES`, by dinode): a name not looked up yet holds none, and a
+(`fs::INODES`, by dinode, above): a name not looked up yet holds none, and a
 second inode, a hard link's other name's, would be a second copy.
 
-A shell waiting for its first command holds about 2.5 MB of
-guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
-bottom it touches (whole 2 MiB pages there made it 6).
+A shell waiting for its first command holds about 470 KiB of guest RAM
+with busybox's image, 556 KiB with python's or a SWE-bench django
+image's: the few 4 KiB pages it touches at the bottom and at the top
+(whole 2 MiB pages there made it 6 MB), however many files the image has
+(`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands, where the VM waits anyway): before the

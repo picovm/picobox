@@ -132,7 +132,8 @@ impl Mmap {
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, prot, flags, -1)?;
-        let low = kernook_abi::small_pages_end(len as u64) as usize;
+        let index = unsafe { kernook_image::index::Index::at(image.last().unwrap().ptr) };
+        let low = kernook_abi::small_pages_end(len as u64, index.inodes.len() as u64) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         let mut at = ram;

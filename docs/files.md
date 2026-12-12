@@ -72,8 +72,8 @@ their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
-the index (`INODES`, a `Vec` as long as the index's dinodes, 8 bytes
-each), each kept until its last name goes (a directory, its one name):
+the index (`INODES`, 8 bytes for each of the index's dinodes, off the
+heap: `memory.md`), each kept until its last name goes (a directory, its one name):
 a name not looked up yet holds no inode, so an inode made twice would free
 its pages twice, and a hard link's names, one dinode, find one inode. A lookup tries the added names, then
 binary-searches the index's children (the last position found first,

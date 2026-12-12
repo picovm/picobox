@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! 0 .. FRAME_LISTS  boot page tables, the kernel and its stack, the boot block
-//! FRAME_LISTS ..    each frame's count, the free list, then the kernel heap's
-//!                   frames, growing up
+//! FRAME_LISTS ..    each frame's count, the free list, the image's inodes
+//!                   (`fs::INODES`), then the kernel heap's frames, growing up
 //!          .. RAM   page frames for programs, page tables, and files' copies
 //!                   and new pages, growing down
 //! RAM .. END        the image: its files' pages, never written
@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 use core::slice;
-use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS};
+use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS, INODE_SLOT_BYTES};
 use linked_list_allocator::Heap;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
@@ -173,8 +173,10 @@ fn map_heap(addr: u64, len: u64) {
     });
 }
 
-/// RAM of `ram` bytes, then the image, `image_len` bytes.
-pub fn init(ram: u64, image_len: u64) {
+/// RAM of `ram` bytes, then the image, `image_len` bytes, whose index has
+/// `inodes` dinodes; returns their table (`fs::INODES`), zeroed as the host
+/// left it.
+pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [Option<crate::fs::InodeRef>] {
     *RAM.get() = ram;
     *UNUSED_END.get() = ram;
     *END.get() = ram + image_len.next_multiple_of(PAGE);
@@ -187,9 +189,11 @@ pub fn init(ram: u64, image_len: u64) {
     // heap). The host backs only the pages that fill.
     let list = FRAME_LISTS + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
-    *UNUSED_START.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
+    let table = list + (frames * size_of::<u64>()) as u64;
+    *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     map_heap(HEAP_VIRT, PAGE);
     unsafe { HEAP.heap.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
+    unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
 }
 
 pub fn ram() -> u64 {

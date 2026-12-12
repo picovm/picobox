@@ -234,8 +234,9 @@ there, a kernel bug, ends the run (the image's KVM slot is read-only,
 where the host would have made a private copy unseen. RAM is 2 GiB (`-m`), and
 files' copies and new pages are RAM's, so `-m` bounds programs
 and files together, as Docker's memory cgroup counts tmpfs and the page
-cache. The kernel's frame lists take room for RAM and the image, but the
-host backs only what they fill. Most of RAM is in 2 MiB host pages
+cache. The kernel's frame lists take room for RAM and the image, and its
+inode table for the index's inodes (the VMM reads their count from the
+index's header), but the host backs only what they fill. Most of RAM is in 2 MiB host pages
 (`memory.md` says where, and why). RAM and the image are two KVM memory
 slots, the image's read-only, registered at boot and again by
 `Snapshot::resume`; the second costs each about 30 us (under strace, 23

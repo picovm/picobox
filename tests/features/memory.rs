@@ -127,12 +127,20 @@ fn reused_memory_reads_zero() {
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which where the kernel and its heap start, or at the top of
-/// RAM where its pages start, would hold alone. (Usually about 430 KiB;
-/// over 1 MiB, now and then, under a full test run.)
+/// RAM where its pages start, would hold alone. (Usually about 470 KiB;
+/// over 1 MiB, now and then, under a full test run.) However many files
+/// its image has: here busybox's and 300,000 empty ones, whose inodes'
+/// table (2.4 MB, `fs::INODES`) the host backs only where it holds one.
 #[test]
 fn an_idle_shell_is_small() {
-    let busybox = image(&reference("busybox"));
-    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/");
+    use kernook_tests::{Content, layer_of, with_index};
+    let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
+    let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
+    let (_, mut layers) =
+        host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
+    layers.pop(); // its index, for one with the files too
+    layers.push(layer_of("many", &files));
+    let mut vm = boot(&with_index("many", layers), &["sh"], &["PATH=/bin"], "/");
     assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
