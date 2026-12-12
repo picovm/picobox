@@ -744,12 +744,19 @@ fn a_preemption_partway_through_a_rep_replays() {
 
 /// A program computing for less than the watchdog's second (brief.rs)
 /// is never stopped. In release alone: brief.rs built for debug computes
-/// for seconds.
+/// for seconds. The second is wall time, so a host loaded enough to
+/// stretch its quarter second past one (16 loops on its cores did) stops
+/// it rightly: the check holds for a run that took less.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "brief.rs in release")]
 fn a_brief_computation_isnt_preempted() {
+    let started = std::time::Instant::now();
     let Some((_, raised, _, _)) = under_preempt("brief") else { return };
-    assert_eq!(raised, 0);
+    let took = started.elapsed();
+    if took >= Duration::from_secs(1) {
+        return eprintln!("brief.rs took {took:?}, the watchdog's second: not checked");
+    }
+    assert_eq!(raised, 0, "stopped in {took:?}");
 }
 
 /// A spinner beside a thread sleeping 10 s (sleeper.rs): at its first
