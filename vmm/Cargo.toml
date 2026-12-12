@@ -1,0 +1,9 @@
+[package]
+name = "vmm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kvm-bindings = "0.14.2"
+kvm-ioctls = "0.25.1"
+libc = "0.2.191"
