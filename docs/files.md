@@ -35,7 +35,9 @@ path-tracing tasks jail their program; umask; shared under
 `CLONE_FILES` until exec, copied by `fork`) `fs/fd.rs`. Open files are
 shared by `dup` and `fork`, offset included, as in Linux; each fd also
 has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
-`EINVAL`).
+`EINVAL`). An open fd a call names is an int: its register's upper half
+is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
+leaves garbage there).
 
 fd 0 is `/dev/null`, or with `wl run -i` and in a live environment a
 pipe whose reads ask the VMM (`READ`; `FIONREAD` on it is `ENOTTY`); the
@@ -126,7 +128,10 @@ execute bit). Files are created as root, whatever ids a process took
 `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's
-directory). `/proc/self/fd/N` is fd N's file, opened again (a pipe's end
+directory). The path is resolved before the old program is gone, so an
+exec of `/proc/self/exe` names the old program's file (Chrome execs its
+helpers so, and finds its data files beside that path).
+`/proc/self/fd/N` is fd N's file, opened again (a pipe's end
 is the same end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and
 `/dev/fd`, `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into
 it. `readlink` of `/proc/self/fd/N` gives the file's path (by
@@ -134,9 +139,13 @@ it. `readlink` of `/proc/self/fd/N` gives the file's path (by
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
 the file; `/proc/self/fd` can't be opened (ENOTDIR). `/proc/self/task`
-is a directory with only a link count, 2 and one per thread of the
-process (`proc::threads`), as Linux's: Chrome's sandbox checks a process
-is single-threaded so; it lists no entries. `/proc/self/maps`, opened,
+is a directory with a link count, 2 and one per thread of the process
+(`proc::threads`), as Linux's: Chrome's sandbox checks a process is
+single-threaded so. It lists no entries, but a live thread's `TID` is
+there, an empty directory (`proc::is_thread`; Chrome's sandbox waits for
+a stopped thread's to go). `/proc/cpuinfo`, made at boot, is CPU 0
+and, of its flags, only SSE3's, `pni` (`arch::cpuinfo`; Debian's
+chromium launcher won't start without it). `/proc/self/maps`, opened,
 is a file made then from the address space (`mm::maps`: each mapping,
 its permissions, offset, and file, by `fs::path_of`, which names a file
 whose first name is gone `(deleted)`; glibc finds the main thread's

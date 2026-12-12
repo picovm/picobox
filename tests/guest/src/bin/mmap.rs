@@ -79,6 +79,18 @@ fn main() -> u64 {
     let (mut cpu, mut node) = (u32::MAX, u32::MAX);
     let ok = guest::syscall3(__NR_getcpu, &raw mut cpu as u64, &raw mut node as u64, 0);
     guest::println!("getcpu {ok}: {}", cpu < 4096 && node < 4096);
+    // /proc/cpuinfo names CPU 0 and SSE3 ("pni": Debian's chromium checks).
+    let mut info = [0u8; 8192];
+    let fd = guest::open(c"/proc/cpuinfo", O_RDONLY) as u64;
+    let n = guest::read(fd, &mut info).max(0) as usize;
+    guest::close(fd);
+    let has = |s: &[u8]| info[..n].windows(s.len()).any(|w| w == s);
+    guest::println!("cpuinfo: {} {}", has(b"processor\t: 0\n"), has(b" pni"));
+    // A limit asked for into read-only memory is EFAULT (Chromium checks
+    // its protected memory so).
+    let ro = guest::syscall6(__NR_mmap, 0, 4096, PROT_READ as u64, flags as u64, u64::MAX, 0);
+    let limit = guest::syscall4(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, 0, ro as u64);
+    guest::println!("prlimit into read-only memory: EFAULT {}", ro > 0 && -limit == EFAULT as i64);
 
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
@@ -159,6 +171,13 @@ fn main() -> u64 {
     let map = || guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u64;
     let mine = map();
     unsafe { mine.write_volatile(1) };
+    // An fd is an int: its register's upper half is ignored (Chromium's
+    // shared memory leaves garbage there).
+    let garbage = 0x21 << 32;
+    let alias = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd | garbage, 0);
+    guest::println!("fd with its upper half set: {}", unsafe { (alias as *const u64).read() });
+    let copy = guest::syscall3(__NR_dup, fd, 0, 0) as u64;
+    guest::println!("closed so: {}", guest::syscall3(__NR_close, copy | garbage, 0, 0));
     let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
         let theirs = map();

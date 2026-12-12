@@ -17,7 +17,7 @@ register. About 600 lines of code:
 
 The VMM (`crates/vmm`) is the security boundary; the guest kernel
 (`crates/kernel`) is not. The kernel trusts the program: syscall pointers
-are not checked, and the program could take over the kernel. That is safe
+are not checked (but for one EFAULT a program counts on, `kernel.md`), and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 

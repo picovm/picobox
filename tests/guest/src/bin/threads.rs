@@ -3,7 +3,9 @@
 //! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out.
 //! A thread woken by FUTEX_WAKE runs while its waker computes on (V8 hands
 //! its optimizing compiler's work to a thread so). /proc/self/task's link
-//! count is 2 and one per thread (Chrome's sandbox counts threads so).
+//! count is 2 and one per thread (Chrome's sandbox counts threads so), and
+//! /proc/self/task/TID is there while that thread lives (Chrome's sandbox
+//! waits for a stopped thread's to go).
 
 #![no_std]
 #![no_main]
@@ -42,6 +44,29 @@ fn task_links() -> u64 {
     guest::stat(c"/proc/self/task/", 0).map_or(0, |st| st.st_nlink)
 }
 
+/// newfstatat of /proc/self/task/TID/ from an fd of /proc, as Chrome's
+/// sandbox asks: 0 or an errno.
+fn task_dir(tid: i64) -> i64 {
+    let proc = guest::open(c"/proc/", O_RDONLY | O_DIRECTORY) as u64;
+    let mut digits = [0u8; 20];
+    let mut i = digits.len();
+    let mut n = tid;
+    while i == digits.len() || n > 0 {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    let mut path = [0u8; 40];
+    let len = 10 + 20 - i;
+    path[..10].copy_from_slice(b"self/task/");
+    path[10..len].copy_from_slice(&digits[i..]);
+    path[len] = b'/';
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    let ret = guest::syscall4(__NR_newfstatat, proc, path.as_ptr() as u64, &raw mut st as u64, 0);
+    guest::close(proc);
+    ret
+}
+
 fn main() -> u64 {
     println!("/proc/self/task links, one thread: {}", task_links());
     let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
@@ -58,6 +83,14 @@ fn main() -> u64 {
         futex(&raw const TID, FUTEX_WAIT, t, 0);
     }
     println!("joined, shared = {}", unsafe { SHARED });
+    // Linux wakes a joiner before the thread's directory goes, so poll (as
+    // Chrome does).
+    let me = guest::syscall3(__NR_gettid, 0, 0, 0);
+    let gone = (0..1000).any(|_| {
+        guest::syscall3(__NR_sched_yield, 0, 0, 0);
+        -task_dir(tid) == ENOENT as i64
+    });
+    println!("task dirs: mine {}, the joined thread's gone {gone}", task_dir(me));
 
     let word = 0u32;
     let one_second = [1u64, 0];

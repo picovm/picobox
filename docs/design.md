@@ -100,7 +100,8 @@ fork simple, while running unmodified images.
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which come next is driven
 by real images (`tests/containers.json`, SWE-bench). It is not the
-security boundary: it trusts the program, checks no pointers, and runs
+security boundary: it trusts the program, checks no pointers but where
+a program counts on EFAULT (`kernel.md`), and runs
 in the same VM. The boundary is the VMM: the guest can write output,
 read stdin, ask for network operations, give memory back, and exit, and
 nothing else; any other VM exit ends the VM. There are no devices, no

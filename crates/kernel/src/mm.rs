@@ -176,21 +176,33 @@ fn unmap(start: u64, end: u64) {
     }
 }
 
+/// The mapping `addr` is in.
+fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
+    let i = vmas.partition_point(|v| v.end <= addr);
+    vmas.get(i).filter(|v| v.start <= addr)
+}
+
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn futex_key(addr: u64) -> Option<u64> {
     let space = space();
-    let i = space.vmas.partition_point(|v| v.end <= addr);
-    space.vmas.get(i).filter(|v| v.start <= addr && v.shared())?;
+    vma_at(&space.vmas, addr).filter(|v| v.shared())?;
     arch::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+}
+
+/// [addr, addr + len) is mapped writable, for a syscall whose caller counts
+/// on Linux's EFAULT where it isn't (len at most a page).
+pub fn writable(addr: u64, len: u64) -> bool {
+    let vmas = &space().vmas;
+    let ok = |a| vma_at(vmas, a).is_some_and(|v| v.prot & PROT_WRITE != 0);
+    ok(addr) && ok(addr.saturating_add(len - 1))
 }
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = space();
-    let i = space.vmas.partition_point(|v| v.end <= addr);
-    let Some(v) = space.vmas.get(i).filter(|v| v.start <= addr) else { return false };
+    let Some(v) = vma_at(&space.vmas, addr) else { return false };
     let page = addr & !(PAGE - 1);
     let allowed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
     if v.prot & allowed == 0 {

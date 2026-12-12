@@ -63,8 +63,9 @@ pub enum Kind {
     /// /proc/self/fd: each name N is fd N's file (bash's <(...) hands a
     /// pipe on as /dev/fd/N, a link here).
     SelfFd,
-    /// /proc/self/task: only its link count, 2 and one per thread, which
-    /// Chrome's sandbox reads to check a process is single-threaded.
+    /// /proc/self/task: its link count, 2 and one per thread, which Chrome's
+    /// sandbox reads to check a process is single-threaded, and each live
+    /// thread's directory, empty, which it waits on to go.
     SelfTask,
     /// eventfd: a counter, which a read takes whole.
     EventFd(u64),
@@ -231,11 +232,15 @@ pub fn init() {
     ] {
         let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
     }
+    let proc = mkdir_p(b"/proc", 0o555);
     let me = mkdir_p(b"/proc/self", 0o555);
     insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
     insert(&me, b"maps", S_IFREG | 0o444, Kind::SelfMaps).unwrap();
     insert(&me, b"fd", S_IFDIR | 0o500, Kind::SelfFd).unwrap();
     insert(&me, b"task", S_IFDIR | 0o555, Kind::SelfTask).unwrap();
+    let mut cpuinfo = Data::default();
+    cpuinfo.write(0, crate::arch::cpuinfo().as_bytes()).unwrap();
+    insert(&proc, b"cpuinfo", S_IFREG | 0o444, Kind::File(cpuinfo)).unwrap();
     for (name, to) in [
         (&b"fd"[..], &b"/proc/self/fd"[..]),
         (b"stdin", b"/proc/self/fd/0"),
@@ -375,6 +380,13 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
                 let fd = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
                 let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
                 file.borrow().node.clone()
+            }
+            // A live thread's directory, empty: Chrome's sandbox waits for a
+            // stopped thread's to go.
+            _ if matches!(cur.borrow().kind, Kind::SelfTask) => {
+                let tid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
+                tid.filter(|&tid| crate::proc::is_thread(tid)).ok_or(ENOENT)?;
+                new_node(S_IFDIR | 0o555, empty_dir())
             }
             _ => {
                 let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;

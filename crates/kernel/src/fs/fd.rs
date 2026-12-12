@@ -98,9 +98,10 @@ pub fn close_on_exec() {
     }
 }
 
-/// fd's entry, if it is open.
+/// fd's entry, if it is open. An fd is an int, so a register's upper
+/// half is ignored (Chromium's shared memory leaves garbage there).
 fn slot(fd: u64) -> Result<&'static mut Fd> {
-    fds().get_mut(fd as usize).and_then(Option::as_mut).ok_or(EBADF)
+    fds().get_mut(fd as u32 as usize).and_then(Option::as_mut).ok_or(EBADF)
 }
 
 pub fn get(fd: u64) -> Result<FileRef> {
@@ -128,8 +129,7 @@ fn put(fd: usize, file: FileRef, cloexec: bool) {
 }
 
 pub fn close(fd: u64) -> Result<u64> {
-    slot(fd)?;
-    fds()[fd as usize] = None;
+    fds().get_mut(fd as u32 as usize).and_then(Option::take).ok_or(EBADF)?;
     Ok(0)
 }
 

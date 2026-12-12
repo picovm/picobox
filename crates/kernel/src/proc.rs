@@ -196,6 +196,12 @@ pub fn threads() -> usize {
     THREADS.get().all.iter().filter(|t| t.pid == pid && !t.exited).count()
 }
 
+/// `tid` is a live thread of this process.
+pub fn is_thread(tid: u32) -> bool {
+    let pid = cur().pid;
+    THREADS.get().all.iter().any(|t| t.pid == pid && t.tid == tid && !t.exited)
+}
+
 pub fn getpid() -> Result<u64> {
     Ok(cur().pid as u64)
 }

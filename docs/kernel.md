@@ -53,7 +53,10 @@ or else:
   file system without extended attributes.
 
 A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
-`statx` and `fstatat` so). Anything else returns `ENOSYS` (programs often
+`statx` and `fstatat` so); so is `prlimit64`'s (and `getrlimit`'s)
+answer asked into memory not mapped writable (`mm::writable`: Chromium
+checks its protected memory is read-only so). Any other syscall returns
+`ENOSYS` (programs often
 try one and fall back, as glibc does from `clone3` to `clone`).
 
 What a program asks for that isn't there fails as Linux would fail it
@@ -74,7 +77,7 @@ even format their message.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory with `user.rs`'s helpers (pointers
-unchecked: a bad one faults in the kernel, which panics), and reaches the
+unchecked but for `mm::writable`'s one case above: a bad one faults in the kernel, which panics), and reaches the
 VMM through `host.rs`: `host::call`, one request per VM exit, and over it
 output, stdin, the run's end, and the kernel's log.
 

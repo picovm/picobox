@@ -165,6 +165,19 @@ pub fn init() {
     }
 }
 
+/// SSE3, in CPUID leaf 1's ecx.
+const CPUID_SSE3: u32 = 1 << 0;
+
+/// /proc/cpuinfo: CPU 0, and of its flags only SSE3's ("pni"), without
+/// which Debian's chromium launcher won't start.
+pub fn cpuinfo() -> &'static str {
+    if core::arch::x86_64::__cpuid(1).ecx & CPUID_SSE3 != 0 {
+        "processor\t: 0\nflags\t\t: pni\n\n"
+    } else {
+        "processor\t: 0\nflags\t\t:\n\n"
+    }
+}
+
 unsafe fn rdmsr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi) };

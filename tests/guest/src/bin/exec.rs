@@ -3,7 +3,9 @@
 //! path to a symlink to a hard link: /proc/self/exe is still absolute
 //! (glibc's ld.so asserts it), and names the file. A thread other than the first execs, after writing through
 //! a shared file mapping: the new program reads what it wrote, and has no
-//! alternate signal stack, and AT_RANDOM bytes of its own.
+//! alternate signal stack, and AT_RANDOM bytes of its own. It execs
+//! /proc/self/exe, and that names the file still (Chrome starts its
+//! helpers so).
 
 #![no_std]
 #![no_main]
@@ -30,8 +32,20 @@ fn at_random() -> [u8; 33] {
     hex
 }
 
+/// Where /proc/self/exe points.
+fn exe(link: &mut [u8; 256]) -> &[u8] {
+    let exe = c"/proc/self/exe".as_ptr() as u64;
+    let at = AT_FDCWD as u64;
+    let n = guest::syscall4(__NR_readlinkat, at, exe, link.as_mut_ptr() as u64, 256);
+    &link[..n.max(0) as usize]
+}
+
 fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
+    if guest::args().count() > 2 {
+        println!("after exec of /proc/self/exe, the file: {}", exe(&mut [0; 256]).ends_with(b"/b"));
+        return 0;
+    }
     if guest::args().count() > 1 {
         println!("after exec: fd 3 open: {}, fd 4 open: {}", fd_open(3), fd_open(4));
         // The old program's AT_RANDOM came as the argument: each gets its own.
@@ -42,10 +56,7 @@ fn main() -> u64 {
         syscall3(__NR_sigaltstack, 0, old.as_mut_ptr() as u64, 0);
         println!("no alternate signal stack: {}", old[1] as u32 == SS_DISABLE);
         let mut link = [0u8; 256];
-        let exe = c"/proc/self/exe".as_ptr() as u64;
-        let at = AT_FDCWD as u64;
-        let n = guest::syscall4(__NR_readlinkat, at, exe, link.as_mut_ptr() as u64, 256);
-        let link = &link[..n.max(0) as usize];
+        let link = exe(&mut link);
         println!(
             "exe absolute: {}, the file, not the symlink run: {}",
             link.first() == Some(&b'/'),
@@ -55,7 +66,11 @@ fn main() -> u64 {
         let fd = guest::open(c"../shared", O_RDONLY) as u64;
         guest::read(fd, &mut buf);
         println!("the shared mapping's write: {:?}", core::str::from_utf8(&buf));
-        return 0;
+        let me = c"/proc/self/exe";
+        let argv = [me.as_ptr(), me.as_ptr(), me.as_ptr(), core::ptr::null()];
+        let envp = [core::ptr::null::<u8>()];
+        syscall3(__NR_execve, me.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
+        return 1;
     }
     let cloexec = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC);
     let plain = guest::open(c"data/hello.txt", O_RDONLY);
