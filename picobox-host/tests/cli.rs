@@ -2071,6 +2071,35 @@ fn a_snapshots_checkpoint_is_its_environments() {
     std::fs::remove_file(journal).unwrap();
 }
 
+/// A restore kept for branching (`pbox restore`) maps its checkpoint, so
+/// the snapshot's process has the file in its maps; a one-step `pbox
+/// branch <checkpoint>`, whose snapshot ends with the call, reads it in,
+/// so its branch's process maps none of it (`checkpoint::read`'s `kept`).
+#[test]
+fn only_a_kept_restore_maps_its_checkpoint() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{tmp}/only-kept-{pid}.pbox");
+    let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
+    pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
+    let file = pbox(&["checkpoint", &name, "kept"]).trim().to_owned();
+    let path = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();
+    let maps = |env: &str| {
+        let pid = record(env)["pid"].as_u64().unwrap();
+        std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap()
+    };
+    let kept = Stopping::start(&["restore", &file]);
+    assert!(maps(&kept).contains(&path), "a kept restore doesn't map its checkpoint");
+    let one = Stopping::start(&["branch", &file]);
+    assert!(!maps(&one).contains(&path), "a one-step branch maps its checkpoint");
+    for env in [&name, &kept, &one] {
+        pbox(&["stop", env]);
+    }
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+    std::fs::remove_file(&journal).unwrap();
+}
+
 /// The data directory's `run/`, where the records and API sockets are.
 fn run_dir() -> std::path::PathBuf {
     picobox_host::store::data_dir().join("run")
