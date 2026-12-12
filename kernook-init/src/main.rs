@@ -1,13 +1,16 @@
 //! Our init, /kernook-init (docs/running.md, "init"): pid 1, which the
-//! kernel boots with no arguments. Its fds: 0 CONTROL, the host's frames
-//! in and its own answers out (lib.rs), close-on-exec, which no other
-//! process can open (the kernel's /proc refuses it); 1 and 2 the stdout
-//! and stderr channels. The first frame says what to do:
-//! RUN, become its program (`nook run`); SERVE, start it in the background
-//! and run each EXEC's command after, one at a time, sending how it ended
-//! on CONTROL, until CONTROL ends (a stop). Commands write to fds 1 and 2,
-//! init's; each reads its stdin from a pipe of its own, which init fills
-//! from its EXEC, so a job a command left reads none of the next one's.
+//! kernel boots with no arguments. Its fds: 0 CONTROL, the host's messages
+//! in and its own out (lib.rs), close-on-exec, which no other process can
+//! open (the kernel's /proc refuses it); 1 and 2 the stdout and stderr
+//! channels. The first message, START, is the entrypoint, which init
+//! starts as its child and outlives no longer than it: attached (`nook
+//! run`), its fds 1 and 2 init's and its stdin a pipe fed by STDIN
+//! messages; else (`nook run -d`) its stdio /dev/null. Then each EXEC's
+//! command runs, one at a time, its fds 1 and 2 init's, its stdin a pipe
+//! of its own fed by STDIN messages (so a job a command left reads none of
+//! the next one's), a SIGNAL sent to it, and how it ended said on CONTROL.
+//! Orphans are reaped. CONTROL's end is a stop, the VM's end; for an
+//! attached entrypoint, the end of its input.
 
 #![no_std]
 #![no_main]
@@ -30,19 +33,15 @@ const MOST_STRINGS: usize = ROOM / 9;
 const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
 /// What init keeps, in its .bss (zeroed by the loader, beside its code:
-/// an mmap of it took two page tables more, each walked and freed at
-/// RUN's exec): the boot's frame (its environment every command's),
-/// an EXEC's counts and strings, a chunk of its stdin on the way to the
-/// pipe, the pointer arrays an exec takes, and a stack for a child until
-/// its exec. The fields' order is fixed (`repr(C)`): RUN's arguments
-/// and variables (`argv`, the one array) and its strings (`boot`) start
-/// in the leaf table of init's code, so RUN's exec frees no other.
-#[repr(C)]
+/// an mmap of it took two page tables more): START's message (its
+/// environment every command's), an EXEC's, a chunk of stdin on the way
+/// to a pipe, the pointer arrays an exec takes, and a stack for a child
+/// until its exec.
 struct Memory {
-    argv: [usize; MOST_STRINGS + 2],
-    boot: [u8; ROOM],
-    frame: [u8; COUNTS + ROOM],
+    start: [u8; ROOM],
+    exec: [u8; COUNTS + ROOM],
     chunk: [u8; 1 << 16],
+    argv: [usize; MOST_STRINGS + 1],
     base_env: [usize; MOST_STRINGS + 1],
     envp: [usize; 2 * MOST_STRINGS + 1],
     stack: [u8; 1 << 16],
@@ -60,23 +59,34 @@ struct Spawn {
 
 /// A child's stdio, by fds of init's (close-on-exec, dup'd into place).
 enum Stdio {
-    /// The entrypoint's: all three /dev/null, this fd.
+    /// The detached entrypoint's: all three /dev/null, this fd.
     Null(usize),
-    /// A command's: its stdin this fd (a pipe's read end, or /dev/null);
-    /// fds 1 and 2 init's.
+    /// Its stdin this fd (a pipe's read end, or /dev/null); fds 1 and 2
+    /// init's.
     Stdin(usize),
 }
 
-/// The command running: its pid; its stdin's pipe (if still open), the
-/// bytes of its stdin still on CONTROL, and the part of `chunk` read and
-/// not yet written to the pipe.
+/// A child init feeds or waits for: its pid, and its stdin's pipe while
+/// it is open.
 #[derive(Clone, Copy)]
-struct Running {
+struct Child {
     pid: isize,
-    pipe: Option<usize>,
+    stdin: Option<usize>,
+}
+
+/// The STDIN message on its way to a pipe: its bytes still on CONTROL,
+/// and the part of `chunk` read and not yet written.
+#[derive(Clone, Copy, Default)]
+struct Feeding {
     left: usize,
     at: usize,
     end: usize,
+}
+
+impl Feeding {
+    fn going(&self) -> bool {
+        self.left > 0 || self.at < self.end
+    }
 }
 
 #[unsafe(naked)]
@@ -93,45 +103,28 @@ extern "C" fn main() -> ! {
     let mut head = [0u8; HEAD];
     read_exact(&mut head);
     let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
-    read_exact(&mut memory.boot[..len]);
-    let payload = &memory.boot[..len];
-    // RUN's variables after its arguments, in `argv`.
-    let (argv, envp) = match head[0] {
-        SERVE => (&mut memory.argv[..], &mut memory.base_env[..]),
-        _ => memory.argv.split_at_mut(command(payload).0 + 1),
-    };
-    let boot = parse(payload, argv, envp);
-    let envp = envp.as_ptr();
+    read_exact(&mut memory.start[..len]);
+    let (&flags, payload) = memory.start[..len].split_first().unwrap();
+    let attached = flags & ATTACH != 0;
+    let (cwd, _) = parse(payload, &mut memory.argv, &mut memory.base_env);
     // The environment's directory, made if missing, as Docker's WORKDIR
     // (most images' is there: one chdir).
-    let cwd = cstr(boot.0);
-    let mut cd = syscall(__NR_chdir, [boot.0 as usize, 0, 0, 0, 0, 0]);
+    let dir = cstr(cwd);
+    let mut cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
     if cd == -(ENOENT as isize) {
         let mut parent = [0u8; 4096];
-        for i in (1..cwd.len().min(parent.len())).filter(|&i| cwd[i] == b'/') {
-            parent[..i].copy_from_slice(&cwd[..i]);
+        for i in (1..dir.len().min(parent.len())).filter(|&i| dir[i] == b'/') {
+            parent[..i].copy_from_slice(&dir[..i]);
             parent[i] = 0;
             syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
         }
-        syscall(__NR_mkdir, [boot.0 as usize, 0o755, 0, 0, 0, 0]);
-        cd = syscall(__NR_chdir, [boot.0 as usize, 0, 0, 0, 0, 0]);
+        syscall(__NR_mkdir, [cwd as usize, 0o755, 0, 0, 0, 0]);
+        cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
     }
     if cd < 0 {
-        say_no_directory(cwd, -cd as u32);
+        say_no_directory(dir, -cd as u32);
         exit(125) // as Docker's run refusing a bad workdir
     }
-    if head[0] == SERVE {
-        serve(memory)
-    }
-    // RUN: its program in init's place, the rest of CONTROL its stdin.
-    syscall(__NR_fcntl, [CONTROL, F_SETFD as usize, 0, 0, 0, 0]);
-    exit(exec_down_path(memory.argv.as_ptr(), envp))
-}
-
-/// `nook run -d`'s pid 1: the entrypoint in the background, then each
-/// EXEC's command, its end said on CONTROL; orphans reaped; at CONTROL's
-/// end (a stop), the VM's end at once.
-fn serve(memory: &mut Memory) -> ! {
     // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
     // SIGPIPE a write to a pipe whose command has gone. Both blocked but
     // in ppoll; a child unblocks them before its exec.
@@ -143,12 +136,28 @@ fn serve(memory: &mut Memory) -> ! {
     syscall(__NR_fcntl, [CONTROL, F_SETFL as usize, O_NONBLOCK as usize, 0, 0, 0]);
     let flags = (O_RDWR | O_CLOEXEC) as usize;
     let null = syscall(__NR_open, [c"/dev/null".as_ptr() as usize, flags, 0, 0, 0, 0]) as usize;
-    let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
-    let cwd = c"".as_ptr().cast();
-    let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null) };
-    spawn(&entry, &mut memory.stack);
+    let (argv, envp) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
+    let entry = Spawn { argv, envp, cwd: c"".as_ptr().cast(), stdio: Stdio::Null(null) };
+    let entry = match attached {
+        true => spawn_fed(entry, null, &mut memory.stack),
+        false => Child { pid: spawn(&entry, &mut memory.stack), stdin: None },
+    };
+    if entry.pid < 0 {
+        exit(126)
+    }
+    serve(memory, entry, attached, null)
+}
+
+/// Init's loop, once the entrypoint started: each EXEC's command, its end
+/// said on CONTROL; STDIN messages fed to the command running, else the
+/// entrypoint; orphans reaped; at the entrypoint's end, the VM's, with its
+/// code; at CONTROL's end (a stop), the VM's at once, or for an attached
+/// entrypoint, its input's end.
+fn serve(memory: &mut Memory, mut entry: Child, attached: bool, null: usize) -> ! {
     let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
-    let mut running: Option<Running> = None;
+    let mut running: Option<Child> = None;
+    let mut feeding = Feeding::default();
+    let mut control_open = true;
     loop {
         let mut status = 0u32;
         loop {
@@ -157,94 +166,104 @@ fn serve(memory: &mut Memory) -> ! {
             if pid <= 0 {
                 break;
             }
-            if let Some(command) = running.filter(|command| command.pid == pid) {
+            let code = match status & 0x7f {
+                0 => (status >> 8) & 0xff,
+                sig => 128 + sig,
+            };
+            if pid == entry.pid {
+                exit(code.into())
+            }
+            if let Some(mut command) = running.filter(|command| command.pid == pid) {
                 running = None;
-                // Its stdin's rest read and dropped, so CONTROL's next byte
-                // is the next frame's.
-                end_stdin(command, &mut memory.chunk);
-                let code = match status & 0x7f {
-                    0 => (status >> 8) & 0xff,
-                    sig => 128 + sig,
-                };
+                // Its stdin's pipe closed and the rest of a STDIN message
+                // for it dropped, so CONTROL's next byte is the next
+                // message's.
+                end_input(&mut command);
+                drop_bytes(feeding.left, &mut memory.chunk);
+                feeding = Feeding::default();
                 exited(code);
             }
         }
         // CONTROL read before any wait, so that its READ's none yet is the
-        // last response before the idle wait. While a command runs, only a
-        // CANCEL comes, once its stdin is all read.
-        let stdin_left = running.is_some_and(|command| command.left > 0);
-        let mut head = [0u8; HEAD];
-        let got = match stdin_left {
-            true => -(EAGAIN as isize),
-            false => syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]),
-        };
-        if got == 0 {
-            exit(0)
-        }
-        if got < 0 {
-            // Nothing yet (EAGAIN): wait for it, room in the pipe, or a
-            // child's end (EINTR).
-            let pipe = running.and_then(|command| command.pipe).map_or(-1, |fd| fd as i32);
-            let mut fds = [pollfd(CONTROL as i32, POLLIN), pollfd(pipe, POLLOUT)];
-            let unmasked: u64 = 0;
-            let watched = if stdin_left { &mut fds[1..] } else { &mut fds[..] };
-            let (at, n) = (watched.as_mut_ptr() as usize, watched.len());
-            syscall(__NR_ppoll, [at, n, 0, &raw const unmasked as usize, 8, 0]);
-            if fds[1].revents != 0
-                && let Some(command) = &mut running
-            {
-                feed(command, &mut memory.chunk);
-            }
-            continue;
-        }
-        read_exact(&mut head[got as usize..]);
-        let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
-        match head[0] {
-            EXEC if running.is_none() => running = start(memory, len, base_envc, null),
-            CANCEL => {
-                if let Some(command) = running {
-                    // Its process group, and itself if it left that.
-                    for pid in [-command.pid, command.pid] {
-                        syscall(__NR_kill, [pid as usize, SIGKILL as usize, 0, 0, 0, 0]);
-                    }
+        // last response before the idle wait; not while a STDIN message
+        // is fed, so that a command that reads slowly holds back the next.
+        let reading = control_open && !feeding.going();
+        if reading {
+            let mut head = [0u8; HEAD];
+            let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
+            if got == 0 {
+                if !attached {
+                    exit(0)
                 }
+                control_open = false;
+                end_input(&mut entry);
+                continue;
             }
-            _ => drop_bytes(len, &mut memory.chunk),
+            if got > 0 {
+                read_exact(&mut head[got as usize..]);
+                let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+                match head[0] {
+                    EXEC if running.is_none() => running = start(memory, len, base_envc, null),
+                    STDIN if len == 0 => end_input(running.as_mut().unwrap_or(&mut entry)),
+                    STDIN => {
+                        feeding = Feeding { left: len, ..Feeding::default() };
+                        let fed = running.as_mut().unwrap_or(&mut entry);
+                        feed(fed, &mut feeding, &mut memory.chunk);
+                    }
+                    SIGNAL if len == 4 => {
+                        let mut signal = [0u8; 4];
+                        read_exact(&mut signal);
+                        let signal = u32::from_le_bytes(signal) as usize;
+                        if let Some(command) = running {
+                            // Its process group, and itself if it left that.
+                            for pid in [-command.pid, command.pid] {
+                                syscall(__NR_kill, [pid as usize, signal, 0, 0, 0, 0]);
+                            }
+                        }
+                    }
+                    _ => drop_bytes(len, &mut memory.chunk),
+                }
+                continue;
+            }
+        }
+        // Nothing yet (EAGAIN): wait for it, room in the pipe, or a child's
+        // end (EINTR).
+        let fed = running.as_mut().unwrap_or(&mut entry);
+        let pipe = fed.stdin.filter(|_| feeding.going()).map_or(-1, |fd| fd as i32);
+        let mut fds = [pollfd(CONTROL as i32, POLLIN), pollfd(pipe, POLLOUT)];
+        let unmasked: u64 = 0;
+        let watched = if reading { &mut fds[..] } else { &mut fds[1..] };
+        let (at, n) = (watched.as_mut_ptr() as usize, watched.len());
+        syscall(__NR_ppoll, [at, n, 0, &raw const unmasked as usize, 8, 0]);
+        if fds[1].revents != 0 {
+            feed(fed, &mut feeding, &mut memory.chunk);
         }
     }
 }
 
-/// An EXEC's command started, its frame `len` long: its strings read
-/// whole, its stdin left on CONTROL for `feed`. None if it can't be (its
-/// strings past an exec's room, or more of them than its pointer arrays
-/// hold: E2BIG's 126; a frame whose counts or length don't hold: 126 too;
+/// An EXEC's command started, its message `len` long: None if it can't be
+/// (its strings past an exec's room, or more of them than its pointer
+/// arrays hold: E2BIG's 126; a message whose counts don't hold: 126 too;
 /// no process).
-fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Running> {
-    let mut counts = [0u8; COUNTS];
-    read_exact(&mut counts);
-    let count = |i: usize| u32::from_le_bytes(counts[4 * i..][..4].try_into().unwrap()) as usize;
-    let (argc, envc, strings) = (count(0), count(1), count(2));
-    // Past an exec's room, or past its own frame.
-    let too_long = COUNTS + strings > memory.frame.len().min(len);
+fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Child> {
+    if !(COUNTS..=memory.exec.len()).contains(&len) {
+        drop_bytes(len, &mut memory.chunk);
+        exited(126);
+        return None;
+    }
+    let payload = &mut memory.exec[..len];
+    read_exact(payload);
+    let (argc, envc, strings) = command(payload);
     // More pointers than its arrays hold, the environment's variables too.
     let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
-    if too_long || too_many {
-        drop_bytes(len - COUNTS, &mut memory.chunk);
-        exited(126);
-        return None;
-    }
-    let payload = &mut memory.frame[..COUNTS + strings];
-    payload[..COUNTS].copy_from_slice(&counts);
-    read_exact(&mut payload[COUNTS..]);
     // Counts of more strings than it holds (each NUL-ended, the directory
     // first).
-    let nuls = payload[COUNTS..].iter().filter(|&&b| b == 0).count();
-    if nuls < 1 + argc + envc {
-        drop_bytes(len - COUNTS - strings, &mut memory.chunk);
+    let nuls = strings.iter().filter(|&&b| b == 0).count();
+    if too_many || nuls < 1 + argc + envc {
         exited(126);
         return None;
     }
-    let (cwd, envc, _) = parse(payload, &mut memory.argv, &mut memory.envp);
+    let (cwd, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
     // Its variables, then the environment's it doesn't set.
     let mut n = envc;
     for i in 0..base_envc {
@@ -257,62 +276,69 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
         }
     }
     memory.envp[n] = 0;
-    let left = len - COUNTS - strings;
-    let mut ends = [0u32; 2];
-    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
-    let piped =
-        left > 0 && syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) == 0;
-    if piped {
-        // Its read end blocking, as a shell's pipe is.
-        syscall(__NR_fcntl, [ends[0] as usize, F_SETFL as usize, 0, 0, 0, 0]);
-    }
-    let stdio = Stdio::Stdin(if piped { ends[0] as usize } else { null });
     let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
-    let pid = spawn(&Spawn { argv, envp, cwd, stdio }, &mut memory.stack);
-    if piped {
-        close(ends[0] as usize);
-    }
-    let command = Running { pid, pipe: piped.then_some(ends[1] as usize), left, at: 0, end: 0 };
-    if pid < 0 {
-        end_stdin(command, &mut memory.chunk);
+    let command = Spawn { argv, envp, cwd, stdio: Stdio::Stdin(null) };
+    let command = spawn_fed(command, null, &mut memory.stack);
+    if command.pid < 0 {
         exited(126);
         return None;
     }
     Some(command)
 }
 
-/// Write what the pipe takes of the command's stdin, read from CONTROL a
-/// chunk at a time; the pipe closed once all of it went, or none can (its
-/// reader gone), the rest then read and dropped.
-fn feed(command: &mut Running, chunk: &mut [u8]) {
-    let Some(pipe) = command.pipe else { return };
-    if command.at == command.end {
-        let n = command.left.min(chunk.len());
-        read_exact(&mut chunk[..n]);
-        (command.left, command.at, command.end) = (command.left - n, 0, n);
+/// A child of `how`, its stdin a pipe init feeds (or /dev/null, `null`, if
+/// none can be made).
+fn spawn_fed(mut how: Spawn, null: usize, stack: &mut [u8]) -> Child {
+    let mut ends = [0u32; 2];
+    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
+    let piped = syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) == 0;
+    let [read, write] = ends.map(|fd| fd as usize);
+    if piped {
+        // Its read end blocking, as a shell's pipe is.
+        syscall(__NR_fcntl, [read, F_SETFL as usize, 0, 0, 0, 0]);
     }
-    let rest = &chunk[command.at..command.end];
-    let n = syscall(__NR_write, [pipe, rest.as_ptr() as usize, rest.len(), 0, 0, 0]);
-    if n > 0 {
-        command.at += n as usize;
+    how.stdio = Stdio::Stdin(if piped { read } else { null });
+    let mut child = Child { pid: spawn(&how, stack), stdin: piped.then_some(write) };
+    if piped {
+        close(read);
     }
-    let gone = n < 0 && n != -(EAGAIN as isize);
-    let all = command.at == command.end && command.left == 0;
-    if all || gone {
-        close(pipe);
-        command.pipe = None;
-        drop_bytes(command.left, chunk);
-        command.left = 0;
+    if child.pid < 0 {
+        end_input(&mut child);
+    }
+    child
+}
+
+/// Write what the pipe takes of the STDIN message being fed, read from
+/// CONTROL a chunk at a time; if none can go (its reader gone, or no pipe),
+/// the pipe closed and the message's rest read and dropped.
+fn feed(child: &mut Child, feeding: &mut Feeding, chunk: &mut [u8]) {
+    let written = match child.stdin {
+        Some(pipe) => {
+            if feeding.at == feeding.end {
+                let n = feeding.left.min(chunk.len());
+                read_exact(&mut chunk[..n]);
+                *feeding = Feeding { left: feeding.left - n, at: 0, end: n };
+            }
+            let rest = &chunk[feeding.at..feeding.end];
+            syscall(__NR_write, [pipe, rest.as_ptr() as usize, rest.len(), 0, 0, 0])
+        }
+        None => -(EPIPE as isize),
+    };
+    if written > 0 {
+        feeding.at += written as usize;
+    }
+    if written < 0 && written != -(EAGAIN as isize) {
+        end_input(child);
+        drop_bytes(feeding.left, chunk);
+        *feeding = Feeding::default();
     }
 }
 
-/// The command's stdin given up: its pipe closed, its rest on CONTROL
-/// read and dropped.
-fn end_stdin(command: Running, chunk: &mut [u8]) {
-    if let Some(pipe) = command.pipe {
+/// The child's input ended: its pipe closed.
+fn end_input(child: &mut Child) {
+    if let Some(pipe) = child.stdin.take() {
         close(pipe);
     }
-    drop_bytes(command.left, chunk);
 }
 
 /// `len` bytes of CONTROL read and dropped, through `chunk`.
@@ -326,10 +352,10 @@ fn drop_bytes(mut len: usize, chunk: &mut [u8]) {
 
 /// The command's end, `code`, on CONTROL.
 fn exited(code: u32) {
-    let mut event = [0u8; HEAD + 4];
-    event[..HEAD].copy_from_slice(&head(EXITED, 4));
-    event[HEAD..].copy_from_slice(&code.to_le_bytes());
-    write_all(CONTROL, &event);
+    let mut message = [0u8; HEAD + 4];
+    message[..HEAD].copy_from_slice(&head(EXITED, 4));
+    message[HEAD..].copy_from_slice(&code.to_le_bytes());
+    write_all(CONTROL, &message);
 }
 
 /// A child of `spawn` (made as SPAWN says), on `stack`: its pid.
@@ -368,7 +394,7 @@ extern "C" fn child(spawn: &Spawn) -> ! {
 /// (one that is no program too: no /bin/sh retry, as runc's).
 fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
     // SAFETY: argv and envp are NULL-ended arrays of C strings (`parse`),
-    // each read up to its NULL alone (RUN's envp is the tail of `argv`).
+    // each read up to its NULL alone.
     let argv0 = unsafe { *argv };
     if argv0 == 0 {
         return 127;
@@ -408,13 +434,9 @@ fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
 
 /// A command's payload (lib.rs's `command`) as an exec takes it: its
 /// directory, `argv`'s and `envp`'s pointers (each array NULL-ended)
-/// into `payload`; the directory, the variables' count, and the stdin.
-fn parse<'a>(
-    payload: &'a [u8],
-    argv: &mut [usize],
-    envp: &mut [usize],
-) -> (*const u8, usize, &'a [u8]) {
-    let (argc, envc, strings, stdin) = command(payload);
+/// into `payload`; the directory and the variables' count.
+fn parse(payload: &[u8], argv: &mut [usize], envp: &mut [usize]) -> (*const u8, usize) {
+    let (argc, envc, strings) = command(payload);
     let base = strings.as_ptr() as usize;
     let ends = strings.iter().enumerate().filter(|(_, b)| **b == 0);
     let mut starts = core::iter::once(base).chain(ends.map(|(i, _)| base + i + 1));
@@ -425,7 +447,7 @@ fn parse<'a>(
         }
         slots[count] = 0;
     }
-    (cwd, envc, stdin)
+    (cwd, envc)
 }
 
 /// The C string at `s`, without its NUL.
@@ -435,7 +457,7 @@ fn cstr<'a>(s: *const u8) -> &'a [u8] {
 }
 
 /// Fill `buf` from CONTROL, waiting as it must (a non-blocking CONTROL's
-/// EAGAIN); CONTROL's end ends init, between frames only (the host sends
+/// EAGAIN); CONTROL's end ends init, between messages only (the host sends
 /// them whole).
 fn read_exact(buf: &mut [u8]) {
     let mut got = 0;

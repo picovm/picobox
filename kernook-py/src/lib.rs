@@ -403,6 +403,7 @@ type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 /// Run a command in `env` (`Env::exec`).
 fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
     let ran = env.exec(cwd, argv, stdin, &mut out, &mut err);
     (ran, out, err)
 }

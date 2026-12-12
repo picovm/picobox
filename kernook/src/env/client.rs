@@ -2,10 +2,11 @@
 //! socket.
 
 use super::list::unpublish;
-use super::protocol::{Ask, ExecReply, StopReply, request};
+use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
 use crate::checkpoint;
+use kernook_init::{HEAD, STDIN, head};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -39,36 +40,37 @@ impl Env {
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
-    /// its input, writing its output to `out` and its errors to `err` as
-    /// they come; returns its exit code and the journal position after it
-    /// (`Server::at`).
+    /// its input, sent as it is read, writing its output to `out` and its
+    /// errors to `err` as they come; returns its exit code and the journal
+    /// position after it (`Server::at`).
     pub fn exec(
         &self,
         cwd: &str,
         argv: &[String],
-        stdin: &[u8],
+        mut stdin: Box<dyn Read + Send>,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
-        let mut s = ask(&self.socket, &request(cwd, argv, stdin)?)?;
-        let mut tag = [0u8];
-        let mut word = [0u8; 4];
-        loop {
-            let ended = "the command ended unfinished";
-            s.read_exact(&mut tag).map_err(|_| io::Error::other(ended))?;
-            s.read_exact(&mut word)?;
-            let reply = ExecReply::from(tag[0]);
-            if reply == Some(ExecReply::Exited) {
-                let mut position = [0u8; 8];
-                s.read_exact(&mut position)?;
-                return Ok((i32::from_le_bytes(word), u64::from_le_bytes(position)));
+        let mut s = connect(&self.socket)?;
+        s.write_all(&protocol::exec(cwd, argv)?)?;
+        // Its stdin, on a thread of its own, so its output never waits for
+        // it, in STDIN messages, an empty one last; it ends early once the
+        // connection does (the command ended without reading it all).
+        let mut to = s.try_clone()?;
+        std::thread::spawn(move || {
+            let mut buf = vec![0; HEAD + MOST_STDIN];
+            loop {
+                // A read that fails ends the input, as its end does.
+                let n = stdin.read(&mut buf[HEAD..]).unwrap_or(0);
+                buf[..HEAD].copy_from_slice(&head(STDIN, n));
+                if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
+                    break;
+                }
             }
-            let mut chunk = vec![0; u32::from_le_bytes(word) as usize];
-            s.read_exact(&mut chunk)?;
-            let to: &mut dyn Write = if reply == Some(ExecReply::Stderr) { err } else { out };
-            to.write_all(&chunk)?;
-            to.flush()?;
-        }
+        });
+        let ran = replies(&mut s, out, err);
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        ran
     }
 
     /// A new environment beside this one, in its state between commands.
@@ -87,7 +89,7 @@ impl Env {
     /// that doesn't end in `checkpoint::END` was cut short (the writer
     /// failed, or was killed) or refused (an unrecorded environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, &[Ask::Checkpoint as u8])?;
+        let mut s = ask(&self.socket, Ask::Checkpoint)?;
         let mut buf = vec![0; 1 << 16];
         let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
         loop {
@@ -166,11 +168,31 @@ fn branch(socket: &Path) -> io::Result<Env> {
 fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
     let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
     let mut id = String::new();
-    self::ask(socket, &[ask as u8])?.read_to_string(&mut id)?;
+    self::ask(socket, ask)?.read_to_string(&mut id)?;
     if id.is_empty() {
         return Err(io::Error::other(format!("the {what} failed")));
     }
     Ok(socket.with_file_name(format!("{id}.{kind}")))
+}
+
+/// A command's replies on `s`, its output to `out` and its errors to `err`
+/// as they come, until its exit code and journal position.
+fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<(i32, u64)> {
+    loop {
+        let ended = || io::Error::other("the command ended unfinished");
+        let (kind, payload) = read_message(s).map_err(|_| ended())?;
+        let to: &mut dyn Write = match Reply::from(kind) {
+            Some(Reply::Exited) => {
+                let (code, position) = payload.split_first_chunk().ok_or_else(ended)?;
+                let position = position.try_into().map_err(|_| ended())?;
+                return Ok((i32::from_le_bytes(*code), u64::from_le_bytes(position)));
+            }
+            Some(Reply::Stderr) => err,
+            _ => out,
+        };
+        to.write_all(&payload)?;
+        to.flush()?;
+    }
 }
 
 /// End the environment or snapshot at `socket` (`Env::stop`,
@@ -182,19 +204,14 @@ fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
 fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, &[Ask::Stop as u8])?;
+    let mut s = ask(socket, Ask::Stop)?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-    match s.read(&mut [0]) {
+    match read_message(&mut s) {
         Ok(_) => {
             s.set_read_timeout(None)?;
-            let mut end = Vec::new();
-            s.read_to_end(&mut end)?;
-            let stopped = match end[..] {
-                [byte] => StopReply::from(byte),
-                _ => None,
-            };
-            if stopped != Some(StopReply::Stopped) {
+            let stopped = read_message(&mut s).ok().and_then(|(kind, _)| Reply::from(kind));
+            if stopped != Some(Reply::Stopped) {
                 let why = format!(
                     "{} failed as it stopped: its journal, if any, is cut short",
                     id(socket)
@@ -223,25 +240,28 @@ fn socket(data: &Path, id: &str, kind: &str) -> io::Result<PathBuf> {
     Ok(socket)
 }
 
-/// Send `request` to the server at `socket`; the connection, for the answer.
-fn ask(socket: &Path, request: &[u8]) -> io::Result<UnixStream> {
-    let mut s = match UnixStream::connect(socket) {
-        Ok(s) => s,
-        Err(e) => {
-            match e.kind() {
-                io::ErrorKind::NotFound => {} // stopped since it was opened
-                // No server listens on it: its server was killed (SIGKILL,
-                // as `end_with`'s), so it couldn't remove the socket.
-                io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
-                _ => return Err(e),
-            }
-            let missing = format!("no such environment: {}", id(socket));
-            return Err(io::Error::new(io::ErrorKind::NotFound, missing));
-        }
-    };
-    s.write_all(request)?;
+/// Send `ask` (no payload) to the server at `socket`; the connection, for
+/// the answer.
+fn ask(socket: &Path, ask: Ask) -> io::Result<UnixStream> {
+    let mut s = connect(socket)?;
+    s.write_all(&message(ask as u8, &[]))?;
     s.shutdown(std::net::Shutdown::Write)?;
     Ok(s)
+}
+
+/// A connection to the server at `socket`.
+fn connect(socket: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(socket).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::NotFound => {} // stopped since it was opened
+            // No server listens on it: its server was killed (SIGKILL,
+            // as `end_with`'s), so it couldn't remove the socket.
+            io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
+            _ => return e,
+        }
+        let missing = format!("no such environment: {}", id(socket));
+        io::Error::new(io::ErrorKind::NotFound, missing)
+    })
 }
 
 /// Whether `socket`, an environment's or a snapshot's, is one no server

@@ -193,7 +193,8 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 }
 
 /// A header record's bytes (past its length) back into its `Header`, its
-/// boot block by abi's `read_boot` (its run in CONTROL's first frame), and
+/// boot block by abi's `read_boot` (its run in START, CONTROL's first
+/// message), and
 /// its parent.
 pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
@@ -203,7 +204,8 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         return Err("not a journal".into());
     }
     let (boot, control) = read_boot(block);
-    let (argc, envc, strings, _) = kernook_init::command(&control[kernook_init::HEAD..]);
+    let (&flags, payload) = control[kernook_init::HEAD..].split_first().ok_or("not a journal")?;
+    let (argc, envc, strings) = kernook_init::command(payload);
     let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();
     let cwd = take(1)?.concat();
@@ -214,7 +216,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
         ram: boot.ram,
-        serve: control[0] == kernook_init::SERVE,
+        serve: flags & kernook_init::ATTACH == 0,
     };
     let after = &block[size_of::<Boot>() + control.len()..];
     let name = String::from_utf8(after.strip_suffix(&[0]).ok_or("not a journal")?.to_vec())?;

@@ -437,7 +437,7 @@ fn a_stop_waits_for_no_entrypoint() {
 }
 
 /// A command whose client hung up (a harness's timeout) is cancelled
-/// (init's CANCEL: its process group killed), and the environment goes
+/// (init's SIGNAL of SIGKILL: its process group killed), and the environment goes
 /// on: the next command runs, and nothing of the cancelled one is left.
 #[test]
 fn a_cancelled_command_ends_alone() {
@@ -986,7 +986,8 @@ fn snapshot_and_branch() {
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let (code, _) = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
+        let (code, _) =
+            env.exec("", &argv, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()
     };

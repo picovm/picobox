@@ -1,17 +1,18 @@
 //! Live environments, as `docker run -d` / `docker exec` make them: our
 //! init serves them (kernook-init, `Run::serve`), running the image's
-//! command in the background, then each command that comes on CONTROL,
-//! one at a time, its output and errors going out on stdout and stderr and
-//! its exit code back on CONTROL, out of band. So the
-//! commands and their output are the VM's stdin and output, journaled
-//! like any.
+//! command detached (the environment ending with it), then each command
+//! that comes on CONTROL, one at a time, its output and errors going out
+//! on stdout and stderr and its exit code back on CONTROL, out of band.
+//! So the commands and their output are the VM's stdin and output,
+//! journaled like any.
 //!
 //! Clients (`Env`) reach the environment's `Server` over its control
-//! socket, `run/<id>.sock`: a request is an `Ask`'s byte (and for a
-//! command, `request`'s bytes), and the answer `ExecReply`'s chunks, or a
-//! copy's id, or a checkpoint's stream (`checkpoint`): `docs/running.md`,
-//! "The control socket", has the table. Beside the socket is its server's
-//! record, `run/<id>.json` (`publish`), which `list` (`nook ps`) reads.
+//! socket, `run/<id>.sock`: a request is a message (an `Ask`; for a
+//! command, init's EXEC and STDIN messages), and the answer `Reply`
+//! messages, or a copy's id, or a checkpoint's stream (`checkpoint`):
+//! `docs/running.md`, "The control socket", has the table. Beside the
+//! socket is its server's record, `run/<id>.json` (`publish`), which
+//! `list` (`nook ps`) reads.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM

@@ -1,10 +1,10 @@
 //! The boot block, and the state the kernel starts in.
 //!
-//! Boot information: a `Boot`, then CONTROL's first frame (`Boot::control`
-//! long), our init's (`/kernook-init`, a file of our layer, which the
-//! kernel boots): what to run, its environment, its directory; `boot_block` writes it, `read_boot` reads
-//! it, at HYPERCALL_AREA's start, which the kernel reads before its first
-//! call.
+//! Boot information: a `Boot`, then CONTROL's first message (`Boot::control`
+//! long), our init's START (`/kernook-init`, a file of our layer, which the
+//! kernel boots): what to run, its environment, its directory;
+//! `boot_block` writes it, `read_boot` reads it, at HYPERCALL_AREA's
+//! start, which the kernel reads before its first call.
 //!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' bits, the extended state (XCR0), and the MSRs the guest may
@@ -26,7 +26,7 @@ pub struct Boot {
     /// The random stream's seed (`nook run --seed`); 0, the default,
     /// leaves the kernel's fixed state as it is.
     pub seed: u32,
-    /// The length of CONTROL's first frame, after it.
+    /// The length of CONTROL's first message, after it.
     pub control: u32,
     /// Whether the kernel sends its log on channel LOG (`nook run --log`):
     /// only someone reading it asks, so a run nobody watches spends nothing
@@ -45,7 +45,7 @@ pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     [&block[..], control].concat()
 }
 
-/// A boot block's head and CONTROL's first frame.
+/// A boot block's head and CONTROL's first message.
 pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
     // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
     let head = unsafe { read_head::<Boot>(block) };
@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     /// A boot block reads back as written: its head and CONTROL's first
-    /// frame.
+    /// message.
     #[test]
     fn boot_block_round_trips() {
         let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, control: 2, log: 1, ram: 5 };

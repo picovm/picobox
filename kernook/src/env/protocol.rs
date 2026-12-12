@@ -1,30 +1,49 @@
-//! The control socket's wire format: a command's request, and the tags
-//! of the asks and their answers.
+//! The VM API's wire format, the control socket's: messages as our init's
+//! are (kernook-init: a type byte, a u32 length, then the payload,
+//! little-endian), an ask's type an `Ask`, a reply's a `Reply`.
 
-use std::io;
+use kernook_init::{EXEC, HEAD, head};
+use std::io::{self, Read};
 
-/// A command's request: its length (a u64), then our init's EXEC frame
-/// (kernook-init's: the directory, empty for the environment's; the
-/// arguments; no variables; the stdin). The length tells a request whole
-/// from one cut short (its client killed while writing it), which the
-/// server drops. A NUL in an argument or the directory is EINVAL, as
-/// execve has no way to pass one.
-pub(super) fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Vec<u8>> {
+/// A command's ask: init's EXEC message (the directory, empty for the
+/// environment's; the arguments; no variables), which the server puts
+/// through to init as it is, as it does the STDIN messages after it on the
+/// connection (its stdin, at most `MOST_STDIN` bytes each, an empty one
+/// last). A NUL in an argument or the directory is EINVAL, as execve has
+/// no way to pass one.
+pub(super) fn exec(cwd: &str, argv: &[String]) -> io::Result<Vec<u8>> {
     if [cwd].into_iter().chain(argv.iter().map(String::as_str)).any(|s| s.contains('\0')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let frame = crate::command_frame(kernook_init::EXEC, cwd, argv, &[], stdin);
-    let len = (frame.len() as u64).to_le_bytes();
-    Ok([&[Ask::Exec as u8][..], &len, &frame].concat())
+    Ok(crate::message(EXEC, &[], cwd, argv, &[]))
 }
 
-/// What a client asks of the control socket, its request's first byte
-/// (the variant's value: `ask as u8`).
+/// The most bytes a client's STDIN message carries: the server reads each
+/// whole before putting it through, and ends the command of a client that
+/// sends one longer.
+pub(super) const MOST_STDIN: usize = 64 << 10;
+
+/// A message of `kind` and `payload`.
+pub(super) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
+    [&head(kind, payload.len())[..], payload].concat()
+}
+
+/// The next message from `from`, its type and payload.
+pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut head = [0u8; HEAD];
+    from.read_exact(&mut head)?;
+    let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+    from.read_exact(&mut payload)?;
+    Ok((head[0], payload))
+}
+
+/// What a client asks of the control socket, its first message's type
+/// (the variant's value: `ask as u8`), its payload empty but an exec's.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Ask {
-    /// Run a command (`request`).
-    Exec = b'x',
+    /// Run a command (`exec`).
+    Exec = EXEC,
     Branch = b'b',
     Snapshot = b'k',
     /// Write a checkpoint (a recorded environment's).
@@ -41,39 +60,26 @@ impl Ask {
     }
 }
 
-/// The tags of a command's answer: its chunks, `Stdout` or `Stderr`, a
-/// u32 length, and the bytes, then `Exited`, an i32 code and a u64
-/// position.
+/// The server's replies' types: a command's output as it comes, `Stdout`
+/// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 position;
+/// a stop's, `Taken` once the server has taken it, `Stopped` once it has
+/// ended, its journal whole, both empty. (A branch's or a snapshot's reply
+/// is the copy's id, and a checkpoint's its stream, as they are.)
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
-pub(super) enum ExecReply {
+pub(super) enum Reply {
     Stdout = b'o',
     Stderr = b'e',
     Exited = b'x',
-}
-
-impl ExecReply {
-    const ALL: [ExecReply; 3] = [ExecReply::Stdout, ExecReply::Stderr, ExecReply::Exited];
-
-    pub(super) fn from(byte: u8) -> Option<ExecReply> {
-        Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
-    }
-}
-
-/// A stop's two answers (`stop`), an environment's or a snapshot's.
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u8)]
-pub(super) enum StopReply {
-    /// The server has taken the stop.
     Taken = b't',
-    /// The server has ended, its journal whole.
     Stopped = b's',
 }
 
-impl StopReply {
-    const ALL: [StopReply; 2] = [StopReply::Taken, StopReply::Stopped];
+impl Reply {
+    const ALL: [Reply; 5] =
+        [Reply::Stdout, Reply::Stderr, Reply::Exited, Reply::Taken, Reply::Stopped];
 
-    pub(super) fn from(byte: u8) -> Option<StopReply> {
+    pub(super) fn from(byte: u8) -> Option<Reply> {
         Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
     }
 }

@@ -40,7 +40,7 @@ fn commands() {
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
     let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", &interleaved, b"", &mut out_half, &mut err_half).unwrap();
+    env.exec("", &interleaved, Box::new(io::empty()), &mut out_half, &mut err_half).unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -121,7 +121,7 @@ fn exec_as_docker_does() {
 /// What a command prints is its output alone: a line as the command
 /// server once ended a command's output with (its nonce and a code), even
 /// with the nonce read from pid 1's command line, sets no exit code; nor
-/// can a command write init's EXITED frame to CONTROL (no /proc/1/fd/0).
+/// can a command write init's EXITED message to CONTROL (no /proc/1/fd/0).
 #[test]
 fn an_exit_code_cannot_be_forged() {
     let served = Served::start("forged");
@@ -151,27 +151,28 @@ fn too_many_arguments_fail_alone() {
     served.stop();
 }
 
-/// An EXEC frame whose counts promise more strings than it carries, or
-/// strings past its own end (a client's bytes, which the server passes
-/// on unread), fails alone, 126; the environment goes on.
+/// An EXEC message whose counts promise more strings than it carries, or
+/// whose strings aren't NUL-ended (a client's bytes, which the server
+/// passes on unread), fails alone, 126; the environment goes on.
 #[test]
 fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
     // An EXEC (b'x') of no arguments, its strings the directory alone,
-    // then one count made wrong: past the frame's head (5), the
-    // arguments' (+0) five, or the strings' length (+8) 100.
+    // then one byte made wrong: past the message's head (5), the
+    // arguments' count (+0) five, or the directory's NUL (+8) a 'd'.
     for (at, wrong) in [(5, 5), (13, 100)] {
-        let mut frame = kernook::command_frame(b'x', "", &[], &[], &[]);
-        frame[at] = wrong;
-        let ask = [&b"x"[..], &(frame.len() as u64).to_le_bytes(), &frame].concat();
+        let mut ask = kernook::message(b'x', &[], "", &[], &[]);
+        ask[at] = wrong;
         let socket = served.dir.join("env.sock");
         let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
         s.write_all(&ask).unwrap();
         s.shutdown(std::net::Shutdown::Write).unwrap();
         let mut reply = Vec::new();
         s.read_to_end(&mut reply).unwrap();
-        // Exited's tag (b'x'), the code, then the journal's position.
-        assert_eq!(reply.get(..5), Some(&[b'x', 126, 0, 0, 0][..]), "{at}: {reply:?}");
+        // Exited's type (b'x') and length, the code, then the journal's
+        // position.
+        let exited = [b'x', 12, 0, 0, 0, 126, 0, 0, 0];
+        assert_eq!(reply.get(..9), Some(&exited[..]), "{at}: {reply:?}");
         assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
     }
     served.stop();
@@ -503,6 +504,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
     let mut err = Vec::new();
+    let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
     let (code, _) = env.exec(cwd, &argv, stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
@@ -520,6 +522,7 @@ fn out(s: &str, code: i32) -> (String, i32) {
 /// A command's exit code, its stdin `stdin`, its output dropped.
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let stdin = Box::new(io::Cursor::new(stdin.to_vec()));
     env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
@@ -527,6 +530,6 @@ fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
 fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
+    env.exec("", &argv, Box::new(io::empty()), &mut out, &mut io::sink()).unwrap();
     out
 }

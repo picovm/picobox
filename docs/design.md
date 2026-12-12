@@ -155,9 +155,10 @@ interception.
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, the host's time, and when the host wants memory back (a
   POLL answered early: `memory.md`). Only one call waits (POLL), for time
-  to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a READ on CONTROL; `nook run -i`'s
-  host responds when input comes, the VM waiting); with none yet in a
+  to pass or for a host channel. A read of CONTROL (our init's, for the
+  exec protocol's messages, a program's stdin among them) with nothing
+  read ahead asks the host for the next input (`nook run -i`'s host
+  responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
   sockets. The guest has no preemption, so it takes an input only
@@ -222,7 +223,7 @@ response; an input is what a response brings from outside.
 
 A journal is the abi's messages to the guest, in order: the header (the
 image digest, then the boot block, abi's bytes: start time, seed, and
-init's first frame, the command, environment, and directory), then each
+init's first message, START: the command, environment, and directory), then each
 response from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not
 stored: replay produces it again. A replay checks that the run asks for

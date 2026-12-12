@@ -3,12 +3,13 @@
 
 use super::client::id;
 use super::list::{published, unpublish};
-use super::protocol::{Ask, ExecReply, StopReply};
+use super::protocol::{Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
 use kernook_abi::{CONTROL, STDERR, STDOUT};
+use kernook_init::{HEAD, SIGNAL};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -34,8 +35,13 @@ pub struct Server {
     /// The control socket's path, removed when the environment is gone;
     /// none in a forked child until it owns one (`disown`, `own`).
     path: Option<PathBuf>,
-    /// What the guest has not read yet of the frame it is given.
+    /// The messages the guest is given, and how far it has read them: an
+    /// offset, so a long message is copied out once, not moved up by each
+    /// read.
     request: Vec<u8>,
+    given: usize,
+    /// What came from the command's client and is no whole message yet.
+    from_client: Vec<u8>,
     /// The command running, if one is, and its client.
     command: Command,
     /// The client that asked to stop, told `Stopped` once the journal is
@@ -76,6 +82,8 @@ impl Server {
             listener,
             path: Some(path),
             request: Vec::new(),
+            given: 0,
+            from_client: Vec::new(),
             command: Command::Idle,
             stopper: None,
             paused_by: None,
@@ -98,41 +106,52 @@ impl Server {
 
     /// A chunk of the command's output to its client; a client gone (timed
     /// out) has it cancelled.
-    fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
+    fn send(&mut self, reply: Reply, bytes: &[u8]) {
         let Command::For { client, .. } = &mut self.command else { return };
-        let len = (bytes.len() as u32).to_le_bytes();
-        let parts = [&[tag as u8][..], &len, bytes];
-        if parts.iter().try_for_each(|part| client.write_all(part)).is_err() {
+        if client.write_all(&message(reply as u8, bytes)).is_err() {
             self.cancel(false);
         }
     }
 
-    /// The command cancelled: a CANCEL for the guest's next read (`now`),
+    /// `message` for the guest to read, after what it has not read yet.
+    fn give(&mut self, message: &[u8]) {
+        if self.given == self.request.len() {
+            self.request.clear();
+            self.given = 0;
+        }
+        self.request.extend(message);
+    }
+
+    /// The command cancelled: a SIGKILL for the guest's next read (`now`),
     /// or once it reads (its client `Gone`), its client let go.
     fn cancel(&mut self, now: bool) {
         let command = std::mem::replace(&mut self.command, Command::Idle);
-        let (Command::For { hangup, .. } | Command::Gone(hangup)) = command else { return };
-        self.command = if now { Command::Cancelled(hangup) } else { Command::Gone(hangup) };
+        let (Command::For { wait, .. } | Command::Gone(wait)) = command else { return };
+        self.from_client.clear();
+        self.command = if now { Command::Cancelled(wait) } else { Command::Gone(wait) };
         if now {
-            self.request = kernook_init::head(kernook_init::CANCEL, 0).to_vec();
+            self.give(&message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes()));
         }
     }
 
-    /// The command's end (init's EXITED frame, written on CONTROL; its i32 code),
-    /// after its output: its client's answer ends. What the guest hasn't
-    /// read of CONTROL (a CANCEL its command outran) is dropped.
-    fn exited(&mut self, event: &[u8]) {
+    /// The command's end (init's EXITED message, written on CONTROL; its
+    /// i32 code), after its output: its client's answer ends. What the
+    /// guest hasn't read of CONTROL (messages its command outran) is
+    /// dropped.
+    fn exited(&mut self, exited: &[u8]) {
         self.request.clear();
+        self.given = 0;
+        self.from_client.clear();
         let command = std::mem::replace(&mut self.command, Command::Idle);
         if let Command::For { mut client, .. } = command {
-            let code = event.get(kernook_init::HEAD..).unwrap_or_default(); // the guest's bytes
-            let answer = [&[ExecReply::Exited as u8][..], code, &self.at.to_le_bytes()].concat();
-            let _ = client.write_all(&answer);
+            let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
+            let reply = [code, &self.at.to_le_bytes()].concat();
+            let _ = client.write_all(&message(Reply::Exited as u8, &reply));
         }
     }
 
-    /// The next ask, when no command runs: a client's EXEC, its frame then
-    /// the guest's to read (None); else what the guest's read finds.
+    /// The next ask, when no command runs: a client's EXEC, its message
+    /// then the guest's to read (None); else what the guest's read finds.
     fn ask(&mut self) -> io::Result<Option<Input>> {
         loop {
             if !readable(self.wait.as_raw_fd(), 0) {
@@ -146,25 +165,20 @@ impl Server {
                 // limit): the client waits, and the guest runs on.
                 return Ok(Some(Input::NoneYet));
             };
-            let mut ask = Vec::new();
-            if client.read_to_end(&mut ask).is_err() {
-                continue; // a client gone: the next one's
-            }
-            let Some((&first, request)) = ask.split_first() else { continue };
-            let pause = match Ask::from(first) {
+            let Ok((kind, payload)) = read_message(&mut client) else {
+                continue; // a client gone, or its ask cut short: the next one's
+            };
+            let pause = match Ask::from(kind) {
                 Some(Ask::Exec) => {
-                    let Some((len, request)) = request.split_first_chunk() else { continue };
-                    if u64::from_le_bytes(*len) != request.len() as u64 {
-                        continue; // cut short
-                    }
                     let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
-                    let hangup = epoll_of(&[client.as_raw_fd()], 0).map_err(errno)?;
-                    self.request = request.to_vec();
-                    self.command = Command::For { client, hangup };
+                    let events = libc::EPOLLIN as u32;
+                    let wait = epoll_of(&[client.as_raw_fd()], events).map_err(errno)?;
+                    self.give(&message(kind, &payload));
+                    self.command = Command::For { client, wait, writing: true };
                     return Ok(None);
                 }
                 Some(Ask::Stop) => {
-                    let _ = client.write_all(&[StopReply::Taken as u8]);
+                    let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                     self.stopper = Some(client);
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
@@ -176,29 +190,74 @@ impl Server {
             return Ok(Some(self.pause(pause, client)));
         }
     }
+
+    /// The command's client's next message (its stdin, or a signal), the
+    /// guest's to read (None), once it has come whole; else none yet. Its
+    /// client hung up, or sending a message past `MOST_STDIN`, the command
+    /// is killed.
+    fn take_from_client(&mut self) -> io::Result<Option<Input>> {
+        let mut chunk = [0; 1 << 16];
+        loop {
+            if let Some(head) = self.from_client.first_chunk::<HEAD>() {
+                let whole = HEAD + u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+                if whole > HEAD + MOST_STDIN {
+                    self.cancel(true);
+                    return Ok(None);
+                }
+                if self.from_client.len() >= whole {
+                    let message: Vec<u8> = self.from_client.drain(..whole).collect();
+                    self.give(&message);
+                    return Ok(None);
+                }
+            }
+            let Command::For { client, wait, writing } = &mut self.command else { unreachable!() };
+            if !readable(wait.as_raw_fd(), 0) {
+                return Ok(Some(Input::NoneYet));
+            }
+            if !*writing {
+                self.cancel(true); // its hangup
+                return Ok(None);
+            }
+            match client.read(&mut chunk) {
+                // Its writing ended: from here, its wait is for its hangup.
+                Ok(0) => {
+                    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
+                    *wait = epoll_of(&[client.as_raw_fd()], 0).map_err(errno)?;
+                    *writing = false;
+                }
+                Ok(n) => self.from_client.extend(&chunk[..n]),
+                Err(_) => {
+                    self.cancel(true);
+                    return Ok(None);
+                }
+            }
+        }
+    }
 }
 
 /// The command a live environment runs, if any, as its server sees it.
-/// `hangup`: an epoll of its client alone, readable once that client has
-/// hung up (a harness's timeout): the command is then cancelled.
+/// `wait`: an epoll of its client alone, readable once that client sent
+/// more (while `writing`), or else once it has hung up (a harness's
+/// timeout): the command is then killed.
 enum Command {
     Idle,
     /// Running, for `client`.
     For {
         client: UnixStream,
-        hangup: OwnedFd,
+        wait: OwnedFd,
+        writing: bool,
     },
-    /// Its client gone: CANCEL is the guest's next read.
+    /// Its client gone: SIGKILL is the guest's next read.
     Gone(OwnedFd),
-    /// CANCEL given, its end awaited (`hangup` empty, never readable).
+    /// SIGKILL given, its end awaited (`wait` empty, never readable).
     Cancelled(OwnedFd),
 }
 
 impl Source for Server {
     fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.log) {
-            (STDOUT, _) => self.send(ExecReply::Stdout, bytes),
-            (STDERR, _) => self.send(ExecReply::Stderr, bytes),
+            (STDOUT, _) => self.send(Reply::Stdout, bytes),
+            (STDERR, _) => self.send(Reply::Stderr, bytes),
             (CONTROL, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
@@ -206,19 +265,17 @@ impl Source for Server {
         Ok(())
     }
 
-    /// Init reads CONTROL: the frame it is given, or else the next ask, a
-    /// client's, if one is there; while a command runs, only its CANCEL,
-    /// once its client has gone. With none, the guest runs on and waits
-    /// (`stdin_fd`).
+    /// Init reads CONTROL: the messages it is given, or else the next ask, a
+    /// client's, if one is there; while a command runs, its client's next
+    /// message, or a SIGKILL once its client has gone. With none, the guest
+    /// runs on and waits (`stdin_fd`).
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        if self.request.is_empty() {
+        if self.given == self.request.len() {
             let next = match &self.command {
                 Command::Idle => self.ask()?,
-                Command::For { hangup, .. } if !readable(hangup.as_raw_fd(), 0) => {
-                    Some(Input::NoneYet)
-                }
+                Command::For { .. } => self.take_from_client()?,
                 Command::Cancelled(_) => Some(Input::NoneYet),
-                Command::For { .. } | Command::Gone(_) => {
+                Command::Gone(_) => {
                     self.cancel(true);
                     None
                 }
@@ -227,19 +284,20 @@ impl Source for Server {
                 return Ok(input);
             }
         }
-        let n = buf.len().min(self.request.len());
-        buf[..n].copy_from_slice(&self.request[..n]);
-        self.request.drain(..n);
+        let rest = &self.request[self.given..];
+        let n = buf.len().min(rest.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        self.given += n;
         Ok(Input::Read(n))
     }
 
     /// What the idle wait polls: the listener's epoll (and the owner's),
-    /// or while a command runs, its hangup; none (ready at once) for a
-    /// CANCEL to give.
+    /// or while a command runs, its client's; none (ready at once) for a
+    /// SIGKILL to give.
     fn stdin_fd(&self) -> Option<RawFd> {
         match &self.command {
             Command::Idle => Some(self.wait.as_raw_fd()),
-            Command::For { hangup, .. } | Command::Cancelled(hangup) => Some(hangup.as_raw_fd()),
+            Command::For { wait, .. } | Command::Cancelled(wait) => Some(wait.as_raw_fd()),
             Command::Gone(_) => None,
         }
     }
@@ -293,7 +351,7 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     let stopper = env.source.stopper.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(mut stopper) = stopper {
-        let _ = stopper.write_all(&[StopReply::Stopped as u8]);
+        let _ = stopper.write_all(&message(Reply::Stopped as u8, &[]));
     } // the stop's connection ended: it returns
     // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
     // the answer, as `nook run` exits before it.
@@ -423,15 +481,10 @@ fn keep(
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         };
-        let mut ask = Vec::new();
-        if client.read_to_end(&mut ask).is_err() {
+        let Ok((kind, _)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
-        }
-        let one = match ask[..] {
-            [byte] => Ask::from(byte),
-            _ => None,
         };
-        match one {
+        match Ask::from(kind) {
             Some(Ask::Branch) => {
                 // The child answers (or fails to fork: nothing).
                 // SAFETY: as `serve`'s fork.
@@ -440,12 +493,12 @@ fn keep(
                 }
             }
             Some(Ask::Stop) => {
-                let _ = client.write_all(&[StopReply::Taken as u8]);
+                let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
                 // told.
                 drop(snapshot);
                 drop(host);
-                let _ = client.write_all(&[StopReply::Stopped as u8]);
+                let _ = client.write_all(&message(Reply::Stopped as u8, &[]));
                 return Ok(());
             }
             _ => {}
