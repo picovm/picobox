@@ -49,16 +49,14 @@ pub(crate) struct Process {
 pub(crate) enum State {
     /// Its address space and files. A vfork child shares its parent's
     /// space; pid 1's comes with the program it execs.
-    Live { mm: Option<mm::MmRef>, files: fd::Files },
+    Live { mm: Option<Rc<Unchecked<mm::Mm>>>, files: fd::Files },
     /// Its wait status, once it has exited: a zombie until waited for.
     Zombie(u32),
 }
 
-type ProcessRef = Rc<Unchecked<Process>>;
-
 pub(crate) struct Thread {
     pub(crate) tid: u32,
-    pub(crate) process: ProcessRef,
+    pub(crate) process: Rc<Unchecked<Process>>,
     pub(crate) run: Run = Run::Ready,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_child_tid: u64 = 0,
@@ -91,7 +89,7 @@ pub(crate) const COMM_LEN: usize = 15;
 const _: () = assert!(size_of::<Thread>() <= 1216);
 
 impl Thread {
-    fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
+    fn new(tid: u32, process: Rc<Unchecked<Process>>, comm: [u8; COMM_LEN]) -> Thread {
         Thread { tid, process, comm, context: Context::default(), .. }
     }
 
@@ -114,7 +112,7 @@ pub(crate) struct Tasks {
     /// queue (`Thread.queued`).
     pub(crate) threads: Vec<Thread> = Vec::new(),
     /// Every process, live or a zombie, in the order they were made.
-    processes: Vec<ProcessRef> = Vec::new(),
+    processes: Vec<Rc<Unchecked<Process>>> = Vec::new(),
     next_tid: u32 = 2,
 }
 
@@ -159,7 +157,7 @@ pub(crate) fn find(pid: u32) -> Option<&'static mut Process> {
 }
 
 /// The running process's address space (`mm::mm` is the space itself).
-pub fn mm_slot() -> &'static mut Option<mm::MmRef> {
+pub fn mm_slot() -> &'static mut Option<Rc<Unchecked<mm::Mm>>> {
     let State::Live { mm, .. } = &mut process().state else { unreachable!() };
     mm
 }
@@ -509,7 +507,7 @@ pub(crate) fn end_process(status: u32) {
 pub(crate) fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
-    let wanted = |p: &ProcessRef| {
+    let wanted = |p: &Rc<Unchecked<Process>>| {
         let p = p.get();
         let named = match pid {
             -1 => true,
@@ -519,7 +517,7 @@ pub(crate) fn reap_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         };
         p.ppid == me && named
     };
-    let exit = |(i, p): (usize, &ProcessRef)| Some((i, child_exit(p.get())?));
+    let exit = |(i, p): (usize, &Rc<Unchecked<Process>>)| Some((i, child_exit(p.get())?));
     let zombie = table.iter().enumerate().filter(|(_, p)| wanted(p)).find_map(exit);
     let Some((i, found)) = zombie else {
         return if !table.iter().any(wanted) {

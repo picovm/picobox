@@ -206,12 +206,10 @@ const MAX_NESTS: usize = 4;
 /// An epoll instance.
 pub struct Epoll {
     /// What it watches, by fd.
-    interests: Interests,
+    interests: Rc<RefCell<Set>>,
     /// Its number (`fs::new_ino`), which is also its waiters' `Key::Ino`.
     ino: u64,
 }
-
-type Interests = Rc<RefCell<Set>>;
 
 #[derive(Default)]
 struct Set {
@@ -392,7 +390,7 @@ fn wait_events(
 }
 
 /// An epoll's set and ino.
-fn interests(epfd: u64) -> Result<(Interests, u64)> {
+fn interests(epfd: u64) -> Result<(Rc<RefCell<Set>>, u64)> {
     match &fd::hold(epfd)?.borrow().backing {
         Backing::Epoll(Epoll { interests, ino }) => Ok((interests.clone(), *ino)),
         _ => Err(EINVAL),

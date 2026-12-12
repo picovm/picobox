@@ -79,7 +79,7 @@ impl Map {
 const _: () = assert!(size_of::<Vma>() <= 56);
 
 /// An address space, shared by a process's threads and by processes made
-/// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
+/// with CLONE_VM (vfork, posix_spawn): each process holds an `Rc` of it,
 /// and the last to let go frees it.
 pub struct Mm {
     pub(crate) pml4: u64,
@@ -92,8 +92,6 @@ pub struct Mm {
     start_brk: u64,
     brk: u64,
 }
-
-pub type MmRef = Rc<Unchecked<Mm>>;
 
 /// The running process's space.
 pub(crate) fn mm() -> &'static mut Mm {
@@ -110,7 +108,7 @@ impl Drop for Mm {
 
 /// A copy of the current space, for fork: both share its pages, read-only,
 /// until one of them writes; a shared mapping's stay writable in both.
-pub fn fork() -> MmRef {
+pub fn fork() -> Rc<Unchecked<Mm>> {
     let cur = mm();
     let new = Mm {
         pml4: paging::new_page_table(),
