@@ -100,7 +100,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         let (n, data) = hypercall::call(&recv);
         if n == Err(EAGAIN) {
             readiness(Channel::CONTROL).ready &= !POLLIN; // readable again once a POLL says so
-            awaits(Channel::CONTROL, POLLIN);
+            await_channel(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }
         ahead.extend(&data[..n?]);
@@ -117,7 +117,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 pub fn control_ready() -> bool {
     let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {
-        awaits(Channel::CONTROL, POLLIN);
+        await_channel(Channel::CONTROL, POLLIN);
     }
     ready
 }
@@ -138,7 +138,7 @@ impl HostChannel {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
             if accepted == Err(EAGAIN) {
-                awaits(self.id, POLLIN);
+                await_channel(self.id, POLLIN);
             }
             accepted.map(|_| inet_addr(from).unwrap())
         };
@@ -154,7 +154,7 @@ impl HostChannel {
     }
 
     /// Whether a connection waits on this listening channel (its response to
-    /// the poll's `ask`, which awaits it if not).
+    /// the poll's `poll_ready`, which awaits it if not).
     pub fn acceptable(&self) -> bool {
         readiness(self.id).ready & POLLIN != 0
     }
@@ -309,7 +309,7 @@ impl Dialed {
                 *self = Dialed::Unconnected;
                 let kind = Kind::Tcp { to: addr };
                 let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
-                awaits(channel.id, POLLOUT);
+                await_channel(channel.id, POLLOUT);
                 *self = Dialed::Connecting(channel, addr);
                 Err(if nonblock { EINPROGRESS } else { BLOCK })
             }
@@ -333,7 +333,7 @@ impl Dialed {
         };
         let (phase, result) = match status {
             Err(EALREADY) => {
-                awaits(channel.id, POLLOUT);
+                await_channel(channel.id, POLLOUT);
                 (Dialed::Connecting(channel, peer), Ok(false))
             }
             Ok(_) | Err(EISCONN) => (Dialed::Connected(channel, peer), Ok(true)),
@@ -386,7 +386,7 @@ impl Dialed {
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
-                    awaits(channel.id, POLLIN);
+                    await_channel(channel.id, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
@@ -452,7 +452,7 @@ impl Dialed {
                 // a resolver's retry gets through.
                 Err(ECONNRESET) if matches!(self, Dialed::Datagram { .. }) => self.lost(),
                 Err(EAGAIN) => {
-                    awaits(channel, POLLOUT);
+                    await_channel(channel, POLLOUT);
                     return Err(would_block(nonblock));
                 }
                 r => return r.map(|n| n as u64),
@@ -472,7 +472,7 @@ impl Dialed {
     }
 
     /// Whether it can be read, and written, now (its channel's response to
-    /// the poll's `ask`, which awaits what it isn't), and its error or
+    /// the poll's `poll_ready`, which awaits what it isn't), and its error or
     /// hangup.
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
@@ -538,7 +538,7 @@ pub struct Await {
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`poll_host`), and
 /// so its key (`sched::enlist`).
-pub fn awaits(channel: Channel, events: u32) {
+pub fn await_channel(channel: Channel, events: u32) {
     process::current().waits.awaits.push(Await { channel, events });
 }
 
@@ -549,7 +549,7 @@ pub fn awaits(channel: Channel, events: u32) {
 /// EPOLLET entry's takes its edge too. The calling thread then awaits,
 /// for each fd, what that fd asked and the channel isn't ready for: what
 /// it waits on if it blocks (`poll_host`).
-pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
+pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // Asked for neither (an error or hangup alone), the host is asked both.
     let wanted = |events| match events & (POLLIN | POLLOUT) {
         0 => POLLIN | POLLOUT,
@@ -566,7 +566,7 @@ pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // Walked again, each fd read anew: a program changing its pollfds
     // meanwhile changes only what it awaits.
     for (id, events) in channels {
-        awaits(id, wanted(events) & !readiness(id).ready);
+        await_channel(id, wanted(events) & !readiness(id).ready);
     }
 }
 

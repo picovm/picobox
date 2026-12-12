@@ -667,7 +667,7 @@ pub fn events(socket: &SocketRef) -> u64 {
     connections + channel(socket).map_or(0, net::edges)
 }
 
-/// The host channel a poll of `socket` asks about (`net::ask`), if any.
+/// The host channel a poll of `socket` asks about (`net::poll_ready`), if any.
 pub fn channel(socket: &SocketRef) -> Option<Channel> {
     match &socket.borrow().state {
         State::Host(host) => host.channel().map(|c| c.id),

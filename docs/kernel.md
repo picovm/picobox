@@ -97,7 +97,7 @@ without one, clone3 read it before its arguments, and made a child from
 zeros.
 
 A second rule, for waiting: a file's readiness (`ready`, a pipe's
-`room`, a host socket's `awaits`) names its keys whatever it finds
+`room`, a host socket's `await_channel`) names its keys whatever it finds
 (`processes.md`'s wait lists; as Linux's `->poll` calls `poll_wait`
 first), and which changes wake a key is the object's choice: a key named
 only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an

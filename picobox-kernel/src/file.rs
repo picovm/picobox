@@ -237,7 +237,7 @@ impl OpenFile {
 
     /// What the file is ready for, as POLL* bits (the same values as
     /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, an
-    /// epoll (`Epoll::ready`), or an inotify fd (never) is always ready. A host socket's comes from its poll's `net::ask`.
+    /// epoll (`Epoll::ready`), or an inotify fd (never) is always ready. A host socket's comes from its poll's `net::poll_ready`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.backing {
             Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
@@ -279,7 +279,7 @@ impl OpenFile {
         }
     }
 
-    /// The host channel a poll of the file asks about (`net::ask`),
+    /// The host channel a poll of the file asks about (`net::poll_ready`),
     /// if any.
     pub fn channel(&self) -> Option<picobox_abi::Channel> {
         match &self.backing {

@@ -43,7 +43,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
         let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
         Some((channel, events as u16 as u32))
     };
-    net::ask(fds.iter().filter_map(channel));
+    net::poll_ready(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
         // SAFETY: as above.
@@ -95,7 +95,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     let wanted = |&(fd, _): &(usize, _)| want.iter().any(|s| has(s, fd));
     // A byte of the sets at a time, as Linux's a word, each wanted fd
     // looked at once; the first host socket among them asks the host
-    // about all of them (`ask`) before its own look.
+    // about all of them (`poll_ready`) before its own look.
     let mut asked = false;
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
@@ -113,7 +113,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
                 drop(f);
                 // Its channels from a walk of the open fds, not a lookup of each.
                 let open = fd::open_fds().take_while(below);
-                net::ask(open.filter(wanted).filter_map(channel));
+                net::poll_ready(open.filter(wanted).filter_map(channel));
                 asked = true;
                 f = file.borrow();
             }
@@ -209,7 +209,7 @@ struct Interest {
 }
 
 impl Interest {
-    /// Its file's host channel, if any, and the events it asks for (`net::ask`).
+    /// Its file's host channel, if any, and the events it asks for (`net::poll_ready`).
     fn channel(&self) -> Option<(Channel, u32)> {
         Some((self.file.upgrade()?.borrow().channel()?, self.events))
     }
@@ -233,7 +233,7 @@ impl Epoll {
         // channels again, and a narrower answer there would lose what the
         // outer one asked of a socket in both (its POLLOUT, say).
         let both = |(id, _)| (id, POLLIN | POLLOUT);
-        net::ask(set.by_fd.values().filter_map(Interest::channel).map(both));
+        net::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
         let mut any = false;
         for interest in set.by_fd.values() {
             let Some(f) = interest.file.upgrade() else { continue };
@@ -307,7 +307,7 @@ pub fn epoll_pwait(
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
     user::bytes_mut(events, max * EVENT_SIZE)?;
-    net::ask(set.by_fd.values().filter_map(Interest::channel));
+    net::poll_ready(set.by_fd.values().filter_map(Interest::channel));
     let mut n = 0;
     let mut dead = false;
     let mut next = set.next;
@@ -338,7 +338,7 @@ pub fn epoll_pwait(
                 n += 1;
                 next = fd + 1;
             } else if edge && let Some(id) = f.borrow().channel() {
-                net::awaits(id, EDGE); // nothing new: until the next edge
+                net::await_channel(id, EDGE); // nothing new: until the next edge
             }
         }
     }

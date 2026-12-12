@@ -658,7 +658,7 @@ glibc widens -1 with its sign) are `EINVAL`, as Linux's. select walks
 its sets a byte at a time (Linux's, a word), looking at each fd wanted
 in any of them once, and none of the bytes' bits past `n`; the first
 host socket the walk meets asks the host about all of the sets' at once
-(`ask`), before its own look. Epoll's
+(`poll_ready`), before its own look. Epoll's
 `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since, by the file's own count of what ever arrived

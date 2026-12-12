@@ -175,7 +175,7 @@ kernel heap at every call.
 
 The kernel keeps what programs see: the fd, the addresses, and, for
 readiness, a POLL that doesn't wait, one for all the host channels a
-poll, select, or epoll_wait looks at (`ask`; none, and no second walk
+poll, select, or epoll_wait looks at (`poll_ready`; none, and no second walk
 of its fds, when it looks at none, a poll of files alone; a select
 asks once its walk of its sets meets a host socket, `files.md`), each
 socket's `ready` taking its response: a POLL each was a VM exit per
@@ -183,7 +183,7 @@ socket per retried poll (an idle Chrome's). It asks each channel only what
 its fds ask (POLLIN, POLLOUT, or both; both for one that asks neither,
 which still hears of an error or hangup; an EPOLLET entry's edge too),
 and a poller that blocks awaits only what its fd asked and the
-channel isn't ready for (`ask`, from each fd's own events): a select for reading a writable socket with nothing come is then the
+channel isn't ready for (`poll_ready`, from each fd's own events): a select for reading a writable socket with nothing come is then the
 POLL's own timeout, 8 bytes in a journal, where it was a response
 saying writable (x11vnc's, most of a desktop's journal). What a
 syscall found not ready (a poll, or a receive, send, or connect that
