@@ -259,7 +259,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = new_tid(tasks);
-    let me = current();
+    let me = &mut tasks.threads[tasks.current]; // not `current()`: `tasks` is held
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
             missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");
@@ -436,12 +436,12 @@ pub(crate) fn code_of(status: u32) -> u32 {
 /// (`code_of` its status).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
     user::put_back(0); // what a syscall absorbed, before its space goes
-    let p = process();
-    if p.pid == 1 {
+    let pid = process().pid; // a copy: `set_alarm` takes the process
+    if pid == 1 {
         hypercall::exit(code_of(status) as u64);
     }
     sched::set_alarm(0);
-    threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale
+    threads_of(pid).for_each(|t| t.run = Run::Exited); // their waits stale
     // Off its page tables first: the last to let go of its space frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
     // Its fds close first, while it is still live: an fd's `Drop` takes
@@ -449,19 +449,20 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     fd::close_range(0, u64::MAX, 0)?;
     let p = process();
     p.state = State::Zombie(status);
-    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
+    // Before `processes()`, which takes `p` again.
+    let own = (p.ppid, ChildExit { pid, uid: p.cred.ruid, status });
+    unpark(Key::Vfork(pid), 1, Ok(pid as u64));
     // Its children go to pid 1, which hears of those ended already, as
     // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
     // it waits for); then its parent hears of it. Each child is reaped now
     // if its parent ignores SIGCHLD.
     let mut ended = Vec::new(); // allocated only for an ended child
-    for c in processes().filter(|c| c.ppid == p.pid) {
+    for c in processes().filter(|c| c.ppid == pid) {
         c.ppid = 1;
         if let State::Zombie(status) = c.state {
             ended.push((1, ChildExit { pid: c.pid, uid: c.cred.ruid, status }));
         }
     }
-    let own = (p.ppid, ChildExit { pid: p.pid, uid: p.cred.ruid, status });
     for (parent, child) in ended.into_iter().chain([own]) {
         if signal::sigchld(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);

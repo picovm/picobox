@@ -225,10 +225,18 @@ compiler update or an inlining change could end, not a guarantee.
   `enlist` works on the `SCHED` and table its caller holds (`live`
   reads the table it is given), and `syscall_done` takes its thread
   again after it.
-- Two live `&mut` to the task table or `SCHED` at once in clone,
-  switch (its thread held across `enqueue`), and reschedule (the table
-  and `SCHED` held across `fire_alarms`, `look`, `next_runnable`,
-  `switch`, and `idle`). Stand.
+- Two live `&mut` to the task table, `SCHED`, or a process at once:
+  clone held the table while `current()` took it again; switch held its
+  thread across `enqueue`; reschedule held the table and `SCHED` across
+  `fire_alarms`, `look`, `next_runnable`, `switch`, and `idle`;
+  `fire_alarms` held the process list across `signal::send`; and
+  `end_process` held its process across `set_alarm` and across
+  `processes()`, which yields it too. `preempted` held `SCHED` across
+  `soonest` and `idle`. Fixed: clone takes its thread from the table it
+  holds; `fire_alarms` finds each due process afresh; the others use
+  what they hold before the call (reschedule `SCHED` only up to its
+  slice's count, `end_process` a copy of its pid and its own exit,
+  switch its thread, enqueued last) and take the state again after it.
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
   Stands: sound only while each syscall reads its inputs
   before it writes its outputs, a habit, not a check.

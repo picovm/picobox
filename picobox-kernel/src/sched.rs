@@ -398,8 +398,10 @@ fn switch_due(sched: &Sched, t: &Thread) -> bool {
 /// instruction to see each switch, and an inlined copy has none.
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
-    let (tasks, sched) = (TASKS.get(), SCHED.get());
     fire_alarms();
+    // `sched` is not used past `slice_up`: `look`, `next_runnable`, `idle`,
+    // and `switch` take `SCHED` again.
+    let sched = SCHED.get();
     let wakes_before = sched.wakes;
     let yielded = core::mem::take(&mut sched.yielded);
     // Busy threads never let the CPU idle: at a slice's end the channels
@@ -422,11 +424,11 @@ pub fn reschedule(regs: &mut Regs) {
         }
         // This thread goes on if it can (woken by a ready socket, say), but
         // one that yielded only once something has happened since.
-        if current().runnable() && !(yielded && sched.wakes == wakes_before) {
-            break tasks.current;
+        if current().runnable() && !(yielded && SCHED.get().wakes == wakes_before) {
+            break TASKS.get().current;
         }
         if idle(yielded) {
-            break tasks.current;
+            break TASKS.get().current;
         }
     };
     switch(regs, next);
@@ -454,7 +456,7 @@ pub fn preempted(regs: &mut Regs) {
     if QUEUE.get().is_empty() && soonest().is_some() {
         idle(false);
     }
-    sched.yielded = true;
+    SCHED.get().yielded = true; // taken again: `soonest` and `idle` take it
     reschedule(regs);
     signal::deliver(regs);
 }
@@ -576,11 +578,11 @@ fn switch(regs: &mut Regs, next: usize) {
     // when queued may not by its turn (another thread took its signal:
     // `next_runnable` passes it over).
     let me = &tasks.threads[left];
-    if me.runnable() {
-        enqueue(left);
-    }
     if let Some(when) = me.deadline() {
         sched.soonest = Some(sched.soonest.unwrap_or(when).min(when));
+    }
+    if me.runnable() {
+        enqueue(left); // last: it takes the table
     }
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
@@ -758,7 +760,10 @@ fn alarms_changed() {
 /// which tests `next_alarm` itself.
 fn fire_alarms() {
     let now = time::monotonic();
-    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
+    // Found afresh after each: `signal::send` takes the table, so the
+    // search's iterator, though it lives to the body's end, is not used
+    // again.
+    while let Some(p) = processes().find(|p| p.alarm.is_some_and(|when| when <= now)) {
         p.alarm = None;
         signal::send(p.pid, SIGALRM, None, 0);
         alarms_changed();
