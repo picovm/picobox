@@ -57,7 +57,7 @@ pub(crate) fn write(
     out.write_all(&journal::frame(&journal.branch()))?;
     out.write_all(&journal::frame(&Origin::Boot(header.clone())))?;
     out.write_all(&at.to_le_bytes())?;
-    out.write_all(bytes(&snapshot.cpu))?;
+    out.write_all(snapshot.cpu.as_bytes())?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
     for extent in &extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
@@ -101,7 +101,7 @@ pub fn read(
     let ram = header.run.ram;
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
-    let cpu = from_bytes(&cpu);
+    let cpu = Cpu::from_bytes(&cpu);
     let mut memory = Memory::new(ram, &crate::image(image)?)?;
     let (extents, mut offset) = table(input)?;
     input.seek(io::SeekFrom::Start(offset))?;
@@ -150,21 +150,6 @@ fn extent(input: &mut dyn Read) -> io::Result<(usize, usize)> {
     let at = u64_of(input)? as usize;
     let pages = u64_of(input)? as usize;
     Ok((at, pages))
-}
-
-/// The vCPU's state as bytes: plain ones, its fields KVM's structs with
-/// no padding (picobox-vmm's lib.rs).
-fn bytes(cpu: &Cpu) -> &[u8] {
-    // SAFETY: `cpu`'s bytes, borrowed as long as it is; no padding, so all
-    // are set.
-    unsafe { std::slice::from_raw_parts((cpu as *const Cpu).cast(), size_of::<Cpu>()) }
-}
-
-/// The state `bytes` (`bytes`'s) hold.
-fn from_bytes(bytes: &[u8; size_of::<Cpu>()]) -> Cpu {
-    // SAFETY: a Cpu's size, read unaligned; integers alone, so any bytes
-    // are one.
-    unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
 }
 
 fn u64_of(input: &mut dyn Read) -> io::Result<u64> {

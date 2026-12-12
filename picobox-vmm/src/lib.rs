@@ -357,7 +357,7 @@ impl Frozen {
 /// holds.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
 /// is a multiple of 8 bytes long: the assert below), so a checkpoint
-/// holds it as they are (the CLI's checkpoint.rs).
+/// holds it as they are (`as_bytes`, `from_bytes`).
 #[repr(C)]
 pub struct Cpu {
     regs: kvm_regs,
@@ -370,6 +370,22 @@ pub struct Cpu {
 const REGISTERS: usize = size_of::<kvm_regs>() + size_of::<kvm_sregs>() + size_of::<kvm_xsave>();
 const MSRS: usize = size_of::<kvm_msr_entry>() * KERNEL_MSRS.len();
 const _: () = assert!(size_of::<Cpu>() == REGISTERS + size_of::<kvm_xcrs>() + MSRS);
+
+impl Cpu {
+    /// Its bytes as they are in memory.
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: self's bytes, borrowed as long as it is; no padding (the
+        // assert above), so all are set.
+        unsafe { slice::from_raw_parts((self as *const Cpu).cast(), size_of::<Cpu>()) }
+    }
+
+    /// The state `bytes` (`as_bytes`'s) hold.
+    pub fn from_bytes(bytes: &[u8; size_of::<Cpu>()]) -> Cpu {
+        // SAFETY: a Cpu's size, read unaligned; KVM's structs are integers
+        // alone, so any bytes are one.
+        unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
+    }
+}
 
 /// A new vCPU in `vm`, in `state`.
 fn restore_cpu(vm: &VmFd, state: &Cpu) -> Result<VcpuFd, Box<dyn Error>> {

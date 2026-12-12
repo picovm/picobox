@@ -85,18 +85,18 @@ written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
 references), so each call says so for its type. 93 blocks and 2 impls:
-`picobox-vmm` 34 and `Mmap`'s Send and Sync
+`picobox-vmm` 36 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
 counts and madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
-kvm-ioctls' `set_xsave` and `set_user_memory_region`;
+kvm-ioctls' `set_xsave` and `set_user_memory_region`; a vCPU's state as
+bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 51: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 49: libc calls with no std
 wrapper (fork and stdio in pbox.rs and
 env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
-`getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
-checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
+`getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 17 (start.rs 8, server.rs 5, client.rs 3, mod.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
 it was), the child's `setpgid` and `dup2` onto stdio (std's handles go on
