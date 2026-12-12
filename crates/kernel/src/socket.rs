@@ -563,21 +563,19 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
 
 /// The events that ever came to `socket` (`OpenFile::events`).
 pub fn events(socket: &SocketRef) -> u64 {
-    match &mut socket.borrow_mut().state {
+    let connections = match &socket.borrow().state {
         State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
-            ends.events()
+            return ends.events();
         }
-        State::Listening { connections, host, .. } => {
-            *connections + host.as_ref().map_or(0, |c| net::edges(c.id))
-        }
-        State::Host(host) => host.channel().map_or(0, |c| crate::net::edges(c.id)),
-        State::Unconnected => 0,
-    }
+        State::Listening { connections, .. } => *connections,
+        _ => 0,
+    };
+    connections + channel(socket).map_or(0, net::edges)
 }
 
 /// The host channel a poll of `socket` asks about (`net::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
-    match &mut socket.borrow_mut().state {
+    match &socket.borrow().state {
         State::Host(host) => host.channel().map(|c| c.id),
         State::Listening { host, .. } => host.as_ref().map(|c| c.id),
         _ => None,

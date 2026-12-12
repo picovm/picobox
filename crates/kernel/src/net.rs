@@ -212,10 +212,10 @@ impl Outbound {
         }
     }
 
-    pub fn channel(&mut self) -> Option<&mut Channel> {
+    pub fn channel(&self) -> Option<&Channel> {
         match self {
             Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
-            Outbound::Datagram { channel, .. } => channel.as_mut(),
+            Outbound::Datagram { channel, .. } => channel.as_ref(),
             Outbound::Unconnected => None,
         }
     }
