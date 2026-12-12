@@ -114,7 +114,9 @@ impl Pipe {
 /// once both ends have opened and all have closed, as on Linux; not
 /// before, since our open doesn't wait for the other end: a writer done
 /// before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
-/// and the end, for the reader, as Linux's waiting open would.
+/// and the end, for the reader, as Linux's waiting open would. Opening
+/// unblocks no one: a read waits for bytes or the last writer gone, a
+/// write for room, and a pipe made anew has no one in it.
 pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     let done = |p: &Pipe| p.readers == 0 && p.writers == 0 && p.had_reader && p.had_writer;
     if done(&pipe.borrow()) {
@@ -122,7 +124,6 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    sched::notify(); // a reader waiting for a writer
     Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
@@ -291,10 +292,11 @@ impl Drop for Stream {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             rx.borrow_mut().readers -= 1;
+            sched::notify_key(key(rx));
         }
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
+            sched::notify_key(key(tx));
         }
-        sched::notify();
     }
 }

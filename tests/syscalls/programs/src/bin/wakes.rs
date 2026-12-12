@@ -1,5 +1,6 @@
 //! Who a change wakes, between two markers (getppid): four threads each
-//! blocked reading a pipe of its own, and one write to the first's; then a
+//! blocked reading a pipe of its own, one write to the first's and the
+//! second's write end closed; then a
 //! sleeper (1 ms) beside this thread writing and reading a pipe of its own
 //! and yielding, each write a change that wakes nothing of the sleeper's.
 //! The test counts, in the trace, the reads that ran again for the one
@@ -52,18 +53,20 @@ fn main() -> u64 {
     syscall3(__NR_getppid, 0, 0, 0);
     guest::write(writers[0], b"x");
     syscall3(__NR_sched_yield, 0, 0, 0); // the woken reader runs
+    guest::close(writers[1]);
+    syscall3(__NR_sched_yield, 0, 0, 0); // its reader reads the end
     guest::thread(unsafe { &raw mut STACKS[N] }, sleeper);
     syscall3(__NR_sched_yield, 0, 0, 0); // it sleeps
     let (rx, tx) = guest::pipe(0);
     let mut ts = [0u64; 2]; // a clock read moves virtual time on, 1 us
-    while unsafe { (&raw const DONE).read_volatile() } < 2 {
+    while unsafe { (&raw const DONE).read_volatile() } < 3 {
         syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
         guest::write(tx, b"x");
         guest::read(rx, &mut [0]);
         syscall3(__NR_sched_yield, 0, 0, 0);
     }
     syscall3(__NR_getppid, 0, 0, 0);
-    println!("one reader and the sleeper done: {}", unsafe { (&raw const DONE).read_volatile() });
+    println!("two readers and the sleeper done: {}", unsafe { (&raw const DONE).read_volatile() });
     guest::syscall3(__NR_exit_group, 0, 0, 0); // the threads still wait
     0
 }

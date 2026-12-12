@@ -21,8 +21,8 @@ serves all. Which blocked threads are worth retrying comes from the wake
 mask (`Thread::waits`): a bit per object its syscall found not ready, a
 pipe, an eventfd, a host channel, hashed by `sched::key`, which a change
 of the object names too (`sched::notify_key`: a pipe or an eventfd
-written or read, a socket ready); a change no object is named for
-(`sched::notify`: a pipe closed, a thread or process exiting, a
+written or read, a pipe's end closed, a socket ready); a change no
+object is named for (`sched::notify`: a thread or process exiting, a
 connection waiting to be accepted, a signal sent) names every key. A
 thread whose syscall found nothing it names not ready (`wait4`,
 `accept`, `pause`) waits on every key, so any change wakes it; a wait
