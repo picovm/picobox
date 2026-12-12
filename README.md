@@ -84,7 +84,7 @@ import picobox
 
 env = picobox.start("python:3-slim")         # up, running nothing, until stopped
 env.exec(["pip", "install", "requests"])     # set up once
-env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
+env.upload(b"import requests\nprint(requests.__version__)\n", "/app/main.py")
 branches = env.branches(64)                  # 64 running branches of that state
 results = [b.exec(["python3", "/app/main.py"]) for b in branches]
 for b in branches:

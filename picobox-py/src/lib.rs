@@ -11,7 +11,7 @@ use picobox_host::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyMemoryView};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
@@ -207,33 +207,43 @@ impl Env {
         Err(failed)
     }
 
-    /// The host's `local` copied into the environment at `path`, owned
-    /// by root: a file as the file, a directory's contents into the
-    /// directory, made if missing.
-    fn upload(&self, py: Python<'_>, local: PathBuf, path: &str) -> PyResult<()> {
-        let copied = py.detach(|| self.env.upload(&local, path).map_err(|e| e.to_string()));
+    /// `source` copied into the environment at `path`, owned by root:
+    /// bytes (`bytes`, `bytearray`, `memoryview`) as the file `path`, mode
+    /// 0644, replacing what is there; else a host path (a `str` is always
+    /// one, never data, or an `os.PathLike`): a file as the file, a
+    /// directory's contents into the directory, made if missing.
+    fn upload(&self, py: Python<'_>, source: Bound<'_, PyAny>, path: &str) -> PyResult<()> {
+        let is_bytes = source.is_instance_of::<PyBytes>()
+            || source.is_instance_of::<PyByteArray>()
+            || source.is_instance_of::<PyMemoryView>();
+        let copied = if is_bytes {
+            let data = py.get_type::<PyBytes>().call1((source,))?;
+            let data: &[u8] = data.extract()?;
+            py.detach(|| self.env.upload_bytes(path, data).map_err(|e| e.to_string()))
+        } else {
+            let local: PathBuf = source.extract()?;
+            py.detach(|| self.env.upload(&local, path).map_err(|e| e.to_string()))
+        };
         copied.map_err(Error::new_err)
     }
 
-    /// The environment's `path` copied out to the host's `local`: a file
+    /// The environment's `path` copied out: to the host's `local`, a file
     /// as the file, a directory's contents into the directory, made if
-    /// missing.
-    fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
+    /// missing; with no `local`, the file's bytes returned, a symlink
+    /// followed (a directory needs a `local`).
+    #[pyo3(signature = (path, local=None))]
+    fn download<'py>(
+        &self,
+        py: Python<'py>,
+        path: &str,
+        local: Option<PathBuf>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some(local) = local else {
+            let read = py.detach(|| self.env.download_bytes(path).map_err(|e| e.to_string()));
+            return Ok(Some(PyBytes::new(py, &read.map_err(Error::new_err)?)));
+        };
         let copied = py.detach(|| self.env.download(path, &local).map_err(|e| e.to_string()));
-        copied.map_err(Error::new_err)
-    }
-
-    /// `data` as the file `path` in the environment, replacing what is
-    /// there, owned by root, mode 0644: `upload` of bytes.
-    fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
-        let written = py.detach(|| self.env.write(path, data).map_err(|e| e.to_string()));
-        written.map_err(Error::new_err)
-    }
-
-    /// The bytesof the environment's file `path`, a symlink followed.
-    fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
-        Ok(PyBytes::new(py, &read.map_err(Error::new_err)?))
+        copied.map_err(Error::new_err).map(|()| None)
     }
 
     /// A new environment in this one's state, live and independent: it

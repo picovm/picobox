@@ -191,9 +191,11 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (n branches at one pause), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.upload(local, path)`,
-  `.download(path, local)`, `.write(path, data)` and `.read(path) ->
-  bytes` (below, "Files in and out"), `.stop()`, and
+  `.checkpoint(name) -> path`, `.upload(source, path)` (`source` bytes,
+  a `bytearray` or `memoryview`, as the file `path`; else a host path,
+  a `str` always one), `.download(path, local=None)` (to the host path
+  `local`; without it, the file's bytes returned) (below, "Files in and
+  out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it ([environments.md](environments.md));
@@ -219,7 +221,7 @@ environments with the client `pbox` is, no protocol of its own:
   (`pbox`'s error), an environment not there or ended ("no such
   environment", "the command ended unfinished"), and `picobox.Timeout`
   (an `Error`); `OSError`, with its errno, for the rest of the socket's
-  and files' errors, but `read`'s, `write`'s, `upload`'s, `download`'s and
+  and files' errors, but `upload`'s, `download`'s and
   `gc`'s, which are `Error`s (a copy's with init's message). From `exec`, an `Error` (a `Timeout` too) carries
   `stdout` and `stderr`, bytes, as far as the command's had come: what
   an agent reads next.
@@ -253,7 +255,7 @@ features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
 
-## Files in and out (`Env::upload`, `Env::download`, `Env::write`, `Env::read`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
+## Files in and out (`Env::upload`, `Env::download`, `Env::upload_bytes`, `Env::download_bytes`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
 
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands of init's own binary, its tool modes
@@ -265,7 +267,7 @@ from its stdin into the directory, each an ordinary EXEC, its
 cancellation and errors an exec's. What goes in is a command's stdin,
 so the journal keeps it (a large upload, a large journal); what comes
 out is output, not kept. The command reads its stdin straight from the
-VM's, in large pieces; a small file in, by `write`, takes a fraction of
+VM's, in large pieces; a small file in, by `upload_bytes`, takes a fraction of
 what `sh -c 'cat > "$1"'` does.
 
 Both speak a stream of entries, each a head (`picobox_init::Head`), its
@@ -300,10 +302,11 @@ The dumps and loads run as root (uid 0, so an image with no
 skipped either way (on upload a socket too), an error naming it once the
 rest is copied; a socket in the environment is left out of the dump, as
 any is; a host's hard link is uploaded as a copy.
-`Env::write(path, data)` and `Env::read(path)` are the two in memory,
-with no host file: `write` loads one entry, the file `path`, root's,
+`Env::upload_bytes(path, data)` and `Env::download_bytes(path)` are the
+two in memory, with no host file (Python's `upload` of bytes and
+`download` without `local`): `upload_bytes` loads one entry, the file `path`, root's,
 0644, its mtime the host's now, replacing what is there (a symlink
-too, not followed); `read` dumps
+too, not followed); `download_bytes` dumps
 `path` and returns the file's bytes, a symlink followed (its target
 dumped in turn, at most 40, Linux's limit), anything else an error (a
 directory's only after its whole dump). A file of /proc or /sys reads
