@@ -340,14 +340,10 @@ deleted.
 A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
-again). The measurement chose it (2026-11-11, the measurements,
-Measured, not adopted; a branch and, judged on real
-commands, on a branch, 2026-11-12): one ordered map from a
-name to a node or a whiteout, a layer's directory exactly, put every
-lookup in a changed lower directory through a search of its whiteouts
-and cost about 95 bytes a whiteout against a byte, so `rm -rf` of a
-SWE-bench image's conda package cache took 15% more guest instructions
-(pip and git checkout the same), for 19 lines fewer. An opaque directory stores nothing: rmdir then mkdir names
+again). The measurement chose it over one ordered map from a name to a
+node or a whiteout, a layer's directory exactly, which costs more on
+real commands for fewer lines (the measurements, not adopted;
+branch). An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
 layers is the `Inode` record (whole, since stage 2) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
@@ -374,10 +370,11 @@ place of a table of 64-byte slots; a proposal, not built):
    into /proc/self/fd, and /proc, empty. A device inode is S_IFCHR with
    its number in `off` (`st_rdev`); `from_image` makes `Kind::Dev` of a
    known number, and an unknown one is ENXIO at open, logged as missing.
-   `fs::init` records /proc's inode number, where step (4)'s one router
-   for /proc takes over the walk. An image whose /dev is opaque
+   /proc's files are still named at boot, by `procfs::init` in the
+   layer's empty /proc (a router there was measured and not adopted:
+   the measurements). An image whose /dev is opaque
    hides ours (docker mounts over it): a known difference then. Boot names
-   nothing: `dev::init`, `procfs::init`, and `name_all`
+   nothing else: `dev::init` and `name_all`
    go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
    about -35 lines, the host about +20.
 2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
@@ -413,14 +410,12 @@ inodes, `NODES`, `from_image`, Node's `Drop`, `has_name`, the eviction
 sweep and its notes, `name_all`, dev's and procfs's naming,
 `fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
 over 64-byte slots: 16 times denser, and an unchanged inode touches
-neither. The directory's hint, lost with the node, was measured
-(2026-11-12, measured, not adopted): gone, or one
-global last-lookup hint instead, git status in a SWE-bench image costs
-1.5% more either way (a path's directories are what it finds); kept
-off the node, in a table by the directory's inode number, `HINTS[ino %
-64] = (ino, position)` (512 bytes; a hit when the number is the
-directory's and the dentry there the name), within 0.25% of today's
-on all of them, is the form taken. To measure before believing it: a
+neither. The directory's hint, lost with the node, is kept off it in a
+table by the directory's inode number, `HINTS[ino % 64] = (ino,
+position)` (512 bytes; a hit when the number is the directory's and the
+dentry there the name), the form measured as today's (none, or one
+global hint, costs git status more: measured, not
+adopted). To measure before believing it: a
 slot's word written per open and close (against today's node made once
 and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
@@ -461,8 +456,8 @@ stdin and the output channels out of `Dev`, a socket file holding its
 socket in place of socket.rs's table.
 
 Order: /proc stays boot-made nodes, the proc-pid rows over them (a
-router of its own cost +142 lines and find +1.4% for startup -5.3%,
-2026-11-12, the measurements: it waits for the kernel's layer); then a
+router, measured and not adopted, waits for the
+kernel's layer); then a
 branch whose first commit is that trait, with the format bump the
 64-byte record, the stored parent, and the kernel's layer need together;
 if it loses, only the kernel's layer and the trait (if it measures)
@@ -495,8 +490,7 @@ Considered and not taken (so not proposed again without a new reason):
   simpler, docker's behavior, and agents mostly write a new file and
   rename it (editors, git, pip, dpkg) or truncate first. Its cost, to
   watch: a file written in place in an image (a SQLite database, a log
-  appended to) is copied whole once, and counts whole against `-m`:
-  in the OS-needs study's 79 tasks 4.0 MiB in all, logs appended to
+  appended to) is copied whole once, and counts whole against `-m`
   (the measurements, Image files changed in place).
 - **One extent map over lower blocks and upper frames:** nothing beats
   L1's one compare and add for an unchanged file, and `Data` already is
@@ -511,7 +505,7 @@ Considered and not taken (so not proposed again without a new reason):
 - **A directory's parent and an inode's dentry position in the index**
   (`Inode._pad` is free): with directory nodes kept, `..` is the
   node's parent and the dentry position is the node's; the index would
-  need it only for node-less directories, dropped with (3) below.
+  need it only for node-less directories, dropped with (3).
 
 - **Done as experiments, not adopted:** step 2, directories naming
   inode numbers (a parent an inode number, every named node in a table
@@ -519,82 +513,39 @@ Considered and not taken (so not proposed again without a new reason):
   index's `Inode` with one meta table (measured, not
   adopted; branches on origin). An
   added name holding its node's `Rc` already is the lookup.
-- **One `Inode`, the index's and the node's:** the format's `Inode`
-  holds mode, uid, and gid inline, mtime in ns (the importer multiplies
-  tar's whole seconds: the `tar` crate ignores PAX's fraction), and each
-  dentry its inode's type (4b5e470); and the node holds it whole, no
-  field dead (`Files` above), a file's `size` its length.
 - **(3), stat without a node: measured, not adopted** (2026-11-11;
-  branches): the node
-  path stays. A node is cheap to make and then reused, while the
-  plumbing that avoids it (`Found`, a lookup's result a node or an
-  index inode) is paid on every lookup: startup +1.4%, find +1.0%, git
-  +0.9% as one codegen unit, and 100 kernel lines, to save 5.8 MiB of
-  nodes on an 84,110-name walk with `lstat`. The last-prefix cache (B4)
-  was that walk's -7.8%, but alone too it costs startup, find, and git
-  about 1% (its fixed cost on every lookup, and each new prefix a miss).
-  Node-less directories go with it.
+  branches): a node is
+  cheap to make and then reused, while the plumbing that avoids it is
+  paid on every lookup. Node-less directories go with it.
 - **The memory goal was eviction instead: measured, not adopted**
-  (2026-11-12; a branch, the measurements): between
-  commands, where the kernel gives frames back (`vmm::stdin_read`), a
-  sweep of `NODES` dropping each clean file or symlink node it alone
-  holds, 14 lines. On a SWE-bench django image's real steps it cost
-  instructions (a walk again +0.32%, `git status` again +1.0%, the nodes
-  made again) for heap the next steps reuse, never memory given back to
-  the host (the kernel keeps its heap), and no task runs short of memory
-  from clean nodes (the coordinator). Wakes if one does, or once the
-  heap returns pages to the host. Its notes, for then: changed is
-  computed, never stored (a lower-backed node is clean if its `Inode`
-  equals the index's, 40 bytes compared, and its delta is empty: no flag
-  for a dozen mutators to set, and a chmod back to the same mode is
-  clean); clean file and symlink nodes are a cache, droppable when only
-  `NODES` holds them; directory nodes stay (a child holds its parent
-  weakly).
+  (2026-11-12; a branch, the measurements): a sweep of
+  `NODES` between commands, dropping each clean file or symlink node it
+  alone holds, cost instructions for heap the next steps reuse, never
+  memory given back to the host, and no task runs short of memory from
+  clean nodes (the coordinator). Wakes if one does, or once the heap
+  returns pages to the host. Its notes, for then: changed is computed,
+  never stored (a lower-backed node is clean if its `Inode` equals the
+  index's, 40 bytes compared, and its delta is empty: no flag for a
+  dozen mutators to set, and a chmod back to the same mode is clean);
+  clean file and symlink nodes are a cache, droppable when only `NODES`
+  holds them; directory nodes stay (a child holds its parent weakly).
 - **(3b), dropped** (through the design review, 2026-11-11):
-  no node for an open unchanged file either. As proposed, an open file
-  is (ino, its name as parent and dentry position, position, flags), only
-  changed or new inodes in memory, by inode number (the `Inode`, the
-  guest's pages, a directory's changes, an open count by hand), checked
-  before the index, and a directory's parent and dentry position kept in
-  its index inode for `..`, getcwd, and /proc/self/fd. After (3) only
-  opened files make nodes, about 1 MB per 10,000 opens (a node is about
-  175 guest instructions to make), against a table by inode number that
-  lost twice (step 2: startup +4.9% to +23.8%), lifetimes by hand, and an
-  OpenFile by dentry position. If density shows node memory matters: once
-  image pages are immutable (the guest copying an image page on its
-  first write), an unchanged node is a cache to drop and remake, with no
-  table.
-- **(4), objects out of the tree** (step 3, widened by the user): the
-  tree holds stored files only, and an open file points to a stored
-  file's node or to an object. Objects are anonymous files (pipe ends,
-  sockets, eventfd, epoll: no name; `fstat` makes up ino and mode as
-  Linux's anon_inode does), special files (a name that opens an object:
-  a FIFO, a bound Unix socket, a device; the tree's entry holds it, and
-  the Unix sockets' table by inode goes; an open of a socket's name is
-  ENXIO, as on Linux), and pseudo files (/proc, answered by a router at
-  path resolution from the process's state, no nodes made per lookup:
-  one case in `resolve`, where the path enters /proc, and no lookup
-  result of a kind of its own).
-  The design review's shape (2026-11-11): the tree's `Kind` is File,
-  Symlink, Dir, Dev, Fifo, and the bound Socket; an OpenFile holds a node
-  or an `Rc<Object>` (Pipe, Socket, EventFd, Epoll, Stdin, Out: an `Rc`,
-  as /proc/self/fd/N reopens the same object), which keeps an inode
-  number (programs compare st_ino); no node, inode, or clock read per
-  pipe (`fs::new_node` today: two allocations and a 1 us time step per
-  `a | b`); /proc's router with `self` an alias of the pid, so
-  /proc/<pid> is rows, not a mechanism (branch `proc-pid` on origin has
-  exe, cmdline, stat, and status in 114 kernel lines, then 63 over the
-  budget, for TUA-Bench's 034, 107, and 109), each file a snapshot made
-  at open as maps is; procfs and dev not one file (no shared mechanism;
-  Dev sits with the objects). It removes what the reviews (2026-11-06)
-  found unnatural: a file's type kept twice, in the node's mode and its
-  `Kind`, read in different places and disagreeing (fd 1 and 2 are FIFOs
-  of kind Dev; a Unix socket's name reads as an empty regular file;
-  eventfd and epoll are S_IFREG), so the mode is asked everywhere, with
-  Linux's modes; /proc/self/fd/N two ways (a magic link instead: ProcFile
-  and `procfs::in_fd_dir` go); a pipe's end a node rather than the open file's
-  access mode, so FIFOs need a kind of their own; a bound Unix socket
-  found by a global table.
+  no node for an open unchanged file either, only changed or new inodes
+  in memory by inode number, against a table by inode number that lost
+  twice (step 2), lifetimes by hand, and an OpenFile by dentry position.
+- **(4), objects out of the tree as first designed** (an object table,
+  `/proc` as a router: a branch and
+  a branch, measured, not adopted); the
+  trait above is what is left of it. Its kinds of object: anonymous
+  files (pipe ends, sockets, eventfd, epoll: no name; `fstat` makes up
+  ino and mode as Linux's anon_inode does), special files (a name that
+  opens an object: a FIFO, a bound Unix socket, a device), and pseudo
+  files (/proc). What
+  the reviews (2026-11-06) found unnatural, still so: a file's type
+  kept twice, in the node's mode and its `Kind`, disagreeing (fd 1 and
+  2 are FIFOs of kind Dev; eventfd and epoll are S_IFREG); /proc/self/fd/N
+  two ways (ProcFile and `procfs::in_fd_dir`); a pipe's end a node; a
+  bound Unix socket found by a global table.
 - **(5), the guest's changes as a layer** in the layer format (`nook
   commit`): a walk of the tree's nodes (resolving a path makes a node
   for each component, so a directory with no node has nothing changed
