@@ -123,6 +123,7 @@ extern "C" fn kmain() -> ! {
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
     fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.inodes.len()));
     proc::init(fd::init());
+    net::init();
     pseudo::init_proc(&meta);
 
     // The boot strings: argc arguments, envc environment entries, the cwd.

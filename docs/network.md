@@ -262,7 +262,7 @@ too, and `POLLNVAL` (gone, for the kernel), so the program's next call
 finds the error: a
 connect still going on fails with it, an EPOLLET reader that had left
 bytes unread hears of it, once, as on Linux (the kernel marks the
-channel's last edge `GONE` and awaits no more of it); a datagram
+channel `gone`, its last edge kept, and awaits no more of it); a datagram
 socket's channel is dialed again at its next send, so a resolver's retry
 gets through), and a replay never opens them (the journal has what their
 calls brought).

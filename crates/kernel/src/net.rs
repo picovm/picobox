@@ -22,28 +22,36 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 
-/// The channels dialed, each with when it had its last edge (WAIT's
-/// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
-/// (or room), which no change of what it is ready for shows.
-static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
-/// `CHANNELS`' mark for a channel the VMM no longer knows (a branch's copy
-/// of one), set at its reset's EDGE. The VMM answers EDGE for it at every
-/// WAIT after; each sets this same mark again, so `edges` doesn't move and
-/// an EPOLLET entry sees the reset once. `wait` leaves such a channel out.
-const GONE: u64 = u64::MAX;
+/// The channels dialed, and STDIN, by number: a WAIT lists those asked
+/// about in this order, each once, however many threads (or a poll's fds)
+/// await it, so it never outgrows HYPERCALL_BUF. One WAIT for all a poll's
+/// channels (or all the blocked threads'), each socket's `ready` taking
+/// its answer: a WAIT is a VM exit, and one per socket was most of what
+/// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
+/// the measurements, "An idle Chrome").
+static CHANNELS: Global<BTreeMap<u32, Known>> = Global::new(BTreeMap::new());
 
-/// The host channels the last WAIT listed (the current poll's, for
-/// `ask`), sorted: one WAIT for all of them, and each socket's `ready`
-/// takes its answer. A WAIT is a VM exit, and one per socket was most of
-/// what idle Chromes' VM did (their epoll_waits retried over ten sockets
-/// each: the measurements, "An idle Chrome").
-static ASKED: Global<Vec<Asked>> = Global::new(Vec::new());
-
-/// A channel a WAIT listed, the events it awaited, and what it is ready for.
-struct Asked {
-    id: u32,
-    events: u32,
+/// A channel as `CHANNELS` knows it.
+#[derive(Default)]
+struct Known {
+    /// When it had its last edge (WAIT's EDGE), for EPOLLET: an edge on a
+    /// channel ready already is new bytes (or room), which no change of
+    /// what it is ready for shows.
+    edge: u64,
+    /// The VMM no longer knows it (a branch's copy of one): its reset's
+    /// EDGE was its last edge. The VMM answers EDGE for it at every WAIT
+    /// after, which leave `edge` as it is, so an EPOLLET entry sees the
+    /// reset once; `wait` leaves it out.
+    gone: bool,
+    /// The events the next WAIT awaits of it (0: it isn't listed).
+    asked: u32,
+    /// What it was ready for at the last WAIT that listed it.
     answer: u32,
+}
+
+/// STDIN's channel, which a reader of stdin awaits as a socket's.
+pub fn init() {
+    CHANNELS.get().insert(STDIN, Known::default());
 }
 
 /// The current syscall found `channel` not ready for `events` (or awaits
@@ -93,13 +101,14 @@ impl Drop for Channel {
 /// a connect is when Linux's local ports run out.
 fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     let channels = CHANNELS.get();
-    if channels.len() == vmm::WAIT_ROOM {
+    // STDIN's entry is the one more.
+    if channels.len() > vmm::WAIT_ROOM {
         crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
     }
     let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
     vmm::call(DIAL, id, 0, kind, &[to]).0?;
-    channels.insert(id, 0);
+    channels.insert(id, Known::default());
     Ok(Channel { id, error: None })
 }
 
@@ -291,8 +300,7 @@ impl Outbound {
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
-        let at = ASKED.get().binary_search_by_key(&id, |a| a.id).unwrap();
-        let events = ASKED.get()[at].answer;
+        let events = CHANNELS.get()[&id].answer;
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
@@ -301,7 +309,8 @@ impl Outbound {
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once) are ready for now, for their sockets' `ready`.
 pub fn ask(channels: impl Iterator<Item = u32>) {
-    wait_for(0, channels.map(|id| (id, POLLIN | POLLOUT | EDGE)));
+    channels.for_each(|id| CHANNELS.get().get_mut(&id).unwrap().asked = POLLIN | POLLOUT | EDGE);
+    wait_for(0);
 }
 
 /// When no thread can run: wait until a channel the blocked threads wait
@@ -309,57 +318,49 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
-    // A gone channel's reset, taken, was all it had (an EPOLLET entry
-    // awaits more). STDIN is never in CHANNELS.
-    let known = |id| id == STDIN || CHANNELS.get().get(&id).is_some_and(|&e| e != GONE);
-    let awaited = awaited.filter(|&(id, _)| known(id));
-    let ready = wait_for(timeout.unwrap_or(FOREVER), awaited);
-    (!ASKED.get().is_empty()).then_some(ready)
+    for (id, events) in awaited {
+        // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
+        // entry awaits more).
+        if let Some(channel) = CHANNELS.get().get_mut(&id).filter(|c| !c.gone) {
+            channel.asked |= events;
+        }
+    }
+    wait_for(timeout.unwrap_or(FOREVER))
 }
 
-/// One WAIT for `channels` and the events each awaits, a channel listed
-/// twice (two threads' waits, a poll's two fds of a socket) once, for
-/// both's events, so many threads waiting on the same channels don't
-/// outgrow HYPERCALL_BUF; the answers in ASKED. The ready ones' keys
-/// (`sched::wake_bit`; 0: none).
-fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
-    let asked = ASKED.get();
-    asked.clear();
-    asked.extend(channels.map(|(id, events)| Asked { id, events, answer: 0 }));
-    if asked.is_empty() {
-        return 0;
-    }
-    asked.sort_unstable_by_key(|a| a.id);
-    asked.dedup_by(|a, kept| {
-        let duplicate = a.id == kept.id;
-        if duplicate {
-            kept.events |= a.events;
-        }
-        duplicate
-    });
-    let answers = vmm::wait(timeout, asked.iter().map(|a| (a.id, a.events)));
+/// One WAIT for the channels asked about, each for the events asked; their
+/// answers kept. The ready ones' keys (`sched::wake_bit`; 0: none); None
+/// if none was asked about (no WAIT made).
+fn wait_for(timeout: u64) -> Option<u64> {
+    let channels = CHANNELS.get();
+    let asked = || channels.iter().filter(|(_, c)| c.asked != 0).map(|(&id, c)| (id, c.asked));
+    asked().next()?;
+    let answers = vmm::wait(timeout, asked());
     let mut ready = 0;
-    for (a, answer) in asked.iter_mut().zip(answers) {
-        let (id, events) = (a.id, u32::from_le_bytes(*answer));
-        a.answer = events;
+    let listed = channels.iter_mut().filter(|(_, c)| c.asked != 0);
+    for ((&id, channel), answer) in listed.zip(answers) {
+        let events = u32::from_le_bytes(*answer);
+        (channel.asked, channel.answer) = (0, events);
         let key = sched::wake_bit(id as usize);
         if events & EDGE != 0 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which
             // the VMM won't answer again: the edge is taken.
             sched::wake(key);
-            let last = if events & POLLNVAL != 0 { GONE } else { sched::wake_count() };
-            *CHANNELS.get().get_mut(&id).unwrap() = last;
+            if !channel.gone {
+                channel.edge = sched::wake_count();
+            }
+            channel.gone |= events & POLLNVAL != 0;
         }
         if events != 0 {
             ready |= key;
         }
     }
-    ready
+    Some(ready)
 }
 
 /// When channel `id` had its last edge (the event count then, so a
 /// channel dialed again doesn't repeat one): an EPOLLET entry on its
 /// socket reports what is ready again once it moved.
 pub fn edges(id: u32) -> u64 {
-    CHANNELS.get()[&id]
+    CHANNELS.get()[&id].edge
 }
