@@ -1,7 +1,8 @@
-# test.sh's lint, unit and syscalls tiers on each push and pull request
-# to main, after setup.sh on a fresh runner. The other tiers (images,
-# features, kani, fuzz, trinity) need a host with the images and
-# setup.sh --dev's tools, so they run by hand on one.
+# test.sh's lint, unit and syscalls tiers on each push and pull request to
+# main: formatting, clippy, the unit tests, the repository's checks, and
+# each system call program against the host's own output. The other
+# tiers (images, features, kani, trinity, the fuzzer) need a host
+# with the images and setup.sh's tools, so they run by hand on one.
 name: ci
 on:
   push:
@@ -14,10 +15,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      - run: ./setup.sh
+      # setup.sh's host settings: the runner's user in group kvm, and ping
+      # sockets for kvm's group. The user joins kvm only at its next login,
+      # so the tests run under `sg kvm`.
+      - run: ./setup.sh host
+      # rust-toolchain.toml's pinned nightly, with its target.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: ./test.sh lint
-      - run: ./test.sh unit
+      - run: sg kvm -c './test.sh unit'
       # GitHub's runners expose no PMU: the tests needing perf's
       # instruction counter or the trace skip themselves (has_pmu).
-      - run: ./test.sh syscalls
+      - run: sg kvm -c './test.sh syscalls'
