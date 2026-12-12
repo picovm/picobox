@@ -105,10 +105,8 @@ fn main() -> u64 {
         at(__NR_unlinkat, path, 0);
     }
     at(__NR_unlinkat, c"data/w/t", AT_REMOVEDIR as u64);
-    // With O_PATH too, the link itself opens: glibc's fchmodat with
-    // AT_SYMLINK_NOFOLLOW (GNU tar -x on each symlink it makes) opens it
-    // so, and fstat's S_IFLNK tells it to answer EOPNOTSUPP, which tar
-    // takes for done.
+    // With O_PATH too, the link itself opens (glibc 2.35's fchmodat with
+    // AT_SYMLINK_NOFOLLOW: GNU tar -x).
     symlink(c"a.txt", c"data/w/l");
     let fd = new(c"data/w/l", O_PATH | O_NOFOLLOW);
     let mut st: stat = unsafe { core::mem::zeroed() };
