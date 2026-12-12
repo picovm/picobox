@@ -21,7 +21,7 @@ use linux_raw_sys::general::*;
 pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 pub const STACK_SIZE: u64 = 8 << 20;
-const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
+pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
 /// A read fault in a file mapping maps the file's pages in this aligned
@@ -567,7 +567,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 }
 
 /// The highest free range of `len` bytes below the stack.
-pub fn find_gap(len: u64) -> Result<u64> {
+fn find_gap(len: u64) -> Result<u64> {
     let mm = mm();
     let mut top = MMAP_TOP;
     for v in mm.vmas.iter().rev() {

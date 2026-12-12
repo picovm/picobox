@@ -132,7 +132,7 @@ extern "C" fn kmain() -> ! {
     fd::set_cwd(&argv.pop().unwrap());
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
-    match exec::exec(&cmd, argv, envp, true) {
+    match exec::exec(&cmd, argv, envp, true).and_then(|loaded| loaded.ok_or(ENOEXEC)) {
         Ok((entry, sp)) => arch::enter_user(&Regs::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));

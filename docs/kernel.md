@@ -248,7 +248,12 @@ VM wait in the RECV); the network's calls are `net.rs`'s (`network.md`).
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
-program is gone), and loads it: each segment is mapped
+program is gone), places them (`exec::place`: each segment's end, without
+overflow, in user space, its file part no longer than it, its offset
+its address's in a page; the interpreter in the room under the stack),
+where Linux's failing map past its point of no return kills the process
+with SIGSEGV, and so does ours (a crafted file was a kernel panic), and
+loads it: each segment is mapped
 from the file with its protections, like `mmap` (pages load on first touch,
 in place: the file's page on the disk), with the rest of its last file
 page zeroed when `.bss` starts there, but in a read-only segment (Linux's

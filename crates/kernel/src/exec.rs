@@ -1,7 +1,7 @@
 //! Starting a program: find it, load its ELF file, and build its initial
 //! stack.
 
-use crate::arch::Regs;
+use crate::arch::{Regs, TASK_SIZE_MAX};
 use crate::fs::{self, InodeRef, Kind, Program};
 use crate::{Result, frame, mm, proc};
 use alloc::rc::Rc;
@@ -17,13 +17,15 @@ const MAX_INTERPRETERS: u32 = 4;
 
 /// Replace the current program with `path` (searched on PATH if asked
 /// and it has no slash) and return its entry point and stack pointer.
-/// Errors come before the old program is gone.
+/// Errors come before the old program is gone; None if the program can't
+/// be loaded where Linux has given the old one up (`place`): the process
+/// dies.
 pub fn exec(
     path: &[u8],
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
     search: bool,
-) -> Result<(u64, u64)> {
+) -> Result<Option<(u64, u64)>> {
     let (mut program, mut found) = find_program(path, &envp, search)?;
     let execfn = found.clone(); // AT_EXECFN's: a script's path, not its interpreter's
     // A script names its interpreter on a `#!` line: run that, with the
@@ -51,18 +53,27 @@ pub fn exec(
     let elf = parse(program.0.clone()).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::path_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
+    // Placed before the old space goes: Linux maps past its point of no
+    // return, so a segment it can't map kills the process (SIGSEGV). The
+    // interpreter, a shared object, goes in the highest room under the
+    // stack, above the program and its heap (as `mm::find_gap` would find).
+    let Some(at) = place(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
+    let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= at.1);
+    let Some(ld_at) = ld.as_ref().map_or(Some((0, 0)), |ld| place(ld, room)) else {
+        return Ok(None);
+    };
 
     let argv = Rc::new(argv);
     mm::new_space(Rc::new(program), argv.clone());
     proc::exec_ids(&elf.inode.borrow());
-    let program = load_elf(&elf, |_| mm::PIE_BASE);
+    let program = load_elf(&elf, at);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries.
-    let ld = ld.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
+    let ld = ld.map(|ld| load_elf(&ld, ld_at));
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
     let sp = build_stack(&argv, &envp, &execfn, &program, interp_base);
-    Ok((entry, sp))
+    Ok(Some((entry, sp)))
 }
 
 /// The file's first page, where a #! line is, read where it is.
@@ -178,26 +189,40 @@ struct Loaded {
     end: u64,
 }
 
-/// Map each PT_LOAD segment from the file at its address (its pages load
-/// on first touch), with zeros for the rest of it (.bss), and its
-/// permissions. A position-independent file goes at
-/// `dyn_base(span)`.
-fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
+/// Where `elf` loads, if Linux would map each of its segments: what its
+/// addresses add (a shared object's put its lowest page at `dyn_at(span)`,
+/// an executable's nothing), and its end. A segment's end must not
+/// overflow nor pass user space, its file part not be longer than it, and
+/// its offset be its address's in a page, as Linux's mapping asks.
+fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
+    let (mut lo, mut hi) = (u64::MAX, 0);
+    for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
+        let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
+        let fits = aligned && ph.p_filesz <= ph.p_memsz;
+        let end = ph.p_vaddr.checked_add(ph.p_memsz).filter(|_| fits)?;
+        (lo, hi) = (lo.min(ph.p_vaddr), hi.max(end));
+    }
+    let (lo, hi) = (lo & !(frame::PAGE - 1), hi.checked_next_multiple_of(frame::PAGE)?);
+    let base = match elf.header.e_type as u32 {
+        ET_DYN => dyn_at(hi - lo)?.wrapping_sub(lo),
+        _ => 0, // ET_EXEC (`parse`)
+    };
+    let end = base.wrapping_add(hi);
+    (end <= TASK_SIZE_MAX).then_some((base, end))
+}
+
+/// Map each PT_LOAD segment from the file at its address plus `base`
+/// (`place`'s, which checked them; its pages load on first touch), with
+/// zeros for the rest of it (.bss), and its permissions.
+fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
     let header = elf.header;
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
-    let lo = loads().map(|ph| ph.p_vaddr).min().unwrap() & !(frame::PAGE - 1);
-    let hi = loads().map(|ph| ph.p_vaddr + ph.p_memsz).max().unwrap().next_multiple_of(frame::PAGE);
-    let base = match header.e_type as u32 {
-        ET_EXEC => 0,
-        ET_DYN => dyn_base(hi - lo) - lo,
-        _ => panic!("not an executable"),
-    };
     // Whole image pages map in place. A page two segments share is the
     // later's, as on Linux.
     for ph in loads() {
         let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
         let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);
-        let addr = base + ph.p_vaddr;
+        let addr = base.wrapping_add(ph.p_vaddr);
         let start = addr & !(frame::PAGE - 1);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
         let mut file_end = start;
@@ -226,10 +251,10 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     };
     Loaded {
         base,
-        entry: base + header.e_entry,
-        phdr: base + phdr,
+        entry: base.wrapping_add(header.e_entry),
+        phdr: base.wrapping_add(phdr),
         phnum: header.e_phnum as u64,
-        end: base + hi,
+        end,
     }
 }
 
@@ -296,7 +321,9 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = mm::STACK_SIZE as usize / 4;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    let (entry, sp) = exec(mm::path(path)?, argv, envp, false)?;
+    let Some((entry, sp)) = exec(mm::path(path)?, argv, envp, false)? else {
+        return proc::end_process(SIGSEGV); // killed by it, as Linux's
+    };
     proc::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)

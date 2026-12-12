@@ -143,6 +143,15 @@ fn enosys() {
     }
 }
 
+/// elfbounds.rs's executables that Linux won't map (a segment in the
+/// kernel's half, an end that overflows, an interpreter larger than the
+/// address space, a file of another type) end as on the host, each a
+/// kernel panic once.
+#[test]
+fn elfbounds() {
+    assert_same_as_host(&program("elfbounds"));
+}
+
 /// reaped.rs's children of a parent ignoring SIGCHLD are reaped as on the
 /// host, and the stop signals it sends, ignored, are logged.
 #[test]
