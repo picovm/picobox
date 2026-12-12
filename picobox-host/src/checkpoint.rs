@@ -2,8 +2,9 @@
 //! as a file, written in one pass, to take a VM to another machine. In order: the environment's journal header (a journal's
 //! first frame, a u32 length and its bytes, `Header`: the image's digest and
 //! the run's boot block, RAM's size among it, and as its parent, as a
-//! branch's journal's header has, the journal so far: `Parent`, its full
-//! path and its end), the index there (a u64: the events the VM had
+//! branch's journal's header has, the journal so far: `Parent`, its file
+//! name, the checkpoint being the file `<journal>.<name>.checkpoint`
+//! beside it, and its end), the index there (a u64: the events the VM had
 //! been given, so a restore reads no journal), the vCPU's state (`Cpu`'s
 //! bytes), then how many
 //! extents of guest memory follow (a u64), each its guest physical address
@@ -16,8 +17,8 @@
 //! kernel's slot (which starts as the
 //! kernel's file, `picobox_host::kernel`: its pages never written aren't in it).
 //! The image isn't in it (the guest never writes it, `files.md`'s I1):
-//! the target maps its own copy, by digest; nor its journal, which must be at its path there
-//! (`pbox journal --flatten` to move one alone). A branch of it records
+//! the target maps its own copy, by digest; nor its journal, which must
+//! be beside it there (`pbox journal --flatten` to move one alone). A branch of it records
 //! on from that journal, and
 //! `pbox replay <journal> --at` starts from the nearest one at or before
 //! its index.
@@ -49,7 +50,9 @@ pub(crate) fn write(
     let memory = snapshot.memory.writable();
     let extents = extents(memory, snapshot.memory.mapped())?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal::header_frame(header, Some(journal)))?;
+    // Its journal by its file name, as a branch's journal names its
+    // parent: beside it, a directory moved whole still restores.
+    out.write_all(&journal::branch_header(header, &journal.name, journal.end))?;
     out.write_all(&at.to_le_bytes())?;
     out.write_all(bytes(&snapshot.cpu))?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;

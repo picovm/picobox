@@ -65,18 +65,17 @@ started = snapshot.start()
 assert started.exec(["test", "-f", "/made"]).exit_code == 0
 started.stop()
 snapshot.drop()
-checkpoint = os.path.join(dir, "checkpoint")
-env.checkpoint(checkpoint)
+checkpoint = env.checkpoint("kept")
+assert str(checkpoint) == journal + ".kept.checkpoint", checkpoint
 try:
-    env.checkpoint(checkpoint)
+    env.checkpoint("kept")
     raise AssertionError("a checkpoint written over")
 except picobox.Error as e:
     assert "exists" in str(e), e
 restored = picobox.restore(checkpoint)
 with restored.start() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
-again = os.path.join(dir, "again")
-restored.checkpoint(again)
+again = restored.checkpoint("again")
 restored.drop()
 restored = picobox.restore(again)
 with restored.start() as branched:
@@ -194,9 +193,8 @@ if sys.argv[2] == "copies":
     env.stop()
     names = [copy.name for copy in copies]
 if sys.argv[2] == "restored":
-    checkpoint = os.path.join(sys.argv[3], "checkpoint")
     index = env.exec(["true"]).index
-    env.checkpoint(checkpoint)
+    checkpoint = env.checkpoint("kept")
     env.stop()
     restored, replayed = picobox.restore(checkpoint), picobox.replay(journal, at=index)
     copies = [restored, restored.start(), replayed, replayed.start()]

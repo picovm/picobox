@@ -312,10 +312,11 @@ replay <journal> --at <index>` replays its events up to the index,
 mid-command or between commands (`journals.md`), to a snapshot there. So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
-**checkpoint**, a recorded environment's snapshot written out to a file,
-its memory's own pages and the vCPU but not the image or the journal
-(it outlives the host and moves to another machine, which maps the
-image from its own store, `running.md`); and a **recording**, a
+**checkpoint**, a recorded environment's snapshot written out to a file
+beside its journal, its memory's own pages and the vCPU but not the
+image or the journal (it outlives the host and moves, with its journal's
+directory, to another machine, which maps the image from its own store,
+`running.md`); and a **recording**, a
 journal and an index in it (any event, at the cost of replaying to it).
 The snapshot is the hub, read-only, of a point in time, and copied on
 write: every other form converts to or from it, and only a branch runs

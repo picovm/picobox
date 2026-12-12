@@ -157,7 +157,7 @@ pub fn plan(
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
     // A journal is never written over, so what points at one (a branch,
-    // a checkpoint anywhere) finds its prefix as it was. A FIFO holds
+    // a checkpoint beside it) finds its prefix as it was. A FIFO holds
     // nothing to point at.
     if let Some(file) = opts.journal
         && Path::new(file).is_file()
@@ -249,7 +249,8 @@ pub fn replay(
     let n = n as u64; // an index, as a checkpoint's
     let file = full(file)?;
     let path = Path::new(&file);
-    let name = format!("{}.", path.file_name().unwrap().to_string_lossy());
+    let journal = path.file_name().unwrap().to_string_lossy();
+    let name = format!("{journal}.");
     let mut nearest: Option<Opened> = None;
     for entry in fs::read_dir(path.parent().unwrap())? {
         let path = entry?.path();
@@ -260,7 +261,7 @@ pub fn replay(
         let mut input = BufReader::new(File::open(&path)?);
         // One of another journal (a branch's, named so) is passed over.
         let Ok((header, parent, at)) = checkpoint::header(&mut input) else { continue };
-        if parent.name != file {
+        if parent.name != journal {
             continue;
         }
         if at <= n && nearest.as_ref().is_none_or(|(.., near)| at > *near) {
@@ -270,18 +271,18 @@ pub fn replay(
     resume(data, &file, nearest, n, end_with, kept)
 }
 
-/// `path` in full: an environment's journal is named so, as a checkpoint
-/// of it, written anywhere, points at it by that name.
+/// `path` in full: an environment's journal is named so, as its
+/// branches' and checkpoints' files are named after it.
 pub fn full(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
 /// (`resume`), in the image it names (which must be in the store: it names
-/// only the digest), at the end of the journal the checkpoint points at,
-/// which must be there (its branches' journals point at it) but isn't
-/// read: the checkpoint holds its index. With `end_with` and `kept`, as
-/// `replay`'s.
+/// only the digest), at the end of the journal the checkpoint points at
+/// beside it, which must be there (its branches' journals point at it) but
+/// isn't read: the checkpoint holds its index. With `end_with` and `kept`,
+/// as `replay`'s.
 pub fn restore(
     data: &Path,
     file: &str,
@@ -290,7 +291,7 @@ pub fn restore(
 ) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent, at) = checkpoint::header(&mut input)?;
-    let journal = parent.name.clone();
+    let journal = full(&Path::new(file).with_file_name(&parent.name).to_string_lossy())?;
     resume(data, &journal, Some((input, header, parent, at)), at, end_with, kept)
 }
 

@@ -20,7 +20,6 @@ use std::io::{self, Read, Write};
 use std::mem;
 use std::net::UdpSocket;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -513,20 +512,47 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 
 /// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
 /// pointing at the journal `host` recorded up to it, and its index
-/// there, written to `file`, the client's (made by it, empty), then
-/// `Written` to `client`; only a recorded environment's has one
-/// (unanswered, the client fails).
+/// there, written to a new file beside that journal,
+/// `<journal>.<name>.checkpoint`, its owner's alone (as a journal is);
+/// `Taken` and its path to `client` once the file is made, `Written`
+/// once it is whole. Only a recorded environment's has one, and a name
+/// (a file name) is written once; refused or failed, `client` hears why
+/// (`Stderr`), and removes the file `Taken` named, as it does whenever
+/// no `Written` comes.
 fn write_checkpoint(
     snapshot: picobox_vmm::Frozen,
     host: Served,
     mut client: UnixStream,
-    file: &[u8],
+    name: &[u8],
 ) -> Result<(), Box<dyn Error>> {
     // Never dropped: its socket and journal are the snapshot's.
     let host = mem::ManuallyDrop::new(host);
-    let journal = host.journal.as_ref().ok_or("not recorded")?;
-    let mut out = File::options().write(true).open(std::ffi::OsStr::from_bytes(file))?;
-    checkpoint::write(&mut out, &host.header, journal, host.host.source.at, &snapshot)?;
+    let written = checkpoint_beside(&snapshot, &host, &mut client, name);
+    if let Err(e) = &written {
+        let _ = client.write_all(&message(Reply::Stderr as u8, e.to_string().as_bytes()));
+    }
+    written
+}
+
+/// `write_checkpoint`'s writing.
+fn checkpoint_beside(
+    snapshot: &picobox_vmm::Frozen,
+    host: &Served,
+    client: &mut UnixStream,
+    name: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let journal = host.journal.as_ref().ok_or("only a recorded environment has a checkpoint")?;
+    let name = std::str::from_utf8(name)?;
+    if name.is_empty() || name.contains('/') {
+        return Err(format!("{name:?}: a checkpoint's name is a file name").into());
+    }
+    let path = format!("{}.{name}.checkpoint", journal.name);
+    let new = File::options().write(true).create_new(true).mode(0o600).open(&path);
+    let exists = |e: io::Error| format!("{path}: {e} (a checkpoint is written to a new name)");
+    let mut out = new.map_err(exists)?;
+    client.write_all(&message(Reply::Taken as u8, path.as_bytes()))?;
+    checkpoint::write(&mut out, &host.header, journal, host.host.source.at, snapshot)?;
     Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
 }
 

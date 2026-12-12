@@ -137,8 +137,8 @@ pub(super) enum Ask {
     /// u32 says (`copies`).
     Branch = b'b',
     Snapshot = b'k',
-    /// Write a checkpoint (a recorded environment's) to the file its
-    /// payload names in full, which the client has made.
+    /// Write a checkpoint (a recorded environment's) to a new file beside
+    /// its journal, named by the payload (`Snapshot::checkpoint`).
     Checkpoint = b'c',
     Stop = b's',
 }

@@ -283,7 +283,7 @@ an image made at the stop. The client side is `picobox_host::env`'s: an `Env`
 socket each, and checkpoints (through a snapshot of it); a `Snapshot`
 (`Snapshot::open`, `<name>.snap`) branches, checkpoints, and stops.
 `pbox exec`, `pbox branch`, and the others are they, from the command
-line (`pbox branch <name>`, `pbox checkpoint <name> <file>`, and `pbox
+line (`pbox branch <name>`, `pbox checkpoint <name> <checkpoint>`, and `pbox
 stop <name>` take either kind's name); a snapshot is no `Env`, so `pbox
 exec` of its name says no such environment. `exec` sends a
 command and its stdin (below, "The API socket"; the length tells a
@@ -397,7 +397,7 @@ message, then reads the reply until the server closes:
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
 | branch | `b`, how many copies (u32) | each copy's name, a line each, once all have answered (a copy's socket `<name>.sock`); fewer if a fork or a copy failed |
 | snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
-| checkpoint | `c`, the full path of the file, which the client has made (empty, its owner's alone) | `w` once the snapshot's child has written the checkpoint (`checkpoint.rs`) into the file; nothing if refused (unrecorded) or failed |
+| checkpoint | `c`, the checkpoint's name (a file name) | `t` and the path of the file once the snapshot's child has made it, `<journal>.<name>.checkpoint` beside the journal (its owner's alone); then `w` once it has written the checkpoint (`checkpoint.rs`) into it; else `e` and why: refused (unrecorded, the name taken, or no file name) or failed (the client removes the file `t` named whenever no `w` comes) |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
@@ -591,8 +591,8 @@ stays for the next:
   and a branch of the snapshot before the step goes on in its place,
   with a new name. Not a restore in place, keeping the name.
 - **checkpoint** (`Snapshot::checkpoint`, `pbox checkpoint <snapshot>
-  <file>`): its state in a file (Checkpoint, below), a recorded
-  environment's snapshot's alone.
+  <checkpoint>`): its state in a file beside its journal (Checkpoint,
+  below), a recorded environment's snapshot's alone.
 - **stop** (`Snapshot::stop`, `pbox stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
@@ -638,9 +638,10 @@ the start, where it belongs, but doesn't remove it.
 ## Checkpoint (`Env::checkpoint`, `pbox checkpoint`)
 
 A checkpoint is a snapshot as a file, to move an environment to
-another machine or keep it past the host's life: `pbox checkpoint <name> <file>` writes a snapshot's (of a
-recorded environment) to a file, a new one as a journal is (one there,
-the environment's own journal too, is refused), and `pbox restore
+another machine or keep it past the host's life: `pbox checkpoint <name> <checkpoint>` writes a snapshot's (of a
+recorded environment) to a new file beside its journal,
+`<journal>.<checkpoint>.checkpoint`, and prints its path (a name taken,
+or one that is no file name, is refused), and `pbox restore
 <file>` makes a snapshot of one again (Restore, below). Of a live
 environment, it is its snapshot's, the snapshot then stopped
 (`Env::checkpoint`): one writer. Only
@@ -652,7 +653,7 @@ Written in one pass. The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
-far (its full path, the checkpoint being written anywhere, and its
+far (its file name, as a branch's journal names its parent, and its
 end), its index there (the events the VM had been given, as `pbox exec
 --index` counts them), the vCPU's state (`picobox_vmm::Cpu`, KVM's
 structs as they are), then the count of extents of guest memory, their
@@ -660,8 +661,9 @@ table (address and page count each), and from the file's next 4 KiB
 on the extents' bytes, each at a page's offset, so a restore may map
 them (Restore, below).
 The journal isn't in it: a checkpoint of
-a recorded environment needs its journal at the same path, there or on
-another machine, since its branches' journals point at it; the restore
+a recorded environment needs its journal beside it, there or on
+another machine, since its branches' journals point at it (their
+directory moves whole, `a_checkpoint_moves_with_its_journal`); the restore
 doesn't read it, but fails naming it if it isn't there; `pbox journal --flatten
 <journal>` writes the journal whole (its parents' events in it), the
 way to move one alone. The image isn't in it: the target maps its
@@ -670,11 +672,13 @@ own copy by digest, which must be in its store (`pbox pull
 from). Nothing checks it came from the same build of `pbox` (no versions
 between our own components, so one from another build may misbehave), and nothing calls `fsync`.
 
-Writing: the client makes the file new (`O_EXCL`; its owner's alone,
-as a journal), never one there: a checkpoint once written is never
+Writing: the snapshot's child makes the file beside the journal it
+points at, new (`O_EXCL`; its owner's alone, as a journal; a name is
+written once), never one there: a checkpoint once written is never
 written into or cut, as a restore kept for branching maps its pages
-(Restore, below), and one removed lives on for those restores. The snapshot's child opens it by the path the client sent, writes
-the checkpoint into it, answers `w`, and exits (`write_checkpoint`), so
+(Restore, below), and one removed lives on for those restores. The
+child answers `t` and its path, writes the checkpoint into it, answers
+`w`, and exits (`write_checkpoint`), so
 the bytes go once, from the snapshot's memory to the file; and an
 environment checkpointed goes on after the ~1 ms its snapshot takes,
 having dropped its free memory before the fork, as for any snapshot
@@ -690,9 +694,9 @@ is in 2 MiB host pages, mostly zeros at first); not the image's, which
 the guest never writes (`files.md`'s I1). The extents' count and table
 go before them, and a restore checks the file holds them all, so a
 file cut short fails its read (`checkpoint::read`). A
-checkpoint without its `w` (the writer failed, was killed, or refused),
-or with no snapshot to answer, fails `pbox checkpoint`, which removes
-the file.
+checkpoint without its `w` (refused, the writer failed, saying why, or
+it was killed) fails `pbox checkpoint`, and leaves no file: the client
+removes the one its `t` named.
 `checkpoint::pages` reads one's pages back without a VM, each with its
 guest address (so successive checkpoints can be diffed by them).
 
@@ -730,7 +734,8 @@ dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
 alone), a frame then reading the file's bytes again, which the kernel
 allows of a free frame (it zeroes one it reuses: `memory.md`). A
 `picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
-does (`resume`), reading no journal, only checking it is there:
+does (`resume`), reading no journal, only checking it is there, beside
+the checkpoint by the file name it holds:
 the checkpoint holds its
 index and its journal's end, all a branch's journal needs (so the
 snapshot, however long it is held, holds no copy of the journal).
@@ -781,8 +786,8 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (`pbox branch --copies`), `.snapshot() -> Snapshot`,
-  `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
-  it; `Snapshot.start() -> Env`, `.checkpoint(path)`, `.drop()`, `.name`; `picobox.list()`,
+  `.checkpoint(name) -> path`, `.stop()`, and `with ... as env:`, which stops
+  it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it (above);
   `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start

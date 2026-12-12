@@ -11,7 +11,6 @@ use picobox_host::oci::DEFAULT_PATH;
 use picobox_host::record::Record;
 use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::ops::Deref;
@@ -671,8 +670,7 @@ while True:
 
 /// `served` restored from its checkpoint (its host's listeners none).
 fn restored(served: &Served) -> Served {
-    let file = served.dir.join("checkpoint");
-    served.env.checkpoint(&file).unwrap();
+    let file = served.env.checkpoint("copy").unwrap();
     Served::restore(&served.dir, "copy", &mut BufReader::new(File::open(&file).unwrap()))
 }
 
@@ -719,11 +717,11 @@ fn checkpoints() {
         (s=$(seq 100000); while read x < /tmp/p; do echo \"$x $(echo \"$s\" | wc -l)\"; done) \
         </dev/null >/tmp/out 2>&1 &";
     assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
-    let file = served.dir.join("checkpoint");
-    env.checkpoint(&file).unwrap();
+    let file = env.checkpoint("kept").unwrap();
+    assert_eq!(file, served.dir.join("journal.kept.checkpoint"), "beside its journal");
     let mut input = File::open(&file).unwrap();
     let (_, parent, at) = checkpoint::header(&mut input).unwrap();
-    let journal = journal::read(Path::new(&parent.name)).unwrap();
+    let journal = journal::read(&served.dir.join(&parent.name)).unwrap();
     let (_, events) = journal::parse(&journal[..parent.end as usize]).unwrap();
     assert_eq!(journal::events(events).count() as u64, at, "its index, its journal's");
     let entry = picobox_abi::KERNEL_SLOT.0 as usize;
@@ -773,34 +771,34 @@ fn a_failed_branch_leaves_no_journal() {
 }
 
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
-/// bytes reached its file, named in full: no `Written` answered it; its
-/// file is removed, as it is when no snapshot answers at all.
+/// bytes reached its file, which its writer named (`Taken`): no `Written`
+/// answered it; its file is removed. One no snapshot answers at all fails.
 #[test]
 fn a_checkpoint_cut_short_fails() {
     let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("cut.snap");
     let listener = UnixListener::bind(&socket).unwrap();
-    let file = dir.join("checkpoint");
+    let file = dir.join("journal.cut.checkpoint");
     let named = file.clone();
     let writer = thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         let mut ask = Vec::new();
         client.read_to_end(&mut ask).unwrap();
-        // The file the ask's payload names, after its type (a byte) and
-        // length (a u32).
-        let file = Path::new(OsStr::from_bytes(&ask[1 + 4..]));
-        assert_eq!(file, named, "the file, named in full");
-        fs::write(file, b"the start of a checkpoint").unwrap();
+        // The name, after the ask's type (a byte) and length (a u32).
+        assert_eq!(&ask[1 + 4..], b"cut", "the name");
+        fs::write(&named, b"the start of a checkpoint").unwrap();
+        let path = named.as_os_str().as_bytes();
+        let taken = [&b"t"[..], &(path.len() as u32).to_le_bytes(), path].concat();
+        client.write_all(&taken).unwrap();
     });
     let snapshot = Snapshot { socket };
-    let err = snapshot.checkpoint(&file).unwrap_err();
+    let err = snapshot.checkpoint("cut").unwrap_err();
     assert!(err.to_string().contains("the checkpoint failed"), "{err}");
     assert!(!file.exists(), "a failed checkpoint left its file");
     writer.join().unwrap();
     // Its listener gone (the socket left, as a killed snapshot leaves it).
-    assert!(snapshot.checkpoint(&file).is_err());
-    assert!(!file.exists(), "an unanswered checkpoint left its file");
+    assert!(snapshot.checkpoint("cut").is_err());
     fs::remove_dir_all(&dir).unwrap();
 }
 

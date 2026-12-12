@@ -194,10 +194,11 @@ impl Env {
         Ok(Snapshot { snapshot })
     }
 
-    /// The environment's checkpoint, to the new file `path`, which
-    /// `restore` starts from (a recorded environment's).
-    fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        py.detach(|| self.env.checkpoint(&path)).map_err(ended)
+    /// The environment's checkpoint named `name` (a recorded
+    /// environment's), a new file beside its journal, which `restore`
+    /// starts from: its path.
+    fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
+        py.detach(|| self.env.checkpoint(name)).map_err(ended)
     }
 
     /// End the environment, its command with it. A stop that fails still
@@ -275,10 +276,11 @@ impl Snapshot {
         Ok(Env::of(py.detach(|| self.snapshot.branch()).map_err(ended)?))
     }
 
-    /// The snapshot's checkpoint, to the new file `path` (a recorded
-    /// environment's), which `restore` makes a snapshot of again.
-    fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        py.detach(|| self.snapshot.checkpoint(&path)).map_err(ended)
+    /// The snapshot's checkpoint named `name` (a recorded environment's),
+    /// a new file beside its journal, which `restore` makes a snapshot of
+    /// again: its path.
+    fn checkpoint(&self, py: Python<'_>, name: &str) -> PyResult<PathBuf> {
+        py.detach(|| self.snapshot.checkpoint(name)).map_err(ended)
     }
 
     /// End the snapshot, freeing its memory.

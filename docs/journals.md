@@ -127,7 +127,8 @@ journal, its header naming the parent (by its file name, so a directory
 moved whole still reads) and the parent's end: the byte offset in the
 parent's journal, read whole, where the branch's starts; then only its
 own responses. A checkpoint's header points the same way, at its
-journal's full path (a checkpoint may be written anywhere). The parent
+journal by its file name: a checkpoint is the file
+`<journal>.<name>.checkpoint` beside it. The parent
 may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. A
 branch's journal doesn't store the response count: it is the reading's
@@ -153,7 +154,7 @@ A journal is never written over: `pbox run --journal FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name",
 `picobox_host::env::plan`; a FIFO can be recorded to, as it holds nothing to point
 at, but a journal recorded to one can't be branched), and a branch's journal takes a new name. So what points at a
-journal, a branch beside it or a checkpoint anywhere, finds its prefix
+journal, a branch or a checkpoint beside it, finds its prefix
 as it was for as long as the journal is there
 (`a_journal_is_never_recorded_over`). Removed, its branches and
 checkpoints no longer read, so whoever removes a journal removes its

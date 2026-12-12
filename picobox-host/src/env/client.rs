@@ -5,6 +5,7 @@ use super::list::{Status, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use picobox_init::{HEAD, STDIN, head};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -116,14 +117,15 @@ impl Env {
         }
     }
 
-    /// The environment's state, between commands, as a checkpoint in
-    /// `file`: its snapshot's (`Snapshot::checkpoint`), the snapshot then
+    /// The environment's state, between commands, as a checkpoint named
+    /// `name`: its snapshot's (`Snapshot::checkpoint`), the snapshot then
     /// stopped.
-    pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
+    pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let snapshot = self.snapshot()?;
-        let written = snapshot.checkpoint(file);
+        let written = snapshot.checkpoint(name);
         let stopped = snapshot.stop();
-        written.and(stopped)
+        let file = written?;
+        stopped.map(|()| file)
     }
 
     /// End the environment (`stop`).
@@ -152,36 +154,36 @@ impl Snapshot {
         branches(&self.socket, copies)
     }
 
-    /// The snapshot as a checkpoint (`checkpoint`) in `file`, a new one as
-    /// a journal is (it may be one): `pbox checkpoint`'s. The client makes
-    /// the file and the snapshot's child writes it, saying `Written` once
-    /// it is whole; without that (refused, an unrecorded environment's, or
-    /// the writer failed or was killed) the file is removed. Made new
-    /// (O_EXCL), never into one there, which a restore may map
-    /// (`checkpoint::read`): one there is an error of kind Other (not
+    /// The snapshot as a checkpoint (`checkpoint`) named `name`, a new
+    /// file beside its journal, `<journal>.<name>.checkpoint`: `pbox
+    /// checkpoint`'s; its path returned. The snapshot's child makes the
+    /// file and writes it, saying `Taken` and its path once the file is
+    /// made, and `Written` once it is whole, or else why not (`Stderr`):
+    /// refused (an unrecorded environment's, a name taken, or no file
+    /// name) or failed. With no `Written` (failed, or the writer killed)
+    /// the file is removed. Made new (O_EXCL), never into one there, which
+    /// a restore may map (`checkpoint::read`). An error of kind Other (not
     /// AlreadyExists, which the binding would raise as FileExistsError,
     /// not picobox.Error).
-    pub fn checkpoint(&self, file: &Path) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        match fs::File::options().write(true).create_new(true).mode(0o600).open(file) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let exists =
-                    format!("{} exists: a checkpoint is written to a new name", file.display());
-                return Err(io::Error::other(exists));
-            }
-            made => made?,
-        };
-        let path = std::path::absolute(file)?;
+    pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
-        let asked = ask(&self.socket, Ask::Checkpoint, path.as_os_str().as_bytes());
+        let asked = ask(&self.socket, Ask::Checkpoint, name.as_bytes());
         let answered = asked.and_then(|mut s| s.read_to_end(&mut reply));
-        if answered.is_err() || reply != message(Reply::Written as u8, &[]) {
-            let _ = fs::remove_file(file);
-            answered?;
-            let why = "the checkpoint failed (only a recorded environment has one)";
-            return Err(io::Error::other(why));
+        let (mut path, mut why) = (None, "the checkpoint failed".to_owned());
+        let mut replies = &reply[..];
+        while let Ok((kind, payload)) = read_message(&mut replies) {
+            match Reply::from(kind) {
+                Some(Reply::Taken) => path = Some(PathBuf::from(OsStr::from_bytes(&payload))),
+                Some(Reply::Written) => return path.ok_or(io::ErrorKind::InvalidData.into()),
+                Some(Reply::Stderr) => why = String::from_utf8_lossy(&payload).into_owned(),
+                _ => {}
+            }
         }
-        Ok(())
+        if let Some(path) = path {
+            let _ = fs::remove_file(path);
+        }
+        answered?;
+        Err(io::Error::other(why))
     }
 
     /// End the snapshot, freeing its memory (`stop`).

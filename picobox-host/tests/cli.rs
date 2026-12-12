@@ -1828,12 +1828,12 @@ fn branches_point_at_their_parents() {
 #[test]
 fn restore_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let (journal, file) =
-        (format!("{tmp}/checkpointed-{pid}.pbox"), format!("{tmp}/checkpoint-{pid}"));
+    let journal = format!("{tmp}/checkpointed-{pid}.pbox");
     let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
-    pbox(&["checkpoint", name, &file]);
+    let file = pbox(&["checkpoint", name, "kept"]).trim().to_owned();
+    assert_eq!(file, format!("{journal}.kept.checkpoint"), "beside its journal");
     pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
     // A restore reads no journal (the checkpoint holds its index): one
     // its owner can't read restores.
@@ -1872,10 +1872,9 @@ fn restore_a_checkpoint() {
     let unrecorded = Stopping::run(&[&pinned("busybox")]);
     let snapshot = Stopping::start(&["snapshot", &unrecorded]);
     for env in [&*snapshot, &*unrecorded] {
-        let none = pbox_command().args(["checkpoint", env, &file]).output().unwrap();
+        let none = pbox_command().args(["checkpoint", env, "kept"]).output().unwrap();
         let why = String::from_utf8_lossy(&none.stderr);
         assert!(!none.status.success() && why.contains("recorded"), "{why}");
-        assert!(!std::path::Path::new(&file).exists(), "a refused checkpoint left its file");
     }
     for env in [name, from_file, again, &one_step, &restored, &snapshot, &unrecorded] {
         pbox(&["stop", env]);
@@ -1900,11 +1899,12 @@ fn restore_a_checkpoint() {
 #[test]
 fn a_copys_checkpoint_is_of_its_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let (journal, file) = (format!("{tmp}/copied-{pid}.pbox"), format!("{tmp}/of-copy-{pid}"));
+    let journal = format!("{tmp}/copied-{pid}.pbox");
     let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
     let copy = Stopping::start(&["branch", &name]);
     pbox(&["exec", &copy, "echo", "before-it"]);
-    pbox(&["checkpoint", &copy, fresh(&file)]);
+    let file = pbox(&["checkpoint", &copy, "of-copy"]).trim().to_owned();
+    assert_eq!(file, format!("{journal}.{}.of-copy.checkpoint", &*copy), "beside its journal");
     pbox(&["exec", &copy, "echo", "after-it"]);
     let branch = Stopping::start(&["branch", &file]);
     pbox(&["stop", &branch]);
@@ -1916,9 +1916,7 @@ fn a_copys_checkpoint_is_of_its_journal() {
     for branch in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(branch)).unwrap();
     }
-    for file in [journal, file] {
-        std::fs::remove_file(file).unwrap();
-    }
+    std::fs::remove_file(journal).unwrap();
 }
 
 /// A restore maps its checkpoint's pages from the file (`checkpoint::read`):
@@ -1935,13 +1933,12 @@ fn a_copys_checkpoint_is_of_its_journal() {
 fn a_restores_checkpoint_is_the_one_it_restored() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/remapped-{pid}.pbox");
-    let (file, again) = (format!("{tmp}/mapped-{pid}"), format!("{tmp}/mapped-again-{pid}"));
     let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "head -c 3000000 /dev/urandom > /f; md5sum /f > /sum"]);
-    pbox(&["checkpoint", name, fresh(&file)]);
+    let file = pbox(&["checkpoint", name, "mapped"]).trim().to_owned();
     let restored = Stopping::start(&["restore", &file]);
-    pbox(&["checkpoint", &restored, fresh(&again)]);
+    let again = pbox(&["checkpoint", &restored, "again"]).trim().to_owned();
     let pages = |file: &str| {
         let mut input = std::fs::File::open(file).unwrap();
         picobox_host::checkpoint::header(&mut input).unwrap();
@@ -1951,11 +1948,12 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
         pages
     };
     assert!(pages(&file) == pages(&again), "the restore's checkpoint differs");
-    let (touched, cut) = (format!("{tmp}/touched-{pid}"), format!("{tmp}/cut-{pid}"));
+    // Beside the journal, so its restore finds the journal.
+    let cut = format!("{tmp}/cut-{pid}");
     let written = Stopping::start(&["branch", &restored]);
     let write = "dd if=/dev/zero of=/f bs=4096 count=10 conv=notrunc 2>/dev/null; md5sum /f > /sum";
     pbox(&["exec", &written, "sh", "-c", write]);
-    pbox(&["checkpoint", &written, fresh(&touched)]);
+    let touched = pbox(&["checkpoint", &written, "touched"]).trim().to_owned();
     let addresses: Vec<usize> = pages(&touched).into_iter().map(|(at, _)| at).collect();
     assert!(addresses.windows(2).all(|pair| pair[0] < pair[1]), "a page twice, or out of order");
     let from_touched = Stopping::start(&["branch", &touched]);
@@ -1964,15 +1962,15 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     std::fs::write(fresh(&cut), &bytes[..bytes.len() - 2 * 4096]).unwrap();
     let restore_cut = pbox_command().args(["restore", &cut]).output().unwrap();
     assert!(!restore_cut.status.success(), "a checkpoint cut short restored");
-    let (link, missing) = (format!("{tmp}/link-{pid}"), format!("{tmp}/missing-{pid}"));
+    let (link, missing) = (format!("{journal}.link.checkpoint"), format!("{tmp}/missing-{pid}"));
     std::os::unix::fs::symlink(&missing, fresh(&link)).unwrap();
-    let through = pbox_command().args(["checkpoint", name, &link]).output().unwrap();
+    let through = pbox_command().args(["checkpoint", name, "link"]).output().unwrap();
     let why = String::from_utf8_lossy(&through.stderr);
     assert!(!through.status.success() && why.contains("a new name"), "{why}");
     assert!(!std::path::Path::new(&missing).exists(), "a checkpoint through a link");
     std::fs::remove_file(&file).unwrap();
     pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
-    pbox(&["checkpoint", name, &file]);
+    assert_eq!(pbox(&["checkpoint", name, "mapped"]).trim(), file);
     let branch = Stopping::start(&["branch", &restored]);
     assert!(pbox(&["exec", &branch, "md5sum", "-c", "/sum"]).ends_with(": OK\n"));
     // One step, its snapshot gone: read in, so the file emptied after
@@ -1986,12 +1984,51 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
-    for file in [journal, file, again, touched, cut, link] {
+    for file in [journal, cut] {
         std::fs::remove_file(file).unwrap();
     }
 }
 
-/// A snapshot's checkpoint (`pbox checkpoint <snapshot> <file>`) restores
+/// A checkpoint sits beside its journal and names it by its file name, as
+/// a branch's journal names its parent: their directory moved whole, it
+/// restores from the new place, and a branch of it records on from the
+/// journal there.
+#[test]
+fn a_checkpoint_moves_with_its_journal() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (dir, moved) = (format!("{tmp}/moving-{pid}"), format!("{tmp}/moved-{pid}"));
+    for dir in [&dir, &moved] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = Stopping::run(&["--journal", &format!("{dir}/journal"), &pinned("busybox")]);
+    pbox(&["exec", &name, "sh", "-c", "echo kept > /f"]);
+    pbox(&["checkpoint", &name, "kept"]);
+    pbox(&["stop", &name]);
+    std::fs::rename(&dir, &moved).unwrap();
+    let file = format!("{moved}/journal.kept.checkpoint");
+    let restored = Stopping::start(&["restore", &file]);
+    let branch = Stopping::start(&["branch", &restored]);
+    assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
+    pbox(&["stop", &branch]);
+    let replayed = pbox(&["replay", &format!("{moved}/journal.{}", &*branch)]);
+    assert!(replayed.contains("kept\n"), "{replayed}");
+    pbox(&["stop", &restored]);
+    // And `--at` its index finds it beside the journal moved: it reads
+    // no journal, so one its owner can't read branches.
+    let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&file).unwrap());
+    let at = header.unwrap().2.to_string();
+    let journal = format!("{moved}/journal");
+    let mode = |mode| std::fs::set_permissions(&journal, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o200);
+    let branch = Stopping::start(&["branch", &journal, "--at", &at]);
+    mode(0o600);
+    assert_eq!(pbox(&["exec", &branch, "cat", "/f"]), "kept\n");
+    pbox(&["stop", &branch]);
+    std::fs::remove_dir_all(&moved).unwrap();
+}
+
+/// A snapshot's checkpoint (`pbox checkpoint <snapshot> <name>`) restores
 /// to the state the live environment's checkpoint taken at that point
 /// does: its files and its next pid, whatever the environment did after;
 /// and a branch of each records on from the environment's journal there.
@@ -1999,12 +2036,11 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
 fn a_snapshots_checkpoint_is_its_environments() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/snapshotted-{pid}.pbox");
-    let (live, kept) = (format!("{tmp}/of-live-{pid}"), format!("{tmp}/of-snapshot-{pid}"));
     let name = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo kept > /f"]);
     let snapshot = Stopping::start(&["snapshot", name]);
-    pbox(&["checkpoint", name, fresh(&live)]);
+    let live = pbox(&["checkpoint", name, "of-live"]).trim().to_owned();
     // The checkpoint's own snapshot, stopped: ours is the one left of it.
     let records = std::fs::read_dir(run_dir()).unwrap().map(|e| e.unwrap().path());
     let records = records.filter(|path| path.extension() == Some("json".as_ref()));
@@ -2014,7 +2050,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
     });
     assert_eq!(copies.collect::<Vec<_>>(), std::slice::from_ref(&snapshot.0));
     pbox(&["exec", name, "sh", "-c", "echo changed > /f"]);
-    pbox(&["checkpoint", &snapshot, fresh(&kept)]);
+    let kept = pbox(&["checkpoint", &snapshot, "of-snapshot"]).trim().to_owned();
     let state = |file: &str| {
         let branch = Stopping::start(&["branch", file]);
         let state = pbox(&["exec", &branch, "sh", "-c", "cat /f; echo $$"]);
@@ -2032,9 +2068,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
     for file in branches_of(&journal) {
         std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
     }
-    for file in [journal, live, kept] {
-        std::fs::remove_file(file).unwrap();
-    }
+    std::fs::remove_file(journal).unwrap();
 }
 
 /// The data directory's `run/`, where the records and API sockets are.
@@ -2169,26 +2203,23 @@ fn replay_a_recording_at() {
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
-/// A journal is never recorded over: recording onto one fails, as
-/// does a checkpoint written onto one (the environment's own here), so a
-/// checkpoint written outside its directory, once the run is recorded
-/// again under a new name, still branches from the prefix it was taken at.
+/// A journal is never recorded over: recording onto one fails, as does a
+/// checkpoint written again under a name taken, so a checkpoint, once the
+/// run is recorded again under a new name, still branches from the
+/// prefix it was taken at.
 #[test]
 fn a_journal_is_never_recorded_over() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/kept-{pid}.pbox");
     let again = format!("{tmp}/kept-{pid}-again.pbox");
-    let elsewhere = format!("{tmp}/kept-{pid}");
     for file in [&journal, &again] {
         fresh(file);
     }
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let checkpoint = format!("{elsewhere}/checkpoint");
     let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "sh", "-c", "echo one > /f"]);
-    pbox(&["checkpoint", name, &checkpoint]);
-    let onto = pbox_command().args(["checkpoint", name, &journal]).output().unwrap();
+    let checkpoint = pbox(&["checkpoint", name, "one"]).trim().to_owned();
+    let onto = pbox_command().args(["checkpoint", name, "one"]).output().unwrap();
     pbox(&["stop", name]);
     let why = String::from_utf8_lossy(&onto.stderr);
     assert!(!onto.status.success() && why.contains("written to a new name"), "{why}");
@@ -2203,10 +2234,9 @@ fn a_journal_is_never_recorded_over() {
     pbox(&["stop", branch]);
     let branched = format!("{journal}.{branch}");
     assert!(pbox(&["replay", &branched]).contains("one\n"));
-    for file in [journal, again, branched] {
+    for file in [journal, again, branched, checkpoint] {
         std::fs::remove_file(file).unwrap();
     }
-    std::fs::remove_dir_all(&elsewhere).unwrap();
 }
 
 /// A checkpoint of a recorded environment points at its journal so far:
@@ -2223,13 +2253,13 @@ fn replay_at_a_checkpoint() {
     let id: &str = &id;
     let one = pbox(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
-    pbox(&["checkpoint", id, &checkpoint]);
+    assert_eq!(pbox(&["checkpoint", id, "one"]), format!("{checkpoint}\n"));
     pbox(&["exec", id, "sh", "-c", "echo two >> /f"]);
     let two = index(&journal).to_string();
     // One past the index, and cut short, is passed over by the index it
     // holds: never read.
     let after = format!("{journal}.after.checkpoint");
-    pbox(&["checkpoint", id, &after]);
+    pbox(&["checkpoint", id, "after"]);
     let bytes = std::fs::read(&after).unwrap();
     std::fs::write(&after, &bytes[..bytes.len() - 16]).unwrap();
     pbox(&["stop", id]);
@@ -2283,10 +2313,9 @@ fn replay_at_a_checkpoint() {
 fn replay_at_a_checkpoints_index_reads_no_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let journal = format!("{tmp}/unread-{pid}.pbox");
-    let checkpoint = format!("{journal}.kept.checkpoint");
     let id = Stopping::run(&["--journal", fresh(&journal), &pinned("busybox")]);
     pbox(&["exec", &id, "sh", "-c", "echo kept > /f"]);
-    pbox(&["checkpoint", &id, &checkpoint]);
+    let checkpoint = pbox(&["checkpoint", &id, "kept"]).trim().to_owned();
     pbox(&["exec", &id, "sh", "-c", "echo changed > /f"]);
     pbox(&["stop", &id]);
     let header = picobox_host::checkpoint::header(&mut std::fs::File::open(&checkpoint).unwrap());
@@ -2697,14 +2726,14 @@ fn journals_and_checkpoints_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let dir = format!("{}/private-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     std::fs::create_dir_all(&dir).unwrap();
-    let (journal, checkpoint) = (format!("{dir}/journal"), format!("{dir}/checkpoint"));
+    let journal = format!("{dir}/journal");
     fresh(&journal);
     let name = Stopping::run(&["--journal", &journal, &pinned("busybox")]);
     let name: &str = &name;
     pbox(&["exec", name, "true"]);
     let branch = Stopping::start(&["branch", name]);
     let branch: &str = &branch;
-    pbox(&["checkpoint", name, &checkpoint]);
+    let checkpoint = pbox(&["checkpoint", name, "kept"]).trim().to_owned();
     pbox(&["stop", name]);
     pbox(&["stop", branch]);
     let mode = |file: &str| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
