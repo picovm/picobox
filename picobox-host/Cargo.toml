@@ -10,7 +10,7 @@ publish.workspace = true
 
 # The host's side but for the VMM: images (pulling them and converting their layers,
 # src/oci/ and src/store.rs), journals, live environments, and the
-# kernel a VM boots; and over them the `pbox` command (src/bin/pbox.rs:
+# kernel a VM boots; and over them the `pbox` command (src/bin/pbox/:
 # journals, live environments) and `pbox-images` (src/bin/pbox-images.rs,
 # the commands of images, which `pbox` execs; src/bin/args.rs both's).
 # The Python binding (picobox-py) is a crate of its own. Unit tests sit
@@ -22,7 +22,7 @@ doctest = false
 
 [[bin]]
 name = "pbox"
-path = "src/bin/pbox.rs"
+path = "src/bin/pbox/main.rs"
 test = false
 
 [[bin]]

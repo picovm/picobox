@@ -1,0 +1,110 @@
+//! The `pbox` command (`args::USAGE`; the README's Commands table says what
+//! each does, `docs/running.md` how), but for the commands of images,
+//! which it execs `pbox-images` for (pbox-images.rs). It takes docker's arguments for `run`,
+//! `run -d`, `exec`, `stop`, and `rm -f`, so harnesses that drive docker's
+//! command line can drive this one.
+
+// Each unsafe block with a `// SAFETY:` comment saying why it holds
+// (docs/vmm.md, "unsafe").
+#![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
+
+#[path = "../args.rs"]
+mod args;
+mod envs;
+mod exec;
+mod run;
+
+use picobox_host::counts;
+use picobox_host::env::{api_socket, stop};
+use picobox_host::{COMMIT, store};
+use std::error::Error;
+use std::{env, io, process};
+
+fn main() {
+    raise_fd_limit();
+    if let Err(e) = pbox() {
+        eprintln!("pbox: {e}");
+        process::exit(1);
+    }
+}
+
+/// Each guest socket is two host fds (the socket and its epoll), too many
+/// for the usual soft limit of 1024; as docker and Go do, it goes up to
+/// the hard one.
+fn raise_fd_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the kernel writes the rlimit `limit` is.
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    limit.rlim_cur = limit.rlim_max;
+    // SAFETY: the kernel reads the rlimit `limit` is.
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+}
+
+fn pbox() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let data = &store::data_dir();
+    match args.as_slice() {
+        ["--version"] => {
+            println!("pbox {}", COMMIT);
+            Ok(())
+        }
+        ["--help" | "-h" | "help"] => {
+            println!("{}", args::USAGE);
+            Ok(())
+        }
+        // Environments
+        ["run", rest @ ..] => run::run_command(data, rest),
+        ["exec", rest @ ..] => exec::exec_command(data, rest),
+        ["stop", name] | ["rm", "-f", name] => Ok(stop(&api_socket(data, name)?)?),
+        ["ps" | "ls"] => envs::ps(data, false),
+        ["ps" | "ls", "--json"] => envs::ps(data, true),
+        // Snapshots and branches
+        ["snapshot", name] => envs::snapshot(data, name),
+        ["branch", name] if let Ok(socket) = api_socket(data, name) => envs::branch(&socket),
+        ["branch", journal, "--at", n, owner @ ..] => envs::branch_at(data, journal, n, owner),
+        ["branch", file, owner @ ..] => envs::branch_checkpoint(data, file, owner),
+        ["checkpoint", name, checkpoint] => envs::checkpoint(data, name, checkpoint),
+        ["restore", file, owner @ ..] => envs::restore(data, file, owner),
+        // Journals
+        ["replay", journal, "--at", n, owner @ ..] => envs::replay_at(data, journal, n, owner),
+        ["replay", flags @ .., file] => run::replay(data, flags, file),
+        ["journal", flags @ .., file] if flags.iter().all(|f| *f == "-v") => {
+            run::journal(file, flags.contains(&"-v"))
+        }
+        _ => images(),
+    }
+}
+
+/// The commands of images (pull, load, build, gc, and cp): exec
+/// `pbox-images`, so `pbox` links none of their code (running.md).
+fn images() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::process::CommandExt;
+    let e = pbox_images()?.args(env::args_os().skip(1)).exec();
+    Err(format!("pbox-images: {e}").into())
+}
+
+/// `pbox-images`, the binary beside this one (one build: running.md).
+fn pbox_images() -> io::Result<process::Command> {
+    Ok(process::Command::new(env::current_exe()?.with_file_name("pbox-images")))
+}
+
+/// The stat a flag asks for, if it is `--stat` or `--stat=json`.
+fn stat_form(flag: &str) -> Option<counts::Form> {
+    match flag {
+        "--stat" => Some(counts::Form::Lines),
+        "--stat=json" => Some(counts::Form::Json),
+        _ => None,
+    }
+}
+
+/// A process id, `--end-with`'s.
+fn pid(n: &str) -> Result<u32, Box<dyn Error>> {
+    Ok(n.parse().map_err(|_| format!("{n}: not a process id"))?)
+}
+
+/// A new environment's or snapshot's name, printed (as `pbox run -d`'s is).
+fn print_name(name: &str) -> Result<(), Box<dyn Error>> {
+    println!("{name}");
+    Ok(())
+}
