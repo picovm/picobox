@@ -140,11 +140,6 @@ impl<'a> Index<'a> {
         &self.dentries[dir.off as usize..][..dir.children()]
     }
 
-    /// `dir`'s child `name`, by binary search.
-    pub fn find(&self, dir: &Inode, name: &[u8]) -> Option<&'a Dentry> {
-        Some(&self.children(dir)[self.search(dir, name).ok()?])
-    }
-
     /// Where `name` is among `dir`'s children (sorted by name), or would
     /// be, by binary search, comparing keys before names.
     pub fn search(&self, dir: &Inode, name: &[u8]) -> Result<usize, usize> {

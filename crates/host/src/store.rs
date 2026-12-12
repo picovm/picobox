@@ -781,7 +781,7 @@ mod tests {
         ];
         let index =
             [include_str!("../../image/src/index.rs"), include_str!("../../image/src/merge.rs")];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "01da764a4f48148f"));
-        assert_eq!((INDEX, digest(&index).as_str()), (13, "6a670427de356a49"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "905830098d78a170"));
+        assert_eq!((INDEX, digest(&index).as_str()), (13, "80bb276d59b0a762"));
     }
 }

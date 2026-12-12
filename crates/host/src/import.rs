@@ -100,7 +100,7 @@ pub fn etc(out: &mut File) -> io::Result<()> {
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
-    use kernook_image::index::{Index, Inode, key};
+    use kernook_image::index::{Dentry, Index, Inode, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -109,6 +109,11 @@ mod tests {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// `dir`'s child `name` in `index`, which must be there.
+    fn child<'a>(index: &Index<'a>, dir: &Inode, name: &[u8]) -> &'a Dentry {
+        &index.children(dir)[index.search(dir, name).unwrap()]
+    }
 
     /// Where one test builds its layout.
     fn scratch(name: &str) -> PathBuf {
@@ -355,8 +360,8 @@ mod tests {
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).at, img.lookup(&["bin", "sh"]).at);
         assert_eq!((bb, img.inode(bb).nlink), (sh, 2));
         let index = img.index();
-        let bin = index.inode(index.find(&index.inodes[0], b"bin").unwrap());
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(bin, name).unwrap().ino);
+        let bin = index.inode(child(&index, &index.inodes[0], b"bin"));
+        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&index, bin, name).ino);
         assert_eq!((bb, index.inodes[bb as usize].nlink), (sh, 2), "in the index too");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
@@ -562,8 +567,8 @@ mod tests {
         assert_eq!(ax.1, bx.1, "at the same place in each");
         let index = img.index();
         let ino = |dir, name| {
-            let dir = index.inode(index.find(&index.inodes[0], dir).unwrap());
-            index.find(dir, name).unwrap().ino
+            let dir = index.inode(child(&index, &index.inodes[0], dir));
+            child(&index, dir, name).ino
         };
         let [ax, cy, bx, dy] = [(b"a", b"x"), (b"c", b"y"), (b"b", b"x"), (b"d", b"y")]
             .map(|(dir, name)| ino(&dir[..], &name[..]));
@@ -584,7 +589,7 @@ mod tests {
         let upper = tar_layer(|t| file(t, ".wh.b", b""));
         let img = build("link-whiteout", GZIP, &[lower, upper]).unwrap();
         let index = img.index();
-        let a = index.find(&index.inodes[0], b"a").unwrap();
+        let a = child(&index, &index.inodes[0], b"a");
         assert_eq!(index.inode(a).nlink, 1);
     }
 

@@ -137,8 +137,9 @@ fn busybox_files() {
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
     let img = layers[0];
-    let etc = img.inode(img.find(&img.inodes[0], b"etc").unwrap());
-    let passwd = img.inode(img.find(etc, b"passwd").unwrap());
+    let child = |dir, name: &[u8]| &img.children(dir)[img.search(dir, name).unwrap()];
+    let etc = img.inode(child(&img.inodes[0], b"etc"));
+    let passwd = img.inode(child(etc, b"passwd"));
     let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
@@ -152,7 +153,7 @@ fn busybox_files() {
 fn inode_numbers_are_index_inodes() {
     let (index, _) = busybox().split_last().unwrap();
     let index = Index::new(index);
-    let at = |dir, name: &str| index.find(dir, name.as_bytes()).unwrap();
+    let at = |dir, name: &str| &index.children(dir)[index.search(dir, name.as_bytes()).unwrap()];
     let root = &index.inodes[0];
     let (bin, etc) = (at(root, "bin"), at(root, "etc"));
     let inos = [at(index.inode(etc), "hosts"), at(index.inode(bin), "sh"), bin];

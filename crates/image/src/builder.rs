@@ -56,10 +56,6 @@ impl Node {
         Self::new(Kind::Dir, mode)
     }
 
-    pub fn symlink(target: &str) -> Self {
-        Self::new(Kind::Symlink(target.into()), 0o777)
-    }
-
     fn is_dir(&self) -> bool {
         matches!(self.kind, Kind::Dir)
     }

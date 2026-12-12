@@ -9,7 +9,7 @@ pub mod cases;
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
-use kernook_image::{Builder, Node};
+use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -257,7 +257,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     for (at, content) in files {
         let node = match content {
             Content::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
-            Content::Symlink(target) => Node::symlink(target),
+            Content::Symlink(target) => Node::new(Kind::Symlink(target.as_bytes().into()), 0o777),
             Content::Dir(mode) => Node::dir(*mode),
             Content::Link(target) => tree.get(target).unwrap().clone(),
             Content::Whiteout => {
