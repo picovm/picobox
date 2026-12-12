@@ -1,18 +1,6 @@
-//! Counts and values past Linux's limits, each refused (or cut) before
-//! the call touches the memory they would name: more iovecs than
-//! UIO_MAXIOV for readv, writev, sendmsg, and recvmsg (2^40 of them once
-//! ran the kernel out of memory), and a sendmmsg of more messages than
-//! that sends that many; epoll_wait's maxevents outside 1 to
-//! INT_MAX / 12 (glibc widens -1 with its sign, which once overflowed);
-//! poll's nfds past RLIMIT_NOFILE; TIOCSPGRP's negative group (whose ^C
-//! once signalled pid 1); an eventfd write of 2^64 - 1 past a count of 1
-//! (Linux's EINVAL, EAGAIN here); offsets past
-//! i64::MAX, each EINVAL (pread64, pwrite64, preadv, sendfile; a device's
-//! read at -1 once overflowed its position), or EOVERFLOW (a file's mmap;
-//! an anonymous shared one's offset ignored); a file truncated to
-//! i64::MAX, its stat (st_blocks once overflowed); and fcntl's F_DUPFD
-//! from past RLIMIT_NOFILE (Linux's EINVAL, EMFILE here; from 2^64 - 1
-//! once overflowed).
+//! Counts and values past Linux's limits, each refused (or cut) before the
+//! call touches memory: iovec and message counts, maxevents, nfds, negative
+//! groups, eventfd counts, offsets past i64::MAX, and F_DUPFD's minimum.
 
 #![no_std]
 #![no_main]

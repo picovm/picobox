@@ -1,7 +1,6 @@
-//! An alarm due while the program makes syscalls that never block (a
-//! loop of clock reads, each a syscall of 10 us of virtual time) fires at the first
-//! syscall past it, not when the thread's slice is up: the handler marks
-//! its run with a getpid, which the test finds in the trace.
+//! An alarm due during a loop of clock reads fires at the first syscall
+//! past it, not when the slice is up: the handler's getpid marks it in
+//! the trace.
 
 #![no_std]
 #![no_main]

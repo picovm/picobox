@@ -1,7 +1,5 @@
-//! A clone with CLONE_PARENT makes a sibling, not a child: its parent is
-//! its caller's, which reaps it, and the caller has no child to wait for.
-//! With an argument, pid 1 (in the VM; natively, a child of the harness)
-//! clones so: EINVAL, as pid 1 has no parent to give, so against fixed text.
+//! CLONE_PARENT makes a sibling, not a child, reaped by the caller's
+//! parent. With an argument, pid 1 clones so: EINVAL (no parent to give).
 
 #![no_std]
 #![no_main]

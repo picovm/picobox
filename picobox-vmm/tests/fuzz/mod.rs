@@ -1,9 +1,8 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target, picobox-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
-//! (`picobox_vmm::live`)
-//! respond or refuse it (`Exit::Violation`), never a panic or the host's
-//! error.
+//! (`picobox_vmm::live`) respond or refuse it (`Exit::Violation`), never a
+//! panic or the host's error.
 
 use picobox_abi::*;
 use picobox_vmm::live::{HostIo, Input, Live};
@@ -33,8 +32,7 @@ impl HostIo for Stdin {
 
 /// A TCP listener and a UDP socket on one loopback port: where every
 /// sockaddr the guest gives goes, so nothing dials out. Another port if
-/// another process's UDP socket has the listener's (2 of 5,377 runs beside
-/// a loop of tests).
+/// another process's UDP socket has the listener's.
 fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {

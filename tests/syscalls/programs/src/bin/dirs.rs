@@ -1,9 +1,6 @@
-//! A directory's names over the image's: removed, made again as another
-//! type, renamed and renamed over, linked, and listed while removed, in
-//! the fixture's `lower` (the image's) and in a directory made here with
-//! the same files (none of them the image's). A listing prints its names
-//! a line each, as getdents gave them (syscalls.rs's `dirs` sorts the
-//! host's: their order is its file system's).
+//! A directory's names over the image's: removed, remade, renamed, linked,
+//! and listed while removed, in the image's `lower` and in a copy made here.
+//! Listings print names in getdents order (syscalls.rs sorts the host's).
 
 #![no_std]
 #![no_main]
@@ -127,9 +124,8 @@ fn remove_all(dir: &Path) {
 /// record gave: the same names follow.
 fn seek(dir: &Path) {
     let fd = guest::open(dir.cstr(), O_RDONLY | O_DIRECTORY) as u64;
-    // The names from where the file is to the end, a record a read, joined
-    // in `out`; `here` lseeks to where it is before each read; `mark` is
-    // the position after the third record.
+    // `here` lseeks to where it is before each read; `mark` is the
+    // position after the third record.
     let rest = |out: &mut [u8; 512], here: bool, mark: &mut i64| {
         let (mut used, mut dents, mut count) = (0, [0u8; 32], 0);
         loop {
@@ -298,9 +294,8 @@ fn names(dir: &str) {
     let p = |name: &str| path!("{dir}/{name}");
     println!("== {dir}");
     // Names added before, between, and after the image's, and one of its
-    // removed: in one read, and a record at a time. Some share their first
-    // eight bytes (a directory's added names are ordered by them first),
-    // around eight bytes long, one a prefix of others.
+    // removed. Some share their first eight bytes (added names are ordered
+    // by them first), one a prefix of others.
     let long = ["abcdefgh0", "abcdefgha", "abcdefghij", "abcdefgh", "abcdefgi", "abcdefg"];
     for name in ["a", "c", "e", "g"].iter().chain(&long) {
         write_file(&p(name), path!("{name}\n").cstr().to_bytes());

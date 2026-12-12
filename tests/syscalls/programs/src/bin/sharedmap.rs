@@ -1,13 +1,7 @@
-//! Two processes sharing a file's pages the way Wine 10+ shares its
-//! session memory (server/mapping.c, ntdll's map_file_into_view): the
-//! server makes a temporary file, grows it (a byte written past the end,
-//! then truncated back), unlinks it, and maps it MAP_SHARED to write; the
-//! client gets the fd over a unix socket (SCM_RIGHTS) and maps it to read,
-//! MAP_PRIVATE (Wine counts on Linux showing a file's later changes in a
-//! private mapping's pages not written), or MAP_SHARED. Each sees the
-//! other's writes, a page the client read before the server first wrote
-//! it too, and so after the server grows the file and maps the new part.
-//! Then a mapping far past a file's end, which the kernel can't write.
+//! Two processes sharing an unlinked file's pages as Wine 10+ shares its
+//! session memory: the client's MAP_PRIVATE or MAP_SHARED mapping sees the
+//! server's writes, also after it grows the file. Then a mapping far past
+//! a file's end, which the kernel can't write.
 
 #![no_std]
 #![no_main]
@@ -124,11 +118,9 @@ fn main() -> u64 {
     0
 }
 
-/// Far past the end of a file: the kernel's own write there, a signal's
-/// frame on a stack there or a child's tid, finds no page (Linux's
-/// SIGBUS, which a kernel's access takes as EFAULT): the process is
-/// killed by SIGSEGV, as for a stack it can't write, and the child runs
-/// on, its tid not written.
+/// Far past the end of a file, the kernel's own write (a signal frame, a
+/// child's tid) finds no page: the process is killed by SIGSEGV, as for a
+/// stack it can't write, and the child runs on, its tid not written.
 fn past_the_end() {
     const FAR: u64 = 1 << 46;
     let path = c"data/far";

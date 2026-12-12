@@ -1,8 +1,5 @@
-//! A splice whose write can't go ahead consumes nothing of its input, as
-//! Linux's: into a pipe with no reader, or a Unix stream shut for writing
-//! or whose peer closed, EPIPE and SIGPIPE, the source pipe still holding
-//! its bytes (and a file's offset where it was); into a full non-blocking
-//! pipe, EAGAIN.
+//! A splice whose write can't go ahead (EPIPE, EAGAIN) consumes nothing of
+//! its input.
 
 #![no_std]
 #![no_main]

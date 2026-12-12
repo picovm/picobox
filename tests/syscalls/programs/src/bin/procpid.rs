@@ -1,11 +1,5 @@
-//! /proc/<pid>, as procps's ps, pgrep, and pkill read it: a child's
-//! directory is listed in /proc, its stat names it and says whether it is
-//! a zombie (once it has exited, not yet reaped), its status its parent, its
-//! cmdline its arguments, and its exe its program; once reaped, its
-//! directory is gone, and the next child's is its own. /proc/self/stat
-//! is the running process's. /proc/self is a link to the process's
-//! number, and each /proc/<pid> lists its names and has the mount table
-//! /proc has.
+//! /proc/<pid>, as procps's ps, pgrep, and pkill read it: a child's stat,
+//! status, cmdline and exe, zombie and reaped, and /proc/self.
 
 #![no_std]
 #![no_main]
@@ -182,7 +176,6 @@ fn main() -> u64 {
             guest::exit(1);
         }
         guest::close(r);
-        // Its exec done once its cmdline says so.
         // Its exec done once its cmdline is its arguments (a while: if it
         // never is, the lines below say so).
         let me = guest::args().next().unwrap().to_bytes();

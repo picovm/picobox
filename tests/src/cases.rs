@@ -1,4 +1,4 @@
-//! Running a tier's cases (tests/commands/commands.json, tests/apps/apps.json):
+//! Running a tier's cases (tests/images/commands.json, tests/images/apps.json):
 //! each a command of a real image (pinned by digest) in the VM, its output
 //! and exit what the case expects (what docker gives for it).
 //!
@@ -18,7 +18,7 @@ use std::thread;
 /// A case, `name` unique within its image's: run as
 /// `docker run [-i] [--entrypoint E] IMAGE CMD...` (with `-i` and this
 /// input if it has `stdin`), it prints `want`. `stdin_file` names a file in
-/// its tier's scripts/ that is the input instead: a program too long for one line,
+/// tests/images/scripts/ that is the input instead: a program too long for one line,
 /// for a command that reads its program from stdin (`sh -s`, `python3 -`).
 struct Case {
     image: String,
@@ -33,12 +33,11 @@ struct Case {
     slow: bool,
 }
 
-/// The cases of `tier`, whose file is `json`.
-fn cases(tier: &str, json: &str) -> Vec<Case> {
+/// The cases in `json`.
+fn cases(json: &str) -> Vec<Case> {
     let str = |v: &Value| v.as_str().map(String::from);
-    let script = |f: String| {
-        fs::read_to_string(root().join("tests").join(tier).join("scripts").join(f)).unwrap()
-    };
+    let script =
+        |f: String| fs::read_to_string(root().join("tests/images/scripts").join(f)).unwrap();
     let spec: Value = serde_json::from_str(json).unwrap();
     let mut cases = Vec::new();
     for (name, image) in spec.as_object().unwrap() {
@@ -69,7 +68,7 @@ fn full_name(case: &Case) -> String {
 /// A tier's test: its cases (all but the slow, or with `slow` the slow
 /// ones; or those PBOX_CASE names), all at once, each named uniquely.
 pub fn check(tier: &str, json: &str, slow: bool) {
-    let cases = cases(tier, json);
+    let cases = cases(json);
     let mut names: Vec<String> = cases.iter().map(full_name).collect();
     names.sort();
     let all = names.len();

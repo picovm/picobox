@@ -1,7 +1,5 @@
-//! An orphan that ended before its parent did is pid 1's to reap at once,
-//! its grandparent still alive: pid 1 waits for any child while its child
-//! A lives on, and A's child B ends after its own child C has, unreaped.
-//! Runs only in the VM, where it is pid 1.
+//! An orphaned zombie is pid 1's to reap at once, its grandparent still
+//! alive. Runs only in the VM, where it is pid 1.
 
 #![no_std]
 #![no_main]

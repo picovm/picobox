@@ -1,14 +1,7 @@
-//! An unknown syscall must fail with -ENOSYS, each time: exits with 38.
-//! A path under /proc that isn't there is asked for twice too, and a
-//! socket of a family not there, an internet socketpair, a datagram
-//! socket's bind (it stays in the guest), an ioctl of a file, fallocate, an
-//! arch_prctl code not there, and the options, flags, and commands of
-//! other calls that aren't there (clone's and clone3's among them); a
-//! clone whose parent's tid is at a bad address makes the child anyway;
-//! mremap's MREMAP_DONTUNMAP, a socket's timeouts, and its SO_LINGER
-//! (twice) and SO_REUSEADDR; TCP_MAXSEG read, never set; a core files'
-//! limit set; an `int 0x80` from 64-bit code; rseq and set_robust_list.
-//! Then 257 syscalls not there, each once.
+//! What isn't supported fails as Linux would, or is ignored, and is logged:
+//! an unknown syscall (-ENOSYS, exits 38), and the flags, options, and
+//! commands of other calls that aren't there, each asked so the host acts
+//! on none.
 
 #![no_std]
 #![no_main]
@@ -110,10 +103,8 @@ fn main() -> u64 {
     let (file, name) = (c"/no-such-file".as_ptr() as u64, c"user.x".as_ptr() as u64);
     let _ = guest::syscall3(__NR_removexattr, file, name, 0);
     // Calls kept out: the legacy eventfd (glibc and musl call eventfd2),
-    // and CLONE_FILES for a new
-    // process (with CLONE_SIGHAND but no CLONE_VM, which Linux fails too,
-    // so the host makes no child); root's groups aren't kept (the host,
-    // not root, gets EPERM).
+    // CLONE_FILES for a new process (with CLONE_SIGHAND but no CLONE_VM,
+    // which Linux fails too), and setgroups (the host, not root, gets EPERM).
     let _ = guest::syscall3(__NR_eventfd, 0, 0, 0);
     let _ = guest::syscall3(__NR_setgroups, 0, 0, 0);
     // Tracing another process (Wine's server reads and writes a child's
@@ -128,9 +119,7 @@ fn main() -> u64 {
     if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
         return 1;
     }
-    // clone3's set_tid and its flags past clone's (a cgroup), asked so
-    // that Linux fails them too: a tid but no count, a cgroup's fd past
-    // INT_MAX.
+    // clone3's set_tid and cgroup, asked so that Linux fails them too.
     let size = size_of::<clone_args>() as u64;
     let clone3 = |args: clone_args| {
         -guest::syscall3(__NR_clone3, &raw const args as u64, size, 0) == EINVAL as i64
@@ -140,9 +129,7 @@ fn main() -> u64 {
     if !clone3(clone_args { set_tid: 1, ..none }) || !clone3(into_cgroup) {
         return 2;
     }
-    // clone's flags with no code here, asked so that Linux fails them too:
-    // a namespace (CLONE_NEWNS with CLONE_FS), a pidfd (with
-    // CLONE_PARENT_SETTID, which takes its place in clone's arguments).
+    // clone's namespace and pidfd flags, asked so that Linux fails them too.
     let clone = |flags: u32, ptid: u64| guest::syscall6(__NR_clone, flags as u64, 0, ptid, 0, 0, 0);
     let mut pidfd = 0u32;
     if -clone(CLONE_NEWNS | CLONE_FS, 0) != EINVAL as i64

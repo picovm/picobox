@@ -1,9 +1,5 @@
-//! A parent that ignores SIGCHLD (SIG_IGN, or SA_NOCLDWAIT with the
-//! default action) has its children reaped as they end, as a daemon
-//! forking per request relies on: wait4 waits for them all, then gives
-//! ECHILD. First, the stop signals and then SIGKILL, sent to a child:
-//! Linux stops it, the VM ignores them (logged as missing); either way
-//! SIGKILL ends it.
+//! A parent ignoring SIGCHLD has its children reaped as they end, as
+//! forking daemons rely on. Stop signals are ignored in the VM (logged).
 
 #![no_std]
 #![no_main]

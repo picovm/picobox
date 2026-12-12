@@ -1,9 +1,6 @@
-//! A sent signal's siginfo: kill's si_code SI_USER (its sender not named
-//! here, unlike Linux), tgkill's and tkill's SI_TKILL with the sender's pid
-//! and uid (glibc's SIGCANCEL handler acts only on SI_TKILL from its own
-//! pid: its pthread_cancel). Each is sent here, to this process or
-//! thread, and a handler with SA_SIGINFO keeps what its siginfo says; a
-//! signal sent by sigtimedwait's taker reads the same.
+//! A sent signal's siginfo: kill's SI_USER, and tgkill's and tkill's
+//! SI_TKILL with the sender's pid and uid (glibc's pthread_cancel acts
+//! only on SI_TKILL from its own pid).
 
 #![no_std]
 #![no_main]

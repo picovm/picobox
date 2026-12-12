@@ -1,9 +1,6 @@
-//! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
-//! the legacy epoll_create too; a blocked epoll_wait woken by a write or
-//! another thread's epoll_ctl, a host socket's too: the argument
-//! is a host server's port), an eventfd, a socketpair (its SO_TYPE and
-//! SO_SNDBUF read back), a poll timeout, a
-//! pipe whose reader has gone, and hundreds of fds watched, some closed.
+//! Event loops: poll, epoll (level- and edge-triggered, woken by writes and
+//! by another thread's epoll_ctl), eventfds, socketpairs, and Unix sockets.
+//! The argument is a host server's port.
 
 #![no_std]
 #![no_main]
@@ -24,9 +21,8 @@ static mut STACK: [u64; 2048] = [0; 2048];
 static mut ROUND: u32 = 0;
 static mut TODO: Todo = NOTHING;
 
-/// What the other thread does in a round, once the main thread has
-/// blocked (a 1 ms sleep): add `ctl.1` to the epoll `ctl.0` and wait 1 ms
-/// more (so the main thread has blocked again, if it can), then write 8
+/// What the other thread does in a round, after 1 ms for the main thread to
+/// block: add `ctl.1` to the epoll `ctl.0`, wait 1 ms more, then write 8
 /// bytes to `write`.
 #[derive(Clone, Copy)]
 struct Todo {
@@ -41,8 +37,7 @@ fn sleep_1ms() {
     syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
 }
 
-/// Each round's Todo; between rounds a futex wait, not an exit, which once
-/// woke every blocked thread (`wake_all`, gone).
+/// Each round's Todo; the thread waits in a futex between rounds.
 extern "C" fn other() {
     let round = || unsafe { (&raw const ROUND).read_volatile() };
     let mut seen = 0;
@@ -66,12 +61,9 @@ extern "C" fn other() {
     }
 }
 
-/// Three rounds of epoll_wait(-1) on an epoll of its own, beside an empty
-/// pipe of its own, with what `setup` (given the epoll) adds, while the
-/// other thread does what it returns: each wait's result. Each round's
-/// epoll and pipe are new, so a bit in the wake mask that is another
-/// file's by chance, waking the wait without the bit that file must
-/// give, hardly is in all three.
+/// Three rounds of epoll_wait(-1) on a new epoll beside a new empty pipe,
+/// with what `setup` adds, while the other thread does what it returns:
+/// each wait's result. New files each round make a chance wake unlikely.
 fn rounds(mut setup: impl FnMut(u64) -> Todo) -> [i64; 3] {
     [(); 3].map(|_| {
         let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
@@ -131,8 +123,8 @@ fn main() -> u64 {
     println!("still readable: {:?}", poll(ep)); // level-triggered
     // Ready: poll writes revents, after the events it leaves alone.
     println!("poll, readable: {}, events and revents {:?}", poll_ms(0), &pfd[4..]);
-    // Two ready at once, each its own struct epoll_event (sorted: the order
-    // is Linux's ready list's).
+    // Two ready at once, each its own struct epoll_event (sorted, as the
+    // order differs from Linux's).
     add(ep, w, EPOLLOUT, 8);
     let mut events = [0u8; 24];
     let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
@@ -171,16 +163,14 @@ fn main() -> u64 {
     println!("eventfd sum: {}", u64::from_le_bytes(buf));
     // Another file's writes are no edge of the pipe's, unread since.
     println!("edge, not after another file's writes: {:?}", poll(ep2));
-    // A write of nothing is no event, and finds no reader missing: Linux's
-    // pipe_write returns 0 before it looks.
+    // A write of nothing is no event, and returns 0 even with no reader.
     println!("an empty write: {}, edge {:?}", guest::write(w, b""), poll(ep2));
     let (gone, broken) = guest::pipe(O_NONBLOCK);
     guest::close(gone);
     println!("an empty write with no reader: {}", guest::write(broken, b""));
 
-    // A writer's EPOLLET entry, reported writable, then filled to EAGAIN,
-    // reports again once a read makes room (Go's netpoller and tokio
-    // write so): a pipe's, and a socketpair's.
+    // An EPOLLET writer filled to EAGAIN reports again once a read makes
+    // room (Go's netpoller, tokio): a pipe and a socketpair.
     let (pr, pw) = guest::pipe(O_NONBLOCK);
     let mut sp = [0u32; 2];
     let nonblock = (SOCK_STREAM | O_NONBLOCK) as u64;
@@ -207,9 +197,8 @@ fn main() -> u64 {
     println!("waker, after another file's epoll_ctl: {:?}", poll(ep3));
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, written again: {:?}", poll(ep3));
-    // And a write wakes an epoll_wait blocked beside a file not ready: the
-    // waker's (tokio's driver waits so, beside its signal pipe; uv sat out
-    // 10 s pool timeouts for each wake, then hung), a pipe's, a socket's.
+    // A write wakes an epoll_wait blocked beside a file not ready (tokio's
+    // driver beside its signal pipe): an eventfd, a pipe, a socket.
     guest::thread(&raw mut STACK, other);
     let waker = rounds(reported(efd, efd));
     let (pr, pw) = guest::pipe(0);
@@ -220,10 +209,9 @@ fn main() -> u64 {
     guest::write(fds[1] as u64, b"x");
     let socket = rounds(reported(fds[0] as u64, fds[1] as u64));
     println!("a write wakes a blocked EPOLLET reader: {waker:?} {pipe:?} {socket:?}");
-    // Another thread's epoll_ctl wakes it to wait on what it added: a pipe
-    // readable already, one written to after, a host socket the host's
-    // server answers after (it answers the other thread's write: tokio
-    // registers a connection so, its driver already waiting).
+    // Another thread's epoll_ctl wakes it to wait on what was added (tokio
+    // registers a connection while its driver waits): a pipe readable
+    // already, one written to after, and a host socket answered after.
     let (r, w) = guest::pipe(0);
     guest::write(w, b"x");
     let ready = rounds(|ep| Todo { ctl: Some((ep, r)), ..NOTHING });
@@ -326,9 +314,8 @@ fn main() -> u64 {
         );
     }
 
-    // A seqpacket pair (Rust's spawning uses one), through sendmsg and
-    // recvmsg (struct msghdr: name, its length, iovecs, how many, control,
-    // its length, flags); MSG_DONTWAIT on a blocking end fails at once.
+    // A seqpacket pair (Rust's process spawning), through sendmsg and
+    // recvmsg; MSG_DONTWAIT on a blocking end fails at once.
     syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     let (h, i) = (*b"h", *b"i");
@@ -343,9 +330,8 @@ fn main() -> u64 {
     println!("seqpacket: sent {sent}, got {n}: {:?}", core::str::from_utf8(&got));
     let empty = syscall4(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
     println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
-    // Its type, what waits (FIONREAD: both messages), a peek
-    // that leaves the message for the read, and the unnamed sender's
-    // address, empty.
+    // Its type, FIONREAD (both messages), a peek that leaves the message,
+    // and the unnamed sender's empty address.
     let (mut ty, mut ty_len) = (0u32, 4u32);
     let (tp, lp) = (&raw mut ty as u64, &raw mut ty_len as u64);
     guest::syscall6(__NR_getsockopt, b, SOL_SOCKET as u64, SO_TYPE as u64, tp, lp, 0);
@@ -362,9 +348,8 @@ fn main() -> u64 {
         ty == SOCK_SEQPACKET
     );
 
-    // A timeout counts from the start of the wait, even while unrelated
-    // events wake it to check again: a child writes to a pipe and reads the
-    // clock (so virtual time passes) until the parent's poll ends.
+    // A timeout counts from the start of the wait, though unrelated events
+    // wake it: a child writes to a pipe until the parent's poll ends.
     let (stop_r, stop_w) = guest::pipe(O_NONBLOCK);
     let mut ts = [0u64; 2];
     let mut now = || {

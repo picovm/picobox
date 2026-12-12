@@ -1,8 +1,6 @@
-//! A terminal's last end closed by close_range, by dup2 over its fd, or
-//! at exec (close-on-exec), with /dev/pts a link to /proc/self/fd: its
-//! /dev/pts/N's removal walks to the fd being closed, which reads as
-//! closed (no second close of the file). In the VM only: the host's
-//! /dev/pts is a mount.
+//! A terminal's last end closed by close_range, dup2, or exec, with
+//! /dev/pts a link to /proc/self/fd: the walk to remove /dev/pts/N finds
+//! the fd closed. In the VM only: the host's /dev/pts is a mount.
 
 #![no_std]
 #![no_main]

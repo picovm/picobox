@@ -1,7 +1,5 @@
-//! A blocking write to a pipe over 1 MiB takes what fits, a short count,
-//! where Linux's waits for its reader and goes on until all is in (so not
-//! compared with the host; bigwrite.rs has one under it, all of it, as
-//! Linux's). The pipe's room is its 64 KiB at the write.
+//! A blocking pipe write over 1 MiB takes what fits, a short count, where
+//! Linux's waits until all is in (so not compared with the host).
 
 #![no_std]
 #![no_main]

@@ -41,9 +41,17 @@ impl Drop for Owned {
     }
 }
 
+/// The built `pbox`, and `pbox-images` beside it, as a command's arguments.
+fn pbox_exe() -> &'static str {
+    picobox_tests::pbox().to_str().unwrap()
+}
+fn pbox_images() -> String {
+    picobox_tests::pbox().with_file_name("pbox-images").to_str().unwrap().into()
+}
+
 /// `pbox`, run from the repository.
 fn pbox_command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_pbox"));
+    let mut c = Command::new(pbox_exe());
     c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
     c
 }
@@ -52,10 +60,9 @@ fn pbox(args: &[&str]) -> String {
     String::from_utf8(pbox_command().args(args).output().unwrap().stdout).unwrap()
 }
 
-/// An environment or snapshot a test started (its name), stopped
-/// when dropped, a panic's too; one the test stopped itself is gone, its
-/// stop here failing unseen. Bounded: a panic can leave one wedged (a
-/// full journal FIFO, a snapshot out of fds), whose stop would wait.
+/// An environment or snapshot a test started (its name), stopped when
+/// dropped, on a panic too. Bounded: a panic can leave one wedged (a full
+/// journal FIFO), whose stop would wait.
 struct Stopping(String);
 
 impl Stopping {
@@ -70,14 +77,9 @@ impl Stopping {
     }
 }
 
-/// `pbox run -d <args>` ending with this process (`--end-with`), so a test
-/// run killed leaves none: what a case that needs only an environment
-/// starts (`served`). These start the forked server instead, so the
-/// user's default stays tested: the `--trace` and `--stat` refusals, a
-/// busy environment's stop (by the socket peer's pid), the journal FIFOs
-/// (`a_failed_stop_fails`, `recording_to_a_fifo`), a plain one and its
-/// stop (`pid_1_is_our_init`); and two that need it: a killed server's
-/// leftovers (its starter gone), and `--publish`'s, whose refusals are checked.
+/// `pbox run -d <args>` ending with this process (`--end-with`), so a
+/// killed test run leaves none. Some cases start the default forked server
+/// instead, so it stays tested too.
 fn detached(args: &[&str]) -> Command {
     let owner = std::process::id().to_string();
     let mut run = pbox_command();
@@ -100,10 +102,9 @@ fn ends_with_its_owner(args: &[&str]) {
     }
 }
 
-/// The name `run`, a `detached` one, prints once its environment is up; it
-/// must succeed (its errors shown). Its server, this process's child,
-/// serves the environment to the end, so isn't waited for; it ends with
-/// the thread that started it (PR_SET_PDEATHSIG).
+/// The name `run` (a `detached` one) prints once its environment is up.
+/// Its server serves on, so isn't waited for; it ends with the thread
+/// that started it (PR_SET_PDEATHSIG).
 #[allow(clippy::zombie_processes)] // it serves on, not waited for
 fn served(run: &mut Command) -> String {
     let mut child = run.stdout(Stdio::piped()).spawn().unwrap();
@@ -122,7 +123,7 @@ impl std::ops::Deref for Stopping {
 
 impl Drop for Stopping {
     fn drop(&mut self) {
-        let stop = ["10", env!("CARGO_BIN_EXE_pbox"), "stop", &self.0];
+        let stop = ["10", pbox_exe(), "stop", &self.0];
         let _ = Command::new("timeout").args(stop).output();
     }
 }
@@ -130,7 +131,7 @@ impl Drop for Stopping {
 /// An image, pinned as the tests pin it.
 fn pinned(name: &str) -> String {
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/commands/commands.json")).unwrap();
+        serde_json::from_str(include_str!("../images/commands.json")).unwrap();
     spec[name]["image"].as_str().unwrap().into()
 }
 
@@ -147,10 +148,8 @@ fn console_only_when_asked() {
     assert!(stderr(&["--console"]).contains("missing /proc/no-such-file"));
 }
 
-/// `pbox run -i`'s guest waits for stdin in POLL, not in its RECV on
-/// CONTROL: while a reader waits, another process sleeps and writes
-/// (part of a line, which reaches stdout as it is written), and only
-/// then does the input come.
+/// `pbox run -i`'s guest waits for stdin in POLL, not in a RECV on
+/// CONTROL: while a reader waits, another process still runs and writes.
 #[test]
 fn an_interactive_run_waits_for_stdin_in_poll() {
     let script = "(sleep 1; printf slept) & read line; echo \" got $line\"; wait";
@@ -209,11 +208,9 @@ fn trace_only_when_asked() {
     assert!(why.contains("--trace traces a run, not an environment (-d)"), "{why}");
 }
 
-/// A trace's line joins its journal: cat's two sendfiles from stdin, at
-/// indexes 0 and 1, are the journal's events 0 and 1 (its 3 bytes,
-/// then the end); each line has the instructions it took (each its own,
-/// not a count so far). A replay of the journal cut short says where the
-/// guest was when it failed.
+/// A trace line carries its journal index (cat's two sendfiles are events
+/// 0 and 1) and the instructions that call took. A replay of the journal
+/// cut short says where the guest was when it failed.
 #[test]
 fn a_trace_line_joins_its_journal() {
     let image = pinned("busybox");
@@ -250,13 +247,10 @@ fn a_trace_line_joins_its_journal() {
     assert!(failed.contains("asked for input past its end"), "{failed}");
 }
 
-/// `--stat`'s fields after the run, on stderr: `--stat` a line each
-/// (the value, then the name), `--stat=json` one JSON line, the same
-/// names; stdout and the exit code the program's. A run and a replay of
-/// its journal count the same instructions; its times are in order. Where
-/// the host has no counter (perf_event_paranoid, no PMU) `instructions`
-/// is unavailable (null), and the counts that need it aren't compared.
-/// An environment (`-d`) refuses it.
+/// `--stat` prints its fields on stderr, a line each or (`--stat=json`) one
+/// JSON line, leaving stdout and the exit code to the program. A run and
+/// its replay count the same instructions. Where the host has no counter
+/// (perf_event_paranoid, no PMU) they are null. `-d` refuses it.
 #[test]
 fn stat_counts_a_run_from_the_host() {
     let image = pinned("busybox");
@@ -335,10 +329,8 @@ fn stat_counts_a_run_from_the_host() {
     }
 }
 
-/// `--stat`'s `branches`, the guest's retired branch instructions: two runs
-/// of one program count the same, and a loop that runs once more
-/// counts more. Where the host has no counter, or no branch counter, it is
-/// unavailable (null).
+/// `--stat`'s `branches`: two runs of one program count the same, and a
+/// loop that runs once more counts more. Null without a branch counter.
 #[test]
 fn stat_counts_a_runs_branches() {
     let image = pinned("busybox");
@@ -361,13 +353,10 @@ fn stat_counts_a_runs_branches() {
     assert!(longer > first, "{longer:?} after {first:?}");
 }
 
-/// `pbox exec --stat[=json]` prints, on stderr, the guest's instructions
-/// and branches from the EXEC to the EXITED: a busy loop's more than
-/// `true`'s, before it and after (a counter that ran from the server's
-/// start would count the second `true` past the loop), and `--stat` the
-/// same fields as lines. Where `pbox run --stat` counts, so does exec; where it doesn't
-/// (the host has no counter), each is unavailable (null). A plain exec
-/// prints no stat.
+/// `pbox exec --stat[=json]` counts one command, from EXEC to EXITED: a
+/// busy loop counts more than `true` before and after it (a counter run
+/// from the server's start would not). Null where the host can't count;
+/// a plain exec prints no stat.
 #[test]
 fn exec_stat_counts_a_command() {
     let env = Stopping::run(&[&pinned("busybox")]);
@@ -415,27 +404,24 @@ fn can_count() -> bool {
 }
 
 /// pbox needs nothing but itself to name the kernel's functions: a copy
-/// elsewhere, run where no tool is on the PATH (llvm-addr2line, a build's
-/// ELF read by path, as before), names them in the report of a replay
-/// that fails.
+/// run with an empty PATH names them in a failed replay's report.
 #[test]
 fn pbox_alone_names_the_kernels_functions() {
     let dir = format!("{}/alone-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     std::fs::create_dir_all(&dir).unwrap();
     let copy = format!("{dir}/pbox");
-    std::fs::copy(env!("CARGO_BIN_EXE_pbox"), &copy).unwrap();
+    std::fs::copy(pbox_exe(), &copy).unwrap();
     // For a pull, if its image isn't here yet.
     let images = format!("{dir}/pbox-images");
     let _ = std::fs::remove_file(&images);
-    std::fs::hard_link(env!("CARGO_BIN_EXE_pbox-images"), images).unwrap();
+    std::fs::hard_link(pbox_images(), images).unwrap();
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
         command.env("PBOX_DATA", picobox_host::store::data_dir());
         command.current_dir(&dir).args(args);
-        // Another test's fork between the copy's open and its close holds
-        // the copy's write fd until that child's exec (O_CLOEXEC closes it
-        // only then): ETXTBSY a moment, retried as Go's own tests do.
+        // Another test's fork can hold the copy's write fd until its exec:
+        // ETXTBSY for a moment, retried.
         for _ in 0..50 {
             match command.output() {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
@@ -452,8 +438,7 @@ fn pbox_alone_names_the_kernels_functions() {
     let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
     let run = ["run", "-i", "--journal", &journal, &pinned("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
-    // The journal less its last event (each a u32 length, then its
-    // bytes).
+    // The journal less its last event (each a u32 length, then bytes).
     let mut bytes = std::fs::read(&journal).unwrap();
     let (mut at, mut last) = (0, 0);
     while at < bytes.len() {
@@ -525,12 +510,9 @@ fn replay_console() {
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
-/// A journal recorded with `--console` replays without it, the header holding
-/// no level: the console takes no heap, so it can't move where a run runs out
-/// of memory (when it kept each missing path, this one replayed without it
-/// printed more lines before its end, 120, not 103, and diverged). The
-/// paths are long, so that few (500 a line, each a line of the console) would
-/// take that much heap.
+/// A journal recorded with `--console` replays without it: the console
+/// takes no heap, so it can't move where a run runs out of memory. The
+/// missing paths are long, so keeping them would take enough heap to show.
 #[test]
 fn a_run_with_its_console_replays_without() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/console.pbox"));
@@ -586,10 +568,8 @@ fn stop_a_busy_environment() {
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
     assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
     pbox_command().args(["stop", &id]).status().unwrap();
-    // At stop's answer the name is free and the socket gone; the process
-    // exits after, in KVM's teardown (15-20 ms idle; environments.md), given
-    // five seconds: at load 20-38 it took over one. Under B a busy step
-    // is cancelled once its client goes, so its stop is an idle one.
+    // At stop's answer the socket is gone; the process exits after, in
+    // KVM's teardown (environments.md), given five seconds on a loaded host.
     let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
@@ -600,10 +580,8 @@ fn stop_a_busy_environment() {
     assert_eq!(ready, 1, "its VM is left running");
 }
 
-/// A stop ends the environment at once, as `docker kill` (init exits at
-/// CONTROL's end): an entrypoint that ignores SIGTERM and spins on
-/// syscalls kept the stop waiting for good while init gave it a second's
-/// grace, which the guest's virtual clock never reached.
+/// A stop ends the environment at once, as `docker kill` does: an
+/// entrypoint that ignores SIGTERM and spins on syscalls doesn't hold it.
 #[test]
 fn a_stop_waits_for_no_entrypoint() {
     let script = "trap '' TERM; while :; do echo > /dev/null; done";
@@ -626,9 +604,8 @@ fn a_stop_waits_for_no_entrypoint() {
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
-/// A command whose client hung up (a harness's timeout) is cancelled
-/// (init's SIGNAL of SIGKILL: its process group killed), and the environment goes
-/// on: the next command runs, and nothing of the cancelled one is left.
+/// A command whose client hung up is cancelled (its process group
+/// killed), and the environment goes on with nothing of it left.
 #[test]
 fn a_cancelled_command_ends_alone() {
     let name = Stopping::run(&[&pinned("busybox")]);
@@ -696,10 +673,8 @@ fn a_stopped_environment_goes_on() {
 }
 
 /// `pbox stop` returns once the journal is whole, however long its end
-/// takes to write (a loaded host's disk): the environment took the
-/// request, so it isn't killed as a busy one is, its journal cut short.
-/// Here the journal is a FIFO, kept full from the wait for the first
-/// command until two seconds into the stop: then it replays.
+/// takes to write: a stop the environment took isn't killed. Here the
+/// journal is a FIFO kept full until two seconds into the stop.
 #[test]
 fn stop_waits_for_the_journal() {
     let fifo = format!("{}/stop-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -718,11 +693,9 @@ fn stop_waits_for_the_journal() {
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
 }
 
-/// A stop the environment took but couldn't end as it should (here its
-/// journal's reader gone, so its next event fails) fails: its journal
-/// is cut short. The reader is a `cat` of its own, not an fd of ours: a
-/// child another case forks holds a copy of ours until its exec, and a
-/// record written then finds a reader.
+/// A stop the environment took but couldn't finish (its journal's reader
+/// gone) fails, the journal cut short. The reader is a `cat`, not an fd
+/// of ours, which another case's fork could hold open.
 #[test]
 fn a_failed_stop_fails() {
     let tmp = env!("CARGO_TARGET_TMPDIR");
@@ -733,9 +706,8 @@ fn a_failed_stop_fails() {
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
     let name = Stopping::start(&["run", "-d", "--journal", &fifo, &pinned("busybox")]);
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
-    // The reader stopped (before the filling, or its read would take some)
-    // and the FIFO full, the stop is taken, and its next record waits
-    // until the reader is gone.
+    // With the reader stopped and the FIFO full, the stop is taken and its
+    // next record waits until the reader is gone.
     let pid = reader.id() as i32;
     unsafe { libc::kill(pid, libc::SIGSTOP) };
     unsafe { libc::waitpid(pid, &mut 0, libc::WUNTRACED) };
@@ -751,10 +723,9 @@ fn a_failed_stop_fails() {
     std::fs::remove_file(&read).unwrap();
 }
 
-/// A stop the environment can't take within its ten seconds, killed
-/// then, fails: its journal is cut short. Here the journal's FIFO is
-/// full and nobody reads it during the stop, so the stop's own POLL
-/// response waits to be written, before the server takes the request.
+/// A stop the environment can't take within ten seconds is killed and
+/// fails, the journal cut short. Here the journal's FIFO stays full, so
+/// the server never gets to take the request.
 #[test]
 fn a_killed_stop_fails() {
     use std::os::fd::AsRawFd;
@@ -769,12 +740,9 @@ fn a_killed_stop_fails() {
     std::fs::remove_file(&fifo).unwrap();
 }
 
-/// A killed stop fails, cut short, when the server's socket is gone by
-/// the time it is killed: a sweep (another `pbox ls`'s, a start's) that
-/// met the dead server first removed it, and the stop failed with ENOENT
-/// (the full CLI run, at load 3-5). The test removes the socket itself
-/// once the stop holds its connection (its server's pidfd, taken after
-/// the connect), so the race lands every time.
+/// A killed stop still fails as cut short when another `pbox ls` or start
+/// swept the dead server's socket first. The test removes the socket once
+/// the stop holds its server's pidfd, so the race lands every time.
 #[test]
 fn a_killed_stop_fails_its_socket_swept() {
     use std::os::fd::AsRawFd;
@@ -801,13 +769,10 @@ fn a_killed_stop_fails_its_socket_swept() {
     std::fs::remove_file(&fifo).unwrap();
 }
 
-/// A stop answers once the journal is whole, before the VM's teardown
-/// (closing KVM's VM waits for RCU, 15-20 ms), as `pbox run` exits before
-/// it: when the stop returns, the serving process still maps the VM's
-/// memory (its RAM, over 1 GiB), which the teardown unmaps last (torn
-/// down first, it was gone already, every time). Real time still bounds
-/// it, loosely: the maps are read microseconds after the answer, inside
-/// the teardown's 15-20 ms. And its name is free at once.
+/// A stop answers once the journal is whole, before the VM's slow
+/// teardown (closing a KVM VM waits for RCU): when it returns, the server
+/// still maps the VM's RAM (over 1 GiB), which the teardown unmaps last.
+/// The name is free at once.
 #[test]
 fn stop_answers_before_the_teardown() {
     use std::os::fd::AsRawFd;
@@ -852,10 +817,9 @@ fn a_name_with_a_slash_is_refused() {
     assert!(!made.exists(), "a record outside run/: {}", made.display());
 }
 
-/// A recorded environment of busybox (its name) at its first wait for a
-/// command, journaling to the FIFO `fifo`, and the journal so far. The
-/// FIFO's ends are ours, read and write (so pbox's open finds a reader,
-/// and ours never an end), not blocking.
+/// A busybox environment journaling to the FIFO `fifo`, at its first wait
+/// for a command, and the journal so far. We hold both ends, not blocking,
+/// so pbox's open finds a reader.
 fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     use std::os::unix::fs::OpenOptionsExt;
     mkfifo(fifo);
@@ -866,10 +830,8 @@ fn recording_to_a_fifo(fifo: &str) -> (Stopping, std::fs::File, Vec<u8>) {
     (name, pipe, journal)
 }
 
-/// Fill the empty FIFO `pipe` but for room for the POLL's response a stop
-/// wakes (32 bytes), journaled before the stop is taken: the bytes put
-/// in. Whole pages, then all but 38 bytes of the last, which a write
-/// small enough fills up first.
+/// Fill the empty FIFO `pipe` but for room for the POLL response (32
+/// bytes) journaled before a stop is taken; returns the bytes written.
 fn fill_but_a_wait(pipe: &std::fs::File) -> usize {
     use std::os::fd::AsRawFd;
     let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
@@ -884,14 +846,10 @@ fn mkfifo(path: &str) {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
 }
 
-/// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command: init has found CONTROL
-/// empty (a RECV's none yet, -EAGAIN) twice, once before its first wait
-/// and once after the busybox entrypoint's exit (its SIGCHLD) ends that
-/// wait; then nothing more is written until a client asks. A count, as
-/// the guest is deterministic, not a pause in the writing: a VMM thread
-/// preempted between the two reads makes a pause of any length, and a
-/// 10 ms one let the second read land after a test's filling.
+/// The journal `read` gives once it reaches the environment's first wait
+/// for a command: init has found CONTROL empty (-EAGAIN) twice, before its
+/// first wait and after the entrypoint's exit. A count of events, not a
+/// pause in the writing, which a preempted VMM thread can fake.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
     let none_yet = -libc::EAGAIN as i64;
@@ -931,10 +889,8 @@ fn commands_bring_the_time() {
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
 }
 
-/// A client killed while writing its request (a `pbox exec -i` with a
-/// large stdin) leaves it cut short: the environment drops it, not taking
-/// the next client's bytes as its rest, and the next command runs. Here the request is `x`, the length
-/// of the whole, and half of it.
+/// A client killed while writing its request leaves it cut short: the
+/// environment drops it, not taking the next client's bytes as its rest.
 #[test]
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
@@ -947,14 +903,14 @@ fn a_request_cut_short_is_dropped() {
     drop(cut);
     let exec = |args: &[&str]| {
         let mut timeout = Command::new("timeout");
-        timeout.args(["10", env!("CARGO_BIN_EXE_pbox"), "exec", &id]).args(args);
+        timeout.args(["10", pbox_exe(), "exec", &id]).args(args);
         timeout.output().unwrap()
     };
     let after = exec(&["echo", "ok"]);
     // Taken as the rest, the cut request's garbage may never read its
     // stdin again, and a stop taken then would wait for good.
     let mut stop = Command::new("timeout");
-    stop.args(["10", env!("CARGO_BIN_EXE_pbox"), "stop", &id]);
+    stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         Command::new("pkill")
             .args(["-KILL", "-f", "--", &format!("--name {id} ")])
@@ -965,10 +921,9 @@ fn a_request_cut_short_is_dropped() {
     assert_eq!((after.status.code(), &after.stdout[..]), (Some(0), &b"ok\n"[..]));
 }
 
-/// Each guest socket is two of the host's fds in the environment's
-/// process: under a soft limit of 1024 (systemd's default, many
-/// containers'), a guest's 600 UDP sockets (connect sends nothing) all
-/// open, held by a child in the background, and the next command runs.
+/// Each guest socket is two host fds: under a soft limit of 1024
+/// (systemd's default), a guest's 600 UDP sockets all open, and the next
+/// command runs.
 #[test]
 fn many_sockets_under_a_low_fd_limit() {
     use std::os::unix::process::CommandExt;
@@ -998,13 +953,13 @@ if os.fork() == 0:
     time.sleep(1000)";
     let exec = |args: &[&str]| {
         let mut timeout = Command::new("timeout");
-        timeout.args(["20", env!("CARGO_BIN_EXE_pbox"), "exec", &id]).args(args);
+        timeout.args(["20", pbox_exe(), "exec", &id]).args(args);
         timeout.output().unwrap()
     };
     let opened = exec(&["python3", "-c", script]);
     let after = exec(&["true"]);
     let mut stop = Command::new("timeout");
-    stop.args(["10", env!("CARGO_BIN_EXE_pbox"), "stop", &id]);
+    stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
@@ -1015,11 +970,9 @@ if os.fork() == 0:
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
 }
 
-/// `pbox run -d` lets go of the fds its caller left open: a launcher's
-/// build lock (fd 10, flock'd, not close-on-exec) stayed held for as long
-/// as the environment lived. The file is this run's own and the check is
-/// the server's fd table, not the lock: a lock could be held by anything
-/// else that has the file open (another run's pbox, a test's fork).
+/// `pbox run -d` lets go of the fds its caller left open, or a launcher's
+/// lock would stay held as long as the environment lives. The check reads
+/// the server's fd table, not the lock, which anything else could hold.
 #[test]
 fn an_environment_drops_inherited_fds() {
     use std::os::unix::fs::MetadataExt;
@@ -1079,11 +1032,10 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
-/// `pbox exec -it` from a host pty of 30x100: the guest's command
-/// is on a terminal of 24x80 all the same, what is typed reaches it (the
-/// local tty raw: `\r` goes as itself, the guest's ICRNL making it
-/// `\n`), and its exit code comes back; the host tty is as it was after;
-/// and the recorded session replays.
+/// `pbox exec -it` from a host pty of 30x100: the guest's terminal is
+/// 24x80 all the same, what is typed reaches it (the local tty raw, the
+/// guest's ICRNL turning `\r` into `\n`), the exit code comes back, the
+/// host tty is restored, and the session replays.
 #[test]
 fn exec_on_a_terminal() {
     let journal = format!("{}/terminal-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1154,9 +1106,9 @@ fn exec_t_without_a_tty() {
     assert_eq!(t.status.code(), Some(0));
 }
 
-/// `pbox exec -t`'s command has a TERM, as tmux needs, docker's: `xterm`
-/// unless the environment sets one, the client's never passed; an `-e
-/// TERM=` wins; without `-t`, none.
+/// `pbox exec -t`'s command has a TERM, as tmux needs: as docker does,
+/// `xterm` unless the environment or `-e` sets one, never the client's;
+/// without `-t`, none.
 #[test]
 fn exec_t_term_as_docker() {
     let plain = Stopping::run(&[&pinned("busybox")]);
@@ -1175,9 +1127,8 @@ fn exec_t_term_as_docker() {
     assert_eq!(term(&plain, &[]), "[]\n");
 }
 
-/// All a terminal shows arrives, what is still in it at its command's end
-/// too: 1 MiB of zeros in one write of dd's, dd the command itself, so
-/// its end follows its last bytes with no shell between.
+/// All a terminal shows arrives, even what is still buffered when the
+/// command ends: 1 MiB in one write, dd exiting right after.
 #[test]
 fn exec_t_shows_all_of_a_large_output() {
     let name = Stopping::run(&[&pinned("busybox")]);
@@ -1265,10 +1216,9 @@ fn modes(terminal: &std::fs::File) -> [libc::tcflag_t; 3] {
     [t.c_iflag, t.c_oflag, t.c_lflag]
 }
 
-/// pid 1 is our init (`/pbox-init`, as `ps` and /proc/1/cmdline show
-/// it), and an orphan's parent; the image's command runs in the background,
-/// its output dropped, the environment living on after it ends, or after
-/// one that isn't there, unsaid.
+/// pid 1 is our init (`/pbox-init`) and an orphan's parent; the image's
+/// command runs in the background, its output dropped, and the environment
+/// lives on after it ends, or when it doesn't exist.
 #[test]
 fn pid_1_is_our_init() {
     let name = format!("init-{}", std::process::id());
@@ -1296,11 +1246,9 @@ fn pid_1_is_our_init() {
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }
 
-/// A command stuck for good (a thread waiting on a lock it holds, nothing
-/// else to run) doesn't end the environment: init still awaits CONTROL,
-/// so no thread is blocked for good. Its client waits until it gives up
-/// (a harness's timeout), and the command is then cancelled, the next one
-/// running.
+/// A command stuck for good (a thread waiting on a lock it holds) doesn't
+/// end the environment, as init still awaits CONTROL: once its client
+/// gives up, the command is cancelled and the next one runs.
 #[test]
 fn a_stuck_command_is_cancelled() {
     let name = Stopping::run(&[&pinned("python")]);
@@ -1314,11 +1262,9 @@ fn a_stuck_command_is_cancelled() {
     assert_eq!((after.status.success(), after.stdout.as_slice()), (true, &b"alive\n"[..]));
 }
 
-/// An image reference that starts with `-` is an option pbox doesn't
-/// know, refused (exit 2) before any pull: `pbox run --bogus` once asked
-/// docker.io for `library/--bogus`. Its registry requests go to a proxy
-/// that refuses them (the discard port), so even a pbox that pulled would
-/// reach no network. `--addr`, `--publish`'s old name, is one too (no alias).
+/// An image reference that starts with `-` is an unknown option, refused
+/// (exit 2) before any pull. Registry requests go to a proxy that refuses
+/// them, so even a pbox that pulled would reach no network.
 #[test]
 fn an_unknown_option_is_no_image() {
     let old_addr = ["run", "-d", "--addr", "127.1.0.1", "true"];
@@ -1351,9 +1297,8 @@ fn publish_and_no_publish_are_one_or_the_other() {
     }
 }
 
-/// A VM's RAM below 64 MiB or above 63 GiB, or a command past the boot block's 512 KiB
-/// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
-/// why (`picobox_host::boot`).
+/// A VM's RAM below 64 MiB or above 63 GiB, or a command past the boot
+/// block's 512 KiB, fails before the VM is made, saying why.
 #[test]
 fn ram_and_command_must_fit() {
     let fails = |args: &[&str]| {
@@ -1372,12 +1317,9 @@ fn ram_and_command_must_fit() {
     assert!(why.contains("the command and its environment are too long"), "{why}");
 }
 
-/// A command near the boot block's 512 KiB (four arguments of 120 KiB,
-/// each under Linux's MAX_ARG_STRLEN) boots, its program finding every
-/// byte: the kernel reads the boot block out of the call area before its
-/// first call writes there (here the console's, `--console`, and stdin's read,
-/// whose response is that read's alone); and its journal replays it the
-/// same.
+/// A command near the boot block's 512 KiB boots whole: the kernel reads
+/// the boot block out of the call area before its first call writes there.
+/// Its journal replays the same.
 #[test]
 fn a_command_near_the_boot_limit() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/long.pbox"));
@@ -1396,11 +1338,10 @@ fn a_command_near_the_boot_limit() {
     assert_eq!(pbox(&["replay", journal]), out);
 }
 
-/// Out of memory (`-m 128m`), the run ends, killed (137), whether pid 1
-/// or the kernel (a read into its memory) touches the page: not a kernel
-/// panic; another process's touch ends that process alone.
-/// Files are in that memory too, as Docker's memory cgroup counts tmpfs
-/// and the page cache, but a write past it is ENOSPC, and the run goes on.
+/// Out of memory, the run ends killed (137), whether pid 1 or the kernel
+/// touches the page; another process's touch ends that process alone.
+/// Files count too, as Docker's memory cgroup counts tmpfs, but a write
+/// past the limit is ENOSPC.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -1424,11 +1365,9 @@ fn out_of_memory() {
     // The kernel's copy into fresh memory (a read) runs out instead.
     let read = "open('/dev/zero', 'rb', buffering=0).readinto(bytearray(200 << 20))";
     assert_eq!(run(read), (Some(137), String::new()));
-    // Shared anonymous memory counts too (a file, but in RAM), and its
-    // frames are freed when its last mapping goes. A page it can't be given
-    // fails the process (the copy's EFAULT, as memory.md's shared mapping's
-    // SIGBUS), and the run goes on; the heap's own end is
-    // `the_heaps_end_ends_the_run`'s.
+    // Shared anonymous memory counts too, freed with its last mapping. A
+    // page it can't be given fails the process (EFAULT here, SIGBUS on a
+    // touch; memory.md), and the run goes on.
     let shared =
         "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
     assert_eq!(run(shared), (Some(1), String::new()));
@@ -1438,14 +1377,12 @@ fn out_of_memory() {
     // serve the next.
     let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
     assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
-    // In a shell that goes on (a live environment's), the child is killed
-    // and the shell goes on (once, the run ended here too).
+    // In a shell that goes on (a live environment's), only the child is
+    // killed.
     let child = format!("python3 -c \"{grab}\"\necho $?\n");
     assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
     // The limit is on what is in use, not the most ever used: frames a
-    // program freed serve the kernel's heap after it (150,000 files' nodes
-    // once 110 MiB is freed; the heap grew only into untouched frames,
-    // and the run ended).
+    // program freed serve the kernel's heap after it.
     let big = "x = bytearray(110 << 20); x[::4096] = b'x' * len(x[::4096])";
     let files = "for i in range(150000): open('/tmp/f%d' % i, 'w').close()";
     let then = format!("python3 -c \"{big}\"\npython3 -c \"{files}\"\necho $?\n");
@@ -1478,10 +1415,9 @@ fn pid_1_out_of_memory_says_why() {
     assert!(stderr.contains("out of memory: pid 1 killed"), "{stderr}");
 }
 
-/// A snapshot keeps an environment's state, memory and files: a branch of
-/// it starts in it, its next pid the same, and goes on apart (and `pbox
-/// branch` of that prints a name the client opens); a snapshot runs no
-/// command; a stopped snapshot is gone, and so is a stopped environment.
+/// A snapshot keeps an environment's memory and files: a branch of it
+/// starts there (its next pid the same) and goes on apart. A snapshot runs
+/// no command, and once stopped is gone.
 #[test]
 fn snapshot_and_branch() {
     use picobox_host::env::Env;
@@ -1570,8 +1506,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
     let pid = record["pid"].as_i64().unwrap() as i32;
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit) };
-    // Its limit at its lowest free fd, so no new one (not 0, which a poll
-    // of one fd is past, EINVAL).
+    // Its limit at its lowest free fd, so it can open no new one.
     let fd = |entry: io::Result<std::fs::DirEntry>| entry.unwrap().file_name().into_string();
     let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
     let open: Vec<u64> = fds.map(|e| fd(e).unwrap().parse().unwrap()).collect();
@@ -1598,11 +1533,9 @@ fn a_snapshot_out_of_fds_waits_idle() {
     assert!(spent < 10, "{spent} ticks of a second spent waiting");
 }
 
-/// `pbox ps` lists environments and snapshots a line each: a branch and
-/// a snapshot of the environment, and a branch of the snapshot, each
-/// with its source and the index it was copied at, and `pbox ls` is the
-/// same; `--json` gives each record. Once the environment is stopped, its
-/// copies still name it.
+/// `pbox ps` (and `ls`) lists environments and snapshots a line each, a
+/// copy with its source and the index it was copied at; `--json` gives
+/// each record. Copies still name a stopped source.
 #[test]
 fn ps_lists_each_with_its_source() {
     let _alone = sweeps_alone();
@@ -1662,12 +1595,9 @@ fn line_of<'a>(lines: &'a str, name: &str) -> &'a str {
     line.unwrap_or_else(|| panic!("{name} not listed: {lines}"))
 }
 
-/// A snapshot copies no journal: it keeps where in the environment's it
-/// was taken, and a branch of it journals a branch of the environment's
-/// there (the commands since left out), then its own, even once the
-/// environment is stopped (a step past its timeout, as a harness's): it
-/// replays the branch. With `pbox snapshot` and `pbox branch` of a
-/// snapshot.
+/// A snapshot copies no journal, only where in the environment's it was
+/// taken: a branch of it journals from there, leaving out the commands
+/// since, even once the environment is stopped.
 #[test]
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1694,10 +1624,9 @@ fn snapshot_journals() {
     assert!(!replayed.contains("dropped"), "{replayed}");
 }
 
-/// A branch's journal points at its parent's: a branch of a
-/// branch of a recorded environment holds only its own responses, and
-/// replays as a copy of it read whole (`journal::read`) does; with
-/// its parent gone it fails, naming it.
+/// A branch's journal points at its parent's, holding only its own
+/// responses, and replays as the whole chain read flat does; with its
+/// parent gone it fails, naming it.
 #[test]
 fn branches_point_at_their_parents() {
     let journal = format!("{}/chain-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1736,14 +1665,10 @@ fn branches_point_at_their_parents() {
     std::fs::remove_file(&journal).unwrap();
 }
 
-/// A checkpoint restored from its file (`pbox restore <file>`) is a
-/// snapshot, its journal unread, and a branch of it has what the original
-/// had at the checkpoint, not what it did after, going on from its index;
-/// branched twice, two environments in the same state (its next pid too),
-/// going on apart; `pbox branch <file>` is the two steps as one, ending
-/// with `--end-with`'s process; a file that isn't there is an error, as
-/// is its journal missing; and an unrecorded environment, or its
-/// snapshot, has no checkpoint, leaving no file.
+/// `pbox restore <file>` makes a snapshot without reading the journal;
+/// its branches have what the original had at the checkpoint, each going
+/// on apart. `pbox branch <file>` does both steps as one. A missing file
+/// or journal is an error, and an unrecorded environment has no checkpoint.
 #[test]
 fn restore_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1838,16 +1763,12 @@ fn a_copys_checkpoint_is_of_its_journal() {
     std::fs::remove_file(journal).unwrap();
 }
 
-/// A restore maps its checkpoint's pages from the file (`checkpoint::read`):
-/// the restored snapshot's own checkpoint, with no step between, holds
-/// the same pages, those never touched too, and a branch's after a write,
-/// each page once, the written and the untouched; a copy of it cut short
-/// by whole pages fails its restore, as nothing would back them; a
-/// checkpoint is a new file, never through a link to one not there; and a
-/// second checkpoint written to the first one's name, once it is removed,
-/// is a new file, so the restore of the first goes on with its memory;
-/// `pbox branch <checkpoint>`, whose snapshot ends with the call, reads
-/// its pages in, owing the file nothing after.
+/// A restore maps its checkpoint's pages from the file: checkpointed again
+/// it writes the same pages, and after a write each page once. A file cut
+/// short fails its restore; a checkpoint is always a new file, never
+/// written through a link or over a removed one a restore still maps; and
+/// a one-step `pbox branch <checkpoint>` reads its pages in, needing the
+/// file no more.
 #[test]
 fn a_restores_checkpoint_is_the_one_it_restored() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1908,10 +1829,8 @@ fn a_restores_checkpoint_is_the_one_it_restored() {
     }
 }
 
-/// A checkpoint sits beside its journal and names it by its file name, as
-/// a branch's journal names its parent: their directory moved whole, it
-/// restores from the new place, and a branch of it records on from the
-/// journal there.
+/// A checkpoint names its journal by file name alone, so their directory
+/// moved whole still restores and records on.
 #[test]
 fn a_checkpoint_moves_with_its_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1947,10 +1866,8 @@ fn a_checkpoint_moves_with_its_journal() {
     std::fs::remove_dir_all(&moved).unwrap();
 }
 
-/// A snapshot's checkpoint (`pbox checkpoint <snapshot> <name>`) restores
-/// to the state the live environment's checkpoint taken at that point
-/// does: its files and its next pid, whatever the environment did after;
-/// and a branch of each records on from the environment's journal there.
+/// A snapshot's checkpoint restores to the same state (files, next pid) as
+/// the live environment's taken at that point, whatever it did after.
 #[test]
 fn a_snapshots_checkpoint_is_its_environments() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -1990,10 +1907,8 @@ fn a_snapshots_checkpoint_is_its_environments() {
     std::fs::remove_file(journal).unwrap();
 }
 
-/// A restore kept for branching (`pbox restore`) maps its checkpoint, so
-/// the snapshot's process has the file in its maps; a one-step `pbox
-/// branch <checkpoint>`, whose snapshot ends with the call, reads it in,
-/// so its branch's process maps none of it (`checkpoint::read`'s `kept`).
+/// `pbox restore` maps its checkpoint; a one-step `pbox branch
+/// <checkpoint>` reads it in and maps none of it.
 #[test]
 fn only_a_kept_restore_maps_its_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2038,9 +1953,8 @@ fn fresh(path: &str) -> &str {
     path
 }
 
-/// `bytes` as a stdin all there before the run reads it, then ended: a
-/// file's. Written to a pipe as the run goes, an input may not be there
-/// yet at a read, which the journal records as such (`journals.md`).
+/// `bytes` as a stdin all there before the run reads it (a file), so no
+/// read finds it not there yet (`journals.md`).
 fn ready_stdin(bytes: &[u8]) -> Stdio {
     let thread = std::thread::current().id();
     let path = format!("{}/stdin-{}-{thread:?}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2077,17 +1991,11 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
     branches
 }
 
-/// A recorded environment replayed to an index (`pbox replay <journal>
-/// --at <index>`), a snapshot, and branched: after the first of two
-/// commands, the copy has what that one left and goes on apart, and its journal replays
-/// the recording's first command and its own, and goes on live in turn; the
-/// index `pbox exec --index` reports is the events before the server's
-/// next read of its stdin, the copy's counted on from the recording's; at
-/// 0, it is as it started, and with `--end-with` ends with that process;
-/// past the last event, or past any, there is no
-/// such event;
-/// and the journal of a `pbox run` without -d, which served no commands,
-/// can't go on live.
+/// `pbox replay <journal> --at <index>` makes a snapshot of a recorded
+/// environment there: branched after the first of two commands, the copy
+/// has what that one left, and its journal replays the first command and
+/// its own. `pbox exec --index` reports such an index. Past the last event
+/// is an error, and a `pbox run` without -d can't go on live.
 #[test]
 fn replay_a_recording_at() {
     let journal = format!("{}/branch-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2151,10 +2059,8 @@ fn replay_a_recording_at() {
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
-/// A journal is never recorded over: recording onto one fails, as does a
-/// checkpoint written again under a name taken, so a checkpoint, once the
-/// run is recorded again under a new name, still branches from the
-/// prefix it was taken at.
+/// A journal or checkpoint is never written over, so a checkpoint still
+/// branches from the journal prefix it was taken at.
 #[test]
 fn a_journal_is_never_recorded_over() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2187,12 +2093,9 @@ fn a_journal_is_never_recorded_over() {
     }
 }
 
-/// A checkpoint of a recorded environment points at its journal so far:
-/// a branch of it records on from there, a branch of that
-/// journal beside it, and its journal replays
-/// from boot to the outputs the environment and the branch gave; and
-/// `pbox replay <journal> --at` past the checkpoint (beside the journal)
-/// reaches the state the recording had there, passing over one past it.
+/// A checkpoint points at its journal so far: a branch of it records on
+/// from there, and its journal replays from boot. `pbox replay --at` past
+/// the checkpoint starts from it, passing over one past the index.
 #[test]
 fn replay_at_a_checkpoint() {
     let journal = format!("{}/recorded-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2236,9 +2139,8 @@ fn replay_at_a_checkpoint() {
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
     let cut = pbox_command().args(["replay", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
-    // One pointing at another journal (its name's last byte but one
-    // changed, the name ending its first frame) is passed over, never
-    // read on: the branch boots.
+    // One pointing at another journal (a byte of the name changed) is
+    // passed over: the branch boots.
     let header = 4 + u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
     let mut other = bytes[..bytes.len() - 16].to_vec();
     other[header - 2] ^= 1;
@@ -2253,10 +2155,8 @@ fn replay_at_a_checkpoint() {
     }
 }
 
-/// `pbox replay <journal> --at` a checkpoint's own index is its state,
-/// the journal not read: it replays with the journal unreadable to its
-/// owner, and a branch of it records on from there; one past the index
-/// reads the journal, and fails.
+/// `pbox replay --at` a checkpoint's own index reads no journal, so it
+/// works with the journal unreadable; one past the index reads it.
 #[test]
 fn replay_at_a_checkpoints_index_reads_no_journal() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -2286,12 +2186,9 @@ fn replay_at_a_checkpoints_index_reads_no_journal() {
     std::fs::remove_file(journal).unwrap();
 }
 
-/// Stdin arrives whole and in order, and ends, whether a program takes
-/// it a byte at a time (a shell's `read`, which must not take past the
-/// line) or in big reads (`cat`), across the kernel's reads of the
-/// host (64 KiB each); and a byte at a time is not a read of the host each
-/// (the kernel reads ahead: 17 µs a byte of a live environment's command,
-/// before), as the journal's replay shows.
+/// Stdin arrives whole and in order, whether a program reads a byte at a
+/// time (a shell's `read`) or in big reads (`cat`); the kernel reads
+/// ahead, so a byte at a time is not a host read each.
 #[test]
 fn stdin_read_ahead() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.pbox"));
@@ -2316,16 +2213,14 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// The responses after a journal file's header (a boot's or a branch's:
-/// its length, then it), each from outside (here a read of the host's
-/// stdin): its result and its data, past the response's head.
+/// The responses after a journal file's header: each one's result and
+/// data.
 fn events(file: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let header = u32::from_le_bytes(file[..4].try_into().unwrap()) as usize;
     events_of(&file[4 + header..])
 }
 
-/// `events`' responses in a journal's responses, the whole ones; a POLL's
-/// own timeout's result not kept, 0 here.
+/// `events` of a journal's body; a POLL timeout counts as 0.
 fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let result_and_data = |event| match event {
         picobox_host::journal::Event::Response(head, data) => (head.result, data.to_vec()),
@@ -2334,9 +2229,8 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     picobox_host::journal::events(events).map(result_and_data).collect()
 }
 
-/// An input is one call, so one event, its bytes: `cat` of one line
-/// makes two, the line and the end (a POLL's record before each, the old
-/// two-call shape, would show).
+/// An input is one call, so one event: `cat` of one line makes two, the
+/// line and the end.
 #[test]
 fn one_event_per_input() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.pbox"));
@@ -2367,8 +2261,7 @@ fn no_stdin_ends_at_once() {
         .map(Owned::new)
         .unwrap();
     let mut open = child.stdin.take().unwrap();
-    // Broken if `pbox` has already ended (a loaded host kept us from
-    // writing first): it ended without the input, as it should.
+    // Broken if `pbox` has already ended without the input, as it should.
     if let Err(e) = open.write_all(b"x\n") {
         assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
     }
@@ -2399,11 +2292,8 @@ fn stdin_is_read_only() {
     assert!(stdout.ends_with("rc 1\ngiven\n"), "{stdout}");
 }
 
-/// `pbox gc <image>` removes an image's name, and once no name is left,
-/// the image as loaded: our layers of it and its blobs, leaving nothing in
-/// a store of its own (PBOX_DATA) but the layer every image gets on top, so a
-/// harness that built an image for one trial keeps no copy (and one that
-/// built the same image under another name keeps it).
+/// `pbox gc <image>` removes an image's name and, once no name is left,
+/// its layers and blobs, leaving only the layer every image gets on top.
 #[test]
 fn remove_an_image() {
     let home = std::env::temp_dir().join(format!("pbox-gc-{}", std::process::id()));
@@ -2422,8 +2312,8 @@ fn remove_an_image() {
     // A flag is refused (gc takes none), the image still running after.
     assert_eq!(pbox(&["gc", "--dry-run", "localhost/built"]).status.code(), Some(2));
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
-    // An older version's directory and meta/ are every image's, which only
-    // a bare gc removes (a Harbor job's cleanup once took the shared store's).
+    // An older version's directories are every image's, which only a bare
+    // gc removes.
     let old = [store.join("layers/1"), store.join("meta/1.2")];
     let aged = std::time::SystemTime::now() - picobox_host::store::GRACE * 2;
     for dir in &old {
@@ -2444,9 +2334,7 @@ fn remove_an_image() {
         Vec::<String>::new(),
         "a layer is left"
     );
-    // Our layer, which every image gets, stays: no image names it.
-    // Kept by its init's digest, pbox's (this test's build of init may
-    // differ).
+    // Our layer, which every image gets, stays, kept by pbox's init digest.
     let made = left(picobox_host::store::meta_path(&store, ""));
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
@@ -2461,7 +2349,7 @@ fn remove_an_image() {
 /// An image of a static test program (`/prog`, a layer of its own), then
 /// the layers `more`, as docker save writes it.
 fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
-    let program = std::fs::read(env!("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_zeroread"));
+    let program = std::fs::read(picobox_tests::guest("zeroread"));
     let program = program.unwrap();
     let mut layer = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -2494,10 +2382,8 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     docker_save(&media_type, hex, size, &files.collect::<Vec<_>>())
 }
 
-/// A loaded image with a layer its load left a blob (not gzip or ustar
-/// by its look: docker's empty layer, 1024 zero bytes) runs: `pbox`
-/// converts nothing, so `pbox-images local` converts it, pulling nothing
-/// (the proxy refuses; a loaded image has no registry).
+/// A loaded image whose layer the load left a blob (docker's empty layer,
+/// 1024 zero bytes) runs: `pbox-images local` converts it, pulling nothing.
 #[test]
 fn a_loaded_layer_left_a_blob_converts_at_its_run() {
     let store = std::env::temp_dir().join(format!("pbox-converted-{}", std::process::id()));
@@ -2596,7 +2482,7 @@ fn a_pinned_load_is_of_its_digest() {
 fn pbox_is_static_pie() {
     const ET_DYN: u16 = 3;
     const PT_INTERP: u32 = 3;
-    let elf = std::fs::read(env!("CARGO_BIN_EXE_pbox")).unwrap();
+    let elf = std::fs::read(pbox_exe()).unwrap();
     let u16_at = |at: usize| u16::from_le_bytes(elf[at..at + 2].try_into().unwrap());
     let u32_at = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
     let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
@@ -2631,18 +2517,15 @@ fn a_server_is_not_in_its_starters_group() {
     assert_eq!(pbox(&["exec", &env, "echo", "up"]), "up\n");
 }
 
-/// A server killed (SIGKILL, as an `--end-with` server's end is) can't
-/// remove its API socket or its record: `pbox ps` doesn't list it and
-/// removes them, a request then says there is no
-/// such environment, and nothing of it is left in run/.
+/// A killed server can't remove its socket or record: `pbox ps` doesn't
+/// list it and removes them, leaving nothing in run/.
 #[test]
 fn a_killed_servers_socket_is_removed() {
     let _alone = sweeps_alone();
     let name = format!("killed-{}", std::process::id());
     let ours = ["run", "-d", "--name", &name];
     let _env = Stopping::start(&[&ours[..], &[&pinned("busybox")]].concat());
-    // The server, the one process whose command line this is (the `pbox
-    // run -d` that forked it has exited).
+    // The server: the one process with this command line.
     let mut servers = std::fs::read_dir("/proc").unwrap().flatten().filter(|proc| {
         let cmdline = std::fs::read(proc.path().join("cmdline")).unwrap_or_default();
         let argv: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
@@ -2672,8 +2555,6 @@ fn a_killed_servers_socket_is_removed() {
     let left: Vec<_> =
         left.filter(|e| e.file_name().to_string_lossy().starts_with(&name)).collect();
     assert!(left.is_empty(), "left in run/: {left:?}");
-    let doing = picobox_host::env::doing_of(&picobox_host::store::data_dir(), &name);
-    assert!(!doing.exists(), "its record of what it ran left (unrecorded)");
 }
 
 /// `pbox run -d args` (`detached`): a new environment.
@@ -2683,9 +2564,7 @@ fn start(args: &[&str]) -> picobox_host::env::Env {
 }
 
 /// Journals and checkpoints are the owner's alone (0600), whatever the
-/// umask: they hold all that came in, a password written through `pbox
-/// exec -i` too. A live environment's journal, its branch's, and a
-/// checkpoint.
+/// umask: they hold all input, passwords too.
 #[test]
 fn journals_and_checkpoints_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -2708,14 +2587,11 @@ fn journals_and_checkpoints_are_private() {
     assert_eq!(modes, [0o600; 3]);
 }
 
-/// An environment's servers are reached from the host only at the address
-/// `pbox run -d --publish` gave it, none with `--no-publish` (benchmark
-/// runs isolated); two on one port at different addresses each
-/// reach only their own, and a connect to localhost with no listener inside
-/// is refused there, never another's, nor is another's reached at Docker's
-/// bridge, docker0's address. An address outside 127/8,
-/// in 127.0.0.0/24, or another live environment's is refused; one is free
-/// again once its environment has stopped.
+/// An environment's servers are reached from the host only at its
+/// `--publish` address, and at none with `--no-publish`. Two on one port
+/// each reach only their own; a guest's connect never reaches another's,
+/// not even at docker0's address. An address outside 127/8, in
+/// 127.0.0.0/24, or in use is refused, and is free again after a stop.
 #[test]
 fn inbound_only_at_an_environments_own_addr() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -2733,7 +2609,7 @@ fn inbound_only_at_an_environments_own_addr() {
     };
     let exec = |id: &str, args: &[&str]| {
         let mut timeout = Command::new("timeout");
-        timeout.args(["30", env!("CARGO_BIN_EXE_pbox"), "exec", id]).args(args);
+        timeout.args(["30", pbox_exe(), "exec", id]).args(args);
         String::from_utf8(timeout.output().unwrap().stdout).unwrap()
     };
     let fetch = |at: &str, wait: bool| {
@@ -2815,7 +2691,7 @@ while True:
     let background = "python3 -c \"$1\" >/dev/null 2>&1 &";
     // Bounded, so a wedged guest fails the test instead of hanging it.
     let mut exec = Command::new("timeout");
-    exec.args(["30", env!("CARGO_BIN_EXE_pbox"), "exec", env, "sh", "-c", background, "sh"]);
+    exec.args(["30", pbox_exe(), "exec", env, "sh", "-c", background, "sh"]);
     assert!(exec.arg(&server).status().unwrap().success(), "the server in {env} didn't start");
 }
 
@@ -2853,12 +2729,9 @@ fn environments_get_addresses_of_their_own() {
     assert_eq!(answered, envs.each_ref().map(|env| env.to_string()));
 }
 
-/// A branch whose original's listener port the host can't take at the
-/// copy's address still branches: the copy serves that port in the guest
-/// alone, and says why, on `pbox branch`'s stderr and in its record.
-/// (Here the 1,024 addresses from 127.0.81.1, where a copy's is the first
-/// no environment holds, hold the port, so up to a thousand environments
-/// may run on the host.)
+/// A branch whose listener port the host can't take at the copy's address
+/// still branches: the copy serves that port in the guest alone, and says
+/// why on stderr and in its record.
 #[test]
 fn a_copy_whose_port_is_taken_serves_it_guest_only_and_says_why() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -2892,26 +2765,6 @@ for _ in range(200):
     assert_eq!(answered, "guest\n");
 }
 
-/// pbox loads no libraries as it starts, linked statically (0.27 ms of a
-/// cold start): its ELF has no PT_INTERP, no dynamic loader.
-#[test]
-fn pbox_is_linked_statically() {
-    // The ELF header's fields (64-bit, little-endian) and the type.
-    const E_PHOFF: usize = 0x20;
-    const E_PHENTSIZE: usize = 0x36;
-    const E_PHNUM: usize = 0x38;
-    const PT_INTERP: u64 = 3;
-    let elf = std::fs::read(env!("CARGO_BIN_EXE_pbox")).unwrap();
-    let read = |at: usize, len: usize| {
-        let bytes = elf[at..at + len].iter().rev();
-        bytes.fold(0u64, |value, &byte| value << 8 | u64::from(byte))
-    };
-    let at = read(E_PHOFF, 8) as usize;
-    let size = read(E_PHENTSIZE, 2) as usize;
-    let types = (0..read(E_PHNUM, 2) as usize).map(|i| read(at + i * size, 4));
-    assert!(!types.collect::<Vec<_>>().contains(&PT_INTERP), "pbox has a dynamic loader");
-}
-
 /// Held by the tests whose `pbox ps` sweeps run/ and by the one whose
 /// killed server's files must stay until it sweeps them itself.
 fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
@@ -2919,84 +2772,8 @@ fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `pbox ps --json`'s `doing`: an environment's journal, the command it
-/// runs while it runs (read from the server's file, not asked of it, so
-/// while the command runs too), and the commands that ended, each with
-/// its arguments, journal indexes, and exit code; a branch's are its own,
-/// as its journal is. A recorded one's stays once it is gone (a
-/// recording's); an unrecorded one's goes with it.
-#[test]
-fn ps_shows_what_an_environment_runs() {
-    let _alone = sweeps_alone();
-    use serde_json::{Value, json};
-    let image = pinned("busybox");
-    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/doing.pbox"));
-    let env = Stopping::run(&["--journal", journal, &image]);
-    let doing = |name: &str| -> Value {
-        let lines = pbox(&["ps", "--json"]);
-        let mut records = lines.lines().map(|line| serde_json::from_str(line).unwrap());
-        let ours = records.find(|r: &Value| r["name"] == *name).unwrap();
-        ours["doing"].clone()
-    };
-    pbox(&["exec", &env, "true"]);
-    pbox(&["exec", &env, "sh", "-c", "exit 3"]);
-    let mut sleeping = pbox_command().args(["exec", &env, "sleep", "2"]).spawn().map(Owned::new);
-    let running = loop {
-        let running = doing(&env)["running"].clone();
-        let ended = sleeping.as_mut().unwrap().try_wait().unwrap().is_some();
-        if !running.is_null() || ended {
-            break running;
-        }
-    };
-    assert_eq!(running["argv"], json!(["sleep", "2"]), "{running}");
-    sleeping.as_mut().unwrap().wait().unwrap();
-    let ours = doing(&env);
-    assert!(ours["running"].is_null(), "{ours}");
-    assert!(
-        std::path::Path::new(ours["journal"].as_str().unwrap()).ends_with("doing.pbox"),
-        "{ours}"
-    );
-    let done = ours["done"].as_array().unwrap();
-    let argv: Vec<&Value> = done.iter().map(|ran| &ran["argv"]).collect();
-    assert_eq!(argv, [&json!(["true"]), &json!(["sh", "-c", "exit 3"]), &json!(["sleep", "2"])]);
-    let codes: Vec<&Value> = done.iter().map(|ran| &ran["code"]).collect();
-    assert_eq!(codes, [&json!(0), &json!(3), &json!(0)]);
-    assert!(done.iter().all(|ran| ran["ended"].as_f64() >= ran["started"].as_f64()), "{ours}");
-    let indexes = done.iter().flat_map(|ran| [&ran["at"], &ran["after"]]);
-    let indexes: Vec<u64> = indexes.map(|at| at.as_u64().unwrap()).collect();
-    assert!(indexes.is_sorted(), "{indexes:?}");
-    let starts: Vec<u64> = indexes.iter().step_by(2).copied().collect();
-    assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "{indexes:?}");
-    let branch = Stopping::start(&["branch", &env]);
-    let theirs = doing(&branch);
-    assert_eq!(theirs["done"], serde_json::json!([]), "its own commands alone");
-    pbox(&["exec", &branch, "true"]);
-    assert_eq!(doing(&branch)["done"][0]["argv"], serde_json::json!(["true"]));
-    assert_eq!(doing(&env)["done"], ours["done"], "a branch's command in its original's");
-    let named = format!("doing.pbox.{}", &*branch);
-    assert!(theirs["journal"].as_str().unwrap().ends_with(&named), "{theirs}");
-    // A recording's stays once it is gone; an unrecorded one's goes.
-    let recordings = picobox_host::store::data_dir().join("recordings");
-    let file = recordings.join(format!("{}.doing", &*env));
-    pbox(&["stop", &env]);
-    let kept = picobox_host::env::read_doing(&file);
-    assert_eq!(kept["done"], ours["done"], "a recording's commands, kept");
-    std::fs::remove_file(&file).unwrap();
-    let unrecorded = Stopping::run(&[&image]);
-    pbox(&["exec", &unrecorded, "true"]);
-    let file = recordings.join(format!("{}.doing", &*unrecorded));
-    assert_eq!(
-        picobox_host::env::read_doing(&file)["done"][0]["argv"],
-        serde_json::json!(["true"])
-    );
-    pbox(&["stop", &unrecorded]);
-    assert!(!file.exists(), "an unrecorded one's left after its stop");
-}
-
-/// `pbox`, which serves every VM, links none of the image commands' code
-/// (TLS, HTTP, archives: `pbox-images`'), seen by their crates'
-/// source paths, which their panics' locations carry; `pbox-images`
-/// has each.
+/// `pbox`, which serves every VM, links none of `pbox-images`' code (TLS,
+/// HTTP, archives), seen by the crates' source paths in panic locations.
 #[test]
 fn pbox_links_no_image_commands() {
     let has = |bin: &str, path: &str| {
@@ -3004,22 +2781,20 @@ fn pbox_links_no_image_commands() {
         bytes.windows(path.len()).any(|w| w == path.as_bytes())
     };
     for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-"] {
-        assert!(!has(env!("CARGO_BIN_EXE_pbox"), path), "pbox has {path}");
-        assert!(has(env!("CARGO_BIN_EXE_pbox-images"), path), "pbox-images lacks {path}");
+        assert!(!has(pbox_exe(), path), "pbox has {path}");
+        assert!(has(&pbox_images(), path), "pbox-images lacks {path}");
     }
 }
 
-/// An image command runs the `pbox-images` beside `pbox` in its place,
-/// with its arguments; a run of an image not here runs its `local` first,
-/// and fails as it did. Here a stand-in that records them, written by a
-/// process of its own (one of this test's threads' forks holding it open
-/// would fail its exec, ETXTBSY), beside a link to `pbox`.
+/// An image command runs the `pbox-images` beside `pbox`; a run of an
+/// image not here runs its `local` first. The stand-in is written by a
+/// process of its own, so no fork of ours holds it open (ETXTBSY).
 #[test]
 fn image_commands_run_pbox_images() {
     let dir = format!("{}/stand-in-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
-    std::fs::hard_link(env!("CARGO_BIN_EXE_pbox"), format!("{dir}/pbox")).unwrap();
+    std::fs::hard_link(pbox_exe(), format!("{dir}/pbox")).unwrap();
     let mut write = Command::new("sh");
     write.args(["-c", "cat > \"$0\" && chmod +x \"$0\"", &format!("{dir}/pbox-images")]);
     let mut write = write.stdin(Stdio::piped()).spawn().unwrap();

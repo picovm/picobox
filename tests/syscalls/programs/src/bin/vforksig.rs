@@ -1,8 +1,5 @@
 //! A signal sent to a vfork parent while its child runs waits for the
-//! child's exit: the parent's clone returns once, with the child's pid,
-//! and then the handler runs (a parent run again early would make a
-//! second child). The child sends it, then sleeps, so the parent could
-//! run meanwhile.
+//! child's exit: the clone returns once, then the handler runs.
 
 #![no_std]
 #![no_main]

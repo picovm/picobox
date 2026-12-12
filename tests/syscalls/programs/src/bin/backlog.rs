@@ -1,9 +1,6 @@
-//! A listener's queue holds its backlog and one more, as Linux's: past
-//! it, a Unix stream's non-blocking connect is EAGAIN (listening again
-//! sets a new backlog), and a blocking connect, Unix or TCP, waits until
-//! an accept makes room; a Unix one is refused once the listener closes.
-//! Without the bound, a server that never accepts would hold every
-//! connection made to it, two pipes each.
+//! A listener's queue holds its backlog and one more: past it, a
+//! non-blocking Unix connect is EAGAIN and a blocking one (Unix or TCP)
+//! waits for an accept, or is refused once the listener closes.
 
 #![no_std]
 #![no_main]
@@ -51,8 +48,7 @@ extern "C" fn connector() {
 
 /// Whether a thread's blocking connect to `addr` (of `family`) still
 /// waits after 10 ms, and what it returns once `then` has run: 3 s at
-/// most (Linux's TCP retries a SYN dropped for a full queue after 1 s),
-/// a thread never woken a failure, not a hang.
+/// most (Linux retries a dropped SYN after 1 s), so a miss fails, not hangs.
 fn waits(family: u32, addr: u64, stack: usize, then: impl FnOnce()) -> (bool, i64) {
     ADDR.store(addr, SeqCst);
     FAMILY.store(family as u64, SeqCst);

@@ -1,13 +1,7 @@
-//! Files from the image changed in place, which the kernel copies whole on
-//! their first change (docs/files.md, I1): a write in the middle, read
-//! through another fd, the rest of the file as it was; an append; a
-//! truncate, then grown again, zeros past the cut; a write through a shared
-//! mapping, which a second process's later mapping sees; and files changed
-//! by name or through an fd closed after, nothing holding them, as a
-//! later lookup sees them (the kernel frees an unchanged file's inode
-//! when nothing holds it, and makes it again). With `full` (in the VM
-//! only), a write through a shared mapping that can't copy the file to
-//! RAM, RAM full.
+//! Image files changed in place, which the kernel copies whole on their
+//! first change (docs/files.md, I1): writes, appends, truncates, shared
+//! mappings, and changes a later lookup sees. With `full` (VM only), RAM
+//! too full to copy.
 
 #![no_std]
 #![no_main]
@@ -145,10 +139,9 @@ fn fill_ram(value: u8) {
     }
 }
 
-/// With RAM too full to copy data/big up (in the VM only), a write to
-/// its page read through a shared mapping is the writer's SIGBUS, and the
-/// image's page stays as it was: once RAM is used again, and a page
-/// written over each, the file still reads as it was.
+/// With RAM too full to copy data/big up (in the VM only), a write through
+/// a shared mapping is the writer's SIGBUS, and the file still reads as it
+/// was once RAM is reused.
 fn full() -> u64 {
     syscall3(__NR_alarm, 60, 0, 0); // a parent whose fill never ends is killed
     let child = guest::fork();

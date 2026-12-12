@@ -1,15 +1,7 @@
-//! What a try of a syscall found not ready is forgotten once it is over,
-//! whether the syscall runs again or ends. Between two markers
-//! (getppid), a thread's three waits:
-//! - an epoll_wait on pipes A and C, blocked on before the first marker;
-//!   A is taken out of the set (EPOLL_CTL_DEL), which wakes the wait, and
-//!   written, so it runs again and blocks on C; A written again must not
-//!   wake it (its first try found A not ready); C's write ends it;
-//! - a poll of E (empty) and C (which has a byte): it returns at once;
-//! - a poll of F: it blocks; E's write must not wake it; F's ends it.
-//!
-//! The test counts the waits in the trace: a wait on A or E still
-//! counted would add one.
+//! What a try found not ready is forgotten once it is over. Between two
+//! getppid markers: an epoll_wait on A and C, A removed then written (it
+//! must not wake); a poll of E and C, ready at once; a poll of F, which
+//! E's write must not wake. The test counts the waits in the trace.
 
 #![no_std]
 #![no_main]

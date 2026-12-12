@@ -18,15 +18,11 @@ fn busybox() -> &'static [ImageFile] {
     image(&reference("busybox"))
 }
 
-/// The kernel's file system over layers (their metadata), as busybox's
-/// applets see it:
-/// whiteouts, opaque and implied directories, a file over a directory
-/// and a directory over a file, hard links in two layers, one across
-/// two directories (one node: a write through one name shows through the
-/// others, and its link count drops when a name goes). A lookup in a directory not read yet (`fs::child`) finds
-/// what the full read (`fs::entries`) would, before and after it; the
-/// full read keeps the nodes lookups made; and inode numbers are unique
-/// across layers.
+/// The kernel's file system over layers, as busybox's applets see it:
+/// whiteouts, opaque and implied directories, a file over a directory and
+/// the reverse, hard links across layers and directories (one node). A
+/// lookup in a directory not read yet finds what a full read would, and
+/// inode numbers are unique across layers.
 #[test]
 fn layers_in_the_kernel() {
     use picobox_tests::{Content::*, layer_of};
@@ -115,10 +111,8 @@ fn layers_in_the_kernel() {
     assert_eq!(parts[3], "", "inode numbers repeat");
 }
 
-/// File-reading applets see the image.
 /// A name's key is its first eight bytes, big-endian, zero-padded, at
-/// every length around eight (the lookup's and the metadata writer's one
-/// function, its bytes no longer copied).
+/// every length around eight.
 #[test]
 fn a_name_s_key_is_its_first_eight_bytes() {
     let name = b"abcdefghij";
@@ -132,6 +126,7 @@ fn a_name_s_key_is_its_first_eight_bytes() {
     assert!(picobox_image::meta::key(b"a") < picobox_image::meta::key(b"a\x01"));
 }
 
+/// File-reading applets see the image.
 #[test]
 fn busybox_files() {
     let (_tree, layers) = busybox().split_last().unwrap();
@@ -158,12 +153,9 @@ fn busybox_files() {
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
 
-/// An image's inode numbers are its metadata's inodes, by their place
-/// there, whichever layer a file is in (/etc/hosts is in the one every
-/// image gets on top): the root's 1 (`ROOT`), a hard link's names one
-/// (busybox's /bin/sh and /bin/busybox), and none 0, no inode, which
-/// glibc's readdir skips; small, where git keeps 32 bits of them, and the
-/// same whatever a run looked up first.
+/// An image's inode numbers are its metadata's inodes, whichever layer a
+/// file is in: the root's 1, a hard link's names one, and none 0 (which
+/// glibc's readdir skips); small, as git keeps 32 bits of them.
 #[test]
 fn inode_numbers_are_meta_inodes() {
     let (meta, _) = busybox().split_last().unwrap();
@@ -211,9 +203,8 @@ fn listed_inodes_are_stat_inodes() {
 }
 
 /// The design's first promise: a program run twice runs the same, though
-/// everything that makes two runs differ under Linux is in it (on the host,
-/// every line of the script's output differs between two runs). Each run
-/// is also replayed from its journal (`vm_console`).
+/// it does everything that makes two Linux runs differ. Each run is also
+/// replayed from its journal (`vm_console`).
 #[test]
 fn two_runs_are_the_same() {
     let script = include_str!("nondeterminism.py");
@@ -224,10 +215,9 @@ fn two_runs_are_the_same() {
     assert_eq!(run(), first);
 }
 
-/// A directory lists in order of its names, sorted (not docker's: its
-/// order is the file system's): one read from the metadata as the listing
-/// reads it, one after a lookup in it, one changed since it was read (a
-/// name added, one of the image's removed), and one made here.
+/// A directory lists sorted by name (docker's order is the file system's):
+/// read from the metadata, after a lookup, changed since read, or made
+/// here.
 #[test]
 fn directories_list_by_name() {
     let script = "import os\n\
@@ -250,12 +240,9 @@ fn directories_list_by_name() {
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 
-/// A test's layer made again under its name, as copies of one test binary
-/// running at once make each of theirs, leaves the one made before as it
-/// was: written in place, it changed (or, truncated, was gone) under a VM
-/// mapping it, whose next read of it there was KVM_RUN's EFAULT. But the
-/// one made again holds its own files: a test's name says nothing of them
-/// (a test changed, its program rebuilt), so one there is no store's.
+/// A test's layer made again under its name (copies of one test binary
+/// running at once) leaves the one made before as it was, as a VM may map
+/// it; the one made again still holds its own files.
 #[test]
 fn a_layer_made_again_leaves_the_mapped_one() {
     use picobox_tests::{Content::*, layer_of};
@@ -266,15 +253,11 @@ fn a_layer_made_again_leaves_the_mapped_one() {
     assert!(*again != *bytes, "the layer made again is the first's");
 }
 
-/// The kernel's files, from our layer over the image's: /dev's devices and
-/// links and /dev/shm, an image's own name there hidden (here /dev/zero,
-/// still the device); /proc's, its text files made as they are
-/// opened (no size, as Linux's); their directories' link counts, each
-/// subdirectory counted (find trusts them); and each file's parent, by
-/// which its path is printed (/dev/null's, through /proc/self/fd) and a
-/// directory's (/proc/net, as the cwd); /proc/self a link, listed through
-/// it. /dev/null reads nothing.
-/// /proc/net's two files name eth0 (its device; its two routes).
+/// The kernel's files, from our layer over the image's: /dev (hiding an
+/// image's own /dev/zero) and /proc, its text files made as opened (no
+/// size, as Linux's); directory link counts counting subdirectories (find
+/// trusts them); paths printed through /proc/self/fd and the cwd; and
+/// /proc/net naming eth0.
 #[test]
 fn boot_files() {
     use picobox_tests::{Content::*, layer_of};
@@ -303,13 +286,9 @@ fn boot_files() {
 }
 
 /// A mapped file's line in /proc/self/maps costs the same whatever its
-/// directory holds: a file mapped 250 times between 250 mappings of
-/// another (so each of its lines names it anew, as a program's libraries
-/// do), the listing read four times, in a directory of 4,000 names (its
-/// own last) and in one of a single name. Chrome's processes list their
-/// libraries so at their start (in /usr/lib/x86_64-linux-gnu's 593
-/// names), and finding each mapping's name by walking its directory had
-/// been half the kernel's instructions there.
+/// directory holds: a file mapped 250 times, interleaved with another, in
+/// a directory of 4,000 names and in one of a single name. Chrome's
+/// processes read their maps so at start, in a large library directory.
 #[test]
 fn a_mapped_file_s_path_is_not_searched_for() {
     maps_cost_alike("mapped");
@@ -317,8 +296,7 @@ fn a_mapped_file_s_path_is_not_searched_for() {
 
 /// The same for a directory on its path (`zz`, of `sub`), last of 4,000
 /// names: an ancestor made by a walk keeps the dirent it was found by, so
-/// its name is never searched for (Python's /usr and /usr/lib, as the
-/// maps workload has them).
+/// its name is never searched for.
 #[test]
 fn an_ancestor_s_name_is_not_searched_for() {
     maps_cost_alike("zz/sub/mapped");
@@ -357,10 +335,9 @@ print(lines)";
     assert!(more < 0.01, "in the large directory {:.1}% more instructions", more * 100.0);
 }
 
-/// An ancestor's image name, kept at its first print, is not read
-/// once the ancestor moves, nor once another takes the name, and is read
-/// again once it moves back: an open file's path under it, printed
-/// between each step.
+/// An ancestor's kept image name follows its renames: an open file's path
+/// under it shows the move, ignores a new directory taking the old name,
+/// and shows the move back.
 #[test]
 fn an_ancestor_s_kept_name_follows_its_renames() {
     use picobox_tests::{Content::File, layer_of};
@@ -386,9 +363,8 @@ link()";
 }
 
 /// /proc/self/maps' listing is made at the open's first read, not at the
-/// open: chromedriver's thread that forks Chrome opens it and closes it
-/// unread, so 200 such opens among 500 mappings cost what
-/// 200 of /proc/version do; and read after 10 more mappings, it has them.
+/// open, as chromedriver opens it and closes it unread before forking
+/// Chrome; read after 10 more mappings, it has them.
 #[test]
 fn an_unread_listing_is_never_made() {
     use picobox_tests::vm_instructions;
@@ -408,10 +384,8 @@ print(f.read().count('/dev/zero (deleted)'))";
     assert!(more < 0.05, "opening maps {:.1}% more instructions", more * 100.0);
 }
 
-/// The command is searched on PATH in order: past a directory that isn't
-/// there and one without it, to the first that has it, which is the path
-/// /proc/self/exe gives (an applet is a hard link, its own file); and
-/// found nowhere, it's a shell's "command not found".
+/// The command is searched on PATH in order, to the first directory that
+/// has it, which /proc/self/exe gives; found nowhere, it's 127.
 #[test]
 fn command_found_on_path() {
     let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
@@ -421,10 +395,9 @@ fn command_found_on_path() {
     assert_eq!(nowhere.exit, Exit::Code(127));
 }
 
-/// Init adds Docker's defaults the entrypoint's variables leave out, after
-/// them: PATH, HOME (uid 0's home in /etc/passwd, wherever its line is,
-/// or `/` if none is uid 0's, as runc's) and HOSTNAME (uname's); one set,
-/// even empty, is kept.
+/// Init adds Docker's defaults the entrypoint's variables leave out:
+/// PATH, HOME (uid 0's in /etc/passwd, or `/`, as runc's) and HOSTNAME;
+/// one set, even empty, is kept.
 #[test]
 fn init_adds_docker_s_defaults() {
     use picobox_tests::{Content::*, layer_of};
@@ -449,13 +422,11 @@ fn init_adds_docker_s_defaults() {
     assert_eq!(env_with("home-set", second, &set), "HOSTNAME=h\nHOME=\nPATH=/bin\n");
 }
 
-/// The search skips a name that is no program (a file without an exec bit,
-/// a directory, a dangling symlink, a symlink to a file with a trailing
-/// slash), follows a symlinked directory, takes the first of two, and runs
-/// the path as it built it (a script's `$0`): relative entries from the
-/// working directory, `..` too; a command with a slash isn't searched
-/// for; one found that isn't a program (EACCES) ends 126, as Docker's, one
-/// found nowhere 127.
+/// The search skips a name that is no program (no exec bit, a directory,
+/// a dangling symlink, a trailing slash), follows a symlinked directory,
+/// and runs the path as it built it (a script's `$0`), relative entries
+/// from the working directory; a command with a slash isn't searched for.
+/// Found but not a program ends 126, as Docker's; found nowhere, 127.
 #[test]
 fn path_search_rules() {
     use picobox_tests::{Content::*, layer_of};
@@ -490,9 +461,7 @@ fn path_search_rules() {
 }
 
 /// Ubuntu 26.04's coreutils, uutils': one Rust program for all, which
-/// picks the utility by the name it was run by (AT_EXECFN), each a hard
-/// link the shell finds through /usr/bin's symlinks. The tiers pin an
-/// older ubuntu, whose coreutils are GNU's.
+/// picks the utility by the name it was run by (AT_EXECFN).
 #[test]
 fn uutils_coreutils() {
     let ubuntu =
@@ -536,15 +505,10 @@ fn a_write_to_urandom_reseeds() {
     assert_ne!(urandom("echo 2 >/dev/urandom;"), written);
 }
 
-/// A RUN's changes as a layer (`pbox build`), all through `pbox`: over
-/// busybox, a file made, one written, one chmodded, an image file and an
-/// image directory deleted, an image file renamed, an image directory
-/// moved (a file then made in it), a symlink, a hard link, an empty
-/// directory and a file past the dump's 64 KiB buffer added. The built
-/// image runs with each change, as an environment that ran the same
-/// command does; and `pbox cp` of the whole tree out of that environment
-/// and out of one of the new image gives the same trees: each path's
-/// type, mode, contents, link target, and hard links' shared inode.
+/// A RUN's changes as a layer (`pbox build`): files made, written,
+/// chmodded, deleted, renamed and moved, links, and an empty directory.
+/// The built image shows each change, as the environment that ran the
+/// same command does, and `pbox cp` of each whole tree gives the same.
 #[test]
 fn a_run_layer_matches_the_environment() {
     let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
@@ -597,11 +561,10 @@ fn a_run_layer_matches_the_environment() {
     assert_eq!(picobox_host::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
 }
 
-/// `pbox build` of a Dockerfile that fetches nothing, FROM busybox:
-/// an ARG, ENV, WORKDIR, a COPY of a file (one into WORKDIR as `.`, before
-/// any RUN made it) and of a directory, RUNs (one with a
-/// heredoc), and ENTRYPOINT. The image runs as the Dockerfile says, and
-/// its record (its RUNs' journals) goes once it is built.
+/// `pbox build` of a Dockerfile that fetches nothing, FROM busybox: ARG,
+/// ENV, WORKDIR, COPY of a file and a directory, RUNs (one a heredoc),
+/// and ENTRYPOINT. The image runs as the Dockerfile says, and its RUNs'
+/// journals go once it is built.
 #[test]
 fn a_dockerfile_builds() {
     let image = format!("localhost/pbox-test-build:{}", std::process::id());
@@ -727,9 +690,8 @@ fn a_builds_runs_leave_it_no_zombie() {
 }
 
 /// A build killed mid-RUN (SIGKILL, or a ^C, which misses the server's
-/// group) takes the RUN's environment with it: its server, the build's
-/// grandchild, child of nothing that waits for it, served an idle VM
-/// forever otherwise.
+/// group) takes the RUN's environment with it, or its server would serve
+/// an idle VM forever.
 #[test]
 fn a_killed_build_leaves_no_environment() {
     let dir = std::env::temp_dir().join(format!("pbox-build-killed-{}", std::process::id()));
@@ -785,11 +747,9 @@ impl Drop for Left {
     }
 }
 
-/// `pbox build`'s step cache: two Dockerfiles sharing FROM, a COPY and a
-/// first RUN build the shared RUN once, to the same layers; a changed ARG,
-/// or a changed file a COPY before it copies, runs it again; and with its
-/// layer gone from the store, a cached RUN's layer is made again from its
-/// journal, the image the same; `--no-cache` runs every RUN.
+/// `pbox build`'s step cache: a RUN shared by two Dockerfiles runs once;
+/// a changed ARG or copied file runs it again; a cached RUN whose layer
+/// left the store is made again from its journal; `--no-cache` runs all.
 #[test]
 fn builds_share_their_steps() {
     let dir = std::env::temp_dir().join(format!("pbox-build-cache-{}", std::process::id()));
@@ -864,9 +824,8 @@ fn builds_share_their_steps() {
 }
 
 /// A cached RUN whose layer has left the store is made again from its
-/// journal even when the image it ran on is gone too: an ENV before it
-/// made that image, which only the RUN's own start stored, and a `pbox gc`
-/// takes it once the build ends. The rebuild puts it back first.
+/// journal even when the image it ran on (made by an ENV before it) is
+/// gone too: the rebuild puts it back first.
 #[test]
 fn a_cached_run_puts_back_the_image_it_ran_on() {
     let dir = std::env::temp_dir().join(format!("pbox-build-ran-on-{}", std::process::id()));
@@ -906,15 +865,11 @@ fn a_cached_run_puts_back_the_image_it_ran_on() {
     assert_eq!(again, first, "the image made again");
     drop(owned);
 }
-/// A multi-stage `pbox build`, fetching nothing: a named stage
-/// (`AS` in capitals) whose RUN sees the global ARG it declares, a stage
-/// FROM it (a lowercase `as`) whose RUN doesn't, and the image FROM
-/// scratch, made of COPY --from each: by name (busybox's /bin, its hard
-/// links), by number (a file owned by 1000 keeps its owner and mode, a
-/// symlink stays one), two sources at once, and from an image. The image
-/// runs; a second build is all hits, the same image; no stage's image
-/// keeps a name; and a changed global ARG builds every
-/// step again, the copies' keys following their source stages'.
+/// A multi-stage `pbox build`: global ARGs seen only where declared, and
+/// an image FROM scratch made of COPY --from by name, by number (owner,
+/// mode and symlinks kept), two sources, and an image. A second build is
+/// all hits; no stage's image keeps a name; a changed global ARG builds
+/// every step again.
 #[test]
 fn a_multi_stage_build() {
     let image = format!("localhost/pbox-test-stages:{}", std::process::id());
@@ -962,9 +917,8 @@ fn a_multi_stage_build() {
     let hex = first.strip_prefix("sha256:").unwrap();
     let tagged = picobox_host::oci::resolve(&data, &image).unwrap();
     assert_eq!(tagged.as_deref(), Some(hex), "-t names the last stage's image");
-    // No stage's image keeps a name: neither the two ending in this test's
-    // RUNs' layers nor the last (its layers the image's). A
-    // `localhost/pbox-build/` name left is another build's at once.
+    // No stage's image keeps a name; a `localhost/pbox-build/` name left
+    // is another build's running at once.
     let names = fs::read_to_string(data.join("oci/names")).unwrap();
     let layers = |hex: &str| {
         let manifest = fs::read(picobox_host::oci::blob(&data, hex)).unwrap();
@@ -985,10 +939,9 @@ fn a_multi_stage_build() {
     drop(owned);
 }
 
-/// COPY --from reads its source's own tree, never the host's: a symlink
-/// to /etc/passwd and one to ../../.. (past the root, the root), each
-/// followed, from a stage and from an image built of the same, give the
-/// source's /etc/passwd (busybox's), not the host's.
+/// COPY --from reads its source's own tree, never the host's: symlinks to
+/// /etc/passwd and past the root, from a stage or an image, give the
+/// source's /etc/passwd.
 #[test]
 fn a_copy_from_stays_in_its_source() {
     let tag = format!("localhost/pbox-test-links:{}", std::process::id());
@@ -1019,10 +972,8 @@ fn a_copy_from_stays_in_its_source() {
 }
 
 /// A COPY through the image's symlinks writes where they lead, as
-/// docker's (uv copied to `/bin/`, a link to `usr/bin`
-/// in ubuntu:24.04): into a directory link, relative or absolute, and to
-/// a file under one, `..` after one, a directory's contents into one, a
-/// file onto a link to a file (written through it);
+/// docker's (uv's image copies to `/bin/`, a link to `usr/bin` in
+/// ubuntu:24.04): into directory links, through file links, after `..`;
 /// the links stay links.
 #[test]
 fn a_copy_through_a_symlink() {
@@ -1048,9 +999,8 @@ fn a_copy_through_a_symlink() {
     drop(owned);
 }
 
-/// A RUN that fails ends the build, its record kept, the journal of the
-/// RUN's environment among it and named in the error: replayed, it runs the command that failed
-/// again, its output the same.
+/// A RUN that fails ends the build, keeping its record; the error names
+/// the RUN's journal, whose replay fails the same way.
 #[test]
 fn a_failing_run_keeps_its_journal() {
     let dir = std::env::temp_dir().join(format!("pbox-build-failing-{}", std::process::id()));
@@ -1112,11 +1062,9 @@ fn a_numeric_user_is_its_ids() {
     assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/\n".into(), String::new()));
 }
 
-/// USER as a name: its uid, group and home from /etc/passwd, for a RUN
-/// after it, the entrypoint and every `pbox exec` (`id -G` the primary
-/// group alone, without supplementary groups); an exec's `-u` names another (by name, or
-/// by a uid /etc/passwd has), `name:group` a group from /etc/group, and
-/// its HOME is that user's.
+/// USER as a name: its uid, group and home from /etc/passwd, for later
+/// RUNs, the entrypoint and every `pbox exec` (no supplementary groups);
+/// an exec's `-u` names another, by name or uid, with `name:group` too.
 #[test]
 fn a_named_user_has_its_home_and_group() {
     let users = "RUN echo 'alice:x:1001:1002::/home/alice:/bin/sh' >> /etc/passwd && \
@@ -1189,12 +1137,9 @@ fn started(image: &str) -> String {
     served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
-/// A command's large stdin leaves its server no bigger once it ends: what
-/// held its messages, from the client and to the guest, goes with it
-/// (they kept 8 MB's two 128 KiB buffers and more, 376 KiB). The server's
-/// own memory: smaps' Anonymous but the guest's mapping, the one past 64
-/// MiB; the guest's few frames in RAM's 4 KiB ends, mappings of their
-/// own, count too (+120 KiB in all), the same every run.
+/// A command's large stdin leaves its server no bigger once it ends: the
+/// buffers that held its messages go with it. The server's own memory is
+/// smaps' Anonymous, less the guest's mapping.
 #[test]
 fn a_large_stdin_leaves_its_server_no_bigger() {
     let id = started(&reference("busybox"));
@@ -1247,10 +1192,9 @@ fn stopped_environments_leave_no_zombie() {
 }
 
 /// The servers `served` started are waited for by one thread, not a
-/// thread each: a caller with thousands up forked slowly with their stacks.
-/// A thread is named as the one that started it (comm, cut to 15 bytes),
-/// so the threads named as this test's are its own, the reaper perhaps
-/// among them.
+/// thread each, as a caller with thousands up would fork slowly with all
+/// their stacks. A thread is named as the one that started it, so the
+/// threads named as this test's are its own and the reaper.
 #[test]
 fn servers_are_waited_for_by_one_thread() {
     let busybox = reference("busybox");
@@ -1322,10 +1266,9 @@ fn remove(dir: &Path) {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// The tree under `root`, a line a path in order: its path, type and mode,
-/// then a file's contents' sha256 (`= <path>` for a later name of an
-/// inode, the first name it had in this order) or a symlink's target;
-/// anything else (a fifo, a device) its type alone.
+/// The tree under `root`, a line a path in order: path, type and mode,
+/// then a file's sha256 (or `= <first path>` for a hard link) or a
+/// symlink's target.
 fn described(root: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     let mut first: HashMap<u64, String> = HashMap::new();

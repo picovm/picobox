@@ -137,7 +137,7 @@ branching simple, while running unmodified images.
 
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which it implements is
-decided by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-bench). It is not the
+decided by real images (`tests/images/commands.json` and `apps.json`). It is not the
 security boundary: it trusts the program (its pointers are used
 unchecked, a bad one's fault absorbed for EFAULT: [kernel.md](kernel.md)), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes

@@ -1,8 +1,6 @@
-//! A pseudo-terminal's echo is bounded: a MiB typed at the master with
-//! ECHO on, the terminal reading it all (ICANON off, so Linux's line
-//! discipline passes it on unbuffered) and the master never reading, leaves
-//! at most a pipe's worth or so of echo to read, as Linux drops echo that
-//! has no room; it once grew without bound, and filled the VM's memory.
+//! A pseudo-terminal's echo is bounded: a MiB typed with ECHO on and the
+//! master never reading leaves about a pipe's worth of echo, as Linux
+//! drops echo that has no room.
 
 #![no_std]
 #![no_main]

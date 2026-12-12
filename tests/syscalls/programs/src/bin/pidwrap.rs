@@ -1,11 +1,6 @@
-//! Thread ids stay below Linux's ceiling on pid_max, 4,194,304: past it
-//! they wrap to a number not in use (Trinity checks its children's pids
-//! against it, and stopped as "shm corruption" when one was 4,194,307).
-//! More threads than that, each joined before the next, so the ids wrap at
-//! least once; none is past the ceiling, and none is the tid of a thread
-//! that lives throughout, made after 400 others so that its number is
-//! past where the ids wrap to. /proc/sys/kernel/pid_max says a ceiling no
-//! higher (Trinity reads it).
+//! Thread ids stay below pid_max's ceiling, 4,194,304, and wrap to a
+//! number not in use (Trinity checks its children's pids against it, and
+//! reads /proc/sys/kernel/pid_max).
 
 #![no_std]
 #![no_main]

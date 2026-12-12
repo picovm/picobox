@@ -1,10 +1,6 @@
-//! Who a change wakes, between two markers (getppid): four threads each
-//! blocked reading a pipe of its own, one write to the first's and the
-//! second's write end closed; then a
-//! sleeper (1 ms) beside this thread writing and reading a pipe of its own
-//! and yielding, each write a change that wakes nothing of the sleeper's.
-//! The test counts, in the trace, the reads that ran again for the one
-//! write, and the sleeper's tries.
+//! Who a change wakes: four readers each blocked on a pipe of its own,
+//! one written and one closed; then a sleeper beside unrelated pipe
+//! writes. The test counts the retries in the trace.
 
 #![no_std]
 #![no_main]
@@ -18,8 +14,7 @@ guest::entry!(main);
 const N: usize = 4;
 static mut STACKS: [[u64; 2048]; N + 1] = [[0; 2048]; N + 1];
 static mut READ_ENDS: [u64; N] = [0; N];
-// Atomic: natively the threads run on other CPUs, and a lost add (two
-// readers on one pipe, or a done not counted) left the host run spinning.
+// Atomic: natively the threads run on other CPUs.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 static DONE: AtomicU32 = AtomicU32::new(0);
 
@@ -29,8 +24,7 @@ extern "C" fn reader() {
     done();
 }
 
-/// One more done; then wait for good, as an exit once woke every blocked
-/// thread (`wake_all`, gone).
+/// One more done; then wait for good.
 fn done() {
     DONE.fetch_add(1, SeqCst);
     let never = 0u32;

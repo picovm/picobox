@@ -1,7 +1,6 @@
-//! Shared runtime for the test programs: raw Linux syscalls, the entry point,
-//! `println!`, and a panic handler. Each program in src/bin/ is a `no_std`
-//! static Linux executable, so it runs both natively on the host and in our
-//! VM.
+//! Shared runtime for the test programs: raw syscalls, the entry point,
+//! `println!`, and a panic handler. Each program is a `no_std` static
+//! executable, so it runs both natively and in the VM.
 
 #![no_std]
 

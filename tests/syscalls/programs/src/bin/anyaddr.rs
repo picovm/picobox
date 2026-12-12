@@ -1,7 +1,5 @@
-//! A connect to any address (0.0.0.0, ::) reaches loopback, as Linux's:
-//! with a listener on any address, the client's peer, its own name, and
-//! the address accept gives are all 127.0.0.1, or ::1 (Redis's protected
-//! mode lets only loopback in).
+//! A connect to any address (0.0.0.0, ::) reaches loopback, and every
+//! name involved is 127.0.0.1 or ::1 (Redis's protected mode needs it).
 
 #![no_std]
 #![no_main]

@@ -1,8 +1,5 @@
-//! An inotify fd, as Gradle's file watching uses it: inotify_init1 with
-//! IN_NONBLOCK and IN_CLOEXEC, a watch asked for, nothing to read (not
-//! ready to poll or epoll), a watch's removal asked, then closed; and
-//! inotify_init's, which blocks. Natively the watch is taken; in the VM
-//! it is refused as if out of watches, so callers fall back to polling.
+//! An inotify fd, as Gradle's file watching uses it. In the VM a watch is
+//! refused as if out of watches, so callers fall back to polling.
 
 #![no_std]
 #![no_main]

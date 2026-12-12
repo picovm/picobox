@@ -1,8 +1,5 @@
-//! /proc/stat and sysfs's CPU list, as xfce4-about's libgtop and lscpu
-//! read them: each line libgtop reads is there, its numbers as Linux
-//! writes them (fs/proc/stat.c: "cpu" and two spaces, ten numbers on a
-//! CPU's line). VM only, with `fixed`: our layer's values (import.rs's
-//! `ETC`), which a host's aren't.
+//! /proc/stat and sysfs's CPU list in Linux's format, as libgtop and
+//! lscpu read them. VM only, with `fixed`: our layer's values.
 
 #![no_std]
 #![no_main]

@@ -1,10 +1,6 @@
-//! A thread's slot (`Tasks.threads`) is a new thread's only once nothing
-//! refers to it. A thread ended while parked on a futex, by its process's
-//! exit_group or by SIGKILL, leaves the futex's waiters: a new thread in
-//! its slot that waits there later wakes after one that waited before it.
-//! A thread ended while in the run queue (by an exec) keeps its slot until
-//! the scheduler passes it over: two new threads that yield to each other
-//! take turns. Checked in the VM only, where the order is the run's.
+//! A thread's slot (`Tasks.threads`) is reused only once nothing refers
+//! to it: a thread ended while parked leaves the futex's waiters, and one
+//! ended while queued keeps its slot until the scheduler passes it.
 
 #![no_std]
 #![no_main]

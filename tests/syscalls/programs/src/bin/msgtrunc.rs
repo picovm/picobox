@@ -1,11 +1,6 @@
-//! A receive with MSG_TRUNC says a datagram's whole length, however
-//! little the buffer holds, as iproute2's `ip` sizes its buffer: a
-//! recvmsg of MSG_PEEK|MSG_TRUNC into no buffer, then the read. On a route
-//! netlink socket (its dump's first message, the same length as the read
-//! after it), a Unix seqpacket socketpair, and a Unix datagram socket bound
-//! to a path; a read without MSG_TRUNC says what it copied, and a read
-//! with it takes the datagram, the rest dropped; recvmsg's msg_flags say
-//! MSG_TRUNC for a datagram cut short.
+//! A receive with MSG_TRUNC says a datagram's whole length, as iproute2's
+//! `ip` sizes its buffer, on route netlink and Unix seqpacket and datagram
+//! sockets; msg_flags say MSG_TRUNC for a datagram cut short.
 
 #![no_std]
 #![no_main]

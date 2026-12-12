@@ -1,9 +1,5 @@
-//! At most 40 symlinks in a path, however they nest: 40 open, 41 are
-//! ELOOP. In the VM only, against fixed text: Linux's count of the links
-//! a walk followed survives the restart of an RCU walk that fails (-ECHILD,
-//! as on a busy host) as a walk by reference, so its 40 are now and then
-//! ELOOP (`filename_lookup` and `do_filp_open` in fs/namei.c set the count
-//! once, and `path_init` doesn't clear it).
+//! At most 40 symlinks in a path: 40 open, 41 are ELOOP. In the VM only:
+//! Linux's 40 are now and then ELOOP on a busy host.
 
 #![no_std]
 #![no_main]

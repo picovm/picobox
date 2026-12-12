@@ -1,10 +1,5 @@
-//! /proc/meminfo against sysinfo(2), as xfce4-about's libgtop reads it:
-//! MemTotal is totalram, MemFree near freeram (another program's use moves
-//! it between the two reads), and each line libgtop reads is there, as
-//! Linux writes it (fs/proc/meminfo.c: the name and its colon padded to 16
-//! columns, the number to 8, then " kB"). And /proc/uptime as procps' ps
-//! reads it (without it ps exits 102, "/proc must be mounted"): two
-//! numbers of seconds, each to the hundredth, its shape and not its values.
+//! /proc/meminfo against sysinfo(2), in Linux's line format, as libgtop
+//! reads it; and /proc/uptime's shape, which procps' ps needs.
 
 #![no_std]
 #![no_main]

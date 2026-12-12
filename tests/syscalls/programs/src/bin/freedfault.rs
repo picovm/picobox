@@ -1,7 +1,5 @@
-//! A child touches pages and frees one, then writes from where they
-//! were, its fault absorbed (with "fault"), or else from a buffer of its
-//! own, and exits: the frames left held once it has are the same either
-//! way (`the_scratch_page_holds_no_programs_page`).
+//! A child frees a page and writes from it, its fault absorbed (with
+//! "fault"): the frames held after it are the same as without.
 
 #![no_std]
 #![no_main]

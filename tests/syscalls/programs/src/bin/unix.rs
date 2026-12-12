@@ -1,17 +1,6 @@
-//! Control messages on a socketpair: an fd passed (SCM_RIGHTS) is a new fd
-//! for the same file; with SO_PASSCRED, a receive comes with the sender's
-//! credentials (SCM_CREDENTIALS); a control buffer too small for the fds
-//! is MSG_CTRUNC. A seqpacket read takes one message, and drops what
-//! doesn't fit. A control message longer than its buffer is EINVAL, and
-//! MSG_NOSIGNAL spares a sender to a closed peer. Python's
-//! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
-//! so; Python's forkserver passes them on a socket bound to a path,
-//! connected; its file opens as nothing, and its peer's name is the path
-//! and its NUL, however long the sockaddr connect was given. Last,
-//! getresuid and getgroups write only their ids, and a seqpacket writer
-//! waiting for room goes on as its reader reads; and a stream shut while a
-//! thread waits in it wakes the thread. An abstract name binds once, and
-//! goes with its socket; a connect to one reaches its listener.
+//! Unix sockets: fds and credentials passed in control messages (as Python's
+//! multiprocessing and Chrome pass fds), seqpacket and datagram reads, names
+//! bound at paths and abstract names, shutdown, and the waits between peers.
 
 #![no_std]
 #![no_main]
@@ -251,12 +240,10 @@ fn main() -> u64 {
     guest::wait(child);
     println!("seqpacket messages past the room: {total} bytes read");
 
-    // Datagrams (Postfix's master and postlogd, syslog's /dev/log): to the
-    // socket bound at a path, by sendto or once connected; a read takes
-    // one, what doesn't fit dropped; none there, EAGAIN. To a path with no
-    // datagram socket bound, refused (a stream's, EPROTOTYPE); with no
-    // address and no peer, ENOTCONN, as is its getpeername. It polls
-    // writable.
+    // Datagrams (Postfix, syslog's /dev/log) to a socket bound at a path:
+    // a read takes one, dropping what doesn't fit. A path with no datagram
+    // socket refuses (a stream's, EPROTOTYPE); no address and no peer is
+    // ENOTCONN.
     let dgram = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_DGRAM as u64, 0, 0, 0, 0) as u64;
     addr[2..12].copy_from_slice(b"data/dgrm\0");
     let at = addr.as_ptr() as u64;
@@ -293,8 +280,7 @@ fn main() -> u64 {
 
     // Waits: a blocked receive woken by a send from another process, a
     // poller woken by one, and a sender to a full receiver going on as it
-    // reads (Linux's queue holds 10 datagrams, ours 64 KiB of them: both
-    // block a sender of 100 of 1,000 bytes).
+    // reads (100 datagrams of 1,000 bytes fill both Linux's queue and ours).
     let kilo = [7u8; 1000];
     if guest::fork() == 0 {
         for _ in 0..100 {

@@ -1,10 +1,6 @@
-//! Each wait woken by its own event, and no other: between two markers
-//! (getppid), while one thread waits in epoll_wait on a Unix listener and
-//! another in accept on a second one, this thread forks children that
-//! exit and waits for each, starts a thread that exits, signals a child
-//! paused for it, and only then connects to each listener. The test checks,
-//! in the trace, that neither waiter ran in between: no exit, thread exit,
-//! or signal of another process woke them.
+//! Each wait woken by its own event, and no other: an epoll_wait and an
+//! accept on two listeners don't run again for child or thread exits or
+//! signals, only for the connects (checked in the trace).
 
 #![no_std]
 #![no_main]

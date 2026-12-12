@@ -1,11 +1,6 @@
-//! A futex waiter a signal it ignores interrupts (SIGCHLD, which the main
-//! thread blocks, so it goes to the waiter): the waiter looks at the word
-//! again, finds it changed (EAGAIN), and goes on, a waiter no more, so a
-//! FUTEX_WAKE on the word after that finds none (and doesn't end its
-//! syscall a second time). As on Linux, which wakes the waiter for the
-//! signal (queued, as the main thread blocks it), drops it, and restarts
-//! the wait, which finds the word changed. In the VM only: natively the
-//! waiter has most often not begun its wait when the word changes.
+//! A futex waiter interrupted by an ignored signal finds the word changed
+//! (EAGAIN) and is a waiter no more, so a later FUTEX_WAKE finds none.
+//! In the VM only: natively the waiter rarely waits before the change.
 
 #![no_std]
 #![no_main]

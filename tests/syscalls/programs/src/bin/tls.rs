@@ -1,12 +1,6 @@
-//! Set the thread pointer (x86-64: arch_prctl ARCH_SET_FS) and read
-//! through it, as libc does for errno and thread-local variables. Then
-//! gs's base (ARCH_SET_GS), which Thunderbird's wasm2c sandboxes
-//! ("segue") point at their memory: read through it, inherited by a forked
-//! child, and kept across the switch to it, though the child sets its own.
-//! An address outside the program's half is EPERM, for either base (the
-//! kernel's wrmsr of a non-canonical one would fault), and so is a clone's
-//! (CLONE_SETTLS). ARCH_GET_GS reads gs's base back (Wine's exception
-//! path asks it).
+//! The fs and gs bases (arch_prctl), as libc uses fs and Thunderbird's
+//! wasm2c sandboxes and Wine use gs: read through, inherited by a fork,
+//! and EPERM outside the program's half (a non-canonical wrmsr faults).
 
 #![no_std]
 #![no_main]

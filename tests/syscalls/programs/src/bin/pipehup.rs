@@ -1,10 +1,6 @@
-//! A pipe's end closed by a process that lives on wakes a wait on the
-//! other end: a write end waited on for nothing but an error (asyncio's
-//! subprocess stdin, watched for EPOLLIN beside its self-pipe, to learn
-//! the child closed it) sees POLLERR, in epoll_wait and in poll; a read
-//! end sees the end, POLLHUP alone (subprocess and asyncio read their
-//! children's output to it). A Unix stream whose peer shut its writing
-//! polls POLLIN|POLLRDHUP, and once the peer closed POLLHUP too.
+//! A pipe end closed by a live process wakes a wait on the other end: a
+//! write end sees POLLERR (asyncio watches a child's stdin so), a read end
+//! POLLHUP; a Unix stream whose peer shut writing polls POLLRDHUP.
 
 #![no_std]
 #![no_main]

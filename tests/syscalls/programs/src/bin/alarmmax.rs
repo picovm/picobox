@@ -1,8 +1,6 @@
-//! An alarm too far off to come (setitimer's tv_sec i64::MAX) is no
-//! deadline: with a child pausing on it and its parent waiting for the
-//! child, every thread is blocked for good and the run ends, as killed
-//! (137), the clock not jumped to the alarm. Linux would wait forever,
-//! so this runs only in the VM.
+//! An alarm too far off to come (tv_sec i64::MAX) is no deadline: with
+//! every thread blocked on it, the run ends as killed (137). Linux would
+//! wait forever, so this runs only in the VM.
 
 #![no_std]
 #![no_main]

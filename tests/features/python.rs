@@ -174,14 +174,9 @@ print("ok")
 }
 
 /// A Python process that started an environment and is killed leaves no
-/// `pbox` running: its server ends with it (PR_SET_PDEATHSIG), mid-command
-/// too (a loop with no syscalls, which no wait between requests sees; a
-/// `sleep` would end at once, the guest's time jumping), and so do
-/// copies of it, here a branch and a snapshot whose environment was
-/// stopped first (each watching its owner), and snapshots it restored or
-/// replayed, and their branches. A socket and record the killed
-/// server couldn't remove go at the next request (`pbox exec`'s "no such
-/// environment").
+/// `pbox` running: its server ends with it (PR_SET_PDEATHSIG), even
+/// mid-command, and so do its branches, snapshots, and restores. The
+/// socket and record the killed server left go at the next request.
 #[test]
 fn an_environment_ends_with_its_starter() {
     let script = r#"
@@ -245,11 +240,9 @@ time.sleep(600)
     }
 }
 
-/// What a harness asked the CLI for: the commit (`pbox --version`'s), a
-/// file and a tree copied out (`download`, as `pbox cp`), a path not there an Error,
-/// and an image's name forgotten and its files removed (`pbox gc`): one
-/// built here (`pbox build`), in a store of the
-/// test's own (`store_of`), so its gc can take no other test's files.
+/// What a harness asks the CLI for: the commit (`pbox --version`), files
+/// copied out (`download`, as `pbox cp`), and an image built and removed
+/// (`pbox gc`), in a store of the test's own so its gc takes no other's.
 #[test]
 fn commit_download_and_gc() {
     let script = r#"
@@ -292,12 +285,10 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// Files in and out with init's own binary, in an environment with no
-/// sh, cat or tar: a tree uploaded (its modes and mtimes, a symlink as a
-/// link, root's as docker cp makes them, a fifo skipped and named in the
-/// error), a file uploaded, and the tree downloaded whole; a file there
-/// replaced, a directory there kept, and load's own error a
-/// `picobox.Error`.
+/// Files in and out with init's own binary, in an environment with no sh,
+/// cat or tar: a tree uploaded (modes, mtimes, symlinks, root-owned as
+/// docker cp makes them, a fifo skipped and named in the error), a file
+/// uploaded, and the tree downloaded whole; errors are `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -364,8 +355,8 @@ print("ok")
 
 /// An environment stopped through another handle (`Env.open`), then by
 /// the Env that started it: that stop raises, as the environment is gone,
-/// and its server, this process's child, is reaped all the same, not left
-/// a zombie (it was, to the process's end: a harness met one).
+/// and its server, this process's child, is still reaped, not left a
+/// zombie.
 #[test]
 fn a_failed_stop_reaps_its_server() {
     let script = r#"
@@ -430,12 +421,9 @@ fn is_running(pid: &str) -> bool {
     state != Some("Z")
 }
 
-/// Host Python (uv's 3.12, the oldest the tests run; the module is abi3,
-/// from 3.9) with the built module importable and this tree's `pbox`.
+/// The host's python3 (3.12 or newer; the module is abi3, from 3.9) with
+/// the built module importable and this tree's `pbox`.
 fn python() -> Command {
-    let found = Command::new("uv").args(["python", "find", "3.12"]).output().unwrap();
-    assert!(found.status.success(), "no Python 3.12 (uv python install 3.12)");
-    let interpreter = String::from_utf8(found.stdout).unwrap().trim().to_owned();
     // Built as libpicobox_py.so; Python imports it as picobox.so (copied
     // once: the tests run at once).
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
@@ -445,7 +433,7 @@ fn python() -> Command {
             .unwrap();
         module
     });
-    let mut python = Command::new(interpreter);
+    let mut python = Command::new("python3");
     python.env("PYTHONPATH", module).env("PICOBOX_PBOX", picobox_tests::pbox());
     python
 }

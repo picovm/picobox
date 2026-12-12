@@ -1,11 +1,6 @@
-//! An init that reaps only on the SIGCHLD it waits for, SIGCHLD blocked
-//! and taken by sigtimedwait with no timeout, as dumb-init (a common
-//! container entrypoint) does. Its child A lives on while A's child B
-//! leaves its own child C a zombie as it ends: C, reparented, ended
-//! already, must still tell the init with a SIGCHLD, or the init waits
-//! for good. Then A is killed, leaving B a zombie: the init reaps both.
-//! The init is pid 1 in the VM; on the host, a subreaper, which Linux
-//! tells as it tells pid 1.
+//! An init that reaps only on SIGCHLD taken by sigtimedwait, as dumb-init
+//! does: a zombie reparented to it must still send SIGCHLD. The init is
+//! pid 1 in the VM, a subreaper on the host.
 
 #![no_std]
 #![no_main]

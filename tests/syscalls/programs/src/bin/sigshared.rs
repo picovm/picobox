@@ -1,11 +1,6 @@
-//! A signal sent to the process is pending on it, not on a thread, as
-//! Linux's shared queue: any thread that doesn't block it may take it.
-//! One sent while every thread blocks it goes to a thread that unblocks
-//! it later; and one a thread was woken for but blocks again (its ppoll
-//! found the pipe ready first, and its own mask came back) goes to
-//! another thread that doesn't block it, ending that one's sleep. One
-//! sent while a thread that doesn't block it runs (an alarm while it
-//! spins on sched_yield) goes to that one, leaving another's wait be.
+//! A signal sent to the process is pending on it, not a thread: whichever
+//! thread doesn't block it, or unblocks it later, takes it, and one that
+//! is running takes it before a sleeping one.
 
 #![no_std]
 #![no_main]
@@ -106,8 +101,7 @@ fn done() -> u32 {
 
 /// Once the first thread waits in ppoll: the pipe written, then, once
 /// ppoll has returned and its thread blocks the signal again, the signal
-/// sent, so only the sleeper can take it (under load a signal sent before
-/// that went to the ppoll's thread on Linux).
+/// sent, so only the sleeper can take it.
 extern "C" fn sends() {
     sleep_ms(10);
     guest::write(unsafe { PIPE.1 }, b"x");

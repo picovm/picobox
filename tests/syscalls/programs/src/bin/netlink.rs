@@ -1,17 +1,6 @@
-//! A route netlink socket, as getifaddrs reads it (Postfix's postmap,
-//! gloo): an RTM_GETLINK dump lists loopback first, index 1, with its
-//! name, type, and flags; an RTM_GETADDR dump of IPv4 its 127.0.0.1/8,
-//! permanent, scope host, labeled; an RTM_GETROUTE dump of IPv4 has a
-//! route through loopback's 127.0.0.1; each dump ends in NLMSG_DONE. An
-//! RTM_GETLINK of index 1 alone (iproute2's, naming a route's device) is
-//! loopback's message, not one of many, and nothing after it. Only
-//! loopback is compared: the host's other interfaces are its own. A
-//! message too short for its length is dropped, one without NLM_F_REQUEST
-//! passed over (nothing to read), and an unknown request is an
-//! NLMSG_ERROR of EOPNOTSUPP echoing it. Every message of an answer has
-//! the request's sequence number and the socket's own port id (as
-//! getsockname names it), whatever port id the request put. A 1 MiB
-//! message is EMSGSIZE.
+//! A route netlink socket, as getifaddrs (Postfix's postmap, gloo) and
+//! iproute2 read it: link, address and route dumps of loopback (only it is
+//! compared), bad and unknown requests, sequence and port ids, EMSGSIZE.
 
 #![no_std]
 #![no_main]
@@ -192,8 +181,7 @@ fn main() -> u64 {
     let n = syscall6(__NR_recvfrom, fd, b, buf.len() as u64, 0, 0, 0);
     let error = u32_at(&buf, 16) as i32;
     println!("unknown: {n} bytes, NLMSG_ERROR {}, error {error}", u16_at(&buf, 4) == NLMSG_ERROR);
-    // Past the socket's send buffer (Linux's 208 KiB): EMSGSIZE, not
-    // copied (2 GiB once ended the run).
+    // Past the socket's send buffer (208 KiB): EMSGSIZE, not copied.
     let big = &raw mut BIG as *mut u8;
     let huge = unsafe { core::slice::from_raw_parts_mut(big, BIG_LEN) };
     huge[..4].copy_from_slice(&(BIG_LEN as u32).to_le_bytes());

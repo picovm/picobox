@@ -11,6 +11,7 @@ use picobox_host::{Exit, HostIo, ImageFile, Input, Live};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
@@ -61,9 +62,8 @@ fn image(program: &str) -> &'static [ImageFile] {
     image_named(program, program.rsplit('/').next().unwrap())
 }
 
-/// `image`, under `name`: built once a process, then shared, so tests of
-/// one program running at once never write its files while another maps
-/// them (an mmap of a file another build has just truncated is EINVAL).
+/// `image`, under `name`: built once a process, then shared, so one test
+/// never rewrites an image another is mapping.
 fn image_named(program: &str, name: &str) -> &'static [ImageFile] {
     static BUILT: Mutex<BTreeMap<String, &'static OnceLock<Vec<ImageFile>>>> =
         Mutex::new(BTreeMap::new());
@@ -106,9 +106,7 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
 }
 
 /// What `program` gives natively, as syscalls/expected/<name>.out keeps it
-/// (its exit's line, then its output), so the tests run nothing on the
-/// host beside the VMs, but epoll and inet against live servers (neither
-/// depends on the fd table's size, as select.rs does).
+/// (its exit line, then its output), so the tests run nothing natively.
 fn expected(program: &str) -> Outcome {
     let name = program.rsplit('/').next().unwrap();
     let kept = fs::read_to_string(Path::new(EXPECTED).join(format!("{name}.out")));
@@ -120,12 +118,20 @@ fn expected(program: &str) -> Outcome {
 
 const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected");
 
-/// The expected outputs are still the host's: each program, run natively
-/// now, gives its file's, but for the order of its listings (`by_name`:
-/// the host's file system's) and, on a 5-level host, the lines of the
-/// end of 4-level paging's user space (`comparable`). `./test.sh host`, in test.sh's full run; a
-/// binary of its own, so no VM's fds are beside the native runs
-/// (manychannels' 16,000 made select.rs's fd table that large). With
+/// An output as its file keeps it: past 64 KiB (bigwrite's), its length
+/// and digest alone.
+fn kept_form(output: &str) -> String {
+    if output.len() <= 64 << 10 {
+        return output.into();
+    }
+    let mut digest = DefaultHasher::new();
+    output.hash(&mut digest);
+    format!("{} bytes, digest {:016x}\n", output.len(), digest.finish())
+}
+
+/// The expected outputs are still the host's, up to listing order
+/// (`by_name`) and 5-level paging (`comparable`). Run by `cargo test --release
+/// --test syscalls -- --ignored`, so no VM's fds sit beside the native runs. With
 /// PBOX_BLESS=1 it writes the files instead (a new program's: an empty
 /// file first).
 #[test]
@@ -138,21 +144,19 @@ fn expected_is_the_hosts() {
         let now = run_natively(&program);
         if bless {
             let Exit::Code(code) = now.exit else { unreachable!("native() gives a code") };
-            fs::write(&path, format!("exit {code}\n{}", now.output)).unwrap();
+            fs::write(&path, format!("exit {code}\n{}", kept_form(&now.output))).unwrap();
             continue;
         }
         let kept = expected(&program);
         let kept = (by_name(&comparable(&kept.output)), kept.exit);
-        let now = (by_name(&comparable(&now.output)), now.exit);
+        let now = (by_name(&comparable(&kept_form(&now.output))), now.exit);
         assert_eq!(kept, now, "{program}: expected vs. host");
     }
 }
 
-/// `output`, but on a host with 5-level paging without the lines of an
-/// address at or past 1 << 47 - 4096, the end of 4-level paging's user
-/// space, which 5-level's goes on past: mmap's MAP_FIXED page at
-/// 0x7ffffffff000 maps there, and tls's base at 1 << 47 is no EPERM. The
-/// kept files are 4-level Linux's, as the guest is.
+/// `output`, but on a 5-level paging host without the lines about
+/// addresses past 4-level user space's end (mmap's last page, tls's base),
+/// which differ there. The kept files are 4-level Linux's, as the guest is.
 fn comparable(output: &str) -> String {
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap();
     let flags = cpuinfo.lines().find(|l| l.starts_with("flags")).unwrap();
@@ -164,17 +168,17 @@ fn comparable(output: &str) -> String {
 }
 
 /// The program must behave in the VM exactly as it does natively.
-/// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
-/// pass bad pointers on purpose: badptr, mmap's Chromium probe, and maskretry's unmapped timeouts.
+/// No fault is absorbed in it, but in those that pass bad pointers on
+/// purpose: badptr, mmap's Chromium probe, and maskretry.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
+    let vm = Outcome { output: kept_form(&vm.output), exit: vm.exit };
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
     let on_purpose = ["/badptr", "/mmap", "/maskretry"].iter().any(|p| program.ends_with(p));
     assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
-    // badptr's two reads of 512 GiB into a gap (at 1 << 44), of /dev/zero
-    // and of a hole, are EFAULT, each its first fault logged.
+    // badptr's two large reads into a gap are EFAULT, each fault logged.
     let huge = log.matches("fault at 0x1000000").count();
     assert_eq!(huge, 2 * program.ends_with("/badptr") as usize, "{program}'s log:\n{log}");
 }
@@ -243,12 +247,7 @@ fn enosys() {
     assert!(!log.contains("faccessat2's flags 0x200"), "AT_EACCESS: {log}");
 }
 
-/// elfbounds.rs's executables that Linux won't map (a segment in the
-/// kernel's half, an end that overflows, an interpreter larger than the
-/// address space, a file of another type, another machine's, a shared
-/// object whose program headers' address passes 2^64, a segment over the
-/// stack) end as on the host,
-/// as a big-endian one runs as there; most were a kernel panic once.
+/// elfbounds.rs's executables that Linux won't map end as on the host.
 #[test]
 fn elfbounds() {
     assert_same_as_host(&program("elfbounds"));
@@ -282,11 +281,9 @@ fn marked(name: &str) -> Option<Vec<String>> {
     Some(lines[marks[0]..=marks[1]].iter().map(|l| l.to_string()).collect())
 }
 
-/// Tracing from outside changes nothing the guest sees: signals.rs (its trap
-/// flag's #DB among them, which the host gives back to the guest while the
-/// probes are armed) is recorded once plain and once traced, and the two
-/// journals are the same bytes, the outputs too; the trace has a line for
-/// each of its syscalls.
+/// Tracing from outside changes nothing the guest sees: signals.rs (its
+/// trap flag's #DB included) recorded plain and traced gives the same
+/// journal and output, and the trace has a line for each syscall.
 #[test]
 fn a_trace_changes_nothing() {
     let image = image(&program("signals"));
@@ -319,10 +316,8 @@ fn a_trace_changes_nothing() {
     assert!(times[times.len() - 1] > times[0], "{}", traced.3);
 }
 
-/// A panic's report says where the guest is: stopped at `handle_syscall`
-/// (a probe there), its registers (the rip that address), the rip named
-/// as that function by pbox's own symbols, and the stack's top word (the
-/// return address into `syscall_entry`).
+/// A panic's report says where the guest is: stopped at a probe on
+/// `handle_syscall`, its rip named by symbol, and the stack's top word.
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
@@ -339,13 +334,10 @@ fn a_report_names_where_the_kernel_is() {
     assert!(report.ends_with(" is in picobox_kernel::arch::syscall_entry\n"), "{report}");
 }
 
-/// A trace's line shows the result of its own thread's syscall, when the
-/// kernel switches threads in it: pingpong.rs's two threads block on their
-/// pipes in turn (fds 3 to 6: the main thread writes 3 bytes to 4 and reads
-/// 5 from 5, the other reads 3 from 3 and writes 5 to 6), so each read
-/// and write shows its own count, or "wait". Without the probe where the
-/// kernel switches (`sched::reschedule`, kept out of line for it), a
-/// blocked read's line took the next thread's result.
+/// A trace's line shows its own thread's result when the kernel switches
+/// threads: pingpong.rs's two threads block on their pipes in turn (main
+/// writes 3 bytes to fd 4 and reads 5 from 5, the other reads 3 from 3
+/// and writes 5 to 6). This needs the probe on `sched::reschedule`.
 #[test]
 fn a_trace_follows_thread_switches() {
     let (out, trace) = vm_trace(image(&program("pingpong")), &["/prog"]);
@@ -367,17 +359,14 @@ fn a_trace_follows_thread_switches() {
     let switches = pipes.windows(2).filter(|p| p[0][2] != p[1][2]).count();
     let waits = pipes.iter().filter(|w| w[8] == "wait").count();
     assert!(switches >= 20 && waits >= 20, "{switches} switches, {waits} waits:\n{trace}");
-    // The lines' time is the kernel's clock, read where its symbol is: it
-    // only moves on, and moves.
+    // The lines' time is the kernel's clock: it only moves on, and moves.
     let times: Vec<u64> = pipes.iter().map(|w| w[1].parse().unwrap()).collect();
     let rising = times.windows(2).all(|t| t[0] <= t[1]);
     assert!(rising && times[0] < times[times.len() - 1], "{times:?}");
 }
 
-/// A wait past its deadline ends once, with its result, and isn't tried
-/// again on the scheduler's later passes: timedout.rs's poll (0 ready) and
-/// futex wait (ETIMEDOUT), each thread's tries in the trace (then each
-/// waits for good).
+/// A wait past its deadline ends once and isn't tried again: timedout.rs's
+/// poll (0 ready) and futex wait (ETIMEDOUT).
 #[test]
 fn a_timed_out_wait_ends_once() {
     let Some(lines) = marked("timedout") else { return };
@@ -390,12 +379,9 @@ fn a_timed_out_wait_ends_once() {
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
-/// Threads with one deadline wake in one order, their slots', the run's as
-/// the replay's (`run_in_vm` compares them), and a deadline gone with its
-/// wait wakes nothing: deadlines.rs's four sleepers, and its poller's
-/// second poll, tried only to wait and at its time though the first's
-/// deadline passed between (each try in the trace, in debug). In the VM
-/// only: the order is the run's.
+/// Threads with one deadline wake in slot order, the same in replay, and a
+/// deadline gone with its wait wakes nothing: deadlines.rs's four sleepers
+/// and its poller's second poll. In the VM only: the order is the run's.
 #[test]
 fn deadlines_wake_in_order_and_once() {
     let out = run_in_vm(&program("deadlines"));
@@ -418,9 +404,8 @@ fn deadlines_wake_in_order_and_once() {
 }
 
 /// A wait is woken by its own event and no other: unrelated.rs's epoll_wait
-/// on a listener and accept on another, each tried once more, only when
-/// connected to, not at a child's exit, a thread's exit, or another
-/// process's signal (each woke every blocked thread once).
+/// and accept are each tried again only when connected to, not at a
+/// child's or thread's exit or another process's signal.
 #[test]
 fn a_wait_wakes_for_its_own_event() {
     let Some(lines) = marked("unrelated") else { return };
@@ -433,12 +418,10 @@ fn a_wait_wakes_for_its_own_event() {
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
-/// An alarm due fires at the first syscall past it, even in a run of
-/// syscalls that never block, where the exit path tests what is due
-/// itself (`sched::after_syscall`): alarmdue.rs's 100 us alarm, then
-/// clock reads, each a syscall of `time::CHARGE` (10 us), until its
-/// handler's getpid: 9, as setitimer arms it from the time before its own
-/// charge, which it takes as it is done.
+/// An alarm due fires at the first syscall past it, even among syscalls
+/// that never block (`sched::after_syscall`): alarmdue.rs's 100 us alarm
+/// comes after 9 clock reads of `time::CHARGE` (10 us) each, as setitimer
+/// arms it from before its own charge.
 #[test]
 fn an_alarm_fires_when_due() {
     let Some(lines) = marked("alarmdue") else { return };
@@ -450,9 +433,8 @@ fn an_alarm_fires_when_due() {
 }
 
 /// A yield with nothing else to run lets 1 ms of virtual time pass, not
-/// up to the next deadline: yields.rs yields about 2,000 times under a 2 s
-/// alarm (stress-ng's link stressor made one bogo-op under its one-day
-/// alarm when a lone yield jumped to it).
+/// up to the next deadline (stress-ng yields under a long alarm):
+/// yields.rs yields about 2,000 times under a 2 s alarm.
 #[test]
 fn a_lone_yield_lets_a_millisecond_pass() {
     let out = run_in_vm(&program("yields"));
@@ -460,12 +442,10 @@ fn a_lone_yield_lets_a_millisecond_pass() {
     assert!((1_900..=2_100).contains(&yields), "{yields} yields before the alarm");
 }
 
-/// A zero-timeout poll that finds nothing lets a queued thread run:
-/// handoff.rs's child polls with select until its parent writes, and a
-/// handoff takes a poll or so, not the rest of the child's slice (up to
-/// 995 when only a block or the slice's end switched; LMbench's benchmp
-/// child reran its setup so). Alone, a poller doesn't yield, which would
-/// wait 1 ms a poll: 100 polls take about 1 ms of virtual time, not 100.
+/// A zero-timeout poll that finds nothing lets a queued thread run
+/// (LMbench's benchmp polls so): handoff.rs's child polls with select until
+/// its parent writes, a poll or so. Alone, a poller doesn't yield, which
+/// would wait 1 ms a poll: 100 polls take about 1 ms, not 100.
 #[test]
 fn a_zero_timeout_poll_lets_others_run() {
     let out = run_in_vm(&program("handoff"));
@@ -477,10 +457,8 @@ fn a_zero_timeout_poll_lets_others_run() {
 }
 
 /// A change wakes the threads waiting on what changed, not every blocked
-/// one (the wake mask): wakes.rs's one pipe write, and one pipe's write
-/// end closed, each make one of its four blocked readers read again, and
-/// its sleeper, beside a thread changing a pipe of its own, tries twice,
-/// to sleep and at its time.
+/// one: in wakes.rs, a pipe write or close wakes one of four readers, and
+/// the sleeper tries only twice, to sleep and at its time.
 #[test]
 fn a_change_wakes_its_waiters() {
     let Some(lines) = marked("wakes") else { return };
@@ -491,10 +469,9 @@ fn a_change_wakes_its_waiters() {
     assert_eq!((tries("read"), tries("nanosleep")), (2, 2), "{lines:#?}");
 }
 
-/// What a try found not ready is forgotten once the try is over, run
-/// again (`signal::deliver` resets it) or ended (`sched::after_syscall`):
-/// staleawait.rs's epoll_wait and two polls, each waking only for what
-/// it waits on.
+/// What a try found not ready is forgotten once the try is over:
+/// staleawait.rs's epoll_wait and two polls each wake only for what they
+/// wait on.
 #[test]
 fn a_try_over_forgets_its_waits() {
     let Some(lines) = marked("staleawait") else { return };
@@ -505,12 +482,9 @@ fn a_try_over_forgets_its_waits() {
     assert_eq!(waits, 5, "{lines:#?}");
 }
 
-/// A futex wake's retry, which hands the woken waiter its answer, moves no
-/// clock: a call is charged once, as it is done, however many times it ran.
-/// 100 handoffs cost the wakes and the waiter's waits, 10 µs a call, and
-/// the first clock read's and the waiter's exit; a vfork parent's retry,
-/// which returns its child's pid, is free too; a sleep a handler ends with
-/// EINTR is charged as it ends.
+/// A call is charged once, as it is done, however many times it ran: a
+/// futex wake's retry, a vfork parent's retry, and a sleep a handler ends
+/// with EINTR move no clock of their own.
 #[test]
 fn a_wakes_retry_moves_no_clock() {
     let out = run_in_vm(&program("futexclock"));
@@ -523,9 +497,8 @@ fn a_wakes_retry_moves_no_clock() {
     );
 }
 
-/// A futex wait an ignored signal made look again, ending in EAGAIN, is
-/// over: a wake after it finds no waiter, where it would end the syscall
-/// (its registers past it) a second time.
+/// A futex wait that an ignored signal ended in EAGAIN is over: a later
+/// wake finds no waiter and doesn't end the syscall twice.
 #[test]
 fn a_futex_wait_ended_by_eagain_is_over() {
     let out = run_in_vm(&program("futexsig"));
@@ -534,11 +507,9 @@ fn a_futex_wait_ended_by_eagain_is_over() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// A slot is a new thread's only once nothing refers to it: slots.rs's
-/// waiters ended while parked (exit_group, SIGKILL) leave the futex's
-/// list, so a new thread in the slot wakes in its turn; one ended while
-/// queued (by an exec) isn't reused while the queue holds it, so two
-/// yielders take turns. In the VM only: the order is the run's.
+/// A thread slot is reused only once nothing refers to it: slots.rs's
+/// waiters ended while parked leave the futex's list, and one ended while
+/// queued isn't reused while queued. In the VM only: the order is the run's.
 #[test]
 fn a_freed_slot_is_nobody_elses() {
     let out = run_in_vm(&program("slots"));
@@ -548,16 +519,13 @@ fn a_freed_slot_is_nobody_elses() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// The scratch frame an absorbed fault maps is the kernel's for good, so
-/// it is a page of the kernel heap's, outside RAM: a program
-/// that frees a page and then has a fault absorbed there leaves as many 2 MiB
-/// pages all free (abi's `HUGE_PAGES`, what the host takes back) as one
-/// whose write had none.
+/// The scratch frame an absorbed fault maps is the kernel heap's, outside
+/// RAM: a fault absorbed on a freed page leaves as many free 2 MiB pages
+/// (abi's `HUGE_PAGES`) as a run without one.
 #[test]
 fn the_scratch_page_holds_no_programs_page() {
     use picobox_abi::{HUGE_PAGE_BYTES, HUGE_PAGE_SIZE, HUGE_PAGES};
-    // The 2 MiB pages all free after a run, what it wrote (the absorbed
-    // write's byte the scratch page's zero), and whether a fault was
+    // Free 2 MiB pages after a run, what it wrote, and whether a fault was
     // absorbed.
     let all_free = |args: &[&str]| {
         let run = test_run(&[&["/prog"], args].concat(), &[], "/");
@@ -578,12 +546,10 @@ fn the_scratch_page_holds_no_programs_page() {
     assert_eq!(all_free(&["fault"]), (without, vec![0], true));
 }
 
-/// A fault absorbed while the kernel copies a program's bytes into the
-/// hypercall buffer (a write to stdout) is logged as the syscall returns,
-/// not through that buffer in the middle of the copy: the run goes on.
-/// And a write from a buffer into a gap writes the chunk it copied, the
-/// gap as zeros, then is EFAULT, where Linux writes none; a
-/// huge one stops there, not sending every page of the gap as zeros.
+/// A fault absorbed while the kernel copies a write to stdout into the
+/// hypercall buffer is logged as the syscall returns, not mid-copy. A
+/// write from a buffer into a gap writes what it copied, then is EFAULT
+/// (Linux writes none), without sending the whole gap as zeros.
 #[test]
 fn a_fault_absorbed_mid_copy_out() {
     // An image of its own: badptr's test makes one of that name at once.
@@ -604,9 +570,8 @@ fn a_fault_absorbed_mid_copy_out() {
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }
 
-/// A walk through /proc/self/fd/N of an object takes no inode number from
-/// the files made after it: their numbers are as without it, and each its
-/// own (a count that never moved would pass the first).
+/// A walk through /proc/self/fd/N takes no inode number from the files
+/// made after it, and each of those has its own.
 #[test]
 fn an_object_walk_takes_no_inode_number() {
     // An image of its own: files's test makes one of that name at once.
@@ -621,11 +586,8 @@ fn an_object_walk_takes_no_inode_number() {
     );
 }
 
-/// mincore over 96 TiB of mappings into a page is EFAULT at once (mmap's
-/// own run checks it against the host): it had looked up each page's
-/// mapping, then gone on writing past the vector, each page's fault
-/// absorbed, for minutes; now some 28,000 guest instructions (counted,
-/// not timed: the same however loaded the host).
+/// mincore over 96 TiB of mappings into a one-page vector is EFAULT at
+/// once, not a fault per page (counted in guest instructions, not timed).
 #[test]
 fn mincore_over_a_huge_range_is_quick() {
     // An image of its own: mmap's test makes one of that name at once.
@@ -636,10 +598,8 @@ fn mincore_over_a_huge_range_is_quick() {
     assert!(instructions < 10_000_000, "{instructions} guest instructions");
 }
 
-/// A pipe's, a socket's, and a master's numbers are their own, not where
-/// the kernel's heap put them: the same after more of it was used (so a
-/// journal doesn't depend on the heap's layout, and no kernel address
-/// shows).
+/// Pipe, socket and terminal master inode numbers don't depend on the
+/// kernel heap's layout, so journals don't and no kernel address shows.
 #[test]
 fn an_objects_number_is_not_its_address() {
     // An image of its own: files's test makes one of that name at once.
@@ -651,7 +611,7 @@ fn an_objects_number_is_not_its_address() {
 }
 
 /// sync answers 0 (stress-ng's io): VM only, as the host's waits for all
-/// of the host's dirty pages (the files tier hung 300 s on it under load).
+/// its dirty pages.
 #[test]
 fn sync_answers_zero() {
     let bytes = fs::read(program("files")).unwrap();
@@ -681,10 +641,9 @@ its target: nodump
     assert_eq!(out.output, want, "{out:?}");
 }
 
-/// eth0's answers to ifconf.rs's device ioctls, as a container on Docker's
-/// network has them (its own run compares lo's with the host's): the
-/// guest's address, its /16's netmask and broadcast address, index 2,
-/// and flags up, broadcast, running, multicast.
+/// eth0's answers to ifconf.rs's device ioctls, as on Docker's network:
+/// the guest's address, a /16 netmask and broadcast, index 2, and flags
+/// up, broadcast, running, multicast.
 #[test]
 fn eth0_is_the_containers() {
     let out = run_in_vm_with(&program("ifconf"), &["eth0"]);
@@ -703,9 +662,8 @@ an unknown name: ENODEV true
     assert_eq!(out.output, want, "{out:?}");
 }
 
-/// Our layer's /proc/stat and sysfs's CPU lists (xfce4-about's libgtop
-/// and lscpu): btime fixed at 2026-01-01, and one CPU. procstat's own
-/// run checks the lines' form against the host.
+/// Our /proc/stat and sysfs CPU lists (libgtop, lscpu): btime fixed at
+/// 2026-01-01, and one CPU.
 #[test]
 fn proc_stat_and_cpus_are_fixed() {
     let out = run_in_vm_with(&program("procstat"), &["fixed"]);
@@ -724,8 +682,7 @@ fn undefined_instruction_ends_the_program() {
 }
 
 /// A timing loop on rdtsc beside a thread lets it run: an emulated rdtsc
-/// counts toward the slice as a syscall does (tscspin.rs). It hung before,
-/// the loop's 2^20 reads its own.
+/// counts toward the slice as a syscall does (tscspin.rs).
 #[test]
 fn a_timing_loop_on_rdtsc_lets_others_run() {
     let out = run_in_vm(&program("tscspin"));
@@ -768,9 +725,8 @@ fn pid_1_spared_but_a_fault() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
 }
 
-/// An orphan's end wakes pid 1, its new parent, while its old parent's
-/// parent lives: orphans.rs's wait4 for any child returns it (its end
-/// wakes only its parent, and pid 1 for the orphans it leaves).
+/// An orphan's end wakes pid 1, its new parent: orphans.rs's wait4 for any
+/// child returns it.
 #[test]
 fn pid_1_reaps_an_orphan_at_once() {
     let out = run_in_vm(&program("orphans"));
@@ -807,9 +763,8 @@ fn a_deep_chain_of_passed_sockets_drops() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// A terminal's last end closed by close_range, by dup2 over it, or at
-/// exec, with /dev/pts a link to /proc/self/fd. The walk its close makes
-/// finds the fd closed (see ptyslot.rs).
+/// A terminal's last end closed by close_range, dup2, or exec, with
+/// /dev/pts a link to /proc/self/fd (see ptyslot.rs).
 #[test]
 fn an_fd_being_closed_reads_as_closed() {
     let out = run_in_vm(&program("ptyslot"));
@@ -847,10 +802,9 @@ fn ignored_flags_are_logged() {
     assert!(log.contains("missing mmap's MAP_32BIT"), "{log}");
 }
 
-/// nofile.rs against the host; then, given an argument, its select whose
-/// sets reach past FD_SETSIZE while an fd past it is open, EINVAL and
-/// logged, where Linux reads the bigger sets: against fixed text. One test,
-/// as two building one program's image at once race.
+/// nofile.rs against the host; then, given an argument, a select past
+/// FD_SETSIZE with an fd open past it: EINVAL and logged, where Linux
+/// reads the bigger sets.
 #[test]
 fn nofile() {
     assert_same_as_host(&program("nofile"));
@@ -859,9 +813,8 @@ fn nofile() {
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
 
-/// cloneparent.rs against the host; then, given an argument, as pid 1:
-/// EINVAL, as Linux's: pid 1 has no parent to give, and a child with
-/// none would panic the kernel as it ends (`signal::sigchld`).
+/// cloneparent.rs against the host; then as pid 1: EINVAL, as pid 1 has
+/// no parent to give (`signal::sigchld` needs one).
 #[test]
 fn cloneparent() {
     assert_same_as_host(&program("cloneparent"));
@@ -870,11 +823,10 @@ fn cloneparent() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// epollnest.rs against the host; then, given an argument, what Linux's
-/// epoll_ctl refuses (ELOOP) and ours accepts, against fixed text:
-/// a loop polled and waited on, never ready through itself
-/// and returning; a chain ready through 5 levels, not past, logged; an
-/// EPOLLET entry inside counted as a level one.
+/// epollnest.rs against the host; then, given an argument, the nesting
+/// Linux refuses (ELOOP) and we accept: a loop never ready through itself,
+/// readiness through 5 levels, not past (logged), and an inner EPOLLET
+/// entry counted as level-triggered.
 #[test]
 fn epollnest() {
     assert_same_as_host(&program("epollnest"));
@@ -903,10 +855,8 @@ fn a_pipe_write_past_a_mib_is_short() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
-/// TSC (so not compared with the host), and reads the monotonic clock (so a
-/// TSC not trapped fails); rdtscp reads the same clock, on CPU 0, and
-/// the program goes on past its 3 bytes: see timer.rs.
+/// rdtsc and rdtscp read the monotonic clock, rising in varying steps (so
+/// not compared with the host), rdtscp on CPU 0: see timer.rs.
 #[test]
 fn timer() {
     let out = run_in_vm(&program("timer"));
@@ -928,9 +878,8 @@ fn rdrand_is_sigill() {
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }
 
-/// The guest's CPU is the VMM's pinned one (its arch.rs), whatever the
-/// host's: this table is what glibc, OpenSSL, and numpy choose their code
-/// by, so a journal replays the same on another machine.
+/// The guest's CPUID is the VMM's pinned one (arch.rs), whatever the
+/// host's, so glibc, OpenSSL, and numpy choose the same code on replay.
 #[test]
 fn cpuid_is_pinned() {
     let out = run_in_vm(&program("cpuid"));
@@ -949,9 +898,8 @@ macro_rules! same_as_host {
 
 same_as_host!(bounds busy hot sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap sigscan futexshared ptyintr splicepart vforksig futexrestart);
 
-/// inotify.rs, against fixed text, not the host's: an inotify fd, never
-/// ready, whose watches are refused as if out of them (ENOSPC, which the
-/// log says), so callers fall back to polling; no watch to remove (EINVAL).
+/// inotify.rs, against fixed text: watches are refused as if out of them
+/// (ENOSPC, logged), so callers fall back to polling.
 #[test]
 fn inotify() {
     let (out, log) = vm_console(image(&program("inotify")), &["/prog"], &[], "/", None);
@@ -962,11 +910,9 @@ fn inotify() {
     assert!(!log.contains("absorbed: "), "{log}");
 }
 
-/// epoll.rs, given a host server's port and where the host is
-/// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1
-/// is the guest's own): each connection answered once
-/// the program has written 8 bytes to it, after the epoll_ctl that adds
-/// it to a set another thread waits on.
+/// epoll.rs, given a host server's port and `host_address` (in the VM,
+/// 127.0.0.1 is the guest's own): each connection is answered once the
+/// program has written 8 bytes to it.
 #[test]
 fn epoll() {
     let host = picobox_tests::host_address();
@@ -1003,11 +949,9 @@ fn inet() {
     assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
-/// A source whose stdin is a pipe whose writer the test holds, so it never
-/// reads as ended (`HostIo::stdin`, non-blocking: nothing yet when it is
-/// empty): a reader of it awaits CONTROL in the idle wait's POLL, which
-/// polls the pipe. Never written, nothing ever comes (a live environment's
-/// stdin between commands).
+/// A source whose stdin is a pipe the test holds open and never writes,
+/// as a live environment's stdin between commands: a reader awaits
+/// CONTROL in the idle wait's POLL.
 struct Piped {
     captured: Captured,
     input: io::PipeReader,
@@ -1056,10 +1000,9 @@ fn zeroread() {
     assert_eq!((vm.output, vm.exit), (host.output, host.exit));
 }
 
-/// Only in the VM (natively the same, run with stdin a pipe left open):
-/// stdin, written two bytes and left open, polls readable, its read takes
-/// both, and a poll then waits out its timeout, not readable at once as
-/// the last POLL had it, its blocking read then a wait. Replayed the same.
+/// Only in the VM: stdin, written two bytes and left open, polls readable,
+/// a read takes both, and the next poll waits out its timeout. Replayed
+/// the same.
 #[test]
 fn stdinpoll() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
@@ -1077,10 +1020,9 @@ fn stdinpoll() {
 }
 
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
-/// 810 refusals, not 9,000 less 8,191 (MAX_CHANNELS): CONTROL's entry takes one of the
-/// POLL's places (a fact of the design), so a blocked stdin reader beside
-/// every channel awaited still fits (it overran the POLL, a kernel panic,
-/// when CONTROL's place wasn't counted). Logged once.
+/// 810 refusals, not 9,000 less 8,191 (MAX_CHANNELS): CONTROL's entry
+/// takes one of the POLL's places, so a stdin reader beside every channel
+/// still fits. Logged once.
 #[test]
 fn manychannels() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
@@ -1102,9 +1044,8 @@ fn manychannels() {
     assert_eq!((out.output.as_str(), out.exit), (expected.as_str(), Exit::Code(0)));
 }
 
-/// dirs.rs runs in the VM as natively, but for the order of its listings
-/// (each run of "listed" lines): the host's is its file system's, the
-/// VM's by name.
+/// dirs.rs runs in the VM as natively, but for its listings' order: the
+/// VM's is by name.
 #[test]
 fn dirs() {
     let (vm, host) = (run_in_vm(&program("dirs")), expected(&program("dirs")));
@@ -1129,10 +1070,9 @@ fn copyup() {
     assert_same_as_host(&program("copyup"));
 }
 
-/// copyup.rs's `full`: a write through a shared mapping to a page of the
-/// image, RAM too full to copy its file there, is the writer's SIGBUS, and
-/// the image's page isn't freed with it (once it was, and then written
-/// over by the next to use RAM).
+/// copyup.rs's `full`: a write through a shared mapping to an image page,
+/// with RAM too full to copy the file, is the writer's SIGBUS, and the
+/// image's page isn't freed with it.
 #[test]
 fn a_copy_to_ram_that_fails_keeps_the_image() {
     let out = vm(image_named(&program("copyup"), "copyup-full"), &["/prog", "full"]);
@@ -1154,14 +1094,10 @@ fn boots_with_its_own_dev_shm() {
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
 }
 
-/// Run `cmd` on the host, its stdin an empty pipe. Its stderr is a pipe,
-/// whatever the test's is (a socket, a log file, closed): files.rs opens
-/// /dev/stderr, which on Linux is fd 2's file opened again. It dumps no
-/// core: avx, badptr, and signals end children with faults, and the
-/// host's dumper (systemd-coredump) took 1-3 s for each, most of their
-/// run; they print a status without its core bit. The limit is 1 byte,
-/// not 0: a core_pattern that pipes to a dumper, as systemd's does, is
-/// skipped at 1 only (core(5)).
+/// Run `cmd` on the host, its stdin an empty pipe and stderr a pipe
+/// (files.rs reopens /dev/stderr). It dumps no core, as some programs end
+/// children with faults: the limit is 1 byte, not 0, since a core_pattern
+/// that pipes to a dumper is skipped at 1 only (core(5)).
 fn native(cmd: &mut Command) -> Outcome {
     use std::os::unix::process::CommandExt;
     let no_core = || {

@@ -1,18 +1,18 @@
 //! Memory a live environment frees goes back to the host: what it holds is
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
+//!
+//! A leak case repeats its work after a first round and checks the free
+//! memory (MemFree less Slab) stays where it was, printing the KiB lost.
 
 use picobox_host::{Exit, Ran, Run, Vm};
 use picobox_tests::{
     Captured, Outcome, boot, image, place, record, reference, replay, smaps, test_run, vm,
 };
 
-/// The kernel heap reuses what it frees: making and removing a thousand
-/// files and directories again and again, after a first round, leaves the
-/// free memory (MemFree less Slab, the heap's room used) where it was; a size class's free list that
-/// lost its blocks, or gave them to another class, grew the heap every
-/// round. Prints the KiB lost, then what the first round took (the
-/// heap's growth, which shows the measure sees it).
+/// The kernel heap reuses what it frees: a thousand files and directories
+/// made and removed, again and again. Also prints what the first round
+/// took, which shows the measure sees it.
 #[test]
 fn the_heap_reuses_what_it_frees() {
     let script = "import os
@@ -41,9 +41,8 @@ print(a - free(), z - a)";
 
 /// Children of a parent ignoring SIGCHLD are reaped as they end (a
 /// daemon forking per request never waits): a thousand forks, again and
-/// again after a first round, leave the free memory (MemFree less Slab) where it
-/// was; a zombie kept each one's process. The parent knows its children
-/// have ended when a pipe they held reads EOF. Prints the KiB lost.
+/// again. The parent knows its children have ended when a pipe they held
+/// reads EOF.
 #[test]
 fn children_of_a_parent_ignoring_sigchld_are_reaped() {
     let script = "import os, signal
@@ -71,10 +70,7 @@ print(a - free())";
 
 /// A socket bound and closed leaves nothing bound (a daemon binding a
 /// socket file or a port per request): 1,000 Unix sockets bound at new
-/// paths (removed after) and 1,000 at port 0, closed, again and again
-/// after a first round, leave the free memory (MemFree less Slab) where it was;
-/// the bound sockets' table kept each one's entry and its socket's block.
-/// Prints the KiB lost.
+/// paths and 1,000 at port 0, closed, again and again.
 #[test]
 fn a_closed_socket_unbinds() {
     let script = "import os, socket
@@ -103,8 +99,7 @@ print(a - free())";
 
 /// A pipe read empty again after a write past its 64 KiB (one up to 1 MiB
 /// goes in whole) gives back the room it took: 16 pipes so, kept open,
-/// leave the free memory (MemFree less Slab) where it was, but for their 64 KiB
-/// each; a pipe kept its largest buffer, 1 MiB each. Prints the KiB lost.
+/// hold only their 64 KiB each.
 #[test]
 fn a_pipe_gives_back_a_large_write() {
     let script = "import os
@@ -130,10 +125,9 @@ print(a - free())";
 
 /// Threads allocating keep few mappings: glibc gives each its arena, a
 /// PROT_NONE reservation made writable a chunk at a time by mprotect, and
-/// the chunks join as one mapping, as on Linux; each was a mapping of its
-/// own, a list find_gap walks at each mmap. Eight threads allocating and
-/// freeing 100 KB blocks (malloc's, under its mmap threshold) for a while.
-/// Prints /proc/self/maps's lines before and after.
+/// the chunks join as one mapping, as on Linux. Eight threads allocate and
+/// free 100 KB blocks for a while. Prints /proc/self/maps's lines before
+/// and after.
 #[test]
 fn threads_allocating_keep_few_mappings() {
     let script = "import threading
@@ -160,9 +154,7 @@ print(before, maps())";
 /// An epoll set never waited on doesn't keep the files closed in it (an
 /// event loop that adds and closes connections before its first wait):
 /// sets of 1,000 files each added, then all closed, then one more added,
-/// again and again after a first round, leave the free memory (MemFree less Slab)
-/// where it was; a set kept each closed file's entry until a wait. Prints
-/// the KiB lost.
+/// again and again.
 #[test]
 fn an_epoll_set_lets_closed_files_go() {
     let script = "import os, select
@@ -194,9 +186,7 @@ print(a - free())";
 
 /// /proc's files take no slot in the table of files the run made (an
 /// htop-like reader of /proc for days): 20,000 reads of /proc/self/stat
-/// and then a file made, again after a first round, leave the free memory
-/// (MemFree less Slab) where it was; each read's inodes took numbers that the
-/// make then grew the table over, 8 bytes each. Prints the KiB lost.
+/// and then a file made, again and again.
 #[test]
 fn proc_reads_take_no_file_slots() {
     let script = "import os
@@ -220,13 +210,9 @@ print(a - free())";
 }
 
 /// A tree's directories and files are freed with it, though each holds its
-/// parent and a directory its added names: a tree of 1,500
-/// directories two deep with a file in each, made and removed; 1,000 files
-/// and directories renamed from one directory to another, then removed;
-/// and a walk of the image's /usr, whose directories nothing holds after.
-/// After a first round, three more leave the free memory (MemFree less Slab) where
-/// it was: a cycle of parent and child, or a directory kept unchanged,
-/// grew it every round. Prints the KiB lost, then what the first round took.
+/// parent: a tree made and removed, files renamed across directories then
+/// removed, and a walk of the image's /usr. Also prints what the first
+/// round took.
 #[test]
 fn a_tree_is_freed_with_its_parents() {
     let script = "import os, shutil
@@ -261,12 +247,9 @@ print(a - free(), z - a)";
     assert!(kib[0] < kib[1] / 4, "memory fell {} KiB in three rounds", kib[0]);
 }
 
-/// A name can't be made in a removed directory (ENOENT, as Linux's): a
-/// file made in a removed cwd would hold the directory as its parent, and
-/// the directory it among its names, and neither would ever be freed.
-/// After 200 rounds of a directory made, entered, and removed, and a file
-/// asked for in it, 2,000 more leave the free memory (MemFree less Slab) where it
-/// was. Prints how many of the 2,000 files were refused, then the KiB lost.
+/// A name can't be made in a removed directory (ENOENT, as Linux's), or
+/// the file and directory would hold each other and never be freed. Also
+/// prints how many of the 2,000 files were refused.
 #[test]
 fn a_removed_directory_takes_no_names() {
     let script = "import os
@@ -296,9 +279,8 @@ print(rounds(2000), a - free())";
 
 /// An image directory changed, then held by nothing, keeps its change:
 /// a name removed from it is still gone after a walk of /usr/share has
-/// made and freed hundreds of directories since (more than the 16 last
-/// made that are held a while), as it is kept at its first change (without, its inode was freed and made again as the image has it,
-/// and a debug build's check of what a freed inode loses panics).
+/// made and freed hundreds of directories since, as it is kept from its
+/// first change.
 #[test]
 fn a_changed_directory_is_kept() {
     let script = "import os
@@ -313,12 +295,10 @@ print(n in os.listdir(d))";
 }
 
 /// A process's pages and page tables are freed when it ends, wherever in
-/// the program's half they are: 200 children, each writing a page at the
-/// bottom of it (entry 0 of every upper table), on each side of a leaf
-/// table's boundary (entry 511 of one, 0 of the next), and in the top
-/// table's last entry, with the stack, leave the free memory (sysinfo's)
-/// where it was. Prints the pages lost, then what a child held while
-/// alive (which shows the measure sees one).
+/// the program's half they are: 200 children, each writing pages at the
+/// bottom, across a leaf table's boundary, and in the top table's last
+/// entry, leave the free memory (sysinfo's) where it was. Prints the pages
+/// lost, then what a child held while alive.
 #[test]
 fn an_ended_process_is_freed() {
     let script = "import ctypes, os
@@ -360,10 +340,8 @@ print(z - free(), held)";
 }
 
 /// A file from the image deleted while open, then written through its fd
-/// (copied to RAM) and closed, is freed with its frames: the change after its
-/// last name went once pinned it, held by its slot in the table of inodes,
-/// with nothing left to let it go. Prints the KiB lost, then what the
-/// write took while open (which shows the measure sees it).
+/// (copied to RAM) and closed, is freed with its frames. Also prints what
+/// the write took while open.
 #[test]
 fn a_file_deleted_then_written_is_freed() {
     let script = "import os
@@ -383,8 +361,7 @@ print(before - free(), held)";
 
 /// One file page mapped 70,000 times (more than a u16 counts), then
 /// 4,999 of them unmapped: the page stays the file's, and a file written
-/// next gets frames of its own. With 16-bit counts this one wrapped,
-/// reached zero while mapped, and was freed and reused.
+/// next gets frames of its own.
 #[test]
 fn a_page_mapped_many_times_stays() {
     let script = "import ctypes, os
@@ -483,8 +460,7 @@ print(os.pwrite(fd, b'x', 4096))";
 
 /// A write whose page map would outgrow the kernel heap's room, though not
 /// RAM's (a byte at 300 GiB: 600 MiB of slots, under 2 GiB of RAM free), is
-/// ENOSPC too: checked against RAM, the map grew until the heap's room
-/// ran out, and the run ended.
+/// ENOSPC too, not the end of the run.
 #[test]
 fn a_write_past_the_heaps_room_is_enospc() {
     let script = "import os
@@ -517,10 +493,9 @@ for i in range(2000):
     assert_eq!(in_128_mib(script), expected);
 }
 
-/// More than 1 GiB is there to use (cargo building tokio needed it): a
-/// program touches 1.25 GiB. Here, not in mmap.rs, so that it runs once
-/// (not in debug too: its arithmetic is any size's), and the host's memory
-/// isn't asked for 2.5 GiB at once.
+/// More than 1 GiB is there to use (cargo building tokio needs it): a
+/// program touches 1.25 GiB. Here, not in mmap.rs, so it runs once, not
+/// in debug too.
 #[test]
 fn more_than_a_gib_is_there() {
     let out = vm(image(&reference("python")), &["python3", "-c", "b'x' * (5 << 28)"]);
@@ -538,10 +513,9 @@ fn out_of_memory_kills_the_faulter() {
 }
 
 /// The one that dies is the one that faulted, not the largest, as Linux's
-/// OOM killer would pick: a hog fills memory to 16 MiB of free and sleeps,
+/// OOM killer would pick: a hog fills memory to 16 MiB free and sleeps,
 /// and a second shell that then grows a string to 32 MiB is killed; the
-/// hog sleeps on and ends as it would have. (The 16 MiB leave the kernel
-/// room for the second shell's fork and exec.)
+/// hog ends as it would have.
 #[test]
 fn out_of_memory_kills_the_faulter_not_the_hog() {
     let script = "python3 -c \"import os, time
@@ -558,11 +532,9 @@ echo hog $?";
 }
 
 /// Once the two ends meet, a program takes the frames files freed at the
-/// other end: in 128 MiB, a 48 MiB file written and removed leaves its
-/// frames on the bottom's list, and a program then allocating all but 24 MiB
-/// of what is free, more than is untouched, gets them, reads back
-/// what it wrote, and leaves as much free as before (the page where the
-/// ends met counted once), the same in the replay.
+/// other end: in 128 MiB, a 48 MiB file written and removed, then a
+/// program allocating more than is untouched gets those frames, reads back
+/// what it wrote, and leaves as much free as before, the same in replay.
 #[test]
 fn a_program_takes_files_frees_once_the_ends_meet() {
     let free = "python3 -c \"import os; print(os.sysconf('SC_AVPHYS_PAGES') >> 8)\"";
@@ -635,11 +607,9 @@ fn in_128_mib(script: &str) -> Outcome {
 }
 
 /// A file from the image is never written where the image is (files.md's
-/// I1): written in its middle, or through a shared mapping (a page read
-/// first, so mapped from the image), it is copied whole into RAM's frames
-/// first, so the host copies none of the image's pages, which it maps
-/// read-only (in a read-only KVM slot: a write would end the run); deleted,
-/// its copy's frames are freed, and read as zeros when they serve again.
+/// I1): written in its middle, or through a shared mapping, it is copied
+/// whole into RAM first, so the host copies none of the read-only image's
+/// pages; deleted, its copy's frames are freed, and read as zeros after.
 #[test]
 fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
@@ -698,14 +668,9 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 }
 
 /// An image file with two names, written, gives its copy's frames back
-/// when both go, its 4 MiB more free RAM (sysinfo's): once, though the second
-/// name is first looked up after the first is gone (a node made again for
-/// it would be the image's file, not the copy); and while mapped, only
-/// when unmapped, reading as the copy until then. Its node, which the
-/// names share, is kept for the run. The image's pages are never freed:
-/// removed unwritten, a file gives nothing back. The files are small: the
-/// layer is written for each run, and 96 MiB of them took 12 s of a loaded
-/// host's disk.
+/// once, when both go, even if the second name is first looked up after
+/// the first is gone; while mapped, only when unmapped. Removed unwritten,
+/// a file gives nothing back: the image's pages are never freed.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
     use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
@@ -834,12 +799,9 @@ fn a_read_between_the_images_files_ends_the_run() {
     assert!(why.contains("a guest access to the image's unmapped room"), "{why}");
 }
 
-/// A guest write to the image ends the run, refused, a VM exit, where the
-/// host would have copied the page unseen: the metadata and the layers are
-/// in the image's read-only memory slot, mapped read-only. The guest is a
-/// "kernel" of three instructions that writes the first byte of one,
-/// through the boot page tables' direct map, then halts (an exit too, but
-/// only once the write went in).
+/// A guest write to the image ends the run, refused, where the host would
+/// have copied the page unseen: the image is in a read-only memory slot.
+/// The guest is a "kernel" that writes its first byte, then halts.
 #[test]
 fn a_write_to_the_image_ends_the_run() {
     for base in [picobox_abi::META, picobox_abi::LAYERS] {
@@ -851,11 +813,10 @@ fn a_write_to_the_image_ends_the_run() {
     }
 }
 
-/// The guest reads and writes its own MSRs only (`GUEST_MSRS`): a read of
-/// another (the APIC base's) is refused at the rdmsr, where KVM would
-/// have answered it, and so a copy's saved state has all the guest set;
-/// one of its own (LSTAR, 0 at boot) goes on, to the halt, an exit of 0. EFER, which the VMM sets
-/// and the kernel no longer writes, is refused at a wrmsr too.
+/// The guest reads and writes its own MSRs only (`GUEST_MSRS`), so a
+/// copy's saved state has all the guest set: a read of another (the APIC
+/// base) is refused, one of its own (LSTAR) goes on, and a wrmsr of EFER,
+/// which the VMM sets, is refused.
 #[test]
 fn an_msr_not_the_guests_is_refused() {
     let rdmsr = |msr: u32| [&[0xb9][..], &msr.to_le_bytes(), &[0x0f, 0x32, 0xf4]].concat(); // mov ecx; rdmsr; hlt
@@ -884,8 +845,7 @@ fn a_request_the_kernel_never_makes_is_refused() {
 }
 
 /// The kernel's half of the address space is mapped global (with CR4.PGE),
-/// so a switch between processes keeps its TLB entries: a pipe's round
-/// trip between two takes 24% fewer guest cycles.
+/// so a switch between processes keeps its TLB entries.
 #[test]
 fn kernel_pages_are_global() {
     use picobox_abi::*;
@@ -906,9 +866,7 @@ fn kernel_pages_are_global() {
 }
 
 /// Guest RAM starts on a 2 MiB boundary in the host, so KVM can map its
-/// 2 MiB host pages as such: unaligned, a pip install of setuptools took
-/// 20,454 EPT faults where it takes 6,397, and a program touching 300 MiB
-/// ran 35% longer.
+/// 2 MiB host pages as such.
 #[test]
 fn ram_is_aligned_for_2_mib_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
@@ -916,12 +874,9 @@ fn ram_is_aligned_for_2_mib_pages() {
     assert_eq!(vm.image_place().start as usize % picobox_abi::HUGE_PAGE_SIZE as usize, 0);
 }
 
-/// The kernel's part (its tables and its heap) and RAM's first and top
-/// 2 MiB are never in 2 MiB host pages, whatever the host's THP mode
-/// (always would give the top a whole page a VM, where an idle shell's
-/// program pages hold a few hundred KB, and the first one where a python
-/// start's files hold 24 KB): smaps' VmFlags `nh` there; `hg` in RAM
-/// between its first and top 2 MiB.
+/// The kernel's part and RAM's first and top 2 MiB are never in 2 MiB host
+/// pages, whatever the host's THP mode, as little of them is used: smaps'
+/// VmFlags `nh` there; `hg` in RAM between them.
 #[test]
 fn the_kernels_part_and_rams_ends_are_not_huge_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
@@ -999,10 +954,8 @@ fn image_copies(vm: &Vm) -> usize {
 
 /// The kernel's console takes nothing from the run: a journal recorded without it
 /// replays the same with it or without. Fifteen hundred distinct paths
-/// missing under /proc (each a `missing` line, once) and then a file
-/// written until the 64 MiB are full: the pages it got (`dd`'s count) are
-/// what the heap left, and were fewer by 36 when the log kept each line in
-/// a set on the heap.
+/// missing under /proc (each a `missing` line), then a file written until
+/// the 64 MiB are full: the pages it got are what the heap left.
 #[test]
 fn the_console_is_no_part_of_a_run() {
     let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done

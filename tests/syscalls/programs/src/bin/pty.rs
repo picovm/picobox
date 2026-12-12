@@ -1,19 +1,7 @@
-//! Pseudo-terminals, as tmux uses them: /dev/ptmx gives a master,
-//! /dev/pts/N its terminal, a pts device. What is typed at the master
-//! reaches the terminal, `\r` read as `\n` and echoed back as `\r\n`; the
-//! terminal's `\n` comes out as `\r\n`; without ECHO nothing is echoed. A
-//! child that starts a session with the terminal as its controlling one
-//! (TIOCSCTTY) is killed by ^C, and its child writes to it through
-//! /dev/tty (a 5:0 device; ENXIO before TIOCSCTTY and after the child's
-//! own setsid); the window size set on one end reads back on the other;
-//! readlink of the terminal's fd is its path (ttyname); with the
-//! terminal closed the master reads EIO, and with the master closed
-//! the terminal reads end-of-file and writes EIO; what isn't a terminal is
-//! ENOTTY; in packet mode (TIOCPKT) a master's read starts with a status
-//! byte. A master polls readable once there is something to read, and a write of
-//! its own without echo is no EPOLLET edge for it; it reads what the
-//! terminal wrote before it closed, then EIO. (Only what ours and Linux's do alike: ours have no canonical
-//! mode.)
+//! Pseudo-terminals, as tmux uses them: echo and newline translation, a
+//! controlling terminal and /dev/tty, window size, hangups, packet mode,
+//! and polling. Only what ours and Linux's do alike (ours have no
+//! canonical mode).
 
 #![no_std]
 #![no_main]
@@ -99,8 +87,7 @@ fn main() -> u64 {
     guest::write(master, b"ab");
     println!("without echo: {:?}", read_n(term, &mut buf, 2));
     // The master's own write, without echo, gives it nothing to read, so
-    // no edge (EPOLLET); the terminal's write does. The terminal's byte is
-    // left unread till then, so the master is readable: an edge would show.
+    // no edge (EPOLLET); the terminal's write, left unread, does.
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let mut event = [0u8; 12];
     event[..4].copy_from_slice(&(EPOLLIN | EPOLLET).to_le_bytes());
@@ -113,8 +100,8 @@ fn main() -> u64 {
     println!("edges: the terminal's write {theirs}, the master's own {ours}");
     read_n(master, &mut buf, 1);
     read_n(term, &mut buf, 1);
-    // VINTR 0 is disabled: a NUL typed is a NUL read, not ^C (tmux, which
-    // Terminus 2 drives, sets c_cc entries so).
+    // VINTR 0 is disabled: a NUL typed is a NUL read, not ^C (tmux sets
+    // c_cc entries so).
     tio.c_cc[VINTR as usize] = 0;
     ioctl(term, TCSETS, &raw const tio as u64);
     guest::write(master, b"\0");

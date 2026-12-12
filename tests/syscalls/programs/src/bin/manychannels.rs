@@ -1,14 +1,7 @@
-//! More host channels than one POLL carries (8,189, STDIN's place among
-//! them: a reader of stdin awaits it in the same POLL): a reader of stdin,
-//! which nothing comes to, blocks first; then nine processes, one after
-//! another, each send from 1,000 datagram sockets (a host socket each in
-//! the VM, dialed at its first send; a connect only names the peer). The
-//! 8,189th send and those after it are EADDRNOTAVAIL; then all nine block
-//! in one poll of theirs, with a timeout, at the same time, each ending at
-//! its timeout, finding nothing: it asks for no events, so a stray
-//! datagram (another test's, to a port one of these took) doesn't count.
-//! Once they have exited, a send dials again (EINVAL, from the host's
-//! socket).
+//! More host channels than one POLL carries: beside a blocked stdin
+//! reader, nine processes send from 1,000 datagram sockets each; past
+//! 8,189 a send is EADDRNOTAVAIL. All then poll for no events (so stray
+//! datagrams don't count) to their timeout; once they exit, sends dial again.
 
 #![no_std]
 #![no_main]

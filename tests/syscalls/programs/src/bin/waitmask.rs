@@ -1,7 +1,5 @@
-//! A wait with a mask (ppoll, pselect6, epoll_pwait) that blocks SIGALRM,
-//! the thread's own mask not blocking it: an alarm during the wait doesn't
-//! end it, the wait times out, and the handler runs once the wait is over
-//! and the thread's mask is back.
+//! A wait whose mask blocks SIGALRM isn't ended by the alarm; the handler
+//! runs once the wait times out and the thread's mask is back.
 
 #![no_std]
 #![no_main]

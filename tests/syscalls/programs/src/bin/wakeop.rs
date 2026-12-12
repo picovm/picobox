@@ -1,10 +1,6 @@
-//! FUTEX_WAKE_OP (VLC's GUI): each op on a word nobody waits on, with its
-//! new value (an argument shifted to a bit, a negative one); then with a
-//! thread waiting on each of two words, a wake whose test fails wakes the
-//! first's waiter only, and one whose test holds wakes the second's; a
-//! private wake in a shared mapping wakes a private waiter there; then
-//! its errors: an op or a test unknown (unmapped: badptr's; a misaligned
-//! word, Linux's EINVAL, is taken here).
+//! FUTEX_WAKE_OP (VLC's GUI): each op's new value, which waiters a
+//! passing or failing test wakes, private wakes in a shared mapping, and
+//! unknown ops and tests.
 
 #![no_std]
 #![no_main]

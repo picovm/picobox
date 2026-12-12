@@ -1,12 +1,7 @@
-//! A waiter on an object another thread closes: a poll of an eventfd, and
-//! an epoll_wait, each blocked in a thread while this one closes its fd and
-//! makes a new one of the kind (on the same fd, likely where the old one
-//! was in the kernel's heap), then readies it. As Linux's, the waiter
-//! holds the old one and isn't woken by the new one: its wait runs to its
-//! timeout (Python's poll of a closed eventfd returned at once here, woken
-//! by the new eventfd that took the old one's address). The epoll_wait's
-//! return isn't compared: Linux's holds the old set and returns 0, here
-//! its last try looks its fd up again.
+//! A waiter (poll of an eventfd, epoll_wait) on an fd another thread
+//! closes and replaces with a new ready one holds the old object and
+//! runs to its timeout (Python polls so). epoll_wait's return isn't
+//! compared: Linux's returns 0, ours looks the fd up again.
 
 #![no_std]
 #![no_main]

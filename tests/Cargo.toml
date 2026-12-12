@@ -8,16 +8,12 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The system's tests beyond the unit tests, in tiers (test.sh runs each):
-# syscalls/, our test programs (syscalls/programs) in the VM against what
-# they give on the host (syscalls/expected); commands/, base images'
-# commands; apps/, applications (a case each, with its expected output:
-# commands.json, apps.json, their scripts/); features/, pbox's own
-# (images' files and layers, live environments, forks, memory and what
-# the host holds of it, the network); repo/, the repository's checks
-# (docs). src/ is what they share (images, running a VM, a tier's cases);
-# build.rs finds the test programs (cargo builds them, an artifact
-# dependency).
+# The system's tests beyond the unit tests, a directory per thing tested
+# (test.sh runs them by tier): syscalls/, the test programs in the VM
+# against their native output; images/, images' commands and applications
+# (commands.json, apps.json, scripts/), each case with its expected output;
+# features/, pbox's own; cli/, the `pbox` command; repo/, the repository's
+# checks. src/ is what they share; build.rs finds the test programs.
 [lib]
 path = "src/lib.rs"
 test = false
@@ -29,11 +25,23 @@ path = "syscalls/syscalls.rs"
 
 [[test]]
 name = "commands"
-path = "commands/commands.rs"
+path = "images/commands.rs"
 
 [[test]]
 name = "apps"
-path = "apps/apps.rs"
+path = "images/apps.rs"
+
+[[test]]
+name = "cli"
+path = "cli/cli.rs"
+
+[[test]]
+name = "output"
+path = "cli/output.rs"
+
+[[test]]
+name = "teardown"
+path = "cli/teardown.rs"
 
 [[test]]
 name = "images"
@@ -81,6 +89,8 @@ picobox-syscall-programs = { path = "syscalls/programs", artifact = "bin", targe
 [dev-dependencies]
 # The Python binding, built as the module features/python.rs imports.
 picobox-py = { path = "../picobox-py", artifact = "cdylib" }
+# cli.rs's image archives.
+tar = { version = "0.4.46", default-features = false }
 
 [lints]
 workspace = true

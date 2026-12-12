@@ -1,8 +1,6 @@
-//! A SIGSEGV's sigcontext says what faulted, as Wine, JVMs and Go read
-//! it: the trap number (14, a page fault; 13, a general protection
-//! fault), the page fault's error code (its write bit, and whether the
-//! page was there), and cr2, the address. Wine reads a page fault with
-//! none of them as an illegal instruction, not an access violation.
+//! A SIGSEGV's sigcontext says what faulted (trap number, error code,
+//! cr2), as Wine, JVMs and Go read it: without them Wine reports an
+//! illegal instruction, not an access violation.
 
 #![no_std]
 #![no_main]

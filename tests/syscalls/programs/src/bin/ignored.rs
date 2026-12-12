@@ -1,10 +1,5 @@
-//! A futex wait with a timeout, through signals it ignores: a thread
-//! waits 100 ms on a word nobody changes while the main thread, which
-//! blocks SIGCHLD, so that its children's go to the waiter, forks one
-//! every 60 ms. The wait times out at its time: not each signal's 100 ms
-//! later (a fresh timeout at each retry), nor at a signal: like Linux,
-//! which restarts it through restart_syscall with the deadline it set at
-//! the start.
+//! A futex wait interrupted by ignored signals (SIGCHLD) times out at its
+//! original deadline, not later and not at a signal.
 
 #![no_std]
 #![no_main]

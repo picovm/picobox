@@ -1,10 +1,6 @@
-//! A mapping larger than the VM's RAM works as long as little of it is
-//! touched: pages are allocated on first use. /proc/self/maps lists the
-//! mappings (glibc finds the main thread's stack there, GraalVM its image).
-//! Two processes mapping a file shared see each other's writes (mvnd's
-//! client and daemon meet so), and so do a process and its fork sharing
-//! anonymous memory. A file read into, or written from, a mapping of
-//! itself not touched yet faults it in from that same file.
+//! Mappings: allocation on first use, /proc/self/maps (glibc, GraalVM),
+//! shared file and anonymous mappings across processes (mvnd), mremap,
+//! mprotect, and I/O into a mapping of the same file.
 
 #![no_std]
 #![no_main]
@@ -46,11 +42,9 @@ fn read_only(pages: u64) {
     guest::println!("{pages} pages made read-only, written: {faulted} faulted");
 }
 
-/// One page of 16 unmapped and another made read-only: the pages beside
-/// each, in the same 8-entry line of the page table wherever the mapping
-/// is, keep what was written and stay writable, in the parent and in a
-/// fork. Prints how many each reads as written and which writes faulted
-/// (a bit a page).
+/// One page of 16 unmapped and another made read-only: their neighbours
+/// keep their contents and stay writable, in the parent and in a fork.
+/// Prints how many read as written and which writes faulted (a bit a page).
 fn edges() {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let at = guest::syscall6(__NR_mmap, 0, 16 * 4096, prot as u64, flags as u64, !0, 0) as u64;
@@ -87,10 +81,8 @@ extern "C" fn back(_: i32, _: *const u64, uc: *mut u64) {
     }
 }
 
-/// The program's half ends a page short of 2^47, as Linux's: the page
-/// below 2^47 can't be mapped (a syscall at its end would return to a rip
-/// past the half, which sysret faults on in the kernel), and a syscall at
-/// the end of the page before returns.
+/// The page below 2^47 can't be mapped, as on Linux (sysret to a rip past
+/// it faults in the kernel); a syscall at the end of the page before returns.
 fn top() {
     const LAST: u64 = (1 << 47) - 4096;
     let (rwx, anon) = (PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS);
@@ -121,9 +113,8 @@ fn top() {
     guest::println!("the last page: mapped {past}; a syscall at the end of the one before: {ok}");
 }
 
-/// mincore over 96 TiB mapped (reserved, PROT_NONE), into a vector of one
-/// page: EFAULT once the vector ends, and at once (each page's mapping
-/// was looked up, and then each page past the vector absorbed: minutes).
+/// mincore over 96 TiB reserved (PROT_NONE) into a one-page vector: EFAULT
+/// once the vector ends, and at once, not after walking every page.
 fn huge_mincore() {
     let huge = 3u64 << 45;
     let flags = (MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE) as u64;
@@ -145,9 +136,7 @@ fn main() -> u64 {
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
     // The first mapping, kept: right below the stack here.
     mmap(4096);
-    // Under the TLB's page-by-page flush (one page and a few) and past it.
-    // Past it, a missing flush passes here on our host: the
-    // other pages' entries seem gone without it.
+    // Under the TLB's page-by-page flush limit and past it.
     read_only(1);
     read_only(4);
     read_only(64);
@@ -205,8 +194,7 @@ fn main() -> u64 {
     let ok = guest::syscall3(__NR_sysinfo, si.as_mut_ptr() as u64, 0, 0);
     let (total, free, unit) = (si[4], si[5], si[13] as u32 as u64);
     guest::println!("sysinfo {ok}: {}", free > 0 && free <= total && unit >= 1);
-    // Its padding (after procs and pad, and after mem_unit) is zeros, over
-    // what the buffer held: the same bytes on every build.
+    // Its padding is zeroed, so the bytes are the same on every build.
     let padding = [si[10] >> 32, si[13] >> 32];
     guest::println!("sysinfo's padding: {padding:?}");
     // getcpu: without it the JVM calls the vsyscall page, which isn't there.
@@ -249,9 +237,8 @@ fn main() -> u64 {
     let last = unsafe { grown.byte_add(3 * 4096) };
     unsafe { last.write(7) };
     guest::println!("grown: {} {}", unsafe { grown.read() }, unsafe { last.read() });
-    // A move of more than 2 MiB with a hole of more than 2 MiB in it: so
-    // the new range has a 2 MiB run whose first pages are missing, wherever
-    // it goes. Every page written reads as written, the rest as zero.
+    // A move of more than 2 MiB with a hole of more than 2 MiB in it: every
+    // page written reads as written, the rest as zero.
     const MOVED: u64 = 1200;
     let pages = mmap(MOVED * 4096) as u64;
     let written = |i: u64| !(300..900).contains(&i);
@@ -322,9 +309,8 @@ fn main() -> u64 {
         mmap(4096);
     }
     guest::println!("64 mappings alike, as at most 2 more: {}", lines() <= before + 2);
-    // A reservation made writable a page at a time, as glibc's arenas grow
-    // their heaps, is two mappings, not one a page; a page of it made
-    // read-only and back joins it again.
+    // A reservation made writable a page at a time (glibc's arenas) is two
+    // mappings, not one a page; a page made read-only and back rejoins.
     let before = lines();
     let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
     let heap = guest::syscall6(__NR_mmap, 0, 64 << 12, PROT_NONE as u64, anon, u64::MAX, 0) as u64;
@@ -391,8 +377,8 @@ fn main() -> u64 {
     guest::wait(pid);
     let word = |i| unsafe { mine.add(i).read_volatile() };
     guest::println!("shared mapping, the child's writes: {} {}", word(1), word(2));
-    // A read far past the file's end in a shared mapping of it: SIGBUS,
-    // for the process alone, as Linux's (it had ended the environment).
+    // A read far past the file's end in a shared mapping of it: SIGBUS, for
+    // the process alone.
     let pid = guest::fork();
     if pid == 0 {
         let far = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 1 << 40);
@@ -409,17 +395,15 @@ fn main() -> u64 {
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("read while mapped: {back:?}");
-    // Python's mmap.flush: astropy's FITS tests fail on its warning if it
-    // can't.
+    // Python's mmap.flush warns if msync fails.
     let msync = guest::syscall3(__NR_msync, mine as u64, 4096, MS_SYNC as u64);
     guest::println!("msync: {msync}");
     guest::syscall3(__NR_munmap, mine as u64, 4096, 0);
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("written back: {back:?}");
-    // A file open only to read maps shared, but not writable, at mmap or
-    // by mprotect after (EACCES), where a write would change the file; a
-    // private mapping of it is writable.
+    // A file open only to read maps shared but not writable, at mmap or by
+    // mprotect (EACCES); a private mapping of it is writable.
     let path = c"data/read-only".as_ptr() as u64;
     let flags = (O_WRONLY | O_CREAT) as u64;
     let made = guest::syscall4(__NR_openat, AT_FDCWD as u64, path, flags, 0o644) as u64;
@@ -442,8 +426,7 @@ fn main() -> u64 {
     guest::close(ro);
 
     // Shared anonymous memory is shared across fork, pages touched before
-    // it and after (Python's mmap.mmap(-1, n), then os.fork), and
-    // /proc/self/maps names it as Linux does.
+    // and after (Python's mmap.mmap(-1, n) then os.fork), named as on Linux.
     let anon = (MAP_SHARED | MAP_ANONYMOUS) as u64;
     let both = guest::syscall6(__NR_mmap, 0, 2 * 4096, shared, anon, u64::MAX, 0) as *mut u64;
     unsafe { both.write_volatile(1) };
@@ -505,10 +488,8 @@ fn main() -> u64 {
     guest::close(a);
     guest::close(b);
 
-    // A read of one page of a private file mapping maps those around it
-    // too, read-only (as Linux's fault-around does; natively, mincore
-    // counts the file's pages in the page cache, mapped or not). Page i of
-    // the file holds i + 1.
+    // A read of one page of a private file mapping maps those around it,
+    // read-only (fault-around). Page i of the file holds i + 1.
     const WINDOW: usize = 8 * 4096;
     let fd = guest::open(c"data/around", O_RDWR | O_CREAT) as u64;
     for i in 0..16 {
@@ -554,9 +535,8 @@ fn main() -> u64 {
     guest::println!("shared file mapping: {first}, {around} pages mapped, the file {}", file[0]);
     guest::close(fd);
 
-    // Reads at the last page a 2 MiB page table maps and at the first the
-    // next one does, each faulting the window around it in, which stays in
-    // its own table (page i of the file holds i % 251 + 1).
+    // Reads on both sides of a 2 MiB page-table boundary: each window stays
+    // in its own table (page i of the file holds i % 251 + 1).
     const TABLE: u64 = 2 << 20;
     let pages = TABLE / 4096 + 8;
     let fd = guest::open(c"data/across", O_RDWR | O_CREAT) as u64;
@@ -572,10 +552,9 @@ fn main() -> u64 {
     guest::println!("a file mapping across page tables: {edges:?}, every page as written: {all}");
     guest::close(fd);
 
-    // A shared mapping of a file from the image: a write through it is in
-    // the file; unlinked, it still takes writes. One of a file the run
-    // made, cut to nothing and grown again, reads zeros (one of a file from
-    // the image keeps its pages, unlike Linux's).
+    // A shared mapping of an image file: writes reach the file, and still
+    // work once it is unlinked. A new file truncated and regrown reads
+    // zeros (an image file keeps its pages, unlike on Linux).
     let fd = guest::open(c"data/hello.txt", O_RDWR) as u64;
     let p = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u8;
     unsafe { p.write_volatile(b'J') };
@@ -597,9 +576,8 @@ fn main() -> u64 {
     guest::syscall3(__NR_munmap, p as u64, 4096, 0);
     guest::println!("unlinked, written, unmapped");
 
-    // A file read into, or written from, a mapping of itself not touched
-    // yet: the copy faults the page in from the same file. Page i of the
-    // file holds i + 1, page 4 zeros.
+    // I/O between a file and an untouched mapping of itself faults the page
+    // in from the same file. Page i holds i + 1, page 4 zeros.
     let fd = guest::open(c"data/self", O_RDWR | O_CREAT) as u64;
     for i in 0..5 {
         guest::write(fd, &[if i < 4 { i + 1 } else { 0 }; 4096]);
@@ -639,8 +617,7 @@ fn main() -> u64 {
         guest::syscall4(__NR_pread64, fd, b as *mut u8 as u64, 1, i as u64 * 4096 + 4095);
     }
     guest::println!("write from a mapping of the file: {n} {pn} {sn} {spn}, the file {file:?}");
-    // splice's offset in a mapping of the file it reads (page 4's zeros):
-    // it copies through a buffer of its own, so this holds it to that.
+    // splice with its offset in a mapping of the file it reads.
     let off = page(MAP_PRIVATE, rw, 4) as u64;
     let (r, w) = guest::pipe(0);
     let n = guest::syscall6(__NR_splice, fd, off, w, 0, 8, 0);

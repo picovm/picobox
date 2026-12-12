@@ -1,15 +1,6 @@
-//! fcntl's record locks between processes, as wineserver uses them: a
-//! server holds a write lock on its lock file; `wineserver -k` asks
-//! F_GETLK who holds it and signals that pid, and a second server's
-//! F_SETLK fails, so it doesn't start beside the first. A lock is the
-//! holder's until it unlocks, closes the file, or exits; F_SETLKW waits
-//! for that. Locks are of byte ranges, as SQLite's: one process's own
-//! merge, split, and convert, and an unlock lets go of its range alone.
-//! A type not one of the three is EINVAL, never taken as a read lock.
-//! Each file's locks are its own, however many files are locked.
-//! F_GETLK's flock may be in a shared mapping of the file it asks of.
-//! flock's whole-file locks, as Django's file storage takes them, are held
-//! by the open file instead (`whole`).
+//! fcntl's record locks between processes, as wineserver (who holds the
+//! lock file, F_GETLK) and SQLite (byte ranges) use them, and flock's
+//! whole-file locks held by the open file, as Django's file storage takes.
 
 #![no_std]
 #![no_main]
@@ -119,12 +110,9 @@ fn is_in_way(fd: u64, op: u32) -> bool {
 }
 
 /// flock: a lock of the whole file held by the open file, not the process,
-/// so a second open of the file is in the way in the same process (Django's
-/// test_exclusive_lock), read-only opens alike. Shared locks share, a
-/// conversion replaces the open file's own, and an unlock or the open
-/// file's last close (not a dup's, nor a forked child's) lets go; LOCK_EX
-/// waits for that. A failed conversion leaves no lock; a directory locks as
-/// a file does. flock and record locks never meet.
+/// so a second open in the same process is in the way (as Django expects).
+/// An unlock or the open file's last close lets go; a failed conversion
+/// leaves no lock. flock and record locks never meet.
 fn whole() {
     let read_only = || guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let (f1, f2) = (read_only(), read_only());
@@ -179,9 +167,8 @@ fn whole() {
 }
 
 /// F_GETLK writing its answer into the locked file's own shared mapping,
-/// an image page the program never touched: its zeros past the file's 12
-/// bytes are a flock asking of a read lock on the whole file, and the
-/// answer's write faults, copying the file up, while F_GETLK runs.
+/// a page never touched: the write faults, copying the file up, while
+/// F_GETLK runs.
 fn in_its_mapping() {
     let fd = open();
     lock(fd, F_SETLK, F_WRLCK, 0, 1);
@@ -241,12 +228,8 @@ const SHARED: i64 = PENDING + 2;
 const SHARED_SIZE: i64 = 510;
 
 /// The holder's ranges as another process's F_GETLK finds them: SQLite's
-/// way to SHARED (read-lock PENDING, then SHARED, then unlock PENDING)
-/// leaves SHARED held; a write lock with a read lock inside it splits in
-/// three; a lock from the end (SEEK_END) or the position (SEEK_CUR) is of
-/// the bytes there; a length of 0 is to the end, however far, and a
-/// negative one the bytes before; a write lock inside a read lock splits it,
-/// and an unlock inside a lock leaves its two ends.
+/// way to SHARED, locks that split and merge, SEEK_END and SEEK_CUR
+/// offsets, and lengths of 0 (to the end) and negative (the bytes before).
 fn ranges(fd: u64) {
     lock(fd, F_SETLK, F_RDLCK, PENDING, 1);
     lock(fd, F_SETLK, F_RDLCK, SHARED, SHARED_SIZE);

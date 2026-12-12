@@ -1,6 +1,6 @@
 //! Writing the file system: create, write, append, truncate, mkdir,
 //! rename, unlink, rmdir, chdir, dup sharing the file offset, the
-//! directory's time, and shared mappings. Works in a fresh directory under the test fixture, so it runs
+//! directory's time, and shared mappings, in a fresh directory so it runs
 //! natively too.
 
 #![no_std]
@@ -70,8 +70,8 @@ fn main() -> u64 {
     show(c"data/w/a.txt");
     println!("excl: {}", -(new(c"data/w/a.txt", O_CREAT | O_EXCL | O_WRONLY) as i64));
     // O_CREAT through a dangling symlink makes its target (Django's
-    // FileSystemStorage saves so, retrying while EEXIST: django-16493);
-    // with O_EXCL the link's name is taken.
+    // FileSystemStorage saves so, retrying while EEXIST); with O_EXCL the
+    // link's name is taken.
     let symlink = |target: &core::ffi::CStr, path: &core::ffi::CStr| {
         syscall3(__NR_symlinkat, target.as_ptr() as u64, AT_FDCWD as u64, path.as_ptr() as u64)
     };
@@ -205,7 +205,7 @@ fn main() -> u64 {
 
     // A write to a shared mapping reaches the file; one to a private
     // mapping does not, even after a read mapped the file's page. (The file
-    // has a byte: past its end, Linux's write would be SIGBUS.)
+    // has a byte: past its end the write would be SIGBUS.)
     let fd = new(c"data/w/b.txt", O_RDWR);
     guest::write(fd, b"x");
     for (flags, byte) in [(MAP_SHARED, 0), (MAP_PRIVATE, 1)] {

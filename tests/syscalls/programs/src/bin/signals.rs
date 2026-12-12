@@ -1,18 +1,6 @@
-//! Signals: a SIGCHLD handler runs when a child exits, with the signal and
-//! the child's pid and status in its siginfo; rt_sigsuspend waits for it,
-//! and after the handler the program's mask is back. Asked for, the
-//! handler runs on the alternate signal stack (Go's do). Last, a handler
-//! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
-//! futex, and one runs as its thread wakes from a futex wait. A read of
-//! address 0 is a SIGSEGV whose handler can skip it (the JVM's null
-//! checks), all registers kept, and a signal after it has its own
-//! si_code. kill: a child's handler runs, or by
-//! default it ends, killed. A process's threads share its handlers and
-//! its group, and a signal for it goes to the thread that doesn't block
-//! it, also once its first thread has gone; a fault in one thread ends
-//! them all. An undefined instruction (ud2, a compiler's trap) is a
-//! SIGILL at it, its handler able to skip it. A child's uid after a
-//! setuid is in waitid's siginfo and its SIGCHLD's.
+//! Signals: handlers and their siginfo, masks, the alternate stack (Go),
+//! handlers while a thread waits in a futex (tokio), faults a handler skips
+//! (the JVM's null checks), kill, threads, timers, and EINTR or restart.
 
 #![no_std]
 #![no_main]
@@ -164,14 +152,13 @@ extern "C" fn faults() {
     unsafe { core::ptr::read_volatile(core::ptr::null::<u64>()) };
 }
 
-/// Return once the parent sleeps in the call it went on to (its /proc
-/// stat's state `S`), so what the child does next interrupts that call:
-/// a nap alone loses the race on a busy host. In the VM the nap is the
-/// order (the parent runs until it blocks), and the state is always `S`.
+/// Returns once the parent sleeps (state `S` in its /proc stat), so what the
+/// child does next interrupts its call: a nap alone loses the race on a busy
+/// host.
 fn parent_waits() {
     let ten_ms = [0u64, 10_000_000];
     syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
-    // "/proc/<ppid>/stat", its digits written from the last.
+    // "/proc/<ppid>/stat", the digits written backwards.
     let mut digits = [0u8; 10];
     let mut at = digits.len();
     let mut ppid = syscall6(__NR_getppid, 0, 0, 0, 0, 0, 0) as u64;
@@ -229,8 +216,8 @@ fn main() -> u64 {
     println!("mask back: {}", mask(u32::MAX, 0) == chld);
     println!("on the alternate stack: {}", on_alt == 1);
 
-    // Another thread waits on the pipe while this one waits in a futex
-    // (tokio's runtime): SIGCHLD comes here, and its handler must run.
+    // One thread waits on the pipe, this one in a futex (tokio): SIGCHLD
+    // comes here, and its handler must run.
     unsafe { PIPE = guest::pipe(0) };
     guest::sigaction(SIGCHLD, wake as *const () as u64, 0);
     mask(SIG_UNBLOCK, chld);
@@ -456,9 +443,8 @@ fn main() -> u64 {
     let off = [0u64; 4];
     syscall6(__NR_setitimer, ITIMER_REAL as u64, off.as_ptr() as u64, 0, 0, 0, 0);
 
-    // A blocked syscall a handler interrupts: EINTR without SA_RESTART;
-    // but a read the child's write made ready returns it, then the handler
-    // runs.
+    // A handler interrupts a blocked syscall: EINTR without SA_RESTART, but
+    // a read already made ready returns its data, then the handler runs.
     guest::sigaction(SIGCHLD, count as *const () as u64, 0);
     mask(SIG_UNBLOCK, chld);
     let nap = || {
@@ -559,9 +545,8 @@ fn main() -> u64 {
         mine != pid,
         -none == ESRCH as i64
     );
-    // An anti-debugging check (a program that refuses a debugger) asks to
-    // be traced, which succeeds with no tracer. In a child, which exits at
-    // once: natively, its parent (this) traces it then.
+    // An anti-debugging check asks to be traced, which succeeds with no
+    // tracer. In a child, since natively this process then traces it.
     let pid = guest::fork();
     if pid == 0 {
         const PTRACE_TRACEME: u64 = 0; // <linux/ptrace.h>
@@ -673,9 +658,8 @@ fn main() -> u64 {
     }
     println!("ud2 with no handler: killed by {}", guest::wait(pid) & 0x7f);
 
-    // An alternate stack whose end is past the address space's is taken;
-    // a handler on it ends its process or not (this host's Linux has done
-    // both), but not the run (a debug kernel's add overflowed).
+    // An alternate stack ending past the address space is taken; a handler
+    // on it may end its process (Linux varies), but never the environment.
     let set = |sp: u64, flags: u64, size: u64| {
         let ss = [sp, flags, size];
         -syscall6(__NR_sigaltstack, ss.as_ptr() as u64, 0, 0, 0, 0, 0)
@@ -704,12 +688,8 @@ fn main() -> u64 {
     guest::wait(pid);
     println!("a stack past the end: the parent goes on");
     // One whose end wraps to 1,284: the frame's address arithmetic wraps
-    // too (the FPU state 836 bytes below, at 448, and the frame's 440
-    // below that put its sp at 2^64 - 8: a debug kernel's sp + 8
-    // overflowed; any top in 1,284..1,348 does, while XSAVE_SIZE is 832),
-    // the frame lands where nothing is mapped, and the process ends,
-    // SIGSEGV (Linux's would go to a SIGSEGV handler: none here). (Linux
-    // refuses a stack smaller than its frame, so not 1,284 bytes at 0.)
+    // too, putting its sp at 2^64 - 8 where nothing is mapped, and the
+    // process ends, SIGSEGV. (Linux refuses so small a stack.)
     let pid = guest::fork();
     if pid == 0 {
         guest::sigaction(SIGSEGV, 0, 0);
@@ -729,9 +709,8 @@ fn main() -> u64 {
     }
     println!("a forked child's handler on the stack: {}", guest::wait(pid) >> 8 == 1);
 
-    // A child's uid, its own after a setuid, is in waitid's siginfo and
-    // its SIGCHLD's (apt's methods drop to _apt so): 42 as root, else the
-    // uid it has.
+    // A child's uid after setuid is in waitid's siginfo and its SIGCHLD's
+    // (apt's methods drop to _apt): 42 as root, else its own.
     let uid = match syscall6(__NR_getuid, 0, 0, 0, 0, 0, 0) {
         0 => 42,
         own => own as u32,

@@ -15,9 +15,8 @@ fn main() -> u64 {
     };
     let (a, b) = (rdtsc(), rdtsc());
     guest::println!("advances: {}", b > a);
-    // Its steps vary, as a real TSC's do between reads with work between:
-    // aws-lc's jitter entropy (hf_xet's TLS, with no RDRAND) aborts on a
-    // timer whose steps never change.
+    // Its steps vary, as a real TSC's do: aws-lc's jitter entropy aborts
+    // on a timer whose steps never change.
     let mut deltas = [0u64; 3];
     for d in &mut deltas {
         *d = rdtsc().wrapping_neg().wrapping_add(rdtsc());
@@ -45,9 +44,8 @@ fn main() -> u64 {
             out("eax") _, out("edx") _, out("ecx") _);
     };
     guest::println!("rdtscp leaves the carry flag: {}", carry == 0);
-    // Virtual time: within a millisecond of the monotonic clock, as the
-    // kernel answers it (trapped by CR4.TSD), where a real TSC counts cycles
-    // since the host booted.
+    // Virtual time: within a millisecond of the monotonic clock (trapped
+    // by CR4.TSD).
     let (monotonic, tsc) = (guest::monotonic(), rdtsc());
     guest::println!("the monotonic clock: {}", tsc.wrapping_sub(monotonic) < 1_000_000);
     0

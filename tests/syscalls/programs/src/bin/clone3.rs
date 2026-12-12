@@ -1,10 +1,5 @@
-//! clone3, as glibc's pthread_create and posix_spawn call it first: a
-//! thread on a stack given as a range (it runs within it), its tid
-//! written for the parent and zeroed at its exit (pthread_join's futex);
-//! a fork, SIGCHLD its exit signal; a fork with CLONE_CLEAR_SIGHAND
-//! (posix_spawn's), whose handlers are the default but for ignored
-//! signals, and clone's flags, 32 bits, which can't ask it; a struct too
-//! small, EINVAL.
+//! clone3, as glibc's pthread_create and posix_spawn call it: a thread on
+//! a stack range, a fork, CLONE_CLEAR_SIGHAND, and a struct too small.
 
 #![no_std]
 #![no_main]

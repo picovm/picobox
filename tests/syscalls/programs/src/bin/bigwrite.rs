@@ -1,7 +1,6 @@
-//! One 100000-byte write from a .bss buffer: exercises a segment with no
-//! file data and console batching. Before it, the same buffer in one
-//! blocking write to a pipe a child reads: all of it goes, past the pipe's
-//! 64 KiB, none short (Wine's client fails on a short write to its server).
+//! One 100000-byte write from a .bss buffer, to stdout and first to a
+//! pipe a child reads: all of it, none short (Wine's client fails on a
+//! short write to its server).
 
 #![no_std]
 #![no_main]

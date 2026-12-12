@@ -1,8 +1,7 @@
-//! The calls as a live responder responds to them (`Live`'s `Responder::respond`): stdin,
-//! and the dialed channels as host sockets (`Net`). A POLL waits, for time
-//! or a channel (CONTROL too); a read of stdin is responded to by `HostIo::stdin` (here
-//! at once, -EAGAIN for none yet); only responses that bring something from
-//! outside carry the host's time.
+//! The calls as a live responder responds to them: stdin, and the dialed
+//! channels as host sockets (`Net`). A POLL waits for time or a channel;
+//! a read of stdin with none yet is -EAGAIN at once; only responses that
+//! bring something from outside carry the host's time.
 
 use picobox_abi::*;
 use picobox_vmm::live::{self, HostIo, Live};
@@ -172,13 +171,10 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
 
 /// A POLL of MAX_CHANNELS pairs, the most our kernel lists, every one the
 /// same channel the host doesn't know (each answered ready at once), is
-/// answered within the response area: a word a pair (with the soft fd
-/// limit at the hard one, as `pbox` raises it). Under a soft limit below
-/// its pollfds (two a pair) the host's poll fails, the host's error,
-/// which ends the VM, not a response of stale events. One pair more, or as many as a request holds,
-/// is a request the kernel never makes, refused before the host allocates
-/// for it. Our kernel lists each channel once: only a hostile guest's POLL
-/// comes to this.
+/// answered within the response area (with the soft fd limit at the hard
+/// one, as `pbox` raises it). Under a lower soft limit the host's poll
+/// fails, ending the VM, not a response of stale events. One pair more is
+/// a request the kernel never makes, refused before the host allocates.
 #[test]
 fn the_largest_poll() {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
@@ -232,12 +228,10 @@ fn a_wait_of_whole_pairs_only() {
     }
 }
 
-/// A channel `Net` doesn't know (a copy's, whose `Net` is a fresh one, or
-/// one a replay dialed, the host never did, once the run goes on live) is
-/// reset: a call on it is ECONNRESET, and a wait for it returns at once,
-/// ready for what it awaits, so the program finds out; a hangup of
-/// all of it is 0, and a DIAL dials it anew (the host can't tell it from a
-/// first).
+/// A channel `Net` doesn't know (a copy's, or one a replay dialed before
+/// going on live) is reset: a call on it is ECONNRESET, a wait for it
+/// returns at once so the program finds out, a full hangup is 0, and a
+/// DIAL dials it anew.
 #[test]
 fn a_channel_unknown_is_reset() {
     let mut host = Live::new(Input(vec![], 0));
@@ -256,11 +250,9 @@ fn a_channel_unknown_is_reset() {
     listener.accept().unwrap();
 }
 
-/// A stream: connected (a DIAL again says so), its bytes both ways, a
-/// peek, its writing shut, then the peer's end, and closed, gone; a
-/// refused one says so at the DIAL again. The host's time comes on a POLL's
-/// response and a RECV's of bytes or the end; a DIAL's, a SEND's, a
-/// HANGUP's, and a RECV's of none yet carry 0.
+/// A stream: connected, bytes both ways, a peek, its writing shut, the
+/// peer's end, and closed; a refused one says so at the DIAL again. Only
+/// a POLL's response and a RECV of bytes or the end carry the host's time.
 #[test]
 fn a_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -317,8 +309,7 @@ fn a_failed_dial_makes_no_channel() {
 
 /// The VMM is the boundary: it makes only internet sockets. A DIAL or
 /// SEND to a Unix socket's path, which the kernel never sends, is
-/// no `Hypercall`, and ends the VM (a program's sendto of one fails in the
-/// kernel, as the host's Linux would answer it).
+/// no `Hypercall`, and ends the VM.
 #[test]
 fn only_internet_addresses() {
     // A sockaddr_un of /run/x.
@@ -332,12 +323,17 @@ fn only_internet_addresses() {
 
 /// A ping socket (a DIAL of the ICMP `DialKind`) is the host's ICMP datagram socket of
 /// the family, never a raw one: its echo to the host brings a reply,
-/// after the sender's sockaddr.
+/// after the sender's sockaddr. A host whose `ping_group_range` refuses
+/// the user refuses the DIAL, EACCES.
 #[test]
 fn a_ping_socket_is_icmp_only() {
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
     let dial = Hypercall::Dial { channel: ch(5), kind: DialKind::Icmp { v6: false } };
+    if !can_ping() {
+        assert_eq!(call(dial).0, -libc::EACCES as i64);
+        return;
+    }
     assert_eq!(call(dial).0, 0);
     let echo = [8, 0, 0, 0, 0, 0, 0, 1];
     let to = addr("127.0.0.1:0");
@@ -347,6 +343,22 @@ fn a_ping_socket_is_icmp_only() {
     assert_eq!((n, reply.get(SOCKADDR_IN6_SIZE)), (8, Some(&0)), "an echo reply");
     // A DIAL again naming no peer: nothing to connect.
     assert_eq!(call(dial).0, -libc::EISCONN as i64);
+}
+
+/// Whether the host lets this process open ping sockets: its effective gid or a
+/// supplementary group within `ping_group_range` (setup.sh admits kvm's).
+fn can_ping() -> bool {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range").unwrap();
+    let range: Vec<u32> = range.split_whitespace().map(|gid| gid.parse().unwrap()).collect();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let gids = |field: &str| -> Vec<u32> {
+        let line = status.lines().find(|line| line.starts_with(field)).unwrap();
+        line[field.len()..].split_whitespace().map(|gid| gid.parse().unwrap()).collect()
+    };
+    let effective = gids("Gid:")[1];
+    let mut groups = gids("Groups:");
+    groups.push(effective);
+    groups.iter().any(|gid| (range[0]..=range[1]).contains(gid))
 }
 
 /// A UDP DIAL with an address connects the host's socket, so a port with
@@ -372,11 +384,9 @@ fn a_connected_udp_socket_is_connected_on_the_host() {
     assert_eq!(call(recv).0, 1);
 }
 
-/// A listener: with no address (`--no-publish`) LISTEN is EACCES;
-/// with one, it binds the port there; an ACCEPT on it takes a connection
-/// onto the channel it names, responding with that channel and the peer
-/// (-EAGAIN with none waiting, and the host's time only with one), the
-/// connection then a stream's channel; its HANGUP frees the port.
+/// A listener: with no address (`--no-publish`) LISTEN is EACCES; with
+/// one, it binds the port there; an ACCEPT takes a connection onto the
+/// channel it names (-EAGAIN with none waiting); its HANGUP frees the port.
 #[test]
 fn a_listener_accepts_onto_a_new_channel() {
     let mut host = Live::new(Input(vec![], 0));
@@ -404,8 +414,7 @@ fn a_listener_accepts_onto_a_new_channel() {
 
 /// An IPv4 peer's address in an ACCEPT's or a datagram RECV's response
 /// is its sockaddr_in and zeros to SOCKADDR_IN6_SIZE, whatever the
-/// response area held before (guest RAM, a call's before): the same call
-/// gives the same bytes, so two runs alike record journals alike.
+/// response area held before, so two runs alike record journals alike.
 #[test]
 fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
     let mut host = Live::new(Input(vec![], 0));
@@ -461,10 +470,7 @@ fn at_most_64_listeners() {
 
 /// A connection the peer accepted, wrote to, and reset before the guest
 /// asked again how its connect went is connected: its bytes are read,
-/// then the reset. A connect() again had answered ECONNRESET and
-/// disconnected the socket, dropping them (tests/features/network.rs's
-/// after_bytes, exit 1 and no output under load: the reset came before
-/// the ask).
+/// then the reset, not dropped with the socket disconnected.
 #[test]
 fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -498,10 +504,9 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 }
 
 /// What fuzzing found (picobox-vmm/fuzz's `calls` target), kept in
-/// fuzz/found: the inputs that panicked the VMM before `decode` (rewritten
-/// in its format), and a corpus that covers what the target reached, as
-/// a guest's steps (tests/fuzz), each responded to or the VM refused,
-/// never a panic or an error of the host's.
+/// fuzz/found: inputs that once panicked the VMM, and a corpus covering
+/// what the target reached, each responded to or the VM refused, never a
+/// panic or an error of the host's.
 #[test]
 fn found_by_fuzzing() {
     let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/found")).unwrap();

@@ -5,26 +5,21 @@ use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
 
 /// The child that tears the VM down after `pbox run` has exited runs at
-/// SCHED_IDLE: on a busy core, woken by pbox's exit, it would otherwise
-/// run before the harness waiting for pbox. And it is still there once
-/// every thread of pbox has ended: had it gone first, pbox's last thread
-/// (KVM's huge-page recovery thread) would tear the VM down and pbox's
-/// exit would wait for it. On two cores, as back-to-back runs were timed,
-/// a child that ended at pbox's main thread's exit did first in a quarter
-/// of runs. And it may run on every core this test may (and more, if the
-/// test was started under taskset), though pbox ran on two
-/// (a timed run's on one): kept to them, under a timing loop it waited
-/// there, and hundreds piled up.
+/// SCHED_IDLE, or on a busy core it would run before the harness waiting
+/// for pbox. It outlives every thread of pbox, or pbox's last thread (KVM's
+/// huge-page recovery) would tear the VM down and pbox's exit wait for it.
+/// And it may run on any core this test may, not only pbox's two, or
+/// under a tight loop of runs the children pile up there.
 #[test]
 fn the_teardown_child_runs_idle_last_and_anywhere() {
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let ours = allowed("self");
     two_cores();
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/commands/commands.json")).unwrap();
+        serde_json::from_str(include_str!("../images/commands.json")).unwrap();
     let busybox = spec["busybox"]["image"].as_str().unwrap();
     for _ in 0..50 {
-        let mut run = Command::new(env!("CARGO_BIN_EXE_pbox"))
+        let mut run = Command::new(picobox_tests::pbox())
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
             .args(["run", busybox, "true"])
             .stdout(Stdio::null())

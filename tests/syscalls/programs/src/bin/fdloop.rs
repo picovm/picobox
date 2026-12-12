@@ -1,10 +1,6 @@
 //! A walk through /proc/self/fd/N to a file a call is using is ELOOP:
-//! a Unix socket's connect, bind or datagram send to its own fd's path;
-//! and, with /dev/pts a link to /proc/self/fd, a terminal master's last
-//! close (which removes its /dev/pts/N) inside a call on fd N: a read
-//! that drops the master passed with the bytes, and a shutdown that
-//! frees the pipe holding it. In the VM only: Linux's errors are
-//! ECONNREFUSED and ENOTDIR, and its /dev/pts is a mount.
+//! a Unix socket naming its own fd's path, or a terminal master's last
+//! close inside a call on its fd. In the VM only: Linux's errors differ.
 
 #![no_std]
 #![no_main]

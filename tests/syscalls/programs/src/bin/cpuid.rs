@@ -24,9 +24,8 @@ fn main() -> u64 {
         let subleaves = if INDEXED.contains(&leaf) { SUBLEAVES } else { 1 };
         (0..subleaves).for_each(|sub| show(leaf, sub));
     }
-    // Past the highest leaves, KVM answers as Intel's CPUs do, with the
-    // highest basic leaf's bytes: so leaves 0x15 and 0x16, the TSC's
-    // frequency, said 832/7 on an 832 Hz crystal. They must all be zero.
+    // Past the highest leaves, KVM answers with the highest basic leaf's
+    // bytes, a nonsense TSC frequency. They must all be zero.
     let past = (max + 1..=max.max(0x16) + 0x10)
         .chain(HYPERVISOR..=HYPERVISOR + 0x10)
         .chain(max_ext + 1..=max_ext + 0x10)

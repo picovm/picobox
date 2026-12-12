@@ -1,8 +1,5 @@
 //! A pseudo-terminal's /dev/pts/N goes with its last end, but only its
-//! own: a file a program made at the next number stays when /dev/ptmx's
-//! open fails on it (EEXIST); and with /dev replaced by a file, a master's
-//! close ends no more than its name's removal, the name left reporting
-//! no device (rdev 0). In the VM only: the host's
+//! own (another file there stays, EEXIST). In the VM only: the host's
 //! /dev is a mount.
 
 #![no_std]

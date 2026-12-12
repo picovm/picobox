@@ -1,7 +1,5 @@
-//! Two threads ping-pong over two pipes, each blocking on its read until
-//! the other writes, so the kernel switches between them every round: the
-//! main thread writes 3 bytes and reads 5, the other reads 3 and writes 5
-//! (syscalls.rs's `a_trace_follows_thread_switches` reads the trace).
+//! Two threads ping-pong over two pipes, so the kernel switches between
+//! them every round: main writes 3 bytes and reads 5, the other the reverse.
 
 #![no_std]
 #![no_main]

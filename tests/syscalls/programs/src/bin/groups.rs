@@ -1,7 +1,5 @@
-//! A wait for a process group reaps only a child in it: of two children
-//! ended, waitpid(-g) reaps the one in group g, and waitpid(0) the one in
-//! the caller's own group, though the other ended first. setsid by a
-//! process that leads no group is its pid.
+//! waitpid(-g) and waitpid(0) reap only a child in that group, though
+//! another ended first; setsid by a non-leader returns its pid.
 
 #![no_std]
 #![no_main]

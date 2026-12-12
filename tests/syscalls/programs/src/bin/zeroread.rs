@@ -1,8 +1,5 @@
-//! A read of 0 bytes from stdin with nothing come yet is 0 at once, as
-//! Linux's, not a wait for input (the test runs it with stdin never
-//! written, a live environment's between commands). If it waits, the
-//! alarm ends it natively; in the VM, whose clock stands still in the idle
-//! wait (`NothingYet`'s `now`), the tier's timeout does.
+//! A read of 0 bytes from stdin with nothing come yet is 0 at once, not
+//! a wait for input (stdin never written, as between commands).
 
 #![no_std]
 #![no_main]

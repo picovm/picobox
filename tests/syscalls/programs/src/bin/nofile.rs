@@ -1,13 +1,6 @@
-//! RLIMIT_NOFILE's soft limit holds: lowered to 64, the 65th fd is
-//! EMFILE (dup2 to it EBADF), in a forked child too; with one fd
-//! free, pipe2 is EMFILE and the fd stays free; both limits raised past
-//! the hard EPERM. A process may open past 1,024 fds once it raises its soft
-//! limit, as wineserver does (it
-//! holds one for every file its clients have open, 1,592 for Firefox
-//! under Wine 11): fds past 1,024 from dup2 and F_DUPFD, written
-//! through, and polled. With an argument,
-//! a select whose sets reach past FD_SETSIZE while such an fd is open:
-//! EINVAL here (Linux reads the bigger sets), so against fixed text.
+//! RLIMIT_NOFILE's soft limit holds (EMFILE past it, EPERM past the hard),
+//! and once raised, fds past 1,024 work, as wineserver needs. With an
+//! argument, a select past FD_SETSIZE with such an fd open: EINVAL here.
 
 #![no_std]
 #![no_main]

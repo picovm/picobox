@@ -1,13 +1,7 @@
-//! A futex handoff moves the clock by its program's calls alone: a waiter
-//! woken N times, each wake's retry handing over the answer, costs the
-//! wake and the end of the waiter's wait, 20 µs a round, not the retry's
-//! 10 µs more; the first clock read and the waiter's exit add 20 µs. A
-//! vfork parent's retry, which takes
-//! its child's pid, is free too: the clone, the child's exit and the clock
-//! read are 30 µs. A sleep a signal's handler ends, EINTR, is charged
-//! too: an alarm of 1 s, the sleep it ends, the handler's return and the
-//! clock read take 1 s and 30 µs. In the VM only: the clock is virtual
-//! (time.md).
+//! A call is charged once, as it is done, however many times it ran: a
+//! futex wake's retry and a vfork parent's retry are free, and a sleep a
+//! handler ends with EINTR is charged as it ends. In the VM only: the
+//! clock is virtual (time.md).
 
 #![no_std]
 #![no_main]

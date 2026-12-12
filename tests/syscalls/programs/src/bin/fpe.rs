@@ -1,11 +1,6 @@
-//! Floating-point exceptions unmasked (feenableexcept's way) are SIGFPE:
-//! SSE's (#XM) at the faulting instruction, x87's (#MF) at the next one
-//! after it. The handler starts with a fresh FPU, every exception masked,
-//! as Linux's (the program's state is in the frame), so its own float
-//! code can't trap again; it masks the exception in the state sigreturn
-//! restores, so the program goes on. Linux's si_code names the flag (3,
-//! 7, 4, 3 here); ours is FPE_FLTUNK (14), "unknown": only that it is a
-//! float exception's code is compared.
+//! Unmasked floating-point exceptions are SIGFPE (SSE's at the faulting
+//! instruction, x87's at the next), and the handler starts with a fresh,
+//! masked FPU. Our si_code is FPE_FLTUNK, so only its kind is compared.
 
 #![no_std]
 #![no_main]
@@ -33,8 +28,7 @@ extern "C" fn sse(_: i32, info: *const u32, uc: *mut u64) {
 
 extern "C" fn x87(_: i32, info: *const u32, uc: *mut u64) {
     caught(info, uc);
-    // The control word masks every exception; the status word's flags,
-    // its summary, and busy bit clear: nothing pending.
+    // The control word masks every exception; nothing is pending.
     let fpregs = unsafe { *uc.add(FPREGS) } as *mut u16;
     unsafe {
         *fpregs |= 0x3f;

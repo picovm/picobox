@@ -15,12 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 /// The network brings the host's time into a run (a receive's answer
-/// carries it, and a wait's that found a socket ready, not a wait's own
-/// timeout; the wall clock moves to it), and with it which socket is ready
-/// first: two runs of a program that uses it can differ, as Chromium's
-/// dump-dom did (it asks Google's servers, and its threads read /proc in
-/// another order when the DNS answers came in another). What repeats is a
-/// run and its replay, which `vm` compares.
+/// carries it, and the wall clock moves to it), and with it which socket
+/// is ready first, so two runs can differ. What repeats is a run and its
+/// replay, which `vm` compares.
 #[test]
 fn replay_repeats_the_network() {
     let host = host_address();
@@ -37,13 +34,9 @@ print(time.time_ns())",
 }
 
 /// The guest's loopback is its own, as a container's: a host service
-/// bound to the host's 127.0.0.1 alone is out of the guest's reach (a
-/// connect to 127.0.0.1 is refused in the guest, where nothing listens,
-/// and a datagram to any of the guest's own addresses, sent or connected,
-/// EPERM, neither reaching the host; at the host's
-/// other address nothing listens on that port), and one on the host's
-/// other address (`host_address`) is reached there. `vm` replays it the
-/// same.
+/// bound to the host's 127.0.0.1 alone is out of reach (a connect there
+/// is refused, a datagram to the guest's own addresses EPERM), and one on
+/// the host's other address (`host_address`) is reached.
 #[test]
 fn a_host_service_on_loopback_alone_is_out_of_reach() {
     let host = host_address();
@@ -108,11 +101,9 @@ print('slept')",
 }
 
 /// A poll, select, or epoll_wait over many host sockets asks the VMM once
-/// (one POLL, a VM exit), not once per socket: idle Chromes' network
-/// threads retry epoll_waits over ten each, and those exits were nearly
-/// all the VM did. And a blocking
-/// connect, woken writable, is done with no DIAL again to ask, and a UDP
-/// connect makes no call.
+/// (one POLL, a VM exit), not once per socket, as Chrome's idle network
+/// threads poll over ten each. A blocking connect, woken writable, asks
+/// no DIAL again, and a UDP connect makes no call.
 #[test]
 fn one_wait_per_poll() {
     let host = host_address();
@@ -190,14 +181,10 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
 }
 
 /// A poll asking only to read a writable stream asks the host only to
-/// read: with nothing come, each of 1,000 selects is a POLL's own
-/// timeout, 8 bytes in the journal, not a response saying writable
-/// (x11vnc's selects were most of a desktop's journal so), and so is each
-/// of 1,000 epoll_waits; a poll of the socket for writing beside an
-/// epoll holding it for reading finds it writable (the epoll's look, asked
-/// to read alone, once took that away); and a select that blocks awaits
-/// only reading, so its wait is one POLL, not one that writable answers
-/// at once, again and again.
+/// read: with nothing come, each select or epoll_wait is a POLL timeout
+/// (8 journal bytes), not a response saying writable, which made most of
+/// x11vnc's journal. A poll for writing beside an epoll for reading still
+/// finds it writable, and a blocking select is one POLL.
 #[test]
 fn a_poll_to_read_asks_the_host_only_to_read() {
     let host = host_address();
@@ -276,12 +263,10 @@ except OSError as e: print(type(e).__name__)",
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
 }
 
-/// A host stream with more than one RECV waiting (1 MiB sent, then the
-/// sender pausing, not closing), read under EPOLLET as tokio does: until
-/// a short read, taken as drained, then a wait for the next edge. read
-/// and recvmsg each take all there is, so a short read means drained; a
-/// recvmsg of one RECV left bytes that no edge would announce, and the
-/// reader waited for ever (here, its 2 s poll ran out).
+/// A host stream with more than one RECV waiting, read under EPOLLET as
+/// tokio does: until a short read, taken as drained, then a wait for the
+/// next edge. read and recvmsg each take all there is, or bytes would be
+/// left that no edge announces.
 #[test]
 fn an_edge_triggered_reader_drains_a_stream() {
     let host = host_address();
@@ -323,11 +308,9 @@ print(read, drain(b, lambda s: len(s.recvmsg(1 << 20)[0])))",
     drop(serving.join().unwrap());
 }
 
-/// A poll of a host socket for neither reading nor writing (events 0: an
-/// error or hangup alone, as POLLRDHUP alone asks), while it is ready for
-/// both, waits for what comes next, here a reset: it awaited its channel
-/// for nothing, so the idle wait found nothing awaited and, with no
-/// deadline, ended the run as killed (137).
+/// A poll of a host socket for neither reading nor writing (events 0, an
+/// error or hangup alone) waits for what comes next, here a reset, rather
+/// than finding nothing to wait on.
 #[test]
 fn a_poll_for_a_hangup_alone_waits_for_it() {
     let host = host_address();
@@ -353,11 +336,9 @@ print([events for _, events in p.poll()])",
     serving.join().unwrap();
 }
 
-/// An EPOLLET entry on a socket whose connect was refused, then
-/// connected again (a new host channel): the new connection's edge is
-/// news, though the new channel has had as many edges as the old one had
-/// when the refusal was reported. Counted per channel from 0, it matched
-/// the entry's count and was taken for nothing new.
+/// An EPOLLET entry on a socket whose connect was refused, then connected
+/// again (a new host channel): the new connection's edge is news, though
+/// the new channel has had as many edges as the old one had.
 #[test]
 fn an_edge_on_a_sockets_next_channel_is_news() {
     let host = host_address();
@@ -387,8 +368,7 @@ print([e & select.EPOLLOUT != 0 for _, e in ep.poll(2)])",
 /// A thread receiving on, or polling, a datagram socket that has sent
 /// nothing yet (no host channel, so nothing to wait on) is woken by
 /// another thread's send from it, and gets the reply: on Linux the send
-/// binds the socket the receiver waits on. With no key for it, the
-/// receivers slept to their 5 s deadlines.
+/// binds the socket the receiver waits on.
 #[test]
 fn a_datagram_receiver_wakes_at_its_sockets_first_send() {
     let host = host_address();
@@ -422,10 +402,6 @@ print(got, time.monotonic() - start < 1)",
     echoing.join().unwrap();
 }
 
-/// A connected UDP socket is connected on the host too, as on Linux:
-/// it takes only its peer's datagrams, and a port with nothing there is
-/// ECONNREFUSED at its next receive (glibc's resolver moves on to its next
-/// server at once so). Unconnected on the host, it took the other
 /// A UDP port on `host` that refuses, found by a probe from the host: a
 /// privileged one, so no test running at once (none is root) can take it
 /// between the probe and its use.
@@ -444,7 +420,9 @@ fn closed_udp_port(host: std::net::Ipv4Addr) -> u16 {
     (1..1024).find(|&port| refused(port)).expect("a closed privileged UDP port")
 }
 
-/// sender's datagram first, and waited out its timeout for the refusal.
+/// A connected UDP socket is connected on the host too: it takes only its
+/// peer's datagrams, and a port with nothing there is ECONNREFUSED at its
+/// next receive (glibc's resolver moves on to its next server so).
 #[test]
 fn a_connected_udp_socket_takes_its_peer_alone() {
     let host = host_address();
@@ -487,10 +465,7 @@ for _ in range(25):
 }
 
 /// Two host datagrams, the first of 65,500 bytes: each recvmsg takes one,
-/// whole. When `MAX_RECV` was 65,484, the first filled recvmsg's first
-/// part, and its loop for more (since cut to streams) took the second into
-/// it, cutting the first to the second's 5 bytes and losing the second;
-/// since it is 262,076, no UDP datagram fills a part, nor is one cut.
+/// whole, never merging the second into the first.
 #[test]
 fn recvmsg_takes_one_large_datagram() {
     let host = host_address();
@@ -520,14 +495,23 @@ print(len(first) == 65500, set(first), second)",
 
 /// An ICMP datagram socket (Linux's ping socket, unprivileged within the
 /// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
-/// host's, as a UDP socket is: an echo to the host (`host_address`) gets
-/// its reply, the host's kernel setting the identifier
-/// and checksum, and the replay repeats it; connected, then disconnected
-/// (AF_UNSPEC: still a ping socket, not UDP). The host's ping_group_range
-/// must take the test's user (it fails at the first send otherwise).
+/// host's, as a UDP socket is: an echo to the host gets its reply,
+/// connected or disconnected (AF_UNSPEC: still a ping socket). A host whose
+/// ping_group_range refuses the user refuses the first send, EACCES.
 #[test]
 fn a_ping_socket_gets_the_hosts_reply() {
     let host = host_address();
+    if !picobox_tests::can_ping() {
+        let script = format!(
+            "import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+try: s.sendto(bytes(8), ('{host}', 0))
+except PermissionError: print('EACCES')"
+        );
+        let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+        assert_eq!(got, Outcome { output: "EACCES\n".into(), exit: Exit::Code(0) });
+        return;
+    }
     let script = format!(
         "import ctypes, socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
@@ -546,13 +530,10 @@ print(s.recvfrom(100)[0][7])"
     assert_eq!(got, Outcome { output: want, exit: Exit::Code(0) });
 }
 
-/// A sendmsg copies no more of its buffers than one send takes (what a
-/// call to the VMM carries, what a pipe has room for), whatever their
-/// size: a 64 MiB buffer sent whole, a sendmsg at a time, to a server on
-/// the host and to a socketpair's reader, leaves the free memory
-/// (MemFree less Slab) where it was. Gathered whole, each call copied the rest of
-/// the buffer onto the kernel heap, which kept its 64 MiB (and a buffer
-/// larger than the heap could grow ended the run). Prints the MiB lost.
+/// A sendmsg copies no more of its buffers than one send takes, whatever
+/// their size: a 64 MiB buffer sent a sendmsg at a time, to the host and
+/// to a socketpair, leaves free memory where it was, rather than copying
+/// the rest onto the kernel heap each call.
 #[test]
 fn a_sendmsg_copies_what_one_send_takes() {
     let host = host_address();
@@ -656,10 +637,9 @@ urllib.request.urlopen('{url}').read()
 print(before < {} <= time.time())",
         now.unwrap().as_secs()
     );
-    // A connection the host never accepts (a listener whose backlog of 0
-    // a connection fills drops the next SYN, as a firewall would): the
-    // program's own connect timeout ends it, as requests' timeout tests
-    // expect, not the host's two minutes of retries.
+    // A connection the host never accepts (a full backlog drops the SYN,
+    // as a firewall would): the program's own connect timeout ends it, not
+    // the host's two minutes of retries.
     let full = TcpListener::bind((host, 0)).unwrap();
     assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 0) }, 0);
     let _held = TcpStream::connect(full.local_addr().unwrap()).unwrap();
@@ -701,10 +681,8 @@ print(b''.join(iter(lambda: s.recv(100), b'')).decode())",
         write!(conn, "{} {}", got.len(), got == want).unwrap();
     });
     // A receive takes all that is there, beyond what crosses the VMM at
-    // once: tokio takes a short read as the socket drained, and waits for
-    // an edge that never comes (uv's downloads timed out). The select on a
-    // connection that stays silent lets real time pass, for the bytes to
-    // come.
+    // once: tokio takes a short read as drained, and waits for an edge.
+    // The select on a silent connection lets real time pass for the bytes.
     let blast = TcpListener::bind((host, 0)).unwrap();
     let big_recv = format!(
         "import select, socket
@@ -720,8 +698,7 @@ print(len(s.recv(1 << 20)) > 65536)",
         let _ = conn.write_all(&vec![b'c'; 1 << 20]);
     });
     // Read dry, a socket's next bytes are a new edge for EPOLLET, even when
-    // they come before the next epoll_wait (here during a loop that makes
-    // no syscall): Linux reports them, and tokio waits for that.
+    // they come before the next epoll_wait, as tokio expects.
     let echo = TcpListener::bind((host, 0)).unwrap();
     let edge = format!(
         "import select, socket
@@ -745,12 +722,10 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLIN)], s.recv(10))",
             conn.write_all(&buf[..n]).unwrap();
         }
     });
-    // Not read dry, too: each arrival is an edge on Linux, though the
-    // socket stayed readable: one that came before the epoll_wait (the
-    // server rings `bell` after it), though a select took it first, so
-    // that a wait of 0 sees it; one during the wait, which it ends (not
-    // its timeout); and one another poll took while a thread waited for
-    // it, which wakes that thread. The server echoes 100 ms late.
+    // Not read dry, each arrival is still an edge on Linux: one before the
+    // epoll_wait (the server rings `bell` after it), even one a select saw
+    // first; one during the wait, which ends it; and one another poll took
+    // while a thread waited, which wakes that thread.
     let late = TcpListener::bind((host, 0)).unwrap();
     let unread = format!(
         "import select, socket, threading, time
@@ -811,15 +786,11 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
         thread::sleep(Duration::from_millis(100));
         std::io::copy(&mut conn, &mut std::io::sink()).unwrap();
     });
-    // An EPOLLET entry on a socket hung up both ways, reported, waits for
-    // its next edge: the hangup doesn't end the wait, which the other
-    // socket's bytes end, 100 ms later. That next poll has `r`, and may
-    // have `s` again: Linux re-arms an EPOLLET entry at the TCP state
-    // change after both FINs (the ACK of `s`'s own), a wakeup with no new
-    // readiness bit, so natively `s` came again in 795 of 1,000 runs
-    // (the host socket's edge reaches the guest so too). That
-    // re-arm may come before `r`'s byte, and a poll returns with what is
-    // ready, so it polls until `r` comes, within 2 s.
+    // An EPOLLET entry on a socket hung up both ways, once reported, waits
+    // for its next edge: the other socket's bytes end the wait. That poll
+    // may have `s` again, as Linux re-arms an EPOLLET entry at the TCP
+    // state change after both FINs, possibly before `r`'s byte, so it polls
+    // until `r` comes.
     let hup = TcpListener::bind((host, 0)).unwrap();
     let hung_up = format!(
         "import select, socket, time
@@ -846,9 +817,8 @@ print(got, time.monotonic() - t < 2)",
         conn.write_all(&buf).unwrap();
         conn
     });
-    // A peek leaves the bytes for the next receive: wget reads a
-    // response's head so, and lost the status line when it was taken. A
-    // connected stream doesn't connect again: EISCONN.
+    // A peek leaves the bytes for the next receive, as wget needs for a
+    // response's head. A connected stream doesn't connect again: EISCONN.
     let hello = TcpListener::bind((host, 0)).unwrap();
     let peek = format!(
         "import errno, socket
@@ -889,9 +859,8 @@ print(int(s.recv(20)) == sent)",
         write!(conn, "{}", got.len()).unwrap();
     });
     // A read with a timeout on a host socket while another thread spins on
-    // sched_yield: the bytes the host sends 300 ms later come, as they do
-    // on Linux, where the yield had let the read's 5 s pass at once (a
-    // resolver's lookup timed out so beside uv's idle threads).
+    // sched_yield: the bytes the host sends 300 ms later come, as on
+    // Linux, rather than the yield letting the read's 5 s pass at once.
     let late = TcpListener::bind((host, 0)).unwrap();
     let yielding = format!(
         "import os, socket, threading
@@ -946,9 +915,7 @@ except BrokenPipeError: print('EPIPE')",
     });
     // A reset just after 64 KiB less the heads: the read gets them all and
     // meets the reset, which the next call finds, a send too (ECONNRESET,
-    // as Linux keeps it), not lost to the read. (As many as one RECV brings
-    // when it was 64 KiB; `MAX_RECV`'s 262,076 can't be: a reset drops what
-    // the host's receive buffer, 128,000 bytes here, didn't hold: a known loss.)
+    // as Linux keeps it), not lost to the read.
     let abrupt = TcpListener::bind((host, 0)).unwrap();
     let after_bytes = format!(
         "import select, socket
@@ -967,8 +934,7 @@ except ConnectionResetError: print('reset')",
         close_with_reset(conn);
     });
     // A close with bytes queued for a peer that stopped reading returns at
-    // once, as Linux's: the VMM sends them on in the background, and the
-    // VM goes on (the next connect's wait brings the host's time).
+    // once, as Linux's: the VMM sends them on in the background.
     let deaf = TcpListener::bind((host, 0)).unwrap();
     let close = format!(
         "import socket, time
@@ -1141,11 +1107,10 @@ fn status(mut conn: TcpStream) -> String {
     response.lines().next().unwrap_or_default().to_string()
 }
 
-/// A guest's TCP listener is one on the host too, at its environment's address
-/// (the tests' `LISTEN_AT`): Python's http.server in the guest answers curl on the host, and two
-/// clients at once (the second answered while the first's request is yet
-/// to come). Recorded with its incoming connections, and replayed the
-/// same (`vm`).
+/// A guest's TCP listener is one on the host too, at its environment's
+/// address (`LISTEN_AT`): Python's http.server answers curl on the host,
+/// two clients at once. Recorded with its incoming connections, and
+/// replayed the same.
 #[test]
 fn a_guest_server_is_reached_from_the_host() {
     let port = free_port();
@@ -1245,11 +1210,8 @@ print(a.recv(6).decode())"
     assert!(missing.iter().any(|m| m.contains("listen")), "{missing:?}");
 }
 
-/// Closing a guest's listener closes the host's: once the guest closed
-/// it (an accepted connection still open), the host binds its port,
-/// within a second: it failed now and then beside the file's other cases
-/// (the holder of the port never caught; the VMM's sockets are
-/// close-on-exec and no case here forks the test process).
+/// Closing a guest's listener closes the host's: once the guest closed it
+/// (an accepted connection still open), the host can bind its port.
 #[test]
 fn closing_a_guest_listener_releases_the_host_port() {
     let port = free_port();
@@ -1281,10 +1243,9 @@ print(a.recv(10).decode())"
 }
 
 /// An accept with no fd left for the connection (EMFILE) drops that one
-/// connection, logged as missing (Linux's leaves it queued), so a poll of
-/// the listener after it isn't readable again at once (a server's loop
-/// would spin), and the next connection, with an fd free, is accepted
-/// (made once the guest says so, on a connection to the host's `go`).
+/// connection, logged as missing (Linux's leaves it queued), so the
+/// listener isn't readable again at once (a server's loop would spin);
+/// with an fd free, the next connection is accepted.
 #[test]
 fn an_accept_with_no_fd_left_drops_that_connection() {
     let host = host_address();
@@ -1329,11 +1290,9 @@ a.sendall(b'accepted')"
     assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
 }
 
-/// An accept with no host channel left for the connection (every one a
-/// datagram socket's that sent, to the host: the 8,189th send
-/// EADDRNOTAVAIL) drops it as when no fd is left, logged, ENFILE (Linux's
-/// for a system out of files; never EADDRNOTAVAIL), so the listener isn't
-/// readable again at once; with a channel free, the next connection is accepted.
+/// An accept with no host channel left drops the connection as when no fd
+/// is left, logged, with ENFILE (Linux's for a system out of files); with
+/// a channel free, the next connection is accepted.
 #[test]
 fn an_accept_with_no_channel_left_drops_that_connection() {
     let host = host_address();
@@ -1383,9 +1342,8 @@ a.sendall(b'accepted')"
 
 /// Past 64 host listeners in a VM (the VMM's cap) a guest's listen fails
 /// with EMFILE, as when out of fds, rather than taking host ports without
-/// end; closing them makes room. (Some of the guest's ports may be taken
-/// on the host's loopback, those listens the guest's alone: so 64 or
-/// more before the EMFILE.)
+/// end; closing them makes room. (A port taken on the host listens in the
+/// guest alone, so 64 or more succeed before the EMFILE.)
 #[test]
 fn a_guest_listens_on_at_most_64_host_ports() {
     let script = "import socket

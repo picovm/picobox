@@ -1,15 +1,6 @@
-//! AVX, as on Linux: xgetbv reads which register sets the kernel enabled
-//! (numpy's start-up does), and the upper halves of ymm registers survive a
-//! syscall and another process using them (fork; the child overwrites ymm0
-//! and exits, while the parent waits). A signal handler finds them in its
-//! frame (uc_mcontext.fpregs, in xsave's layout with Linux's magic
-//! numbers), and what it writes there is in them after it returns; with
-//! none (fpregs null) they are in their initial state; one xrstor would
-//! fault on (a reserved bit of MXCSR or of XSTATE_BV, a compacted
-//! header, a byte of the header's next word) ends the process, SIGSEGV,
-//! but a misaligned one is taken, and so is one with a header byte set
-//! past that word (byte 28: xrstor's standard form checks bytes 8..24
-//! only).
+//! AVX: xgetbv (numpy's start-up reads it), ymm upper halves kept across
+//! syscalls and processes, and a signal frame's xsave area: read, written
+//! back, dropped, or bad (SIGSEGV where xrstor would fault, else taken).
 
 #![no_std]
 #![no_main]

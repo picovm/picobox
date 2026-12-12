@@ -1,17 +1,6 @@
-//! fork, pipe, and wait4: the child writes to a pipe and exits with a
-//! code; the parent reads until EOF (the child's end closes when it exits)
-//! and collects the code; a variable both write stays separate (a
-//! syscall's write into a page they share copies it too), and so
-//! does the umask the child sets. Then many
-//! short-lived children: their memory must be freed, or the VM runs out.
-//! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
-//! from waking, and last, a vfork child ended by another of its threads
-//! must let its parent go on. So must a vfork child's first thread that
-//! leaves by exit while another lives on, and a vfork thread's exit (one
-//! made with CLONE_THREAD). A futex in a shared file mapping wakes a
-//! waiter in another process. A child has its parent's pages on both sides
-//! of a page table's end. First, getpgid(0) answers as getpgrp, and FIONREAD on a
-//! pipe. At the end, wait4's and waitid's rusage.
+//! fork, pipe, wait4 and vfork: copy-on-write memory (a syscall's write
+//! too), freed children, a yielding parent, vfork parents going on at
+//! every way a child leaves, shared-file futexes, and wait's rusage.
 
 #![no_std]
 #![no_main]
@@ -72,9 +61,8 @@ fn main() -> u64 {
     println!("no more children: {}", -again == guest::errno::ECHILD as i64);
 
     // A syscall writing a page the child shares with its parent (read into
-    // it) copies it first, as the child's own write would: the parent's
-    // copy keeps its bytes. The page is its own, so nothing else the parent
-    // writes copies it before.
+    // it) copies it first: the parent's copy keeps its bytes. The page is
+    // its own, so nothing else copies it before.
     #[repr(align(4096))]
     struct Page([u8; 4096]);
     static mut SHARED: Page = Page([0; 4096]);
@@ -145,7 +133,7 @@ fn main() -> u64 {
     println!("a yielding parent let the sleeper wake: {woke}");
     guest::wait(-1);
 
-    // A pipe holds 64 KiB, as Linux's: a writer that runs ahead of its
+    // A pipe holds 64 KiB: a writer that runs ahead of its
     // reader waits (or gets EAGAIN), rather than filling memory.
     let (r, w) = guest::pipe(O_NONBLOCK);
     static BIG: [u8; 1 << 20] = [0; 1 << 20];
@@ -159,7 +147,7 @@ fn main() -> u64 {
     guest::close(w);
 
     // A vfork child ended by a thread other than its first: its parent
-    // goes on (it waited forever).
+    // goes on.
     let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
     let top = unsafe { (&raw mut STACKS[0]).add(1) } as u64;
     unsafe { guest::spawn(flags, top, null_mut(), null_mut(), vfork_child) };
@@ -178,9 +166,8 @@ fn main() -> u64 {
     unsafe { guest::spawn(flags, top, null_mut(), null_mut(), runs) };
     println!("a vfork thread's maker went on after it ran: {}", RAN.load(Ordering::Relaxed));
 
-    // A futex in a shared file mapping is one futex in both processes: the
-    // child waits on it and the parent wakes it (Python's multiprocessing
-    // locks are glibc semaphores in /dev/shm so).
+    // A futex in a shared file mapping is one futex in both processes
+    // (Python's multiprocessing locks are glibc semaphores in /dev/shm).
     let fd = guest::open(c"data/futex", O_RDWR | O_CREAT) as u64;
     syscall3(__NR_ftruncate, fd, 4096, 0);
     let prot = (PROT_READ | PROT_WRITE) as u64;
@@ -202,8 +189,8 @@ fn main() -> u64 {
     0
 }
 
-/// wait4 and waitid write the whole struct rusage they are given (the
-/// times and counts are Linux's own; here that each was written).
+/// wait4 and waitid write the whole struct rusage they are given (checked
+/// only that each was written).
 fn rusage() {
     let mut usage = [0u64; 18]; // struct rusage: 2 timevals, 14 longs
     for call in [__NR_wait4, __NR_waitid] {

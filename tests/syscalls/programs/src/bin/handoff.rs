@@ -1,9 +1,6 @@
-//! A parent and its child hand off over two pipes, the child polling its
-//! pipe with a zero-timeout select until the parent writes, as LMbench's
-//! benchmp child does while its parent sets up; the child prints the most
-//! empty polls any handoff took. First, alone, the parent polls its empty
-//! pipe 100 times and prints the microseconds they took
-//! (syscalls.rs's `a_zero_timeout_poll_lets_others_run`).
+//! A child polls with zero-timeout select until its parent writes, as
+//! LMbench's benchmp does, and prints the most empty polls a handoff took;
+//! first the parent alone times 100 empty polls.
 
 #![no_std]
 #![no_main]

@@ -1,7 +1,5 @@
-//! A lone thread yields in a loop under a 2 s alarm: each yield with
-//! nothing else to run lets 1 ms of virtual time pass (`sched::idle`), so
-//! about 2,000 yields come before SIGALRM, not one (stress-ng's link
-//! stressor yields so, under its one-day alarm).
+//! A lone thread yields under a 2 s alarm, as stress-ng does: each yield
+//! lets 1 ms pass, so about 2,000 come before SIGALRM, not one.
 
 #![no_std]
 #![no_main]

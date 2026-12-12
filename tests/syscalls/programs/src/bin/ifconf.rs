@@ -1,14 +1,6 @@
-//! A socket's ioctls of network devices, in the order the JDK's
-//! NetworkInterface makes them (Gradle's look for an address): SIOCGIFCONF
-//! with no buffer sizes the list, a struct ifreq an interface, and again
-//! with a buffer of that size lists each interface's name and IPv4
-//! address, loopback first; then of an interface by its name its flags,
-//! broadcast address, netmask, and index. Only the interface named by the
-//! argument (lo by default: the host's others are its own) is printed. A
-//! buffer too short for the next whole ifreq stops the list, its length
-//! then the bytes written, and a negative length lists none; an unknown
-//! name is ENODEV, and the bytes of an ifreq past an answer are left as
-//! they were.
+//! Network device ioctls in the order the JDK's NetworkInterface makes
+//! them (Gradle): SIOCGIFCONF to size and list interfaces, then each one's
+//! flags, addresses, and index; short buffers, unknown names (ENODEV).
 
 #![no_std]
 #![no_main]

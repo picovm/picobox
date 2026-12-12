@@ -1,8 +1,6 @@
 //! Branching a VM (`Vm::save_cpu`, then `VmState::resume` in a forked
-//! child): a copy in a new process, its guest memory the host's
-//! copy-on-write copy.
-//! Its own binary, and its tests one at a time (`FORKING`), so that no
-//! other test's threads are running when the process forks.
+//! child): a copy in a new process, its guest memory copy-on-write. Its
+//! own binary, its tests one at a time (`FORKING`), as the process forks.
 
 use picobox_host::{Exit, Ran, Vm};
 use picobox_tests::{
@@ -22,11 +20,10 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
     FORKING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `vm` saved and branched: the copy, a forked process, resumes it (a KVM
-/// VM of its own), runs it with `input` added to `host`'s until it stops,
+/// `vm` saved and branched: the forked copy resumes it with `input` added,
 /// sends what it wrote to the socket returned, and exits with the guest's
-/// exit code (255 if it didn't exit); the original gets back `vm`, the
-/// copy's pid, and that socket.
+/// code (255 if none); the original gets back `vm`, the copy's pid, and
+/// that socket.
 fn branch(
     mut vm: Vm,
     host: &mut picobox_host::Live<Captured>,
@@ -49,12 +46,10 @@ fn branch(
     (vm, pid, from_copy)
 }
 
-/// A shell writes a line to a file, and 200 MiB (on the disk, past the
-/// image), and the VM branches while it waits for the next line: each copy
-/// then appends its own to that file and to one from the image (written
-/// in place), writes 300 MiB more (on its own disk), and sees only its
-/// own, so guest memory, the disk, and the vCPU went over, and the copies
-/// are apart.
+/// A shell writes a file and 200 MiB, and the VM branches while it waits
+/// for the next line: each copy then appends to that file and to an image
+/// file, writes 300 MiB more, and sees only its own, so memory, files,
+/// and the vCPU went over, and the copies are apart.
 #[test]
 fn branches_are_apart() {
     let _one = one_at_a_time();
@@ -88,8 +83,7 @@ fn branches_are_apart() {
 /// with it. A datagram socket has no connection to lose: in the copy, a
 /// resolver's retry gets an answer (its first send went nowhere); a
 /// connect still going on fails in the copy, reset; and an EPOLLET reader
-/// that left bytes unread hears of the reset at once, and once, in the
-/// copy, where the original's next wait has nothing new.
+/// with bytes unread hears of the reset once, in the copy only.
 #[test]
 fn branch_resets_connections() {
     let _one = one_at_a_time();

@@ -206,7 +206,6 @@ dependencies = [
  "picobox-image",
  "picobox-init",
  "picobox-kernel",
- "picobox-syscall-programs",
  "picobox-vmm",
  "ring",
  "rustc-demangle",
@@ -267,6 +266,7 @@ dependencies = [
  "picobox-py",
  "picobox-syscall-programs",
  "serde_json",
+ "tar",
 ]
 
 [[package]]

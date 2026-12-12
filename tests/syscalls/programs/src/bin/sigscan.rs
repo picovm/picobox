@@ -1,8 +1,6 @@
-//! An ignored signal pending beside one with a handler: both sent while
-//! blocked (an ignored one blocked is kept, its handler may change), then
-//! unblocked, the handler runs before the unblocking call returns, as
-//! Linux's, which drops the ignored one and goes on to the next; and so in
-//! an rt_sigsuspend, its handler running in the wait's mask.
+//! An ignored signal pending beside a handled one, both unblocked at once:
+//! the ignored one is dropped and the handler runs before the call
+//! returns, in sigprocmask and in rt_sigsuspend.
 
 #![no_std]
 #![no_main]

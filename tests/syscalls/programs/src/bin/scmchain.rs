@@ -1,7 +1,5 @@
-//! A chain of socketpairs, stream and seqpacket by turns, each passed
-//! (SCM_RIGHTS) inside the next and then closed, 20,000 deep: closing
-//! the last drops them all, each pair's pipes holding the one before. In
-//! the VM only (Linux refuses passing so deep, ETOOMANYREFS).
+//! A chain of 20,000 socketpairs, each passed inside the next, dropped by
+//! its last close. In the VM only (Linux refuses, ETOOMANYREFS).
 
 #![no_std]
 #![no_main]

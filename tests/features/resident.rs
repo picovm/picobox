@@ -1,11 +1,7 @@
-//! What the host holds of a VM's memory (smaps), and what it gets back:
-//! these measure the host, whose memory pressure and 2 MiB pages a loaded
-//! machine changes, so test.sh runs them alone, a case at a time, after
-//! the other tests. A case at a time also keeps one VM in the process
-//! while smaps is read: smaps counts a mapping whole, and in a process
-//! with several VMs, RAM's top and the head of the VM placed just above
-//! may merge into one (docs/memory.md). `--test-threads=1` (test.sh)
-//! keeps it true; a case that makes a second VM reads smaps before.
+//! What the host holds of a VM's memory (smaps), and what it gets back.
+//! These measure the host, which a loaded machine changes, so test.sh runs
+//! them alone, a case at a time; that also keeps one VM in the process
+//! while smaps is read, as two VMs' mappings may merge (docs/memory.md).
 
 use picobox_abi::{Channel, Hypercall, Response};
 use picobox_host::journal::{self, Header};
@@ -21,10 +17,8 @@ use std::time::Duration;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which in the kernel's part, or at the top of RAM where its
-/// pages start, would hold alone. (Usually about 470 KiB;
-/// over 1 MiB, now and then, under a full test run.) However many files
-/// its image has: here busybox's and 300,000 empty ones, whose inodes'
-/// table (2.4 MB, `fs::Fs.inodes`) the host backs only where it holds one.
+/// pages start, would hold alone. However many files its image has (here
+/// 300,000 more): the host backs the inode table only where it is used.
 #[test]
 fn an_idle_shell_is_small() {
     use picobox_tests::{Content, layer_of, with_meta};
@@ -55,11 +49,8 @@ fn a_few_files_written_are_small() {
 }
 
 /// A test's host that waits idle once, as a live environment does between
-/// commands, in no real time: before its pause (or its end), a read of
-/// stdin finds nothing yet, and the guest waits for it in a POLL with no
-/// timeout, which gives back as a live host's wait does once it passes
-/// its delay (`a_wait_gives_back_after_its_delay` waits it in real time),
-/// counted in `gave_back`.
+/// commands, in no real time: the guest's POLL with no timeout gives back
+/// as a live host's wait does after its delay, counted in `gave_back`.
 struct Idle {
     live: Live<Captured>,
     idled: bool,
@@ -136,11 +127,8 @@ fn files_are_in_ram() {
 
 /// A program of 150 MiB ends, the shell waits idle, and its memory goes
 /// back to the host: what the host holds and can't take back
-/// (`resident`) is under 64 MiB. That what goes back is whole 2 MiB pages
-/// is the VMM's to say (`give_back_takes_only_pages_counted_all_free`);
-/// whether the host keeps them huge after is the host's (its memory
-/// pressure, khugepaged), which made a check of AnonHugePages here fail
-/// under load.
+/// (`resident`) is under 64 MiB. Whether the host keeps pages huge after
+/// is the host's choice, so AnonHugePages isn't checked.
 #[test]
 fn an_ended_programs_memory_goes_back() {
     let (vm, gave_back) = give_back_in(256 << 20);
@@ -172,8 +160,7 @@ fn a_large_vm_gives_back() {
 
 /// A second program of 150 MiB takes again the frames the first's gave
 /// back, and its memory goes back too: the counts say what is free now,
-/// whatever went back before. (Twice: the VM resumes in the POLL its
-/// first run paused before, and idles once more.)
+/// whatever went back before.
 #[test]
 fn a_second_programs_memory_goes_back_too() {
     let (mut vm, _) = give_back_in(256 << 20);
@@ -238,8 +225,7 @@ fn run_and_idle(vm: &mut Vm, programs: &str) -> usize {
 /// A 2 MiB page the top end reached only in part (below its lowest frame
 /// allocated, frames untouched) goes back once the frames allocated from
 /// it are freed: the kernel counts each page's frames allocated, so its
-/// count comes back to 0, where a count of its freed frames never reached
-/// all of them and it was kept for good.
+/// count comes back to 0.
 #[test]
 fn a_page_the_top_reached_in_part_goes_back() {
     let busybox = image(&reference("busybox"));
@@ -330,10 +316,8 @@ fn held_after_waiting(ms: u64) -> usize {
 
 /// Each of the image's files starts on a 2 MiB boundary of guest memory,
 /// mapped with MADV_HUGEPAGE, so the host maps the page cache's 2 MiB
-/// pieces of a layer past the first whole, and KVM then maps them so too:
-/// a copy of 1.7 GB from the image faulted 74% less, in 36% less time.
-/// The layer is read from disk afresh (its cache dropped) as the guest
-/// reads its file.
+/// pieces of a layer past the first whole, and KVM then maps them so too.
+/// The layer is read from disk afresh (its cache dropped).
 #[test]
 fn a_second_layer_is_mapped_in_2_mib_pages() {
     use picobox_tests::{BUILD, Content, layer_of, root, with_meta};
@@ -368,9 +352,7 @@ fn resident(vm: &Vm) -> usize {
 /// A program grows beside a file it writes, a page of each in turn (an
 /// install or a build writing its output as it goes), and ends, leaving
 /// the file: its memory goes back to the host whole, since files' pages
-/// are taken from the other end of RAM (taken from the same end, each
-/// 2 MiB page of the program's kept a page of the file, and none went
-/// back).
+/// are taken from the other end of RAM.
 #[test]
 fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     let busybox = image(&reference("busybox"));
@@ -390,8 +372,7 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
 
 /// 20,000 small files written and removed (an install undone) leave the
 /// host none of their pages: the kernel heap, their inodes among them,
-/// is outside RAM, in the kernel's first GiB. Its frames allocated among
-/// files' pages, a few kept each 2 MiB page the files had: 84 MiB held.
+/// is outside RAM, in the kernel's first GiB.
 #[test]
 fn files_removed_keep_none_of_their_memory() {
     let busybox = image(&reference("busybox"));
@@ -412,12 +393,9 @@ fn files_removed_keep_none_of_their_memory() {
     assert!(held < 16, "the host holds {held} MiB more:\n{}", smaps(&vm));
 }
 
-/// The VM's shell, in a branch's copy as `env::serve` forks it (saved, which drops its free
-/// memory first: `Vm::save_cpu`), runs `command`, journaled as a
-/// live environment's: the original, and what `held` says of the copy
-/// after, or None if it failed. No panic in the copy (not back into the
-/// harness): a copy that fails says none. It forks with no other test
-/// running: test.sh runs resident's cases one at a time.
+/// The VM's shell, in a branch's copy forked as `env::serve` does, runs
+/// `command`: the original, and what `held` says of the copy after, or
+/// None if it failed (the copy never panics back into the harness).
 fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Option<usize>) {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -446,9 +424,8 @@ fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Op
 /// A branch's copy holds none of the free memory it shares with its
 /// original, for its writes to copy: a step frees 24 MiB, the VM drops
 /// its free pages and forks, and once the copy has run `true` the host
-/// holds at least 16 MiB less of it than of the original before. (Lazily
-/// given back, the shared pages would stay: MADV_FREE skips a page
-/// another process maps.)
+/// holds at least 16 MiB less of it than of the original before (not
+/// lazily, as MADV_FREE skips a page another process maps).
 #[test]
 fn a_branchs_copy_drops_its_free_memory() {
     let busybox = image(&reference("busybox"));
@@ -465,13 +442,9 @@ fn a_branchs_copy_drops_its_free_memory() {
 }
 
 /// What goes back is what the kernel counts free, and only that, read with
-/// the guest stopped, never inside an allocation: files written in frames
-/// freed before, then half deleted (among wholly free pages a program
-/// left too), keep their bytes once the free
-/// pages are dropped, and the first step after,
-/// in the VM and in a branch's copy, writes 150 MiB at once and reads back
-/// what it wrote. (A page taken back that the kernel still used would read
-/// zeros.)
+/// the guest stopped, never inside an allocation: half-deleted files keep
+/// their bytes once the free pages are dropped, and the next step, in the
+/// VM and in a branch's copy, writes 150 MiB and reads it back.
 #[test]
 fn memory_given_back_is_used_again_at_once() {
     let busybox = image(&reference("busybox"));
@@ -498,9 +471,7 @@ fn memory_given_back_is_used_again_at_once() {
 /// A branch's copy takes its first frames from the 2 MiB pages it still
 /// holds, not from those the branch's give-back took back: after a step
 /// that frees 24 MiB, a command in the copy leaves no more of RAM's
-/// 2 MiB pages held than the original held as it branched. (Last freed
-/// first, the copy took them from the pages the step freed last, which
-/// the give-back had taken.)
+/// 2 MiB pages held than the original held as it branched.
 #[test]
 fn a_copys_first_frames_are_from_pages_it_holds() {
     let busybox = image(&reference("busybox"));

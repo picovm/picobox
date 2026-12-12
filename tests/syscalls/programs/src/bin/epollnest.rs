@@ -1,9 +1,6 @@
-//! An epoll in an epoll, as Electron watches libuv's (its embed thread's
-//! epoll_wait on the loop's backend fd): the inner one is readable while
-//! a wait on it would report something, so an idle outer wait stays
-//! idle, and a write to a file the inner one watches wakes it. poll sees
-//! the same. An epoll can't watch itself (EINVAL). Given an argument,
-//! what Linux refuses (ELOOP) and an EPOLLET entry inside: `past`.
+//! An epoll in an epoll, as Electron watches libuv's: the inner one is
+//! readable while a wait on it would report something. Given an argument,
+//! what Linux refuses (ELOOP): `past`.
 
 #![no_std]
 #![no_main]
@@ -80,10 +77,8 @@ fn main() -> u64 {
     0
 }
 
-/// Where Linux's epoll_ctl is ELOOP and ours accepts, and an
-/// EPOLLET entry inside, against fixed text: a loop polled and waited on
-/// is never ready and returns, and a chain from the bottom up is ready
-/// through 5 levels, not past.
+/// Where Linux's epoll_ctl is ELOOP and ours accepts: a loop is never
+/// ready, and a chain is ready through 5 levels, not past.
 fn past(inner: u64, outer: u64) {
     let (er, ew) = guest::pipe(0);
     ctl(inner, EPOLL_CTL_ADD, er, EPOLLIN | EPOLLET);

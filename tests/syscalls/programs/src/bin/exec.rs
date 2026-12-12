@@ -1,22 +1,8 @@
-//! execve replaces the program and closes the fds marked close-on-exec,
-//! keeping the others. Runs itself again with an argument, by a relative
-//! path to a chain of symlinks to a hard link: /proc/self/exe is still
-//! absolute (glibc's ld.so asserts it), and names the file. A thread other
-//! than the first execs, after writing through a shared file mapping: the
-//! new program reads what it wrote, its tid is its pid (tgkill finds it so),
-//! and it has no alternate signal stack, and
-//! AT_RANDOM bytes of its own, and AT_EXECFN naming the path it was run by,
-//! a script's for its interpreter (uutils' coreutils, one program for all,
-//! reads it to pick the utility, taking its length unchecked). It execs /proc/self/exe, and that names the
-//! file still (Chrome starts its helpers so). Arguments past a quarter of
-//! the stack rlimit together are E2BIG, and the caller goes on (xargs sizes
-//! its batches by that limit). The new program has the default handlers
-//! but for the ignored, and the default FPU state (MXCSR, x87's control
-//! word). A vfork parent goes on at its child's exec, not its exit.
-//! The new program's name (/proc/self/comm) is the basename of the path
-//! exec was given: a script's, not its interpreter's, and a symlink's,
-//! not its target's (pgrep and killall find a script so); PR_SET_NAME
-//! sets it, cut to 15 bytes, PR_GET_NAME reads it back, and a fork keeps it.
+//! execve: close-on-exec fds, /proc/self/exe through symlinks and hard
+//! links (glibc's ld.so wants it absolute), exec from a non-first thread,
+//! the auxv (AT_RANDOM, AT_EXECFN: uutils picks its utility by it), E2BIG
+//! (xargs sizes batches by it), reset handlers and FPU state, vfork, and
+//! /proc/self/comm (pgrep finds a script by it) with PR_SET_NAME.
 
 #![no_std]
 #![no_main]
@@ -170,10 +156,9 @@ fn main() -> u64 {
         -run(c"data/loop", &null) == ELOOP as i64,
         -run(c"data/bad", &null) == ENOEXEC as i64
     );
-    // A program of one read-only segment whose .bss starts mid-page runs
-    // (a kernel panic once), and reads the byte after its file part as the
-    // file has it, not zeroed: Linux's zeroing faults there, and is
-    // ignored. It exits with that byte.
+    // A program of one read-only segment whose .bss starts mid-page runs,
+    // and reads the byte after its file part as the file has it, not
+    // zeroed (Linux's zeroing faults there, and is ignored).
     script(c"data/rodata-bss", &[&read_only_bss()]);
     if guest::fork() == 0 {
         run(c"data/rodata-bss", &null);
@@ -201,9 +186,8 @@ fn main() -> u64 {
     println!("the vfork parent went on at its child's exec");
     guest::close(r);
     guest::close(w);
-    // As ./b from its directory, b a hard link to a copy of this program
-    // whose first name is gone: /proc/self/exe is still absolute, though no
-    // directory lists the name the file was made with.
+    // As ./b, a hard link whose first name is gone: /proc/self/exe is
+    // still absolute.
     let from = guest::open(guest::args().next().unwrap(), O_RDONLY) as u64;
     let to = guest::open(c"data/a", O_WRONLY | O_CREAT) as u64;
     syscall3(__NR_fchmod, to, 0o755, 0);

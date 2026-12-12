@@ -1,9 +1,6 @@
-//! A signal sent to the process while every thread blocks it waits for
-//! whichever thread lets it in first, as Linux's shared queue does: the
-//! dedicated-signal-thread pattern, where all threads block and one takes
-//! the signals, the others exiting or exec'ing. It is pending on the
-//! process (`ProcessSignals.pending`), so it outlives a thread's exit and
-//! an exec (one that unblocks it: sigshared.rs).
+//! A signal sent while every thread blocks it waits on the process for
+//! whichever thread lets it in first (the dedicated-signal-thread
+//! pattern), outliving a thread's exit and an exec.
 
 #![no_std]
 #![no_main]

@@ -17,10 +17,9 @@ const BAD: u64 = 8;
 fn main() -> u64 {
     let efault = |ret: i64| ret == -(EFAULT as i64);
     if guest::args().nth(1) == Some(c"in-vm") {
-        // Writes from a buffer whose second page isn't mapped, where the
-        // VM differs from Linux: what was copied before the
-        // fault, the unmapped part as zeros, has gone out, to stdout or
-        // into a pipe, and the write is EFAULT.
+        // A write from a buffer whose second page isn't mapped (unlike
+        // Linux): what precedes the fault, and the gap as zeros, goes out,
+        // and the write is EFAULT.
         let rw = (PROT_READ | PROT_WRITE) as u64;
         let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
         let two = syscall6(__NR_mmap, 0, 8192, rw, anon, u64::MAX, 0) as u64;
@@ -99,11 +98,9 @@ fn main() -> u64 {
         efault(from),
         efault(into)
     );
-    // The programs that pass bad pointers, each as it does:
-    // numpy 1.16's OpenBLAS asks for its CPU mask into NULL; Rust's
-    // standard library probes statx with a NULL path; Chromium checks that
-    // a page it made read-only is so by asking getrlimit to write into it,
-    // and the page must keep its bytes.
+    // Programs that pass bad pointers: OpenBLAS (sched_getaffinity into
+    // NULL), Rust's std (statx with a NULL path), Chromium (getrlimit into
+    // a read-only page, which keeps its bytes).
     let mask = syscall3(__NR_sched_getaffinity, 0, 128, 0);
     println!("sched_getaffinity into NULL: EFAULT {}", efault(mask));
     let basic = (STATX_BASIC_STATS | STATX_BTIME) as u64;
@@ -151,11 +148,8 @@ fn main() -> u64 {
     }
     let size = guest::stat(c"data/badptr", 0).map(|st| st.st_size);
     println!("the file renamed to it: still there {}", size.is_ok());
-    // A syscall that reads a bad pointer, then would wait, fails, EFAULT,
-    // and leaves nothing mapped where it read: the kernel's read from there
-    // after (and from the pages after it in the gap) faults again. select
-    // reads empty sets, so would wait for good; the futex's word reads as
-    // its 0, so it would wait too.
+    // A syscall that reads a bad pointer and would then wait fails, EFAULT,
+    // and leaves nothing mapped there: a later read from it faults again.
     let select = syscall6(__NR_select, 1, BAD, 0, 0, 0, 0);
     println!("select of bad fd sets: EFAULT {}", efault(select));
     let futex = guest::futex(BAD as *const u32, FUTEX_WAIT, 0, 0);
@@ -223,7 +217,7 @@ fn main() -> u64 {
     unsafe { (two as *mut u8).add(4095).write(0) };
     println!("access of a path ending at a gap: {}", syscall3(__NR_access, at, F_OK as u64, 0));
     // utimensat's times 16 bytes below the address space's top: its
-    // second timespec's address wraps (a debug kernel's add overflowed).
+    // second timespec's address wraps.
     let path = c"data/badptr".as_ptr() as u64;
     let top = syscall4(__NR_utimensat, AT_FDCWD as u64, path, u64::MAX - 15, 0);
     println!("utimensat of times at 2^64 - 16: EFAULT {}", efault(top));
@@ -254,9 +248,8 @@ fn main() -> u64 {
         efault(clone3),
         child == -(ECHILD as i64)
     );
-    // A read of /dev/zero, 512 GiB into a range no mapping covers: EFAULT,
-    // as on Linux, stopping at its first page, not absorbing them all
-    // until RAM runs out.
+    // A read of /dev/zero, 512 GiB into a gap: EFAULT at its first page,
+    // not every page absorbed until RAM runs out.
     let pid = guest::fork();
     if pid == 0 {
         let huge = syscall3(__NR_read, zero, 1 << 44, 1 << 39);
@@ -279,10 +272,9 @@ fn main() -> u64 {
     println!("a read of a 1 TiB hole into a gap: EFAULT {}", status == 0);
     syscall3(__NR_unlink, path.as_ptr() as u64, 0, 0);
     guest::close(sparse);
-    // A vfork child's read of 10 pages into a gap between pages in use,
-    // its space its parent's: EFAULT, as on Linux; after, the parent's read
-    // there is EFAULT too (nothing left mapped) and the pages beside the
-    // gap keep their bytes.
+    // A vfork child's read into a gap in its parent's space: EFAULT, and
+    // after it nothing is left mapped there and the pages beside it keep
+    // their bytes.
     let size = 12 * 4096;
     let around = syscall6(__NR_mmap, 0, size, (PROT_READ | PROT_WRITE) as u64, anon, u64::MAX, 0);
     let around = around as u64;

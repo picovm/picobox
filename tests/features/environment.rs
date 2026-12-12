@@ -1,7 +1,6 @@
-//! A live environment, as `pbox run -d`, `pbox exec`, and `pbox branch` make one,
-//! served in-process by `picobox_host::env::serve`. Its own binary, and its tests
-//! one at a time (`FORKING`): a branch forks the process, and no other
-//! test's threads may be running then.
+//! A live environment, as `pbox run -d`, `pbox exec`, and `pbox branch`
+//! make one, served in-process. Its own binary, its tests one at a time
+//! (`FORKING`): a branch forks the process.
 
 use picobox_host::Run;
 use picobox_host::checkpoint;
@@ -25,8 +24,8 @@ use std::thread::{self, JoinHandle};
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
 
-/// A line as the sh command server once ended a command's output with:
-/// its nonce and the exit code.
+/// A nonce a command server might end a command's output with, before
+/// the exit code.
 const NONCE: &str = "5eb7c0de";
 
 /// An exec's deadline ends a command that never stops writing (`yes`),
@@ -49,9 +48,8 @@ fn a_deadline_ends_a_command_that_keeps_writing() {
 }
 
 /// Commands run one at a time in one VM, each seeing what the last left,
-/// with their output and errors apart (in the order written), the exit
-/// code, a directory, stdin, and arguments holding backslashes and
-/// newlines.
+/// with stdout and stderr apart, the exit code, a directory, stdin, and
+/// arguments holding backslashes and newlines.
 #[test]
 fn commands() {
     let served = Served::start("commands");
@@ -84,8 +82,7 @@ fn commands() {
     assert_eq!(run(env, "", &printf), out("a\\b|two\nlines|", 0));
     assert_eq!(run(env, "", &["nosuch"]).1, 127);
     // Programs left running, on a timer (a daemon's heartbeat) or busy,
-    // don't keep the next command out: the heartbeat's sleeps wait beside
-    // the wait for it, and the busy one's slices look for it.
+    // don't keep the next command out.
     let heartbeat = ["sh", "-c", "(while :; do sleep 1; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &heartbeat), out("", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
@@ -94,14 +91,11 @@ fn commands() {
     served.stop();
 }
 
-/// A command ends as Docker's exec reports it: 127 for a program not
-/// found, 126 for one that can't be executed (a file with no `#!` that is
-/// no program too, found down PATH or not: no sh retry, as runc's),
-/// 128+N killed by signal N; a missing directory is 2, unsaid, and a
-/// relative one from the environment's. Its environment is the image's
-/// and init's defaults alone (no PWD or OLDPWD, as Docker's; SHLVL, busybox
-/// sh's own, aside), and its stdin the bytes sent, then the end. No
-/// argument at all is 127.
+/// A command ends as Docker's exec reports it: 127 not found (or no
+/// argument at all), 126 not executable (no sh retry, as runc's), 128+N
+/// killed by signal N, 2 for a missing directory. Its variables are the
+/// image's and init's defaults alone (no PWD, as Docker's), and its stdin
+/// the bytes sent, then the end.
 #[test]
 fn exec_as_docker_does() {
     let served = Served::start("parity");
@@ -144,10 +138,9 @@ fn exec_as_docker_does() {
     served.stop();
 }
 
-/// What a command prints is its output alone: a line as the command
-/// server once ended a command's output with (its nonce and a code), even
-/// with the nonce read from pid 1's command line, sets no exit code; nor
-/// can a command write init's EXITED message to CONTROL (no /proc/1/fd/0).
+/// What a command prints is its output alone: a line of a nonce and a
+/// code, even with the nonce read from pid 1's command line, sets no exit
+/// code; nor can a command write init's EXITED message to CONTROL.
 #[test]
 fn an_exit_code_cannot_be_forged() {
     let served = Served::start("forged");
@@ -183,9 +176,8 @@ fn too_many_arguments_fail_alone() {
 #[test]
 fn a_malformed_exec_fails_alone() {
     let served = Served::start("malformed");
-    // An EXEC (b'x') of no arguments, its strings the directory alone, its
-    // arguments' count (past the head, 5, and the flags, 1) made five; and
-    // an EXEC of three bytes, short of its flags and counts' nine.
+    // An EXEC (b'x') of no arguments whose argument count (at byte 6) says
+    // five, and an EXEC of three bytes, too short for its flags and counts.
     let mut counted = picobox_host::exec_message(0, "", "", &[], &[]);
     counted[6] = 5;
     let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
@@ -237,10 +229,8 @@ fn an_exec_without_input_makes_no_thread() {
 }
 
 /// A client's stdin streams: each STDIN message reaches the command as it
-/// comes, so a command can answer a line before the next is sent; a
-/// client that shuts its writing without an empty STDIN ends the input as
-/// one would; and a STDIN message past 64 KiB ends its command, the
-/// environment going on.
+/// comes; a client that shuts its writing ends the input as an empty STDIN
+/// would; and a STDIN message past 64 KiB ends its command alone.
 #[test]
 fn stdin_streams_as_it_comes() {
     let served = Served::start("streaming");
@@ -397,7 +387,7 @@ fn a_left_job_reads_no_later_stdin() {
 }
 
 /// A command's stdin of many STDIN messages (9 MiB, 64 KiB a message)
-/// streams through to it whole (Harbor uploads a task's files so), and
+/// streams through to it whole (an agent harness uploads files so), and
 /// one that stops reading early leaves the rest to no later command.
 #[test]
 fn a_large_stdin_streams() {
@@ -410,10 +400,9 @@ fn a_large_stdin_streams() {
     served.stop();
 }
 
-/// The guest runs between commands: a job left in the background ticks
-/// in real time while no command runs (its sleeps waiting beside the wait
-/// for the next command), busy ones beside it (a loop, a pipeline) keep
-/// neither a command nor a branch out, and the journal replays it exactly.
+/// The guest runs between commands: a background job ticks in real time
+/// while no command runs, busy ones keep neither a command nor a branch
+/// out, and the journal replays it exactly.
 #[test]
 fn the_background_runs_between_commands() {
     let served = Served::start("background");
@@ -422,11 +411,9 @@ fn the_background_runs_between_commands() {
     assert_eq!(run(env, "", &["sh", "-c", ticks]), out("", 0));
     thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(run(env, "", &["cat", "/tmp/ticks"]), out("1\n2\n3\n", 0));
-    // Busy jobs, which never let the CPU idle, keep neither the next
-    // command nor a branch out: the outside is looked at every slice's
-    // worth of syscalls. A pipeline, whose ends hand the CPU to each other
-    // and so never end a slice, first, alone (a loop beside it would end
-    // slices for it).
+    // Busy jobs never let the CPU idle; the outside is looked at every
+    // slice's worth of syscalls. A pipeline first, alone, as its ends hand
+    // the CPU to each other and never end a slice.
     let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &pipeline), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
@@ -448,10 +435,9 @@ fn the_background_runs_between_commands() {
 
 /// A command is answered beside a main process that never blocks but
 /// makes syscalls: the guest looks at CONTROL at each slice's end
-/// (sched.rs's `SLICE`), so the wait is a slice's worth, not forever. One
-/// making none still holds it, not yet fixed. The second command is timed,
-/// the first having waited out the boot; each runs on a thread of its
-/// own, so one never answered fails the test, not hangs it.
+/// (sched.rs's `SLICE`), so the wait is a slice's worth, not forever (one
+/// making no syscalls still holds it). The second command is timed, the
+/// first having waited out the boot.
 #[test]
 fn a_command_runs_beside_a_busy_main_process() {
     let busy = ["sh", "-c", "while :; do echo; done >/dev/null"];
@@ -575,12 +561,10 @@ fn a_batch_of_branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A restore keeps no host listener (the recorded VM's), nor does a branch
-/// of it: a guest listener whose host side is gone is the guest's alone. A server
-/// polling a blocking TCP listener and a Unix one (Xvfb with `-listen
-/// tcp`, as Selenium's image starts it) answers a Unix client in the copy:
-/// the lost listener was readable once a POLL found its channel gone, and
-/// the server's accept on it waited for a guest connection that never came.
+/// A restore keeps no host listener: a guest listener whose host side is
+/// gone is the guest's alone. A server polling a TCP listener and a Unix
+/// one (Xvfb with `-listen tcp`, as Selenium's image starts it) still
+/// answers a Unix client in the copy, the lost listener never readable.
 #[test]
 fn a_restore_serves_beside_a_lost_listener() {
     let served = Served::listening("lostpoll");
@@ -617,10 +601,8 @@ except TimeoutError: print('timed out')";
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A thread in (or about to make) a blocking accept on that listener at
-/// the checkpoint takes a guest client's connection in the copy, through
-/// loopback: the host's ECONNRESET at its accept leaves it the guest's
-/// queue.
+/// A thread in a blocking accept on that listener at the checkpoint takes
+/// a guest client's connection in the copy, through loopback.
 #[test]
 fn a_restore_accepts_on_a_lost_listener() {
     let served = Served::listening("lostaccept");
@@ -652,12 +634,10 @@ except TimeoutError: print('timed out')"
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A branch's copy listens at an address of its own, on its original's
-/// listeners' ports and channels, before it resumes: one a server polls,
-/// and one a thread waits on in a blocking accept at the branch. Each
-/// answers there with the copy's own, the original's at the original's
-/// address still; a branch of a snapshot answers at an address of its own
-/// too.
+/// A branch's copy listens on its original's ports at an address of its
+/// own before it resumes, both for a polled listener and one in a blocking
+/// accept; the original still answers at its own. A branch of a snapshot
+/// gets its own address too.
 #[test]
 fn a_branch_listens_at_its_own_address() {
     let served = Served::listening("relisten");
@@ -748,12 +728,10 @@ fn in_background(env: &Env, script: &str, up: &str) {
     assert_eq!(run(env, "", &["sh", "-c", &wait]).1, 0, "{}", errors());
 }
 
-/// A checkpoint, of an environment with files written (one of the image's
-/// in place) and a process running with memory, restored from its file:
-/// its index is its journal's events up to its end, and
-/// the restored environment goes on as the original does, given the same
-/// commands. The kernel's pages it never wrote (its entry's, code) are not
-/// in it: the restored VM maps the kernel's file as the original did.
+/// A checkpoint of an environment with files written and a process
+/// running, restored from its file, goes on as the original does given the
+/// same commands. Its index is its journal's events, and it holds none of
+/// the kernel's unwritten pages (they map from the kernel's file).
 #[test]
 fn checkpoints() {
     let served = Served::start("checkpoints");
@@ -849,13 +827,9 @@ fn a_checkpoint_cut_short_fails() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A branch of `env`, stopped when dropped.
 /// A copy and its original run commands at once, each server watching its
-/// own command's client alone: a copy makes its own epoll for them
-/// (`Server`'s `command_wait`, made again in `own`), as a fork shares one,
-/// so the copy's client sending its stdin wakes nothing in the original,
-/// whose command (no stdin, so watched for its hangup alone) runs on to
-/// its end.
+/// own command's client alone: a copy makes its own epoll (a fork would
+/// share one), so the copy's stdin wakes nothing in the original.
 #[test]
 fn a_copy_and_its_original_run_commands_at_once() {
     let served = Served::start("at-once");
@@ -899,9 +873,8 @@ fn branch(env: &Env) -> Branch {
     Branch(env.branch().unwrap())
 }
 
-/// A branch's copy, a process of its own holding this one's output open:
-/// one a failed assertion left running would keep cargo waiting. Dropped,
-/// it is stopped; after a test's own `stop` that stop fails, ignored.
+/// A branch's copy, stopped when dropped: a process of its own holding
+/// this one's output open, which left running would keep cargo waiting.
 struct Branch(Env);
 
 impl Deref for Branch {
@@ -1071,11 +1044,9 @@ fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
 }
 
 /// `/pbox-init dump <path>`, run as a command, writes the file stream of
-/// the tree whole (`picobox_init::Head`): modes, owners and times, a hard
-/// link to its first name, symlinks, a fifo, an empty directory, a file
-/// past the dump's 64 KiB buffer, and a name, a link and a uid past
-/// what a tar's header holds (100 bytes, 2,097,151), which the stream
-/// carries whole.
+/// the tree whole (`picobox_init::Head`): modes, owners, times, hard
+/// links, symlinks, a fifo, an empty directory, a file past the dump's
+/// buffer, and a name, link and uid past what a tar header holds.
 #[test]
 fn dump_writes_the_stream() {
     let served = Served::start("dump");
@@ -1131,9 +1102,8 @@ fn dump_writes_the_stream() {
 }
 
 /// `dump --changed` writes only what the run made or changed (what lacks
-/// NODUMP), each changed directory's names on stderr: the image's file
-/// written, one made, one chmodded, and one deleted (in no listing), the
-/// unchanged ones listed with NODUMP, each with its inode.
+/// NODUMP), and each changed directory's names, with their inodes, on
+/// stderr; a deleted file is in no listing.
 #[test]
 fn dump_changed_writes_the_changes() {
     let served = Served::start("dump-changed");

@@ -1,15 +1,6 @@
-//! Executables whose segments Linux won't map, each exec'd in a child: a
-//! segment in the kernel's half, one whose end overflows, a file neither
-//! an executable nor a shared object, and an interpreter larger than the
-//! address space; another machine's, a big-endian one (which Linux runs:
-//! it checks the machine, not the byte order), and a shared object at the
-//! top of the address space, its program headers' address past 2^64; and
-//! an interpreter's path 1 TiB long (Linux's limit is PATH_MAX); a
-//! segment whose file part ends past the largest file, but one with no
-//! file part (.bss only) runs, its offset whatever it is; and one over
-//! the stack (Linux maps the stack first, and refuses it). Each
-//! ends as on Linux, ENOEXEC or killed by SIGSEGV past the point of no return,
-//! not a kernel panic (most were one once).
+//! Executables Linux won't map, each exec'd in a child: bad segments,
+//! types, machines, interpreters and offsets. Each ends as on Linux,
+//! ENOEXEC or SIGSEGV past the point of no return, never a kernel panic.
 
 #![no_std]
 #![no_main]

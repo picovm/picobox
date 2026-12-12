@@ -1,31 +1,7 @@
-//! Internet sockets as Linux checks what programs give them: a sockaddr
-//! longer than a struct sockaddr_storage (128 bytes) is EINVAL at bind,
-//! connect, and sendto, before anything else is looked at, where sendmsg
-//! cuts it to 128; a bound socket's name is its family's sockaddr,
-//! however long the one bind was given, and an accepted one's is its
-//! listener's; an accepted one's close leaves its listener's port bound,
-//! a bound one's frees its own; a TCP listener's port is UDP's to bind
-//! too; accept4's flags other than SOCK_NONBLOCK and SOCK_CLOEXEC are
-//! EINVAL. A stream never connected is hung
-//! up and writable to poll, select, and epoll, and its receive is
-//! ENOTCONN, blocking or not,
-//! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
-//! hangup or an error unasked (but a one-shot entry once), select as
-//! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
-//! (the first argument is a host server's port, the third where the host
-//! is: an address of its own not loopback, in the VM 127.0.0.1 being
-//! the guest's own); one given a bad
-//! sockaddr is EFAULT and kept. A connection has no IP options to read.
-//! A UDP socket's sendto to a Unix socket's path is EAFNOSUPPORT on IPv4
-//! and EINVAL on IPv6, to AF_UNSPEC sends to the address on IPv4 (to the
-//! peer on IPv6), and to an address cut short is EINVAL (in the VM the
-//! kernel's answers: no call to the VMM can name a non-internet address).
-//! A non-blocking connect
-//! the host refuses (the second, a port closed) polls writable, with an
-//! error and a hangup (Rust std's connect_timeout looks for either), and
-//! SO_ERROR says so once (then hung up and writable alone); one it takes
-//! has its peer once it polls writable, no SO_ERROR asked; select waits
-//! for one still connecting, after a pipe's fd earlier in its walk.
+//! Internet sockets as Linux checks what programs give them: sockaddr
+//! lengths and families, ports bound and freed, never-connected and refused
+//! streams as poll, select, and epoll see them, and non-blocking connects.
+//! Arguments: a host server's port, a closed port, and the host's address.
 
 #![no_std]
 #![no_main]
@@ -117,10 +93,9 @@ fn main() -> u64 {
     syscall3(__NR_close, first, 0, 0);
     let again = syscall4(__NR_bind, inet(), own_addr, 16, 0);
     println!("its port bound again after its close: {again}");
-    // A TCP listener's port is free for UDP, as each protocol has its
-    // ports (a resolver's UDP socket beside a server's), but not for more
-    // UDP until that one closes. Natively the host's other sockets may
-    // hold the port TCP picked for UDP: up to 10 tries, each a new port.
+    // A TCP listener's port is free for UDP (a resolver's UDP socket beside
+    // a server's), but not for more UDP until that one closes. Natively the
+    // host's other sockets may hold the port TCP picked: a few tries.
     let udp = || syscall4(__NR_socket, AF_INET as u64, SOCK_DGRAM as u64, 0, 0) as u64;
     let (mut first, mut udp_bound) = (0, 0);
     for _ in 0..10 {
@@ -279,10 +254,9 @@ fn main() -> u64 {
     let same = peer[..8] == at[..8];
     println!("connected: poll {n} revents {}, getpeername {got}, the server's {same}", p[0] >> 48);
 
-    // select of a pipe and, later in its walk, a host socket (moved to 100,
-    // past the sets' first word): with the pipe empty, it waits for a
-    // socket still connecting to be writable (the host asked); with a byte
-    // in the pipe, both are ready, each counted once.
+    // select of a pipe and a host socket past the sets' first word: with
+    // the pipe empty, it waits for the connecting socket to be writable;
+    // with a byte in the pipe, both are ready, each counted once.
     let (r, w) = guest::pipe(0);
     let far = 100;
     let select = |socket, seconds| {

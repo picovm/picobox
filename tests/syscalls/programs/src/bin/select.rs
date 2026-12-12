@@ -1,8 +1,5 @@
-//! select and pselect6 on a pipe: what is ready; nothing ready, at once
-//! and after a timeout (the sets come back empty); waiting until a child
-//! writes; n far past the fd table, which only the table's bits count
-//! for (the set at the end of a mapping); fds past the sets' first word,
-//! with gaps, and n's own bit in its last byte; and a closed fd.
+//! select and pselect6 on a pipe: ready, not ready, timeouts, a wait for
+//! a child, n far past the fd table, and fds past the sets' first word.
 
 #![no_std]
 #![no_main]
@@ -60,10 +57,9 @@ fn main() -> u64 {
     println!("the child wrote: {n}, read {:#x}", read[0]);
     guest::wait(-1);
 
-    // In a child: natively, this program's fd table is as large as the
-    // test process's was when it started this one (one holding an fd past
-    // 1024 makes Linux read past the set: EFAULT); a fork's table is only
-    // as large as the fds open need, 64 once any inherited fd is closed.
+    // In a child, whose fd table is only as large as its open fds need:
+    // natively, an inherited table past 1024 fds would make Linux read
+    // past the set (EFAULT).
     guest::syscall3(__NR_close_range, w + 1, !0, 0);
     if guest::fork() == 0 {
         past_the_table(w);
@@ -71,9 +67,8 @@ fn main() -> u64 {
     }
     guest::wait(-1);
 
-    // The sets past their first word, with gaps between the fds wanted: a
-    // byte waiting at 70 (the read end's dup), the write end's at 130; and
-    // fd n's own bit, in its last byte, a closed fd's, isn't looked at.
+    // Sets past their first word, with gaps: the read end's dup at 70, the
+    // write end's at 130; fd n's own bit, a closed fd's, isn't looked at.
     guest::write(w, b"z");
     let (far_read, far_write, at_n) = (70, 130, 132);
     guest::syscall3(__NR_dup2, r, far_read, 0);

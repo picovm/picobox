@@ -1,7 +1,6 @@
-//! What the tests share: the images (commands.json's, apps.json's, and the few a features
-//! test pins itself, pulled and mapped as `pbox run` does), running a VM in-process with a host that feeds it
-//! input and keeps its output (`Captured`), and running a tier's cases
-//! (`cases`).
+//! What the tests share: the images (pulled and mapped as `pbox run`
+//! does), running a VM in-process with a host that feeds it input and
+//! keeps its output (`Captured`), and running a tier's cases (`cases`).
 
 pub mod cases;
 
@@ -23,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 
 /// An image's pinned reference, by its name in commands.json or apps.json.
 pub fn reference(name: &str) -> String {
-    let tiers = [include_str!("../commands/commands.json"), include_str!("../apps/apps.json")];
+    let tiers = [include_str!("../images/commands.json"), include_str!("../images/apps.json")];
     let mut image =
         tiers.iter().map(|t| serde_json::from_str::<Value>(t).unwrap()[name]["image"].clone());
     image.find_map(|i| i.as_str().map(String::from)).unwrap_or_else(|| panic!("no image {name}"))
@@ -111,10 +110,8 @@ impl HostIo for Captured {
             Channel::STDOUT => &mut self.output,
             Channel::STDERR => &mut self.errors,
             // A served command's end (init's EXITED message, b'e', its
-            // code last), shown in the output as a line of its own (the
-            // real host's is out of band: `picobox_host::env`); init's other
-            // messages (a STDIN taken) and a run's program's writes to its
-            // fd 0 dropped.
+            // code last), shown in the output as a line of its own; init's
+            // other messages and writes to fd 0 dropped.
             Channel::CONTROL => {
                 if bytes.first() == Some(&b'e')
                     && let Some(code) = bytes.last_chunk::<4>()
@@ -213,9 +210,8 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> (Outcome, String) {
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
 
-/// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
-/// instructions (perf's `instructions:G`),
-/// the same every run.
+/// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its
+/// guest instructions (perf's `instructions:G`), the same every run.
 pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
@@ -281,8 +277,8 @@ pub fn free_port() -> u16 {
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's console. A
-/// replay that errors keeps the journal (in target/tmp/failed-journals),
-/// the case to look at again: the failures it finds are rare.
+/// replay that errors keeps the journal (in target/tmp/failed-journals)
+/// to look at again.
 pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
@@ -290,31 +286,7 @@ pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, S
     let ran = picobox_host::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);
-    let replayed = outcome(&replay.finish().unwrap(), exit);
-    note_replayed(&header.run.cmd);
-    replayed
-}
-
-/// A line in target/tmp/test/replayed for each replay run to its end, so
-/// a run of ./test.sh (which empties the directory first) counts its
-/// replays by test: the test binary, its profile, the test (its thread's
-/// name), and the replayed command. Appended in one write, as test
-/// binaries run at once.
-fn note_replayed(cmd: &[String]) {
-    let exe = std::env::current_exe().unwrap();
-    let stem = exe.file_stem().unwrap().to_string_lossy();
-    // cargo names a test binary <name>-<hash>.
-    let binary = stem.split('-').next().unwrap();
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
-    let thread = std::thread::current();
-    // A case of commands or apps runs on a thread of no name.
-    let test = thread.name().unwrap_or("-");
-    let line = format!("{binary} {profile} {test} {cmd:?}\n");
-    let dir = root().join("target/tmp/test");
-    fs::create_dir_all(&dir).unwrap();
-    let options = fs::OpenOptions::new().create(true).append(true).clone();
-    let mut file = options.open(dir.join("replayed")).unwrap();
-    io::Write::write_all(&mut file, line.as_bytes()).unwrap();
+    outcome(&replay.finish().unwrap(), exit)
 }
 
 /// `journal` written to target/tmp/failed-journals: its path.
@@ -383,8 +355,7 @@ pub enum Content<'a> {
     Opaque,
 }
 
-/// The build the tests are of: test.sh runs release's and debug's at
-/// once, so what they write goes apart by it.
+/// The build the tests are of; what the two builds write goes apart by it.
 pub const BUILD: &str = if cfg!(debug_assertions) { "debug" } else { "release" };
 
 fn images() -> PathBuf {
@@ -396,8 +367,7 @@ fn images() -> PathBuf {
 /// A layer of `files` (each its path, and what it is), its blocks at
 /// target/images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
 /// and its changeset beside them, written aside (`fresh`) and renamed over
-/// the last: copies of a test binary running at once make the same layer,
-/// and one written in place would change under another's VM mapping it.
+/// the last, as another copy of the test binary may have it mapped.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
     let path = images().join(format!("{name}.layer"));
     let fresh = fresh(&path);
@@ -430,9 +400,8 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> ImageFile {
 }
 
 /// A path beside `path` of this call's alone, of its extension: a test's
-/// file is named by its test, not by what it holds (a test changed, its
-/// program rebuilt), so it is made anew each time and renamed over the
-/// last, where the store keeps one there (`store::install`).
+/// file is named by its test, not its contents, so it is made anew each
+/// time and renamed over the last.
 fn fresh(path: &Path) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -527,7 +496,7 @@ pub fn host_address() -> std::net::Ipv4Addr {
 
 /// docker0's address, if the host has one: Docker's default is
 /// 172.17.0.1, but a host may move it (`bip`).
-pub fn docker_bridge() -> Option<std::net::Ipv4Addr> {
+fn docker_bridge() -> Option<std::net::Ipv4Addr> {
     let out = std::process::Command::new("ip")
         .args(["-4", "-o", "addr", "show", "docker0"])
         .output()
@@ -561,11 +530,9 @@ fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
 }
 
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
-/// environment is up; it must succeed (its errors shown). Its server, this
-/// process's child, serves the environment to the end, waited for by one
-/// thread for all (`reap`), so a stopped one is no zombie in a caller that
-/// starts thousands; it ends with the thread that started it
-/// (PR_SET_PDEATHSIG), which must outlive its use.
+/// environment is up. Its server is waited for by one thread for all
+/// (`reap`), so a stopped one leaves no zombie; it ends with the thread
+/// that started it (PR_SET_PDEATHSIG), which must outlive its use.
 pub fn served(cmd: &mut Command) -> String {
     let mut child = cmd.stdout(process::Stdio::piped()).spawn().unwrap();
     let mut name = String::new();
@@ -583,14 +550,29 @@ static SERVERS: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
 static REAPER: std::sync::Once = std::sync::Once::new();
 
 /// Waits for `SERVERS` as they end, looking once a second; one whose wait
-/// fails is no longer ours to wait for. One thread for all: a thread a
-/// server made every fork of a caller with thousands up copy their
-/// stacks' mappings. Not waitpid(-1): it would take the children other
-/// threads wait for.
+/// fails is no longer ours to wait for. One thread for all, as a thread a
+/// server would make every fork copy thousands of stacks. Not
+/// waitpid(-1): it would take the children other threads wait for.
 fn reap() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let mut servers = SERVERS.lock().unwrap();
         servers.retain_mut(|server| matches!(server.try_wait(), Ok(None)));
     }
+}
+
+/// Whether the host lets this process open ping sockets: its effective gid or a
+/// supplementary group within `ping_group_range` (setup.sh admits kvm's).
+pub fn can_ping() -> bool {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range").unwrap();
+    let range: Vec<u32> = range.split_whitespace().map(|gid| gid.parse().unwrap()).collect();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let gids = |field: &str| -> Vec<u32> {
+        let line = status.lines().find(|line| line.starts_with(field)).unwrap();
+        line[field.len()..].split_whitespace().map(|gid| gid.parse().unwrap()).collect()
+    };
+    let effective = gids("Gid:")[1];
+    let mut groups = gids("Groups:");
+    groups.push(effective);
+    groups.iter().any(|gid| (range[0]..=range[1]).contains(gid))
 }

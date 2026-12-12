@@ -1,22 +1,6 @@
-//! Threads: one shares the memory and writes to it, then exits; the main
-//! thread waits for it the way pthread_join does (a futex on the tid that
-//! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out
-//! (with no time to wait, at once; another thread's while this one sleeps,
-//! which its sleep doesn't take for its own). A thread woken by FUTEX_WAKE
-//! gets 0 and runs while its waker computes on (V8 hands its optimizing
-//! compiler's work to a thread so). /proc/self/task's link
-//! count is 2 and one per thread (Chrome's sandbox counts threads so), and
-//! /proc/self/task/TID is there while that thread lives (Chrome's sandbox
-//! waits for a stopped thread's to go). Threads share the process's fds:
-//! one the thread opened, the main thread reads through; a fork's copy
-//! doesn't see one opened after it. A sleeper wakes in its time while
-//! another thread runs on, not before, though that thread's pipe writes
-//! make it look again; an absolute sleep ends at its time, at once if
-//! that has passed; and one for i64::MAX seconds (`sleep infinity`'s)
-//! still sleeps when the process ends. A negative time to wait, or
-//! nanoseconds past a second, is EINVAL. Waiters on one futex wake in the
-//! order they waited, one whose timed wait ran out and waited again
-//! behind one that waited meanwhile.
+//! Threads: joins by CLONE_CHILD_CLEARTID's futex, futex timeouts and wake
+//! order, /proc/self/task (as Chrome's sandbox reads it), shared fds, sleeps
+//! beside a running thread, and process signals handed between threads.
 
 #![no_std]
 #![no_main]
@@ -100,10 +84,8 @@ extern "C" fn suspender() {
 static mut QUEUED: u32 = 0;
 static mut RETRIED_WOKE: u32 = 0;
 static mut LATER_WOKE: u32 = 0;
-/// The steps of the two, each told to the other (`set`, `wait_for`), not
-/// left to the host's scheduling: the retrier's wait timed out, the later
-/// thread is about to wait, the retrier may wait again and is about to,
-/// and how many have woken.
+/// The steps of the two, each told to the other (`set`, `wait_for`) so the
+/// order doesn't depend on the host's scheduling.
 static mut TIMED_OUT: u32 = 0;
 static mut LATER_READY: u32 = 0;
 static mut AGAIN: u32 = 0;
@@ -282,10 +264,8 @@ fn main() -> u64 {
     let woke = unsafe { (&raw const WAKE_RET).read_volatile() };
     println!("its wait returned 0: {}", woke == 0);
 
-    // A sleeper's time comes while this thread reads the clock (a syscall
-    // each here, which moves virtual time on) and writes a pipe (each write
-    // an event the sleeper looks again at): it wakes, though the threads
-    // never all wait, and not before its time.
+    // A sleeper wakes at its time, not before, while this thread keeps
+    // running: reading the clock and writing a pipe the sleeper polls.
     guest::thread(&raw mut STACK, sleeper);
     let (rx, tx) = guest::pipe(0);
     let start = monotonic();
@@ -328,8 +308,7 @@ fn main() -> u64 {
     println!("negative times, or past a second's ns, EINVAL: {all}");
 
     // FIFO: the retrier waited first, but its second wait came after the
-    // later thread's. Only the step from a thread's word to its wait is
-    // left to the host, 10 ms for a few instructions.
+    // later thread's.
     guest::thread(&raw mut STACK5, retrier);
     wait_for(&raw const TIMED_OUT, 1);
     guest::thread(&raw mut STACK6, later);
@@ -356,9 +335,8 @@ fn main() -> u64 {
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     let woke = unsafe { (&raw const WOKE_FROM_FOREVER).read_volatile() } == 1;
     println!("a sleep for i64::MAX seconds still sleeps: {}", !woke);
-    // A signal for the process, blocked by every thread, waits on one of
-    // them; that thread exits, and another takes the signal (it had gone
-    // with the thread, and a sigwait for it waited for good).
+    // A signal for the process, blocked by every thread, pending on one
+    // that exits: another thread takes it.
     let pid = guest::fork();
     if pid == 0 {
         let usr1 = 1u64 << (SIGUSR1 - 1);
@@ -385,7 +363,7 @@ fn main() -> u64 {
     }
     guest::wait(pid);
     // The same, the other thread already in sigsuspend as the first exits:
-    // the signal handed on ends its wait (the thread was left waiting).
+    // the signal handed on ends its wait.
     let pid = guest::fork();
     if pid == 0 {
         guest::sigaction(SIGUSR1, caught as *const () as u64, 0);

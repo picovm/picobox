@@ -1,9 +1,8 @@
 //! A syscall may change only the result register (and rcx, r11 on x86-64):
 //! every other general-purpose register, the flags a program sets, and
-//! every FP/SIMD register must survive (on x86-64 we check the low 64 bits
-//! of xmm0-15). Exits with 0 if they all do. First, a program starts
-//! with null data segments (ds, es, fs, gs), as Linux starts it.
-//! Written entirely in assembly, since it needs control of every register.
+//! every FP/SIMD register must survive (the low 64 bits of xmm0-15), and
+//! a program starts with null data segments. In assembly, to control
+//! every register.
 
 #![no_std]
 #![no_main]

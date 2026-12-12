@@ -1,11 +1,6 @@
-//! Deadlines. Four sleepers until one time on the monotonic clock, each
-//! beginning that sleep after the one made after it, wake in the order
-//! they were made, their slots' (not the order they began to wait). A
-//! poll woken by a write before its 1 ms timeout polls again for 5 ms:
-//! the first deadline went with its wait, so the test finds, in the
-//! trace, the second poll tried only to wait and at its time. Checked in
-//! the VM only, where the order is the run's (and the replay's, which
-//! `run_in_vm` compares).
+//! Four sleepers with one deadline wake in the order they were made, and
+//! a poll's deadline goes with its wait: the second poll is tried only to
+//! wait and at its time (checked in the trace, in the VM only).
 
 #![no_std]
 #![no_main]
@@ -37,7 +32,7 @@ fn sleep_us(us: u64) {
     syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0);
 }
 
-/// Wait for good, as an exit once woke every blocked thread.
+/// Wait for good.
 fn wait_for_good() {
     let never = 0u32;
     futex(&never, FUTEX_WAIT, 0, 0);
@@ -77,9 +72,8 @@ fn main() -> u64 {
     for i in 0..SLEEPERS {
         guest::thread(stack(i), sleeper);
     }
-    // Every sleeper's into its last sleep after this, so at their deadline
-    // this thread is the running one, not a sleeper (the running thread
-    // isn't queued: it would go last).
+    // Every sleeper is in its last sleep after this, so at their deadline
+    // this thread is running, not one of them.
     sleep_us(100);
     let (rx, tx) = guest::pipe(0);
     unsafe { POLLED = rx };

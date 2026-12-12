@@ -1,7 +1,5 @@
-//! A spinner beside a sleeper, tox's shape: the parent loops on a
-//! zero-timeout select of a pipe, which returns at once, until a child
-//! that sleeps 1 ms first writes to it. The sleeper must get its turn:
-//! the spinning makes time pass, and the spinner lets it run.
+//! A spinner beside a sleeper, tox's shape: a zero-timeout select loop
+//! must let a child sleeping 1 ms get its turn.
 
 #![no_std]
 #![no_main]

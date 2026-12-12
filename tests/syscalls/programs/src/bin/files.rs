@@ -44,9 +44,8 @@ fn show_stat(path: &core::ffi::CStr, flags: u32) {
     }
 }
 
-/// In the VM only (Linux numbers its files its own way): how many more
-/// inode numbers new files skip past a stat of a pipe's /proc/self/fd/N
-/// than past one of /proc/self/fd, which the walk to it passes too.
+/// VM only: how many more inode numbers a stat of a pipe's /proc/self/fd/N
+/// uses up than a stat of /proc/self/fd.
 fn inode_numbers() -> u64 {
     let made = |path: &core::ffi::CStr| {
         guest::syscall3(__NR_mkdirat, AT_FDCWD as u64, path.as_ptr() as u64, 0o755);
@@ -70,10 +69,8 @@ fn inode_numbers() -> u64 {
     0
 }
 
-/// In the VM only: the numbers of a pipe, a socket, and a terminal's
-/// master, made after `opens` opens of /dev/null kept open (the kernel's
-/// heap used more or less before them, and no number taken), so that a
-/// run's numbers don't depend on it.
+/// VM only: the inode numbers of a pipe, a socket, and a terminal master,
+/// made after `opens` opens of /dev/null, which take no number.
 fn object_numbers(opens: &str) -> u64 {
     for _ in 0..opens.parse::<u32>().unwrap() {
         guest::open(c"/dev/null", O_RDONLY);
@@ -207,9 +204,8 @@ fn main() -> u64 {
         -link(c"data/sub", c"data/link") == EEXIST as i64
     );
 
-    // Recorder locks (dpkg's): granted, and F_GETLK (SQLite's, of a WAL's
-    // -shm) finds nothing in the way. struct flock: l_type, l_whence
-    // (i16), l_start, l_len (i64), l_pid (i32).
+    // Record locks (dpkg) are granted, and F_GETLK (SQLite) finds nothing in
+    // the way. struct flock starts with l_type, an i16.
     let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let mut lock = [0u8; 32];
     lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
@@ -376,17 +372,15 @@ fn main() -> u64 {
     let status = guest::wait(-1);
     println!("splice into a full pipe: read {total}, the splice {}", status >> 8);
     guest::close(r);
-    // copy_file_range (coreutils' cp tries it first), fchmodat2 (glibc's
-    // fchmodat tries it first), and settings that answer as Linux's do:
-    // prctl's.
+    // copy_file_range (cp tries it first), fchmodat2 (glibc's fchmodat tries
+    // it first), and prctl settings.
     let to = guest::open(c"data/copied", O_RDWR | O_CREAT | O_TRUNC) as u64;
     let mut from_off = 0u64;
     let copied =
         guest::syscall6(__NR_copy_file_range, file, &raw mut from_off as u64, to, 0, 64, 0);
     let mut buf = [0u8; 8];
     let got = guest::syscall4(__NR_pread64, to, buf.as_mut_ptr() as u64, 8, 0);
-    // To an output offset too (Python's shutil.copy2 copies so), which
-    // moves on.
+    // To an output offset too, which moves on (Python's shutil.copy2).
     let (mut from, mut to_off) = (0u64, 3u64);
     let (from_ptr, to_ptr) = (&raw mut from as u64, &raw mut to_off as u64);
     let more = guest::syscall6(__NR_copy_file_range, file, from_ptr, to, to_ptr, 2, 0);
@@ -396,17 +390,15 @@ fn main() -> u64 {
         "copy_file_range to an offset {more}: {:?}, the offset {to_off}",
         core::str::from_utf8(&both[..n.max(0) as usize])
     );
-    // From a regular file on to the count in one call, as Linux's (cp
-    // copies a file so): data/big's 64 pages and a bit, to its end.
+    // A regular file is copied to the count in one call (cp relies on it).
     let big = guest::open(c"data/big", O_RDONLY) as u64;
     let whole = guest::open(c"data/whole", O_RDWR | O_CREAT | O_TRUNC) as u64;
     let n = guest::syscall6(__NR_copy_file_range, big, 0, whole, 0, 1 << 20, 0);
     let at = guest::syscall3(__NR_lseek, big, 0, SEEK_CUR as u64);
     let end = guest::syscall3(__NR_lseek, whole, 0, SEEK_CUR as u64);
     println!("copy_file_range of data/big: {n}, its position {at}, the out's {end}");
-    // Within one file: ranges that overlap are EINVAL (copied, the copy
-    // would read what it wrote, on to the count), the size kept. (Apart,
-    // Linux copies and the kernel refuses.)
+    // Overlapping ranges in one file are EINVAL, the size kept. (Ranges
+    // apart, Linux copies and picobox refuses.)
     let one = guest::open(c"data/one", O_RDWR | O_CREAT | O_TRUNC) as u64;
     guest::write(one, &[b'x'; 5000]);
     let copy = |mut from: u64, mut to: u64| {
@@ -417,8 +409,8 @@ fn main() -> u64 {
     let size = guest::stat(c"data/one", 0).map(|st| st.st_size);
     println!("copy_file_range in one file, overlapping: {over}, {size:?}");
     guest::close(one);
-    // Into a pipe no more than its room; from a sparse file of 1 TiB no
-    // more than Linux's most a call, 2 GiB less a page, not without end.
+    // Into a pipe, no more than fits; from a 1 TiB sparse file, no more than
+    // Linux's limit per call (2 GiB less a page).
     let (r, w) = guest::pipe(0);
     let mut from = 0u64;
     let piped = guest::syscall4(__NR_sendfile, w, big, &raw mut from as u64, 1 << 20);
@@ -440,9 +432,8 @@ fn main() -> u64 {
     let on_fd = guest::syscall6(__NR_fchmodat2, to, c"".as_ptr() as u64, 0o640, empty, 0, 0);
     let fd_mode = guest::stat(c"data/copied", 0).map(|st| st.st_mode & 0o777);
     println!("fchmodat2 of an fd {on_fd}: {:o}", fd_mode.unwrap_or(0));
-    // A symlink's own mode can't change: EOPNOTSUPP, its target untouched,
-    // there or not (GNU tar -x chmods a link so, before its target may be
-    // extracted, and ignores that error).
+    // A symlink's own mode can't change: EOPNOTSUPP, its target untouched
+    // (GNU tar -x does this, maybe before the target exists).
     let nofollow = AT_SYMLINK_NOFOLLOW as u64;
     for (link, target) in [(c"data/copied-link", c"copied"), (c"data/dangling", c"nowhere")] {
         let link = link.as_ptr() as u64;
@@ -467,10 +458,9 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..got.max(0) as usize]),
         mode = mode.unwrap_or(0)
     );
-    // capget, libcap's (iputils' ping): version 3's sets, and for another
-    // version EINVAL, the header then naming version 3. No CAP_NET_RAW
-    // (bit 13) in the effective set: here a raw socket is missing, and
-    // natively this user has none.
+    // capget (libcap, for ping): version 3's sets; another version is
+    // EINVAL and the header is set to version 3. No CAP_NET_RAW (bit 13):
+    // raw sockets are missing here, and natively this user has none.
     const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
     let mut header = [CAPABILITY_VERSION_3, 0];
     let mut sets = [0u32; 6];
@@ -486,8 +476,7 @@ fn main() -> u64 {
         "capget {got} net_raw {net_raw}; an old version {old} {told:#x}; asked {asked} {:#x}",
         header[0]
     );
-    // /dev/null seeks to 0, as Linux's does (Python's open(os.devnull,
-    // "r+b") checks it can seek: dill, so HuggingFace's datasets, failed).
+    // /dev/null seeks to 0 (Python's open(os.devnull, "r+b") checks it can).
     let null = guest::open(c"/dev/null", O_RDWR) as u64;
     println!("/dev/null lseek: {}", guest::syscall3(__NR_lseek, null, 5, SEEK_SET as u64));
     // A named pipe (mkfifo; valgrind's vgdb): a FIFO file, and what one
@@ -542,12 +531,10 @@ fn main() -> u64 {
         "a fifo's writer first: {:?}, then {end}",
         core::str::from_utf8(&buf[..n.max(0) as usize])
     );
-    // /proc/self/fd/N is fd N's file (bash's <(...) hands a pipe on so,
-    // as /dev/fd/N); /dev/stdout is fd 1's.
+    // /dev/fd/N opens fd N's file (bash's <(...)); /dev/stdout is fd 1's; a
+    // closed fd's isn't there.
     let (r, w) = guest::pipe(0);
     guest::write(w, b"abc");
-    // The fd's number as a name, then a closed fd's (999), which isn't
-    // there.
     let again = guest::open(guest::path!("/dev/fd/{r}").cstr(), O_RDONLY);
     let mut buf = [0u8; 3];
     let n = guest::read(again.max(0) as u64, &mut buf);
@@ -594,11 +581,9 @@ fn main() -> u64 {
     let named = fd_link(hello, &mut target).ends_with(b"/data/hello.txt");
     let pipe = fd_link(r as i64, &mut target).starts_with(b"pipe:[");
     println!("/proc/self/fd/N links to its file: {named}, a pipe's: {pipe}");
-    // An eventfd's number (st_dev and st_ino) is its dup's, its stat's
-    // through /dev/fd, and another eventfd's (Linux's one anonymous inode),
-    // not a file's; its link is an anonymous inode's; its /dev/fd doesn't
-    // open (Linux's EACCES, ENXIO here). (Its fchmod and
-    // fchown, Linux's EOPNOTSUPP, are 0 here, as a pipe's.)
+    // All eventfds share one anonymous inode, as on Linux; its /dev/fd
+    // doesn't open (EACCES on Linux, ENXIO here). (fchmod and fchown are 0
+    // here, EOPNOTSUPP on Linux.)
     let id = |fd: u64| {
         let mut st: stat = unsafe { core::mem::zeroed() };
         guest::syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
@@ -627,9 +612,8 @@ fn main() -> u64 {
         id(epoll) == id(eventfd),
         opened < 0
     );
-    // A pipe's number is its two ends' and its dup's, not another pipe's;
-    // its fstat a FIFO's; its write end opened through /dev/fd to read is a
-    // read end, as Linux's.
+    // Both ends of a pipe share one inode, another pipe has its own; the
+    // write end opened through /dev/fd to read is a read end.
     let (r2, w2) = guest::pipe(0);
     let dup2 = guest::syscall3(__NR_dup, r2, 0, 0) as u64;
     let reader = guest::open(guest::path!("/dev/fd/{w2}").cstr(), O_RDONLY).max(0) as u64;
@@ -793,9 +777,8 @@ fn main() -> u64 {
     // wraps to 0, which a kernel must not take for "no times".
     let wraps = guest::syscall3(__NR_utimes, path.as_ptr() as u64, (-16i64) as u64, 0);
     println!("utimes at -16: {wraps}");
-    // utimensat's nanoseconds 2^32 + UTIME_NOW are not UTIME_NOW: Linux's
-    // EINVAL keeps the time, and here it is taken, so the time
-    // is not now either way. Its return is not printed: they differ.
+    // Nanoseconds 2^32 + UTIME_NOW are not UTIME_NOW, so the time is not now
+    // (the result differs from Linux's EINVAL, so isn't printed).
     let not_now = (1i64 << 32) + UTIME_NOW as i64;
     let times = [
         timespec { tv_sec: 0, tv_nsec: UTIME_OMIT as i64 },
@@ -810,9 +793,8 @@ fn main() -> u64 {
     let mtime = guest::stat(path, 0).unwrap().st_mtime;
     println!("utimes of NULL {now}: now {}", mtime > 2000);
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
-    // An image file's two names, nothing holding it: renaming one onto the
-    // other does nothing, both stay. Execute permission of image files
-    // nothing holds: a 0644 file's missing, a directory's there.
+    // Renaming an image file onto another name of it does nothing. X_OK of
+    // image files: missing for a 0644 file, there for a directory.
     let (one, two) = (c"data/one".as_ptr() as u64, c"data/two".as_ptr() as u64);
     let renamed = guest::syscall4(__NR_renameat, AT_FDCWD as u64, one, AT_FDCWD as u64, two);
     let both = guest::stat(c"data/one", 0).is_ok() && guest::stat(c"data/two", 0).is_ok();
@@ -820,9 +802,8 @@ fn main() -> u64 {
     let x_ok =
         |path: &core::ffi::CStr| guest::syscall3(__NR_access, path.as_ptr() as u64, X_OK as u64, 0);
     println!("X_OK: hello.txt {}, sub {}", x_ok(c"data/hello.txt"), x_ok(c"data/sub"));
-    // Image directories nothing holds: a cwd two deep, its path's end from
-    // the record's parents (the host's path starts elsewhere), and its
-    // parent's after ".."; a rename within one and between two.
+    // Image directories: getcwd two deep and after "..", and renames within
+    // one directory and between two.
     let mut cwd = [0u8; 4096];
     let mut cwd_ends = |path: &core::ffi::CStr, end: &[u8]| {
         guest::syscall3(__NR_chdir, path.as_ptr() as u64, 0, 0);
@@ -847,10 +828,9 @@ fn main() -> u64 {
     0
 }
 
-/// A file of /proc, or an object, linked into the tree through /proc is
-/// EXDEV (/proc is another file system on Linux): a pipe's write end
-/// named in a directory would stay open for good, its reader never at
-/// end of file. A file of the tree's /proc/self/fd/N links (Linux's too).
+/// Linking a /proc file or a pipe through /proc is EXDEV: a named write end
+/// would keep its reader from ever seeing end of file. A regular file's
+/// /proc/self/fd/N links.
 fn links_through_proc() {
     let link = |from: &core::ffi::CStr, to: &core::ffi::CStr| {
         let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);

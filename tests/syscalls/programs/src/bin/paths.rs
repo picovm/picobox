@@ -1,9 +1,6 @@
-//! The path a running program reads as (/proc/self/exe): the name it was
-//! run by, though another name of the same file is held, and by `./` from
-//! its directory; and an open file's (/proc/self/fd/N) once a directory
-//! above it is renamed. An open file of a hard-linked file reads by the
-//! first name looked up. Paths print from the fixture's data/
-//! on (natively, the fixture's directory comes before it).
+//! Paths as /proc/self/exe and /proc/self/fd/N name them, through hard
+//! links, `./`, and renamed directories, plus trailing slashes and long
+//! paths. Paths print from the fixture's data/ on.
 
 #![no_std]
 #![no_main]
@@ -143,8 +140,7 @@ fn main() -> u64 {
     println!("faccessat with its fourth register set: {fourth}");
 
     // 20,000 directories deep: getcwd's path, past PATH_MAX and the
-    // buffer, fails (Linux's ENAMETOOLONG, ERANGE here; the kernel's walk
-    // up them had recursed once a level, on its one stack).
+    // buffer, fails (Linux's ENAMETOOLONG, ERANGE here).
     let mut buf = [0u8; 8192];
     let mut cwd = [0i64; 2];
     for depth in 1..=20_000 {

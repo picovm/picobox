@@ -1,12 +1,6 @@
-//! FUTEX_WAIT_BITSET's timeout is a time, not a duration: on
-//! CLOCK_MONOTONIC, or with FUTEX_CLOCK_REALTIME on the wall clock (glibc's
-//! pthread_cond_timedwait and sem_timedwait wait so). A wait on each clock,
-//! on a word nobody changes, until 50 ms from now times out then, not
-//! before (the monotonic time read on the wall clock is long past) or
-//! later (taken as a duration, or the wall clock's time read on the
-//! monotonic); one until a time long past times out at once. A sleep first
-//! moves the clock on 200 ms: the VM's starts at 0, where a monotonic time
-//! of about 50 ms read as a duration would wait about 50 ms too.
+//! FUTEX_WAIT_BITSET's timeout is an absolute time, on the monotonic or
+//! (FUTEX_CLOCK_REALTIME) wall clock, as glibc's pthread_cond_timedwait
+//! waits. A sleep first moves the clock past 0, so a duration would differ.
 
 #![no_std]
 #![no_main]

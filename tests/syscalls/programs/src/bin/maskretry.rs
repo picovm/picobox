@@ -1,10 +1,6 @@
-//! A wait with a mask (blocking SIGUSR1) that fails when run again: the
-//! thread's own mask is back after it, not the wait's. An epoll_pwait
-//! woken by another thread's epoll_ctl, which then closes the epoll
-//! (Linux's: the file added, ready; ours: its retry finds the fd closed,
-//! EBADF); a ppoll and a pselect6 whose timeout another thread unmaps,
-//! then makes their pipe ready (Linux's: ready, the timeout read once;
-//! ours: the retry's read of it, EFAULT).
+//! A masked wait (epoll_pwait, ppoll, pselect6) that fails when run again
+//! leaves the thread's own mask back, not the wait's. Its retry's error
+//! (EBADF, EFAULT) differs from Linux's results.
 
 #![no_std]
 #![no_main]
