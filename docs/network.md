@@ -185,12 +185,15 @@ there either.
 
 A Unix datagram socket (Postfix's master and its postlogd, syslog's
 `/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::Ends`
-whose two ends are the same pipe): a read takes one datagram, dropping
-what doesn't fit, and waits on the pipe's read side; `bind` names it by
-path as a stream's. A send goes into the queue of the datagram socket
-bound at its address, or at the path it connected to (connecting only
-names the path, found again at each send): `ECONNREFUSED` with none
-bound there or its reader gone or shut (no SIGPIPE), `EPROTOTYPE` at a
+whose two ends are the same pipe, `Pipe::datagram`): a read takes one
+datagram, dropping what doesn't fit, and waits on the pipe's read side
+(a read of none waits however the socket shuts its write half); `bind`
+names it by path as a stream's. A send goes into the queue of the
+datagram socket bound at its address, or at the path it connected to
+(connecting only names the path, found again at each send), its own
+write half saying only whether it may send: `EPIPE` once shut for
+writing, `ECONNREFUSED` with none bound there or the one there shut for
+reading (Linux's `EPIPE`), neither with SIGPIPE; `EPROTOTYPE` at a
 stream's, `ENOTCONN` with neither address nor peer. A sender to a full
 queue waits on that pipe's write side, which the receiver's read wakes
 (a packet pipe's read always does). It polls writable always (Linux's

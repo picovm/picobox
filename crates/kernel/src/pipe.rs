@@ -97,6 +97,15 @@ impl Pipe {
         pipe
     }
 
+    /// A Unix datagram socket's queue, which any socket may send to: one
+    /// writer more than its ends, never closed, so a read of none waits
+    /// however the socket shuts its own write half.
+    pub fn datagram() -> PipeRef {
+        let pipe = Pipe::socket(true);
+        pipe.borrow_mut().open(false, true);
+        pipe
+    }
+
     /// For a named pipe: no end open yet.
     pub fn fifo() -> PipeRef {
         Rc::new(RefCell::new(Pipe::default()))
@@ -252,29 +261,7 @@ impl Ends {
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         // No write half: a socket shut for writing (a pipe's read end
         // fails EBADF before here, by its mode).
-        let tx = self.tx.as_ref().ok_or(EPIPE)?;
-        let mut pipe = tx.borrow_mut();
-        if pipe.no_reader() {
-            return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
-        }
-        if pipe.seqpacket && bytes.len() > CAPACITY {
-            return Err(EMSGSIZE);
-        }
-        let room = CAPACITY.saturating_sub(pipe.buf.len());
-        let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
-        if room == 0 || (whole && bytes.len() > room) {
-            sched::waits_on(write_bit(tx));
-            return Err(would_block(nonblock));
-        }
-        let n = bytes.len().min(room);
-        pipe.buf.extend(&bytes[..n]);
-        if let Some(messages) = &mut pipe.messages
-            && n > 0
-        {
-            messages.push_back(Message { len: n, files, cred: proc::ucred() });
-        }
-        sched::wake(read_bit(tx));
-        Ok(n)
+        write(self.tx.as_ref().ok_or(EPIPE)?, bytes, files, nonblock)
     }
 
     /// How much waits to be read (all of it, a seqpacket's too, as Linux's
@@ -315,6 +302,33 @@ impl Ends {
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
     }
+}
+
+/// `Ends::send`'s write into `tx`, which a Unix datagram socket's send
+/// makes into the receiver's queue.
+pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
+    let mut pipe = tx.borrow_mut();
+    if pipe.no_reader() {
+        return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
+    }
+    if pipe.seqpacket && bytes.len() > CAPACITY {
+        return Err(EMSGSIZE);
+    }
+    let room = CAPACITY.saturating_sub(pipe.buf.len());
+    let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
+    if room == 0 || (whole && bytes.len() > room) {
+        sched::waits_on(write_bit(tx));
+        return Err(would_block(nonblock));
+    }
+    let n = bytes.len().min(room);
+    pipe.buf.extend(&bytes[..n]);
+    if let Some(messages) = &mut pipe.messages
+        && n > 0
+    {
+        messages.push_back(Message { len: n, files, cred: proc::ucred() });
+    }
+    sched::wake(read_bit(tx));
+    Ok(n)
 }
 
 /// Bytes put in by the kernel, past `CAPACITY` if need be (no room then

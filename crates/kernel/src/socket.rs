@@ -87,9 +87,10 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         // A Unix datagram socket's pipe is its own queue of datagrams,
         // which a send puts in the one bound at its address
-        // (`unix_datagram`), or at the path it connected to.
+        // (`unix_datagram`), or at the path it connected to; its write
+        // half only says whether it may send.
         (AF_UNIX, SOCK_DGRAM) => {
-            let pipe = Pipe::socket(true);
+            let pipe = Pipe::datagram();
             let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
             State::Connected { ends, peer: Addr::Unix(Vec::new()) }
         }
@@ -371,21 +372,24 @@ pub fn send(
             if to.is_empty() && *peer == Addr::Unix(Vec::new()) {
                 return Err(ENOTCONN);
             }
+            // Shut for writing: no SIGPIPE, as Linux's.
+            ends.tx.as_ref().ok_or(EPIPE)?;
             if s.local.is_some() {
                 crate::missing!("a Unix datagram's sender (received as unnamed)");
             }
             let to = if to.is_empty() { peer.bytes() } else { to.to_vec() };
             let target = unix_datagram(socket, &to)?;
-            let sent = if Rc::ptr_eq(&target, socket) {
-                ends.send(bytes, files, nonblock)
+            let queue = if Rc::ptr_eq(&target, socket) {
+                ends.rx.clone()
             } else {
                 let State::Connected { ends, .. } = &target.borrow().state else {
                     unreachable!("a datagram socket")
                 };
-                ends.send(bytes, files, nonblock)
+                ends.rx.clone()
             };
-            // A receiver gone or shut is refused, not a broken pipe.
-            return sent.map(|n| n as u64).map_err(|e| if e == EPIPE { ECONNREFUSED } else { e });
+            // A receiver shut for reading is refused (Linux's EPIPE).
+            let queue = queue.ok_or(ECONNREFUSED)?;
+            return pipe::write(&queue, bytes, files, nonblock).map(|n| n as u64);
         }
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.

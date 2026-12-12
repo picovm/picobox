@@ -18,7 +18,8 @@ use guest::errno::{EADDRINUSE, EAGAIN, ECONNREFUSED, EINVAL, ENOTCONN, EPIPE, EP
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS,
-    SHUT_RD, SO_PASSCRED, SO_PEERCRED, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    SHUT_RD, SHUT_WR, SO_PASSCRED, SO_PEERCRED, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use guest::{println, syscall6};
 
@@ -266,6 +267,20 @@ fn main() -> u64 {
     }
     guest::wait(-1);
     println!("waited: poll {polled}, then 100 reads of {got} bytes");
+
+    // Shut for writing, a socket still receives, and its read of none is
+    // still EAGAIN; a sender shut for writing sends no more (EPIPE, and no
+    // SIGPIPE).
+    addr[2..12].copy_from_slice(b"data/dgrm\0");
+    let e = dgram();
+    syscall6(__NR_shutdown, d, SHUT_WR as u64, 0, 0, 0, 0);
+    let none = syscall6(__NR_recvfrom, d, b4, n4, MSG_DONTWAIT as u64, 0, 0);
+    let sent = syscall6(__NR_sendto, e, b"x".as_ptr() as u64, 1, 0, at, 16);
+    let read = syscall6(__NR_recvfrom, d, b4, n4, MSG_DONTWAIT as u64, 0, 0);
+    syscall6(__NR_shutdown, e, SHUT_WR as u64, 0, 0, 0, 0);
+    let shut = syscall6(__NR_sendto, e, b"x".as_ptr() as u64, 1, 0, at, 16);
+    println!("receiver shut for writing: read {none}, sent {sent}, read {read}");
+    println!("sender shut for writing: sends {shut}");
 
     // Shut for reading, it takes no more (Linux's EPIPE, ours ECONNREFUSED).
     syscall6(__NR_shutdown, d, SHUT_RD as u64, 0, 0, 0, 0);
