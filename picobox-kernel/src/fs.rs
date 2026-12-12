@@ -9,7 +9,7 @@
 //! of the VM copies it too.
 //!
 //! Sections, in order:
-//! - The tree's types: `Vnode`, `Body`, `Dir` and its changes, `Pages`.
+//! - The tree's types: `Vnode`, `Body`, `Dir` and its delta, `Pages`.
 //! - The tree and its vnodes: the image's metadata, the vnode table, made
 //!   and dropped vnodes, their permissions.
 //! - A file's data: its pages, read and written.
@@ -117,20 +117,20 @@ enum Name {
 }
 
 /// A directory: its children in the metadata (sorted by name and read in
-/// place; their vnodes, once made, are in
-/// `Fs.image_vnodes`), and the program's changes, made only when first
-/// needed so that a vnode stays in a 128-byte block.
+/// place; their vnodes, once made, are in `Fs.image_vnodes`), and the
+/// program's changes to them (`Delta`), made only when first needed so
+/// that a vnode stays in a 128-byte block.
 #[derive(Default)]
 pub struct Dir {
     /// Its children in the metadata, read in place.
     pub(crate) image: &'static [Dirent],
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
-    changes: Option<Box<Changes>>,
+    delta: Option<Box<Delta>>,
 }
 
 #[derive(Default)]
-struct Changes {
+struct Delta {
     /// The image's names removed, by position.
     gone: Vec<bool>,
     /// The names it added, by their key (`meta::key`), each key's names in
@@ -142,7 +142,7 @@ struct Changes {
 /// One key's added names and their vnodes, in byte order.
 type Bucket = Vec<(Box<[u8]>, VnodeRef)>;
 
-impl Changes {
+impl Delta {
     fn is_gone(&self, at: usize) -> bool {
         self.gone.get(at).copied().unwrap_or(false)
     }
@@ -173,9 +173,9 @@ impl Dir {
     /// (/proc/self/fd's and /proc/<pid>'s as they are read; /proc's self
     /// and processes, beside its names in the metadata).
     pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
-        let mut changes = Box::<Changes>::default();
-        names.for_each(|(name, vnode)| changes.add(name, vnode));
-        Dir { image, changes: Some(changes), ..Dir::default() }
+        let mut delta = Box::<Delta>::default();
+        names.for_each(|(name, vnode)| delta.add(name, vnode));
+        Dir { image, delta: Some(delta), ..Dir::default() }
     }
 
     /// Mark the image name at `at` as removed, or as there again. It is
@@ -184,9 +184,9 @@ impl Dir {
     /// left it a call).
     #[inline(always)]
     fn set_gone(&mut self, at: usize, gone: bool) {
-        let changes = self.changes.get_or_insert_default();
-        changes.gone.resize(self.image.len(), false);
-        changes.gone[at] = gone;
+        let delta = self.delta.get_or_insert_default();
+        delta.gone.resize(self.image.len(), false);
+        delta.gone[at] = gone;
     }
 
     /// Its names in order, after `after`: each one's name, number, and type
@@ -209,10 +209,10 @@ impl Dir {
         // With no changes, the image's names alone, as one slice, rather than
         // each passing through a merge with nothing (maps -7.8%, rm conda
         // -3.7%).
-        let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
+        let unchanged = if self.delta.is_none() { &image[skip..] } else { &[] };
         // Else the image's names not gone, merged with the added names past
         // `after`: from its key, less those up to it in that key's names.
-        let mut merged = self.changes.as_deref().map(|c| {
+        let mut merged = self.delta.as_deref().map(|c| {
             let kept = (skip..image.len()).filter(move |&i| !c.is_gone(i));
             let from = after.map_or(0, key);
             let given = |after: &[u8]| {
@@ -444,7 +444,7 @@ impl Drop for Vnode {
             let image = || image_inode(self.ino as u32).stat;
             let copied = match &self.body {
                 Body::File(Pages::Ram(frames)) => !frames.is_empty(),
-                Body::Dir(dir) => dir.changes.is_some(),
+                Body::Dir(dir) => dir.delta.is_some(),
                 _ => false,
             };
             // One whose last name is gone is never found again.
@@ -718,11 +718,11 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     let key = key(name);
     let mut n = dir.borrow_mut();
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
-    let added = d.changes.as_ref().and_then(|c| c.added(key, name));
+    let added = d.delta.as_ref().and_then(|c| c.added(key, name));
     if let Some(vnode) = added {
         return Some((None, Some(vnode.clone())));
     }
-    let Dir { image: children, hint, changes } = d;
+    let Dir { image: children, hint, delta } = d;
     let meta: &'static Meta = &FS.get().image;
     // The name last found, or the one after it: fts (rm -rf, find) looks
     // up a directory's names in the order it read them.
@@ -737,7 +737,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     };
     let Ok(at) = at else { return Some((None, None)) };
     let spot = Some(at as u32);
-    if changes.as_ref().is_some_and(|c| c.is_gone(at)) {
+    if delta.as_ref().is_some_and(|c| c.is_gone(at)) {
         return Some((spot, None));
     }
     *hint = at as u32;
@@ -770,7 +770,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     if let Some(at) = dirent {
         d.set_gone(at as usize, false);
     } else {
-        d.changes.get_or_insert_default().add(bytes.into(), vnode);
+        d.delta.get_or_insert_default().add(bytes.into(), vnode);
     }
 }
 
@@ -786,7 +786,7 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
     if let Some(at) = spot {
         d.set_gone(at as usize, true);
     } else {
-        d.changes.as_mut().unwrap().remove(name);
+        d.delta.as_mut().unwrap().remove(name);
     }
 }
 
@@ -1355,7 +1355,7 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let Name::In { dir, dirent } = &n.name else { unreachable!("named: it has a parent") };
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
-    let kept = |&at: &u32| d.changes.as_ref().is_none_or(|c| !c.is_gone(at as usize));
+    let kept = |&at: &u32| d.delta.as_ref().is_none_or(|c| !c.is_gone(at as usize));
     let name = dirent.filter(kept).map(|at| FS.get().image.name(&d.image[at as usize]));
     // Named by the program, or that name gone: another name here for it.
     let walk = || d.list(None).find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);

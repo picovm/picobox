@@ -126,7 +126,7 @@ from there, so an image's are the same whatever a run did first, and
 small (git keeps 32 bits of them). A directory is an overlay
 (`fs::Dir`): its children in the metadata, sorted by name and read where
 they are mapped; and, made on the first change, what the program changed
-(`Changes`: the image's names removed, by position, and a `BTreeMap` of
+(`Delta`: the image's names removed, by position, and a `BTreeMap` of
 the names it added, to their vnodes; an image name there is one removed
 and named again, to another vnode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
