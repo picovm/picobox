@@ -1,8 +1,8 @@
-//! Does wl behave like Linux and docker? tests/programs.rs runs our test
-//! programs in the VM and natively; tests/containers.rs runs commands from
-//! real images (containers.json) and compares with podman. This library is
-//! what they, and the benchmarks, share: running a VM in-process, and the
-//! images.
+//! Measuring the system against references. Correctness: tests/programs.rs
+//! runs our test programs (guest-tests/) in the VM and natively;
+//! tests/containers.rs runs commands from real images (containers.json) and
+//! compares with podman. Performance: the benchmarks. This library is what
+//! they share: running a VM in-process, and the images.
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ pub fn images() -> BTreeMap<String, String> {
 
 /// The repository's data/, where images are pulled.
 pub fn data() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../data")
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest

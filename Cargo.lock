@@ -264,19 +264,10 @@ name = "worldline-abi"
 version = "0.1.0"
 
 [[package]]
-name = "worldline-bench"
+name = "worldline-eval"
 version = "0.1.0"
 dependencies = [
  "libc",
- "serde_json",
- "worldline-compat",
- "worldline-wl",
-]
-
-[[package]]
-name = "worldline-compat"
-version = "0.1.0"
-dependencies = [
  "serde_json",
  "tar",
  "worldline-guest-tests",

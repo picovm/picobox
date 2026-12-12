@@ -12,7 +12,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: data/oci
-          key: oci-${{ hashFiles('crates/compat/containers.json') }}
+          key: oci-${{ hashFiles('eval/containers.json') }}
           restore-keys: oci-
       # The tests in release, a step per suite, each run even if one before
       # failed. test.sh also checks formatting, lints, debug builds, and podman.

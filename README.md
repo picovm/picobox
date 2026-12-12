@@ -94,12 +94,12 @@ How it works in detail: `docs/design.md`.
   on first touch, and virtual time (even rdtsc); other syscalls return
   `-ENOSYS`. Arch code (entry, traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
-- `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
-  the VM (the runs must match) and natively (must match the VM).
-- `crates/compat`: the system tests: those programs against native, and
-  commands from real images (`containers.json`) against podman.
-- the benchmark harness: times and guest instructions against native, crun,
-  gVisor, podman, and another commit.
+- `eval/`: measuring the system against references (native, crun,
+  gVisor, podman). Its tests run our static `no_std` test programs
+  (`eval/guest-tests`) in the VM twice (the runs must match) and natively
+  (must match the VM), and commands from real images (`containers.json`)
+  against podman; the benchmark harness measures times and guest
+  instructions against the references and another commit.
 - measurements that steer the work, each with its scripts
   (`syscalls/`: which syscalls agent workloads make).
 

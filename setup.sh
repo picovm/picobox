@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install what's missing to build and test (Ubuntu host with KVM). The
-# benchmark has its own setup.
+# benchmark has its own: eval/setup.sh.
 set -e
 
 missing=
