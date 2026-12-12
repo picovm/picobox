@@ -61,23 +61,23 @@ type ProcessRef = Rc<Global<Process>>;
 pub(crate) struct Thread {
     pub(crate) tid: u32,
     pub(crate) process: ProcessRef,
-    pub(crate) run: Run,
+    pub(crate) run: Run = Run::Ready,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
-    clear_child_tid: u64,
+    clear_child_tid: u64 = 0,
     /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
     /// it runs in its own memory, a fork's copy or not.
-    pub(crate) set_child_tid: u64,
-    pub(crate) signals: ThreadSignals,
+    pub(crate) set_child_tid: u64 = 0,
+    pub(crate) signals: ThreadSignals = ThreadSignals { .. },
     /// What its syscall waits on (sched.rs's).
-    pub(crate) sched: ThreadSched,
+    pub(crate) sched: ThreadSched = ThreadSched { .. },
     /// Its last wait's number (`sched::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an
     /// older entry look live, which costs a retry, never a wrong wake, as
     /// `unpark` checks the key the thread is parked on.
-    pub(crate) wait_id: u32,
+    pub(crate) wait_id: u32 = 0,
     /// In the run queue (`Sched.queue`).
-    pub(crate) queued: bool,
+    pub(crate) queued: bool = false,
     /// Its name (comm), NUL-padded: its creator's, then the basename of the
     /// path exec was given (a script's, not its interpreter's: pgrep finds
     /// it so), or what PR_SET_NAME set (Python's thread names).
@@ -94,19 +94,7 @@ const _: () = assert!(size_of::<Thread>() <= 1216);
 
 impl Thread {
     fn new(tid: u32, process: ProcessRef, comm: [u8; COMM_LEN]) -> Thread {
-        Thread {
-            tid,
-            process,
-            run: Run::Ready,
-            clear_child_tid: 0,
-            set_child_tid: 0,
-            signals: ThreadSignals::default(),
-            sched: ThreadSched::default(),
-            wait_id: 0,
-            queued: false,
-            comm,
-            arch: Context::default(),
-        }
+        Thread { tid, process, comm, arch: Context::default(), .. }
     }
 
     pub(crate) fn pid(&self) -> u32 {

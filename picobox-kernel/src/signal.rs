@@ -67,14 +67,13 @@ pub(crate) struct ProcessSignals {
 
 /// A thread's: those it blocks (`mask`), and those sent to it alone
 /// (tkill, tgkill, SIGPIPE), a bit per signal, which go with it.
-#[derive(Default)]
 pub(crate) struct ThreadSignals {
-    pub(crate) mask: u64,
-    pub(crate) pending: u64,
+    pub(crate) mask: u64 = 0,
+    pub(crate) pending: u64 = 0,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
-    pub(crate) saved_mask: Option<u64>,
+    pub(crate) saved_mask: Option<u64> = None,
     /// Its alternate signal stack (stack_t), kept for when signals come.
-    pub(crate) altstack: AltStack,
+    pub(crate) altstack: AltStack = AltStack { .. },
 }
 
 /// Signals no mask may block.

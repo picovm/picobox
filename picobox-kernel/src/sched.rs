@@ -116,17 +116,16 @@ pub(crate) enum Key {
 /// A thread's part in the scheduler (`Thread.sched`), but its wait's number
 /// and whether it is queued, which are `Thread`'s: their 5 bytes in here
 /// would pad it past 1,216 bytes.
-#[derive(Default)]
 pub(crate) struct ThreadSched {
     /// What its syscall found not ready, host channels and POLL* events:
     /// while it is blocked, what it waits on (`net::wait`). Cleared
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
-    pub(crate) awaits: alloc::vec::Vec<net::Await>,
+    pub(crate) awaits: alloc::vec::Vec<net::Await> = alloc::vec::Vec::new(),
     /// What its syscall's try looked at (`wait_on`) but host channels,
     /// whose keys `awaits` gives; cleared with it: while it is blocked,
     /// what else it waits on.
-    keys: alloc::vec::Vec<Key>,
+    pub(crate) keys: alloc::vec::Vec<Key> = alloc::vec::Vec::new(),
 }
 
 /// A thread's entry in a list of `Sched.waiters`: live while the thread is
