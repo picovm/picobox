@@ -19,7 +19,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `fs/file.rs` | open files and the file syscalls | `files.md` |
+| `fs/file.rs` | open files and their syscalls: open, read, write, seek, `getdents64`, `splice` | `files.md` |
+| `fs/node.rs` | syscalls on a file itself: its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |

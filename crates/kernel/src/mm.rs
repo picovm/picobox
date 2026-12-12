@@ -259,7 +259,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
     let shared = flags & MAP_SHARED != 0;
     let node = match flags & MAP_ANONYMOUS {
-        0 => Some(crate::file::node(fd)?),
+        0 => Some(crate::file::mappable(fd)?),
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).

@@ -7,6 +7,7 @@
 
 pub mod fd;
 pub mod file;
+pub mod node;
 pub mod pipe;
 pub mod poll;
 pub mod proc;
@@ -542,50 +543,4 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     let name = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir));
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _)| name));
     path
-}
-
-/// Counted from the image while the directory is unread, so that stat
-/// doesn't create nodes for its entries.
-fn subdirs(dir: &NodeRef) -> usize {
-    match &dir.borrow().kind {
-        Kind::Dir { unread: Some(i), .. } => {
-            let img = image();
-            img.children(&img.entry(*i)).filter(Entry::is_dir).count()
-        }
-        Kind::Dir { entries, .. } => entries.values().filter(|c| is_dir(c)).count(),
-        _ => 0,
-    }
-}
-
-pub fn stat(node: &NodeRef) -> stat {
-    let mut st: stat = unsafe { core::mem::zeroed() };
-    let n = node.borrow();
-    st.st_dev = 1;
-    st.st_ino = n.ino;
-    st.st_nlink = n.nlink as _;
-    st.st_mode = n.mode as _;
-    st.st_uid = n.uid as _;
-    st.st_gid = n.gid as _;
-    st.st_blksize = 4096;
-    let secs = n.mtime.div_euclid(SEC as i64);
-    let nsec = n.mtime.rem_euclid(SEC as i64);
-    (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
-    (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
-    match &n.kind {
-        Kind::File(d) => st.st_size = d.len() as _,
-        Kind::Symlink(t) => st.st_size = t.len() as _,
-        Kind::Dir { .. } => {
-            st.st_size = 4096;
-            // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
-            st.st_nlink = 2 + subdirs(node) as u64;
-        }
-        Kind::Proc(SelfFile::Task) => st.st_nlink = proc::task_nlink(),
-        _ => {}
-    }
-    // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
-    // target is kept in its inode): ls -l's total counts them.
-    if st.st_mode & S_IFMT != S_IFLNK {
-        st.st_blocks = (st.st_size + 4095) / 4096 * 8;
-    }
-    st
 }
