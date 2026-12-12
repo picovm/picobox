@@ -7,8 +7,11 @@
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit};
 use std::error::Error;
-use std::io::Write;
-use std::slice;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::{ptr, slice};
 use worldline_abi::{BOOT, CONSOLE, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE};
 
 mod import;
@@ -40,9 +43,33 @@ fn guest_memory(len: usize) -> Vec<Page> {
     vec![Page([0; 0x1_0000]); len.div_ceil(size_of::<Page>())]
 }
 
+/// Map an image file read-only, rounded up to whole pages, for `run`. The
+/// guest reads it in place: pages load on first touch, and VMs running the
+/// same image share them in the host's page cache. The mapping is never
+/// unmapped.
+pub fn map_image(path: &Path) -> io::Result<&'static [u8]> {
+    let file = File::open(path)?;
+    let len = (file.metadata()?.len() as usize).next_multiple_of(4096);
+    let ptr = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if ptr == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len) })
+}
+
 /// Run `cmd` (argv) with environment `env` in a fresh VM whose file system
 /// is `image` (worldline-image format), sending its output to `console`.
-/// Kernel messages go to stderr.
+/// Kernel messages go to stderr. An image from `map_image` is used in
+/// place; any other is copied into page-aligned memory first.
 pub fn run(
     image: &[u8],
     cmd: &[&str],
@@ -53,9 +80,15 @@ pub fn run(
     let mut ram = guest_memory(RAM_SIZE as usize);
     let ram_ptr = ram.as_mut_ptr() as *mut u8;
     let ram = unsafe { slice::from_raw_parts_mut(ram_ptr, RAM_SIZE as usize) };
-    let mut image_mem = guest_memory(image.len());
-    let image_ptr = image_mem.as_mut_ptr() as *mut u8;
-    unsafe { slice::from_raw_parts_mut(image_ptr, image.len()) }.copy_from_slice(image);
+    let mut copy: Vec<Page>; // outlives the VM, like `ram`
+    let image = if image.as_ptr() as usize % 4096 == 0 && image.len() % 4096 == 0 {
+        image
+    } else {
+        copy = guest_memory(image.len());
+        let mem = unsafe { slice::from_raw_parts_mut(copy.as_mut_ptr() as *mut u8, image.len()) };
+        mem.copy_from_slice(image);
+        unsafe { slice::from_raw_parts(mem.as_ptr(), size_of_val(&copy[..])) }
+    };
 
     ram[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
     let mut boot = (image.len() as u64).to_le_bytes().to_vec();
@@ -73,8 +106,8 @@ pub fn run(
         (0, RAM_SIZE, ram_ptr, 0),
         (
             IMAGE,
-            size_of_val(&image_mem[..]) as u64,
-            image_ptr,
+            image.len() as u64,
+            image.as_ptr() as *mut u8,
             KVM_MEM_READONLY,
         ),
     ];

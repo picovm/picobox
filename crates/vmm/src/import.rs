@@ -1,10 +1,9 @@
 //! Import a local OCI image layout, as `skopeo copy docker://IMAGE oci:DIR`
-//! writes it (one manifest, for the host's platform): verify every blob and
-//! apply the layers in order, honoring whiteouts. Runs on the host,
+//! writes it (one manifest, for the host's platform): apply the layers in
+//! order, honoring whiteouts. Runs on the host,
 //! once per image; the VMM itself never parses images.
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fs;
 use std::io::Read;
@@ -12,20 +11,13 @@ use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
 pub fn import(dir: &Path) -> Result<Builder, Box<dyn Error>> {
+    // skopeo verified every blob's digest when it fetched it.
     let blob = |digest: &Value| -> Result<Vec<u8>, Box<dyn Error>> {
         let digest = digest.as_str().ok_or("missing digest")?;
         let hex = digest
             .strip_prefix("sha256:")
             .ok_or("not a sha256 digest")?;
-        let data = fs::read(dir.join("blobs/sha256").join(hex))?;
-        let actual: String = Sha256::digest(&data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if actual != hex {
-            return Err(format!("blob {digest} has digest sha256:{actual}").into());
-        }
-        Ok(data)
+        Ok(fs::read(dir.join("blobs/sha256").join(hex))?)
     };
 
     let index: Value = serde_json::from_slice(&fs::read(dir.join("index.json"))?)?;
