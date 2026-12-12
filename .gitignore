@@ -1,6 +1,7 @@
 target/
-# built apps: everything in apps/ except sources
-/apps/*
-!/apps/*.c
-!/apps/*.S
-!/apps/*.h
+# built test programs: everything in tests/ except sources
+/tests/*
+!/tests/*.c
+!/tests/*.S
+!/tests/*.h
+!/tests/*.sh
