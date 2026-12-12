@@ -215,10 +215,11 @@ does; `mremap` shrinks a mapping, grows it in place, or moves its page
 table entries to a new range, in the walk that unmaps them, filling the
 new range's a leaf table at a time (one walk of its tables a 2 MiB run,
 as fork's). Walks of
-the page tables (unmapping, `mprotect`, `mremap`) visit only the entries in their range and skip missing
-tables; the space's pages and page tables go, in one walk, when the last
-process holding it exits or execs. That walk passes over each cache
-line of eight empty entries with one OR of them, and leaves the entries
+the page tables (fork's, unmapping, `mprotect`, `mremap`) visit only the entries in their range, skip missing
+tables, and in a leaf table pass over each cache line of eight empty
+entries with one OR of them; the space's pages and page tables go, in one walk, when the last
+process holding it exits or execs. That walk does the same at every
+level, not only in leaf tables, and leaves the entries
 as they are (every table is freed, and a freed frame is zeroed, or
 written whole, before it is read again). A page table entry is flushed from the
 TLB only if it was present, and an unmap or `mprotect` of more than 32 pages flushes

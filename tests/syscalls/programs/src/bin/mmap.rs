@@ -46,6 +46,31 @@ fn read_only(pages: u64) {
     guest::println!("{pages} pages made read-only, written: {faulted} faulted");
 }
 
+/// One page of 16 unmapped and another made read-only: the pages beside
+/// each, in the same 8-entry line of the page table wherever the mapping
+/// is, keep what was written and stay writable, in the parent and in a
+/// fork. Prints how many each reads as written and which writes faulted
+/// (a bit a page).
+fn edges() {
+    let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+    let at = guest::syscall6(__NR_mmap, 0, 16 * 4096, prot as u64, flags as u64, !0, 0) as u64;
+    let page = |i: u64| (at + i * 4096) as *mut u8;
+    (0..16).for_each(|i| unsafe { page(i).write_volatile(i as u8 + 1) });
+    guest::syscall3(__NR_munmap, page(3) as u64, 4096, 0);
+    guest::syscall3(__NR_mprotect, page(10) as u64, 4096, PROT_READ as u64);
+    let kept = || (0..16).filter(|&i| i != 3 && unsafe { page(i).read_volatile() } == i as u8 + 1);
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::exit(kept().count() as u64);
+    }
+    let (parent, child) = (kept().count(), guest::wait(pid) >> 8);
+    guest::sigaction(SIGSEGV, skip as *const () as u64, SA_SIGINFO);
+    let faulted = (0..16).filter(|&i| unsafe { poke(page(i)) } == 1).fold(0u16, |m, i| m | 1 << i);
+    guest::sigaction(SIGSEGV, 0, 0); // SIG_DFL
+    guest::syscall3(__NR_munmap, at, 16 * 4096, 0);
+    guest::println!("edges: {parent} and {child} of 15 kept, writes faulted {faulted:#b}");
+}
+
 fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
@@ -57,6 +82,7 @@ fn main() -> u64 {
     // too on our host, so a missing flush passes here (a known gap).
     read_only(4);
     read_only(64);
+    edges();
     let base = mmap(SIZE) as *mut u64;
     let mut sum = 0;
     for i in 0..16 {
