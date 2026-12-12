@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU64;
-use core::ops::{Bound, Range};
+use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_image::meta::{self, Dirent, MAX_SYMLINKS, Meta, Perm, Stat, key};
@@ -133,67 +133,39 @@ pub struct Dir {
 struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, each with its key (`meta::key`), ordered as
-    /// the metadata's dirents are: an image name here is gone from the
-    /// image's, and names another vnode.
-    added: BTreeMap<(u64, Box<[u8]>), VnodeRef>,
+    /// The names it added, by their key (`meta::key`), each key's names in
+    /// byte order, so all are ordered as the metadata's dirents are: an
+    /// image name here is gone from the image's, and names another vnode.
+    /// Names hold no zero byte, so a name of up to eight bytes is its key's
+    /// only one.
+    added: BTreeMap<u64, Bucket>,
 }
+
+/// One key's added names and their vnodes, in byte order.
+type Bucket = Vec<(Box<[u8]>, VnodeRef)>;
 
 impl Changes {
     fn is_gone(&self, at: usize) -> bool {
         self.gone.get(at).copied().unwrap_or(false)
     }
-}
 
-/// A name and its key, owned or borrowed: what the added names are
-/// ordered and looked up by, so a lookup copies no name. The key is
-/// compared first, so names of up to eight bytes never compare their
-/// bytes (a memcmp call per compare had been most of the cost of looking
-/// up or adding a name).
-trait Named {
-    fn parts(&self) -> (u64, &[u8]);
-}
-
-impl<B: AsRef<[u8]>> Named for (u64, B) {
-    fn parts(&self) -> (u64, &[u8]) {
-        (self.0, self.1.as_ref())
+    fn added(&self, name: &[u8]) -> Option<&VnodeRef> {
+        let names = self.added.get(&key(name))?;
+        names.iter().find(|(n, _)| **n == *name).map(|(_, vnode)| vnode)
     }
-}
 
-/// The tuple's own order, as `Borrow` requires, which is also the names'
-/// order (the metadata's). Names hold no zero byte, so two names of up to
-/// eight bytes with one key are the same name.
-impl Ord for dyn Named + '_ {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        let ((a, x), (b, y)) = (self.parts(), other.parts());
-        let order = a.cmp(&b);
-        if order.is_ne() || x.len().max(y.len()) <= 8 { order } else { x.cmp(y) }
+    fn add(&mut self, name: Box<[u8]>, vnode: VnodeRef) {
+        let names = self.added.entry(key(&name)).or_default();
+        let at = names.partition_point(|(n, _)| *n < name);
+        names.insert(at, (name, vnode));
     }
-}
 
-impl PartialOrd for dyn Named + '_ {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for dyn Named + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for dyn Named + '_ {}
-
-/// A borrowed name and its key as a key of `Changes.added`, which is
-/// looked up by `dyn Named`, so no name is copied.
-fn as_named<'a>(name: &'a (u64, &'a [u8])) -> &'a (dyn Named + 'a) {
-    name
-}
-
-impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
-    fn borrow(&self) -> &(dyn Named + 'a) {
-        self
+    fn remove(&mut self, name: &[u8]) {
+        let names = self.added.get_mut(&key(name)).unwrap();
+        names.retain(|(n, _)| **n != *name);
+        if names.is_empty() {
+            self.added.remove(&key(name));
+        }
     }
 }
 
@@ -204,7 +176,7 @@ impl Dir {
     pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
         // Inserted one by one: `collect` sorts first, and its sort was 19 KB of text.
         let mut changes = Box::<Changes>::default();
-        changes.added.extend(names.map(|(name, vnode)| ((key(&name), name), vnode)));
+        names.for_each(|(name, vnode)| changes.add(name, vnode));
         Dir { image, changes: Some(changes), ..Dir::default() }
     }
 
@@ -240,13 +212,17 @@ impl Dir {
         // each passing through a merge with nothing (maps -7.8%, rm conda
         // -3.7%).
         let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
-        let after = after.map(|name| (key(name), name));
-        let after =
-            after.as_ref().map_or(Bound::Unbounded, |after| Bound::Excluded(as_named(after)));
-        // Else the image's names not gone, merged with the added ones.
+        // Else the image's names not gone, merged with the added names past
+        // `after`: from its key, less those up to it in that key's names.
         let mut merged = self.changes.as_deref().map(|c| {
             let kept = (skip..image.len()).filter(move |&i| !c.is_gone(i));
-            let added = c.added.range::<dyn Named, _>((after, Bound::Unbounded));
+            let from = after.map_or(0, key);
+            let given = |after: &[u8]| {
+                let names = c.added.get(&from).map_or(&[][..], Vec::as_slice);
+                names.partition_point(|(n, _)| **n <= *after)
+            };
+            let of_key = |(&key, names): (&u64, &'a Bucket)| names.iter().map(move |n| (key, n));
+            let added = c.added.range(from..).flat_map(of_key).skip(after.map_or(0, given));
             (kept.map(move |i| &image[i]).peekable(), added.peekable())
         });
         let merged = core::iter::from_fn(move || {
@@ -255,10 +231,10 @@ impl Dir {
                 (None, None) => return None,
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
-                (Some(e), Some(((key, name), _))) => meta.order(e, *key, name).is_lt(),
+                (Some(e), Some((key, (name, _)))) => meta.order(e, *key, name).is_lt(),
             };
             if !from_image {
-                let ((_, name), vnode) = added.next().unwrap();
+                let (_, (name, vnode)) = added.next().unwrap();
                 let n = vnode.borrow();
                 return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
@@ -738,7 +714,7 @@ fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Option<u32>, Option<VnodeR
     let key = key(name);
     let mut n = dir.borrow_mut();
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
-    let added = d.changes.as_ref().and_then(|c| c.added.get(as_named(&(key, name))));
+    let added = d.changes.as_ref().and_then(|c| c.added(name));
     if let Some(vnode) = added {
         return Some((None, Some(vnode.clone())));
     }
@@ -794,8 +770,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     if let Some(at) = dirent {
         d.set_gone(at as usize, false);
     } else {
-        let added = &mut d.changes.get_or_insert_default().added;
-        added.insert((key(bytes), bytes.into()), vnode);
+        d.changes.get_or_insert_default().add(bytes.into(), vnode);
     }
 }
 
@@ -811,8 +786,7 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
     if let Some(at) = spot {
         d.set_gone(at as usize, true);
     } else {
-        let added = &mut d.changes.as_mut().unwrap().added;
-        added.remove(as_named(&(key(name), name)));
+        d.changes.as_mut().unwrap().remove(name);
     }
 }
 
