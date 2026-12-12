@@ -742,11 +742,12 @@ fn exec_options() {
 
 /// pid 1 is the kernel's (`init`, as `ps` and /proc/1/cmdline show it),
 /// and an orphan's parent; the image's command runs in the background,
-/// the environment living on after it ends.
+/// its output dropped, the environment living on after it ends, or after
+/// one that isn't there, unsaid.
 #[test]
 fn pid_1_is_the_kernels() {
     let id = format!("init-{}", std::process::id());
-    let entrypoint = "echo started > /tmp/e";
+    let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
     nook(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
     let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 init'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
@@ -754,7 +755,11 @@ fn pid_1_is_the_kernels() {
     nook(&["stop", &id]);
     let out = String::from_utf8_lossy(&shown.stdout);
     assert_eq!(out, "init\0\n1\nPPid:\t1\nstarted\n");
-    assert_eq!(shown.status.code(), Some(0));
+    assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
+    let none = nook(&["run", "-d", &pinned("busybox"), "nosuch"]).trim().to_owned();
+    let next = nook_command().args(["exec", &none, "echo", "next"]).output().unwrap();
+    nook(&["stop", &none]);
+    assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }
 
 /// A command stuck for good (a thread waiting on a lock it holds, nothing

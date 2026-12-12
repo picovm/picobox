@@ -448,8 +448,8 @@ Decided (moved from the known gaps, 2026-11-14):
   output. Its exit code can't be: the kernel sends it out of band
   (`running.md`), where the sh command server's marker in the
   output could be printed by any process that read its nonce. Guest
-  userspace is trusted, so nothing more is built;
-  An earlier change closed both.
+  userspace is trusted, so nothing more is built
+  for the output; a later change would have closed it.
 
 Not now (the user's), beside what is out of scope above: new suites
 until the five are done (famous ones with ground

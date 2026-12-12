@@ -79,10 +79,12 @@ it out of `exec`'s), and then reads requests on its stdin and forks
 each command, its output and errors apart, as `docker exec` keeps them
 (a harness that wants them merged merges them: mini-swe-agent on its
 side, our SWE-bench runner in the command, as SWE-bench's evaluator
-needs). A request is a head (its stdin's length, the argument count,
-the strings' length), the directory (empty: the environment's) and the
-arguments, each NUL-ended, then the stdin: no escaping, as no shell
-parses it. The child finds its program down PATH as a shell does (a
+needs). A request is a head (its stdin's length, the strings'
+length), the directory (empty: the environment's) and the arguments,
+each NUL-ended, then the stdin: no escaping, as no shell parses it (a
+NUL in an argument is EINVAL at the client, as execve can't pass one).
+pid 1 forks the image's command first, and no other command waits for
+it. The child finds its program down PATH as a shell does (a
 file with no `#!` that isn't a program runs under /bin/sh), its stdin
 the request's bytes read straight from the VM's stdin and ending where
 they do (none: /dev/null), in the directory asked for, with the
@@ -90,7 +92,8 @@ environment the boot's and PWD (OLDPWD too after a directory), as the
 sh command server before it gave them (busybox's SHLVL aside). One
 that can't start ends as that shell's did, a line of ours on stderr: 2
 for a directory missing, 127 for a program not found, 126 for one that
-can't run. When the command ends (128 + the signal for one killed, as a
+can't run (or `argument list too long`, past execve's room), and an
+empty command 127. When the command ends (128 + the signal for one killed, as a
 shell reports it), pid 1 sends its exit code on STATUS (`Stream::Status`),
 out of band: no output can forge it, as a marker in the output could be
 (the sh command server's nonce was readable in /proc/1/cmdline). The
@@ -204,9 +207,9 @@ numbers are little-endian:
 | stop | `s` | `t` once the server takes it, then `s` once the journal is whole and the socket gone |
 
 A snapshot's socket takes `b` and `s` alone. An exec's body is the
-kernel's request (above, `request`): its stdin's length (u64), the
-argument count and the strings' length (u32s), the directory (empty:
-the environment's) and the arguments, each NUL-ended, then the stdin. A body
+kernel's request (above, `request`): its stdin's length (u64) and the
+strings' length (u32), the directory (empty: the environment's) and the
+arguments, each NUL-ended, then the stdin. A body
 shorter than its length (its client killed while writing) is dropped,
 and a request the server doesn't know closes with no reply. The exit
 code is the command's, as STATUS brought it, and `nook exec` exits with
@@ -266,11 +269,11 @@ same name. There is no restore in place (Snapshot's branch, below).
 
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
-in, and the two go on apart. The environment stops at the server's read
-of its next command: its `Server` responds to it with -EAGAIN, nothing yet, and
+in, and the two go on apart. The environment stops at pid 1's read
+of its next request (`serve.rs`): its `Server` responds to it with -EAGAIN, nothing yet, and
 stops the VM (its `stdin`'s `None`), so each side goes on waiting for a
 command, the journal holding that response as any.
-Asked for while a busy job runs, the request wakes the server's read at
+Asked for while a busy job runs, the request wakes pid 1's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000
 syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save`) and forks the host process:

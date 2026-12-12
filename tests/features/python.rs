@@ -12,18 +12,15 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// A marker whose code the server can't parse (its -1, 255 as `nook
-/// exec`'s exit leaves it): the nonce read from the server's script,
-/// nothing after it. The real marker after it ends the next command.
-const UNPARSED: &str = r#"n=$(for f in /proc/[0-9]*/cmdline; do tr '\0' '\n' < "$f"; done 2>/dev/null |
-  sed -n 's/^  echo "\([0-9a-f]*\)""\([0-9a-f]*\) \$?"$/\1\2/p' | head -n 1)
-echo "$n not-a-code""#;
+/// A command printing what looks like an end with a code (pid 1's command
+/// line and 0), then exiting 4: its code is still 4 (out of band).
+const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 
 #[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
 import errno, os, sys, time, kernook
-image, dir, unparsed = sys.argv[1:]
+image, dir, forged = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = kernook.run(image, record=journal)
 at = []
@@ -62,7 +59,8 @@ checkpoint = os.path.join(dir, "checkpoint")
 env.checkpoint(checkpoint)
 with kernook.restore(checkpoint) as restored:
     assert restored.exec(["test", "-f", "/made"]).exit_code == 1
-assert env.exec(["sh", "-c", unparsed]).exit_code == 255
+r = env.exec(["sh", "-c", forged])
+assert (r.stdout, r.exit_code) == (b"init 0\n", 4), r
 env.stop()
 
 # Back to the end of `cat` (before /made) and of `touch`.
@@ -134,7 +132,7 @@ print("ok")
 "#;
     let dir = scratch("calls");
     let mut python = python();
-    python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(UNPARSED);
+    python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));

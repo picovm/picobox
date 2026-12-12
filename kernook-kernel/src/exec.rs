@@ -17,16 +17,24 @@ use linux_raw_sys::general::*;
 /// How many #! lines exec follows (Linux's BINPRM_MAX_RECURSION).
 const MAX_INTERPRETERS: u32 = 4;
 
+/// Linux's limit on the arguments and environment together (each string,
+/// its NUL, and its pointer), a quarter of the stack rlimit: glibc's
+/// ARG_MAX, by which xargs sizes its batches. Past it, the new program's
+/// stack would outgrow its VMA.
+pub const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
+
 pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
-    // Linux's limit on the arguments and environment together, a quarter
-    // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
-    // batches. Past it, the new program's stack would outgrow its VMA.
-    let mut room = mm::STACK_SIZE as usize / 4;
+    let mut room = ARG_ROOM;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
-        return process::end_process(SIGSEGV); // killed by it, as Linux's
-    };
+    let loaded = exec(user::path(path)?, argv, envp)?;
+    enter(regs, loaded)
+}
+
+/// Start the program `exec` loaded, its registers in `regs`; or, where it
+/// couldn't be placed, the process killed by it (SIGSEGV), as Linux's.
+pub fn enter(regs: &mut Regs, loaded: Option<(u64, u64)>) -> Result<u64> {
+    let Some((entry, sp)) = loaded else { return process::end_process(SIGSEGV) };
     process::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)

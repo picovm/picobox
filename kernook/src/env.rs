@@ -46,24 +46,23 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A command's request: its length (a u64), then the kernel's request
-/// (its serve.rs: a head of the stdin's length, a u64, the argument count
-/// and the strings' length, u32s; the directory and the arguments, each
-/// NUL-ended; the stdin). The length tells a request whole from one cut
-/// short (its client killed while writing it), which the server drops.
-fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
-    let strings: Vec<u8> = [cwd]
-        .into_iter()
-        .chain(argv.iter().map(String::as_str))
-        .flat_map(|s| [s.as_bytes(), &[0]].concat())
-        .collect();
-    let head = [
-        &(stdin.len() as u64).to_le_bytes()[..],
-        &(argv.len() as u32).to_le_bytes(),
-        &(strings.len() as u32).to_le_bytes(),
-    ]
-    .concat();
-    let body = [&head[..], &strings, stdin].concat();
-    [&[Ask::Exec.byte()][..], &(body.len() as u64).to_le_bytes(), &body].concat()
+/// (its serve.rs: a head of the stdin's length, a u64, and the strings'
+/// length, a u32; the directory and the arguments, each NUL-ended; the
+/// stdin). The length tells a request whole from one cut short (its
+/// client killed while writing it), which the server drops. A NUL in an
+/// argument or the directory is EINVAL, as execve has no way to pass one.
+fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Vec<u8>> {
+    let mut strings = Vec::new();
+    for s in [cwd].into_iter().chain(argv.iter().map(String::as_str)) {
+        if s.contains('\0') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        strings.extend(s.as_bytes());
+        strings.push(0);
+    }
+    let head = [&(stdin.len() as u64).to_le_bytes()[..], &(strings.len() as u32).to_le_bytes()];
+    let body = [&head.concat()[..], &strings, stdin].concat();
+    Ok([&[Ask::Exec.byte()][..], &(body.len() as u64).to_le_bytes(), &body].concat())
 }
 
 /// What a client asks of the control socket, its request's first byte.
@@ -1013,7 +1012,7 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
-        let mut s = ask(&self.socket, &request(cwd, argv, stdin))?;
+        let mut s = ask(&self.socket, &request(cwd, argv, stdin)?)?;
         let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {

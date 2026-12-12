@@ -160,7 +160,7 @@ fn slot(fd: u64) -> Result<&'static mut Fd> {
 }
 
 /// Put `file` at `fd`, growing the table.
-fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
+pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
     if fd >= fds.len() {
         fds.resize(fd + 1, None);

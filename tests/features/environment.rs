@@ -73,20 +73,25 @@ fn commands() {
 
 /// A command ends as a shell running it reports: 127 for a program not
 /// found, 126 for one that can't be executed, 128+N killed by signal N; a
-/// script with no `#!` runs under sh; a missing directory is 2, said on
-/// stderr. Its environment is the image's and PWD, OLDPWD after a
-/// directory (SHLVL, busybox sh's own, aside), and its stdin the bytes
-/// sent, then the end.
+/// script with no `#!` runs under sh, found down PATH too (a program the
+/// run made); a missing directory is 2, said on stderr, and a relative one
+/// from the environment's. Its environment is the image's and PWD, OLDPWD
+/// after a directory (SHLVL, busybox sh's own, aside), and its stdin the
+/// bytes sent, then the end. No argument at all is 127.
 #[test]
 fn exec_as_the_shell_did() {
     let served = Served::start("parity");
     let env = &served.env;
     assert_eq!(run(env, "", &["nosuch"]).1, 127);
     assert_eq!(run(env, "", &["/nosuch/prog"]).1, 127);
-    let files = "printf 'echo hi\\n' > /tmp/s; chmod +x /tmp/s; printf x > /tmp/nx";
+    let files = "printf 'echo \"$0 $1\"\\n' > /tmp/s; chmod +x /tmp/s; printf x > /tmp/nx; \
+        mkdir -p /usr/local/bin; cp /tmp/s /usr/local/bin/made";
     assert_eq!(run(env, "", &["sh", "-c", files]), out("", 0));
     assert_eq!(run(env, "", &["/tmp/nx"]).1, 126);
-    assert_eq!(run(env, "", &["/tmp/s"]), out("hi\n", 0));
+    assert_eq!(run(env, "", &["/tmp/s", "a"]), out("/tmp/s a\n", 0));
+    assert_eq!(run(env, "", &["made", "b"]), out("/usr/local/bin/made b\n", 0));
+    assert_eq!(run(env, "tmp", &["pwd"]), out("/tmp\n", 0));
+    assert_eq!(run(env, "", &[]).1, 127);
     assert_eq!(run(env, "", &["sh", "-c", "kill -9 $$"]).1, 137);
     assert_eq!(run(env, "", &["sh", "-c", "kill -TERM $$"]).1, 143);
     let (_, missing, code) = streams(env, "/nosuch", &["true"], b"");
@@ -124,6 +129,20 @@ fn an_exit_code_cannot_be_forged() {
         format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
     assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
+    served.stop();
+}
+
+/// What a command leaves behind and ends is reaped (pid 1 its parent):
+/// no zombie is left for the next command to see.
+#[test]
+fn orphans_are_reaped() {
+    let served = Served::start("orphans");
+    let env = &served.env;
+    let leave = ["sh", "-c", "for i in 1 2 3 4 5; do (sleep 0.1 &); done"];
+    assert_eq!(run(env, "", &leave), out("", 0));
+    thread::sleep(std::time::Duration::from_millis(300));
+    let zombies = ["sh", "-c", "cat /proc/[0-9]*/stat | grep -c ') Z '"];
+    assert_eq!(run(env, "", &zombies), out("0\n", 1)); // grep -c finding none
     served.stop();
 }
 

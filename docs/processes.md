@@ -219,9 +219,10 @@ pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell
 reports it (`code_of`). In a live environment pid 1 is the kernel's
 own (`serve.rs`, `running.md`): `init`, a page of code calling `serve`
-in a loop, which never exits; the image's command and each command are
-its children, and it reaps whatever ends (orphans too) as it waits for
-the command running, or before it reads the next request. `setsid` returns the pid (there is one session), and process
+in a loop, which ends only at its stdin's end (the environment's stop,
+the VM exiting 0; no signal ends it, `signal::kills`); the image's
+command and each command are its children, and it reaps whatever ends
+(orphans too) as it waits for the command running. `setsid` returns the pid (there is one session), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
 of a thread's tid is unsupported, `ESRCH`, as no traced program asks it; a fork's
 child is in its parent's; `setsid` makes a process its own group), which
