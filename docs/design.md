@@ -225,10 +225,14 @@ timeout costs nothing and durations repeat; the wall clock starts at the
 image's creation and only steps forward to the host's time a response
 carries (`time.md` has how).
 
-What this costs: CPU time is not counted, so a computation that doesn't
-read the clock appears to take no time, and a timer in the guest (`timeout
-N`, SIGALRM, a watchdog) never fires around it; with no preemption, a pure
-CPU loop also starves the guest's other processes (a known difference from Linux).
+What this costs: CPU work is not counted, but syscalls are: each, and
+each `rdtsc`, takes 10 µs of virtual time,
+so a program's calls move its clock, the same on
+every replay, and work raced against a timer can lose, as on Linux. A
+computation between syscalls still appears to take no time, and a timer
+in the guest (`timeout N`, SIGALRM, a watchdog) never fires around it;
+with no preemption, a pure CPU loop also starves the guest's other
+processes (a known difference from Linux).
 
 ### Journals hold inputs
 
@@ -453,8 +457,8 @@ one processor in /proc/cpuinfo and sysfs's CPU lists).
 Signals as far as programs have needed
 (handlers, `kill`, faults as SIGSEGV, SIGBUS, SIGFPE, SIGILL, and SIGTRAP, `alarm` and `setitimer`
 in virtual time, process groups); no preemption between syscalls, so a
-thread spinning without them is stopped only from outside; CPU time not
-counted; x86-64
+thread spinning without them is stopped only from outside; CPU work
+between syscalls not counted; x86-64
 with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first,
 SWE-bench's amd64 only; the

@@ -116,6 +116,7 @@ extern "C" fn kmain() -> ! {
 /// syscall returns (done, about to wait, or its process ended), before
 /// anything else runs, and the syscall fails, EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
+    time::charge();
     let ret = user::absorbing(regs.rax, || syscall(regs));
     sched::syscall_done(regs, ret);
 }

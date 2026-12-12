@@ -31,8 +31,9 @@ pub const SEC: u64 = 1_000_000_000;
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
 #[repr(C)] // `monotonic` first: the host's trace reads it (picobox-host/src/profile.rs)
 struct Clock {
-    /// Time since boot: it advances 1 µs per read, so loops waiting for
-    /// time to pass still finish, and jumps to the end of a sleep or
+    /// Time since boot: it advances `CHARGE` per syscall and rdtsc, so
+    /// work takes time and loops waiting for time to pass still finish,
+    /// and jumps to the end of a sleep or
     /// timeout when every thread waits (sched.rs): waits take no real time.
     monotonic: u64 = 0,
     /// When the guest booted, since 1970: at first the boot block's (the
@@ -56,7 +57,7 @@ pub fn init_clock(boot_time: u64) {
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = read_clock() + offset(clock as u32);
+    let ns = monotonic() + offset(clock as u32);
     user::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
@@ -100,22 +101,32 @@ pub fn jump_to(when: u64) {
     *now = (*now).max(when);
 }
 
-/// A clock read: time since boot, advanced by the read's 1 µs first.
-pub fn read_clock() -> u64 {
-    CLOCK.get().monotonic += 1000;
-    CLOCK.get().monotonic
+/// What every syscall and every emulated rdtsc or rdtscp costs in time
+/// since boot: a program's work takes some virtual time, counted by its own
+/// calls, so it is the same on every replay. Without it, work raced against
+/// a timer always won: Firefox's headless screenshot asked the page's size
+/// before the parent's size update arrived on a timer tick, and failed (10
+/// µs lets it arrive; 1 µs did not). Work between syscalls (pure compute)
+/// is still free; a clock of retired branches is the later option
+/// for it. At least rdtsc's noise (under 1 µs), so rdtsc still only rises.
+pub const CHARGE: u64 = 10_000;
+
+/// A syscall, rdtsc or rdtscp: time since boot advances by `CHARGE`.
+pub fn charge() {
+    CLOCK.get().monotonic += CHARGE;
 }
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    read_clock() + xorshift(&mut CLOCK.get().noise) % 1000
+    charge();
+    monotonic() + xorshift(&mut CLOCK.get().noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
 pub fn realtime_ns() -> i64 {
-    (read_clock() + CLOCK.get().boot_time) as i64
+    (monotonic() + CLOCK.get().boot_time) as i64
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.

@@ -412,7 +412,8 @@ fn a_wait_wakes_for_its_own_event() {
 /// An alarm due fires at the first syscall past it, even in a run of
 /// syscalls that never block, where the exit path tests what is due
 /// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
-/// clock reads of 1 us each until its handler's getpid.
+/// clock reads, each a syscall of `time::CHARGE` (10 us:
+/// "Land the 10 µs charge now"), until its handler's getpid: 10.
 #[test]
 fn an_alarm_fires_when_due() {
     let Some(lines) = marked("alarmdue") else { return };
@@ -420,7 +421,7 @@ fn an_alarm_fires_when_due() {
     let from = lines.iter().position(|l| name(l) == "setitimer").unwrap();
     let to = lines.iter().position(|l| name(l) == "getpid").unwrap(); // in the handler
     let reads = lines[from..to].iter().filter(|l| name(l) == "clock_gettime").count();
-    assert_eq!(reads, 100, "{lines:#?}");
+    assert_eq!(reads, 10, "{lines:#?}");
 }
 
 /// A yield with nothing else to run lets 1 ms of virtual time pass, not

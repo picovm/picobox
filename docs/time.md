@@ -9,20 +9,22 @@ too. Randomness is seeded. Why it is done this way, and what it costs:
 ## How time works
 
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
-counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
-`time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, every file time set,
-and every `poll`, `select`, and `epoll_wait`), so loops waiting for time
-to pass still end. A wait for readiness reads the clock whatever its
-timeout: one with a timeout must, for its deadline, and a zero one does
-too (`poll::found_or_wait`, which all of them pass through), so a loop
-of zero-timeout polls lets time pass and a sleeper beside it wakes
-(tox's output readers spin on such a `select` while its main thread
-sleeps: `spin.rs`). A loop that neither polls nor reads a clock (a
-non-blocking read answering `EAGAIN`) still lets no time pass, and
-starves a sleeper beside it (a known difference from Linux); a `sched_yield` with no other
+counter that advances 10 µs (`time::CHARGE`) at every syscall and every
+emulated `rdtsc` and `rdtscp`, as the call starts; nothing inside a
+call moves it, so a clock read and a file time set read the call's
+time. A program's work so takes time by its own calls, the same on
+every replay: loops waiting for time to pass end, a loop of syscalls
+(a zero-timeout `select`, as tox's output readers spin on while its
+main thread sleeps: `spin.rs`; a non-blocking read answering `EAGAIN`)
+lets a sleeper beside it wake, and work raced against a timer can
+lose, as on Linux (Firefox's headless screenshot needs the parent's size
+update, sent on a timer tick, before its page loads: 10 µs a call lets
+it come, 1 µs did not). Work between syscalls (pure compute) still takes
+no time (below). A `sched_yield` with no other
 thread to run lets 1 ms pass (`sched::YIELD_WAIT`, or less, to the
 soonest deadline), waiting on the sockets other threads await, if any,
-that long (`processes.md`). `clock_getres` says
+that long (`processes.md`): the charge alone would let 10 µs pass a
+yield, and no real time for the network's answers to come in. `clock_getres` says
 every clock reads to the nanosecond: asyncio fires each timer due within
 the resolution, so a wrong one fires every timeout at once (a garbage
 resolution made Terminal-Bench's chess-best-move time out). `rdtsc` (and `rdtscp`)
@@ -69,8 +71,9 @@ between a live environment's commands the boot clocks move too: the
 guest waits for the next in a POLL, which takes real time
 (`running.md`).
 
-CPU time is not counted: a loop that never reads the clock or makes a
-syscall takes no time. There is no vDSO, so libc asks the kernel.
+CPU time is not counted, only calls: a loop that makes no syscall and
+no `rdtsc` takes no time, and a timer never fires around it (a known difference from Linux;
+a clock of retired branches is the later option for it). There is no vDSO, so libc asks the kernel.
 
 ## Randomness
 
@@ -98,14 +101,14 @@ RDRAND hidden, aws-lc seeds itself from CPU jitter: it times its own
 loops with `rdtsc` and takes the variation as entropy. Its health tests
 first check that the timer isn't stuck: the first, second, and third
 differences of successive readings must not be zero, and the same delta
-must not repeat too often. A counter rising 1 µs per read has a constant
+must not repeat too often. A counter rising a fixed step per read has a constant
 first difference, so every second difference is zero, and aws-lc gave up
 on its only entropy source and aborted, silently: hf_xet's downloads
 (Terminal-Bench's reshard-c4-data) died with it. A step that varies by a
 simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
 later, so the steps need noise that looks random. Seeded noise keeps
 runs repeating (its state is in guest memory, so a branch and a replay go
-on with it), and it stays under the 1 µs each read adds, so `rdtsc`
+on with it), and it stays under the 10 µs each read adds, so `rdtsc`
 still only rises. The entropy is not real, and need not be: nothing in
 the VM is unpredictable to someone holding the image and the inputs,
 which is what makes a run repeat.

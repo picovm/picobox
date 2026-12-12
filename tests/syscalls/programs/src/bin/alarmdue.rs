@@ -1,5 +1,5 @@
 //! An alarm due while the program makes syscalls that never block (a
-//! loop of clock reads, each 1 us of virtual time) fires at the first
+//! loop of clock reads, each a syscall of 10 us of virtual time) fires at the first
 //! syscall past it, not when the thread's slice is up: the handler marks
 //! its run with a getpid, which the test finds in the trace.
 

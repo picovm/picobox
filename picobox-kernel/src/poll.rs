@@ -131,12 +131,8 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 /// `timeout` ns pass (none: no limit; 0: not at all), then look again,
 /// with the sigset at `sigmask` (ppoll's, pselect6's, epoll_pwait's; 0
 /// for none) as rt_sigsuspend's, so a signal it lets in ends the wait
-/// with EINTR and the old mask is back after the handler. Every poll,
-/// select, and epoll_wait reads the clock, as one with a timeout must for
-/// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
-/// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
+/// with EINTR and the old mask is back after the handler.
 fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
-    time::read_clock();
     if found == 0 {
         let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
