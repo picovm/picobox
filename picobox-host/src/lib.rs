@@ -191,8 +191,9 @@ fn kernel() -> io::Result<(RawFd, usize)> {
 }
 
 /// `kernel`'s file, written unless there (in the same directory aside,
-/// synced, then renamed: runs and threads at once each write their own,
-/// and every rename has the same bytes).
+/// synced, then linked unless one is there: runs and threads at once
+/// each write their own, of the same bytes, and the first stays, as the
+/// VMs of the run that wrote it map it: `store::install`).
 fn kernel_file() -> io::Result<File> {
     let path = store::kernel_path(&store::data_dir());
     if let Ok(file) = File::open(&path) {
@@ -200,7 +201,7 @@ fn kernel_file() -> io::Result<File> {
     }
     std::fs::create_dir_all(path.parent().unwrap())?;
     let padded = [KERNEL, &[0; KERNEL_LEN - KERNEL.len()]].concat();
-    // Synced before the rename: a crash leaves the whole file or none,
+    // Synced before the link: a crash leaves the whole file or none,
     // never a short one that every boot would then map.
     let write = |f: &mut File| {
         f.write_all(&padded)?;

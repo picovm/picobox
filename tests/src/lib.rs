@@ -19,6 +19,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// An image's pinned reference, by its name in commands.json or apps.json.
@@ -395,11 +396,12 @@ fn images() -> PathBuf {
 
 /// A layer of `files` (each its path, and what it is), its blocks at
 /// target/images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
-/// and its changeset beside them, written as the store writes a layer:
-/// copies of a test binary running at once make the same layer, and one
-/// written in place would change under another's VM mapping it.
+/// and its changeset beside them, written aside (`fresh`) and renamed over
+/// the last: copies of a test binary running at once make the same layer,
+/// and one written in place would change under another's VM mapping it.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
+    let fresh = fresh(&path);
     let write = |out: &mut fs::File| -> Result<Changeset, Box<dyn std::error::Error>> {
         let mut builder = Builder::new(out)?;
         for (at, content) in files {
@@ -421,8 +423,22 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
         }
         Ok(builder.finish()?)
     };
-    picobox_host::store::convert(&path, write).unwrap();
+    picobox_host::store::convert(&fresh, write).unwrap();
+    let changeset = picobox_host::store::changeset;
+    fs::rename(changeset(&fresh), changeset(&path)).unwrap();
+    fs::rename(&fresh, &path).unwrap();
     Layer::open(&path).unwrap()
+}
+
+/// A path beside `path` of this call's alone, of its extension: a test's
+/// file is named by its test, not by what it holds (a test changed, its
+/// program rebuilt), so it is made anew each time and renamed over the
+/// last, where the store keeps one there (`store::install`).
+fn fresh(path: &Path) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let extension = path.extension().unwrap().to_str().unwrap();
+    path.with_extension(format!("{}-{n}.{extension}", std::process::id()))
 }
 
 /// The changesets of `layers` (blocks), from beside each one's file, as
@@ -440,10 +456,13 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
 }
 
 /// An image of `layers` (oldest first): them, then their metadata, at
-/// target/images/<BUILD>/<name>.meta, as the store makes an image's.
+/// target/images/<BUILD>/<name>.meta, as the store makes an image's
+/// (but `fresh`).
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
-    picobox_host::store::write_meta(&path, &layers).unwrap();
+    let fresh = fresh(&path);
+    picobox_host::store::write_meta(&fresh, &layers).unwrap();
+    fs::rename(&fresh, &path).unwrap();
     layers.push(Layer::open(&path).unwrap());
     layers
 }

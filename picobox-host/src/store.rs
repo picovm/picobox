@@ -44,8 +44,9 @@
 //!
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.
 //!
-//! Every `pbox` shares the store, so each file is written aside and renamed
-//! into place: no reader, or pull at once, sees one partly written; and
+//! Every `pbox` shares the store, so each file is written aside and linked
+//! into place unless one is there (`install`): no reader, or pull at once,
+//! sees one partly written, nor a file it maps replaced; and
 //! the names, which every pull changes, are changed under a lock
 //! (names.lock), held only for that and for `gc`. A version
 //! is a directory, so `gc` removes an older one's files at once.
@@ -91,7 +92,7 @@ pub(crate) fn aside(path: &Path) -> PathBuf {
 }
 
 /// Write `path` with `write`, into a file of this writer's alone beside it
-/// and then renamed into place.
+/// and then put in place (`install`).
 pub(crate) fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
@@ -103,7 +104,29 @@ pub(crate) fn write_aside(
         fs::remove_file(&tmp)?;
         return Err(e);
     }
-    Ok(fs::rename(&tmp, path)?)
+    Ok(install(&tmp, path)?)
+}
+
+/// Link the file at `tmp` at `path`, unless one is there, and remove `tmp`.
+/// Every path so written is named by what it holds (a digest, a version),
+/// so one there has these bytes; it stays, as a VM may map it (a rename
+/// over it left that mapping's file deleted), made young as a write makes
+/// it (`GRACE`), before the link, so one a gc takes after the touch is
+/// linked again (one taken by a gc that saw it old is gone, as with a
+/// rename, and `name_stored` says so). `tmp` goes whatever fails.
+pub(crate) fn install(tmp: &Path, path: &Path) -> io::Result<()> {
+    let touched = match if_there(File::open(path)) {
+        Ok(Some(there)) => there.set_modified(SystemTime::now()),
+        Ok(None) => Ok(()),
+        Err(e) => Err(e),
+    };
+    let linked = fs::hard_link(tmp, path);
+    fs::remove_file(tmp)?;
+    touched?;
+    match linked {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked,
+    }
 }
 
 /// An image in the store: its manifest's digest (hex) and our files of
@@ -523,6 +546,26 @@ mod tests {
     fn aged(path: &Path) {
         let then = SystemTime::now() - GRACE - Duration::from_secs(60);
         File::open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    /// A file written again where one is (two runs storing the kernel at
+    /// once, or a layer or metadata) is left as it is, the same inode, as
+    /// a VM may map it (a rename over it left its mapping's file deleted),
+    /// but young again, as a write makes it; and nothing is left aside.
+    #[test]
+    fn a_write_keeps_the_file_there() {
+        use std::os::unix::fs::MetadataExt;
+        let data = std::env::temp_dir().join(format!("pbox-aside-{}", process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let path = data.join("kernel");
+        write_aside(&path, |f| Ok(f.write_all(b"bytes")?)).unwrap();
+        let mapped = File::open(&path).unwrap();
+        aged(&path);
+        write_aside(&path, |f| Ok(f.write_all(b"bytes")?)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), mapped.metadata().unwrap().ino());
+        assert!(mapped.metadata().unwrap().modified().unwrap() > SystemTime::now() - GRACE);
+        assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+        fs::remove_dir_all(&data).unwrap();
     }
 
     /// `gc` of an image frees exactly what no other image needs: its name,

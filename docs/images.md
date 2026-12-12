@@ -91,8 +91,9 @@ reads a reference as docker does (`busybox` is
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
-renamed into place, so pulls at once (every `pbox` shares the store) see
-whole files; `names`, which every pull and load (and `pbox gc <image>`) changes, is changed
+linked into place unless one is there (`store::install`: one there has the
+same bytes, being named by them, and stays, as a VM may map it), so pulls
+at once (every `pbox` shares the store) see whole files, never one replaced; `names`, which every pull and load (and `pbox gc <image>`) changes, is changed
 under a lock held for that alone, and for `pbox gc` (readers need none). A test
 forgets the image it named by `oci::forget`, under the same lock, its files left
 for a `pbox gc`. Docker, as a
@@ -170,7 +171,7 @@ target, or a hard link's that isn't UTF-8 fails the conversion, saying
 so (none does yet: every path and link target of the
 112 benchmark images then converted or convertible, 418 layers
 and 1,308,524 entries, was UTF-8). It is written before the blocks are
-renamed into place, so blocks there are a layer converted. The
+put in place, so blocks there are a layer converted. The
 largest, the SWE-bench conda layer's (167,534 paths), is 35 MB.
 
 `store::converted_layers` opens an image's layers if all are converted
@@ -321,8 +322,8 @@ step's layer before the step names it, and a pull or load its
 blobs before naming the manifest, so an eviction beside them (a
 harness evicting each task's image beside another's builds) took a
 layer a build then missed ("a blob of its image is gone"). Every file
-is written aside and renamed, so its mtime is its last write; a layer
-stored again (the same layer, a rebuild) is written again, so young.
+is written aside and put in place, so its mtime is its last write; a layer
+stored again (the same layer, a rebuild) makes the one there young.
 What a name reached until this
 gc (an image `gc <image>` forgets) goes at once, however young, so an
 eviction frees its disk at once; a write of the same digest meanwhile

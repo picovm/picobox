@@ -15,7 +15,7 @@ pub(crate) use layer::{Hashing, Manifest, host_files, image_files, join, name_st
 pub use layer::{changes, layered};
 pub use picobox_init::DEFAULT_PATH;
 
-use crate::store::{aside, convert, converted, if_there, write_aside};
+use crate::store::{aside, convert, converted, if_there, install};
 use registry::{Reference, Version, fetch};
 use ring::digest::SHA256;
 use serde_json::Value;
@@ -84,10 +84,14 @@ fn edit_names(
     write_names(data, &names)
 }
 
-/// Write `names` in place of the names (their lock held).
+/// Write `names` in place of the names (their lock held): aside and
+/// renamed over them, the one file of the store that changes.
 pub(crate) fn write_names(data: &Path, names: &[(String, String)]) -> Result<(), Box<dyn Error>> {
     let text: String = names.iter().map(|(name, hex)| format!("{name} {hex}\n")).collect();
-    write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
+    let path = data.join("oci/names");
+    let tmp = aside(&path);
+    fs::write(&tmp, text)?;
+    Ok(fs::rename(&tmp, path)?)
 }
 
 /// `pbox load`: the image `docker save` writes to `save` (an OCI layout
@@ -175,7 +179,7 @@ pub(crate) fn store_blob(
     let whole = io::Cursor::new(head).chain(body);
     let blocks = converted(data, hex);
     fs::create_dir_all(blocks.parent().unwrap())?;
-    // The blob is written aside as it is read, and renamed into place
+    // The blob is written aside as it is read, and put in place
     // unless it is a layer converted.
     let raw = aside(&blob(data, hex));
     let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: File::create(&raw)? };
@@ -201,7 +205,7 @@ pub(crate) fn store_blob(
         read.rest_checked(hex, from).map(|()| true)
     };
     match keep {
-        Ok(true) => Ok(fs::rename(&raw, blob(data, hex))?),
+        Ok(true) => Ok(install(&raw, &blob(data, hex))?),
         not_kept => {
             let removed = fs::remove_file(&raw);
             not_kept?;
