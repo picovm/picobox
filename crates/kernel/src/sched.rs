@@ -102,10 +102,25 @@ pub fn wake(bits: u64) {
 /// count left alone: nothing they may report changed (an epoll's set,
 /// whose new entries report anyway), so EPOLLET entries see no edge.
 pub fn rouse(bits: u64) {
-    for t in TASKS.get().threads.iter_mut().filter(|t| t.wake_mask & bits != 0) {
+    for (i, t) in TASKS.get().threads.iter_mut().enumerate().filter(|(_, t)| t.wake_mask & bits != 0) {
         if let Run::Blocked { woken, .. } = &mut t.run {
             *woken = true;
+            enqueue(i);
         }
+    }
+}
+
+/// Thread `i` may run now: it joins the run queue's end, unless it is
+/// there or running (a switch from it queues it if it can run). Whatever
+/// makes another thread runnable calls this: a thread made, a wake, an
+/// unpark, a signal sent; the one exception is a deadline passing
+/// (`next_runnable`).
+pub(crate) fn enqueue(i: usize) {
+    let tasks = TASKS.get();
+    let t = &mut tasks.threads[i];
+    if i != tasks.current && !t.queued {
+        t.queued = true;
+        tasks.queue.push_back(i);
     }
 }
 
@@ -235,12 +250,32 @@ pub fn reschedule(regs: &mut Regs) {
     switch(regs, next);
 }
 
-/// The next thread after the current one, round robin, that can run.
+/// The next thread that can run, round robin: the run queue's first that
+/// still can (a thread queued may have exited since, or had its signal
+/// taken by another), once those past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
     let tasks = TASKS.get();
-    let n = tasks.threads.len();
-    let mut others = (1..n).map(|i| (tasks.current + i) % n);
-    others.find(|&i| tasks.threads[i].runnable())
+    if tasks.soonest.is_some_and(|when| when <= time::monotonic()) {
+        queue_past_deadlines();
+    }
+    while let Some(i) = tasks.queue.pop_front() {
+        tasks.threads[i].queued = false;
+        if tasks.threads[i].runnable() {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The clock reached `Tasks.soonest`: each waiting thread past its
+/// deadline joins the run queue, and the soonest of the rest is found.
+fn queue_past_deadlines() {
+    let tasks = TASKS.get();
+    let now = time::monotonic();
+    let past = |i: &usize| tasks.threads[*i].deadline().is_some_and(|when| when <= now);
+    (0..tasks.threads.len()).filter(past).for_each(enqueue);
+    let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
+    tasks.soonest = deadlines.filter(|&when| when > now).min();
 }
 
 /// How long a thread that yielded, with nothing else to run, waits for the
@@ -303,11 +338,19 @@ fn switch(regs: &mut Regs, next: usize) {
             new.get().activate();
         }
         // Current from here: a fault writing its memory is in its space.
-        tasks.current = next;
+        let left = core::mem::replace(&mut tasks.current, next);
         tasks.syscalls = 0;
         set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.arch.restore();
         *regs = t.regs.clone();
+        // Off the CPU, it waits in the run queue if it can run, else for
+        // what will queue it, its deadline among them (`Tasks.soonest`).
+        let me = &tasks.threads[left];
+        if me.runnable() {
+            enqueue(left);
+        } else if let Some(when) = me.deadline() {
+            tasks.soonest = Some(tasks.soonest.map_or(when, |s| s.min(when)));
+        }
     }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
@@ -380,12 +423,13 @@ pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
 /// Wake up to `n` threads parked on `what`, their syscall returning `ret`
 /// (a parked thread is never the running one): how many.
 pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
-    let threads = TASKS.get().threads.iter_mut();
-    let parked = threads.filter(|t| matches!(t.run, Run::Parked { on, .. } if on == what));
+    let threads = TASKS.get().threads.iter_mut().enumerate();
+    let parked = threads.filter(|(_, t)| matches!(t.run, Run::Parked { on, .. } if on == what));
     let mut woken = 0;
-    for t in parked.take(n as usize) {
+    for (i, t) in parked.take(n as usize) {
         t.run = Run::Ready;
         t.regs.finish_syscall(ret);
+        enqueue(i);
         woken += 1;
     }
     woken

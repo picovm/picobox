@@ -11,6 +11,7 @@ use crate::fs::Inode;
 use crate::sched::{ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
+use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -71,6 +72,8 @@ pub(crate) struct Thread {
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
     /// unknown, anything).
     pub(crate) wake_mask: u64,
+    /// In the run queue (`Tasks.queue`).
+    pub(crate) queued: bool,
     pub(crate) regs: Regs,
     pub(crate) arch: ArchState,
 }
@@ -102,6 +105,7 @@ impl Thread {
             saved_sigmask: None,
             awaits: Vec::new(),
             wake_mask: 0,
+            queued: false,
             regs: Regs::default(),
             arch: ArchState::default(),
         }
@@ -119,8 +123,15 @@ impl Thread {
 /// Every thread and process, and the scheduler's state.
 pub(crate) struct Tasks {
     /// Every thread in a slot it keeps for life, so `current` stays valid;
-    /// an exited thread's slot is free for a new one.
+    /// an exited thread's slot is free for a new one once out of `queue`.
     pub(crate) threads: Vec<Thread>,
+    /// The threads that may run but the running one, by slot, in the order
+    /// they came to (`sched::enqueue`).
+    pub(crate) queue: VecDeque<usize>,
+    /// No thread waiting off the queue has a deadline before this (none:
+    /// none has one), so their deadlines are looked at only once the clock
+    /// reaches it (`sched::next_runnable`).
+    pub(crate) soonest: Option<u64>,
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
     /// The running thread's slot in `threads`.
@@ -138,6 +149,8 @@ pub(crate) struct Tasks {
 
 pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     threads: Vec::new(),
+    queue: VecDeque::new(),
+    soonest: None,
     processes: Vec::new(),
     current: 0,
     next_tid: 2,
@@ -291,11 +304,14 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: ParkedOn::Vfork { child: tid }, deadline: None };
     }
-    // An exited thread's slot, the first, or a new one.
-    match tasks.threads.iter().position(|t| !t.live()) {
-        Some(free) => tasks.threads[free] = t,
+    // An exited thread's slot, the first out of the run queue, or a new one.
+    let free = tasks.threads.iter().position(|t| !t.live() && !t.queued);
+    let slot = free.unwrap_or(tasks.threads.len());
+    match free {
+        Some(_) => tasks.threads[slot] = t,
         None => tasks.threads.push(t),
     }
+    crate::sched::enqueue(slot);
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {

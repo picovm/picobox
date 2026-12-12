@@ -38,9 +38,12 @@ waits on, or a switch to it), or past its deadline, it retries. Every wake
 also moves the wake count (`wake_count`), which only says whether anything happened:
 a yield's (below), an epoll edge's (`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
-past its deadline is runnable, as one woken is, so the scheduler looks
+past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a
-syscall that goes on. When no thread can
+syscall that goes on: there it looks at the waiting threads' deadlines
+only once the clock has reached the soonest it knows (`Tasks.soonest`,
+lowered as a thread with a deadline is switched from, found again at
+each look), and those past theirs join the run queue (below). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
@@ -98,7 +101,14 @@ from its own frame; with the FPU, SSE, and AVX state
 it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
-yielded), the next one that can runs, in round-robin order by slot; switching to
+yielded), the next one that can runs, round robin: the threads that
+can run, but the running one, wait in a run queue (`Tasks.queue`, as
+Linux's runqueue), joining its end as they come to (made, woken by a
+change or an unpark, sent a signal, past their deadline, or switched
+from while they still could), so the scheduler takes its first and
+never walks the table; one that can't any more by its turn (it exited,
+or another thread took its signal) is passed over, and an exited
+thread's slot is free only once out of the queue. Switching to
 a thread in another address space loads its page tables. Nearly always
 nothing is due, and the exit path (`sched::syscall_done`, the thread
 found once) sees that in a few tests (the thread ready, no signal it
