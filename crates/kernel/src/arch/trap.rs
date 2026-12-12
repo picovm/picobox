@@ -23,7 +23,8 @@ _start:
     // through a fixed location. Save all the program's registers as a
     // TrapFrame, which is all of a process's state (switching processes
     // swaps it), laid out as an exception's: the CPU's frame (ss, rsp,
-    // rflags, cs, rip), a vector and error code (0 here), the registers.
+    // rflags, cs, rip), a vector (SYSCALL here) and error code (0), the
+    // registers.
     .global syscall_entry
 syscall_entry:
     mov     [rip + user_rsp], rsp
@@ -34,7 +35,7 @@ syscall_entry:
     push    {user_cs}
     push    rcx
     push    0
-    push    0
+    push    {syscall}
     .irp    r, r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
     push    \r
     .endr
@@ -92,6 +93,7 @@ user_rsp:
 "#,
     user_cs = const super::USER_CS,
     user_ds = const super::USER_DS,
+    syscall = const SYSCALL,
     vector = const offset_of!(TrapFrame, vector),
     rip = const offset_of!(TrapFrame, rip),
     rflags = const offset_of!(TrapFrame, rflags),
@@ -122,6 +124,12 @@ pub fn enter_user(frame: &TrapFrame) -> ! {
     unsafe { asm!("mov rsp, {}", "jmp syscall_return", in(reg) frame, options(noreturn)) }
 }
 
+/// The registers of the program in the kernel, at the top of the kernel
+/// stack (at boot, kmain's stack).
+fn user_frame() -> &'static mut TrapFrame {
+    unsafe { &mut *(_start as *const () as *mut TrapFrame).sub(1) }
+}
+
 /// The program's registers, saved by `syscall_entry` or an exception's
 /// stub, in one layout (as Linux's pt_regs): with the FpuState, all of a
 /// process's state. Linux syscall ABI: number in rax, arguments in rdi,
@@ -144,8 +152,8 @@ pub struct TrapFrame {
     r13: u64,
     r14: u64,
     r15: u64,
-    /// An exception's vector and error code (pushed by its stub); 0 for a
-    /// syscall.
+    /// An exception's vector and error code (pushed by its stub); SYSCALL
+    /// and 0 for a syscall.
     vector: u64,
     error: u64,
     /// The CPU's frame, as iret takes it.
@@ -273,6 +281,8 @@ fn canonical(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
+/// A syscall's TrapFrame's vector: past the CPU's.
+const SYSCALL: u64 = 256;
 const DIVIDE_ERROR: u64 = 0;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
@@ -296,6 +306,16 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
             return crate::signal::fault(SIGKILL, SI_KERNEL, cr2, frame);
         }
         return;
+    }
+    // A syscall given a bad pointer (one no mapping permits) faults here:
+    // it is abandoned, its frames with whatever they held, and returns
+    // EFAULT, as on Linux. A fault on a kernel address is a kernel bug.
+    let syscall = user_frame();
+    let user_half = cr2 < crate::mm::USER_END;
+    if frame.vector == PAGE_FAULT && !frame.in_user_mode() && user_half && syscall.vector == SYSCALL
+    {
+        crate::end_syscall(syscall, Err(linux_raw_sys::errno::EFAULT));
+        enter_user(syscall);
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
     // time instead. glibc's ld.so uses rdtsc at startup.

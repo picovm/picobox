@@ -54,11 +54,11 @@ or else:
   it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls, as on a
   file system without extended attributes.
 
-A NULL path is `EFAULT`, as on Linux (Rust's standard library probes
-`statx` and `fstatat` so); so is `prlimit64`'s (and `getrlimit`'s)
-answer asked into memory not mapped writable (`mm::writable`: Chromium
-checks its protected memory is read-only so), and `sched_getaffinity`'s
-(numpy 1.16's OpenBLAS asks for it into NULL). Any other syscall returns
+A bad pointer is `EFAULT`, as on Linux (below): Rust's standard library
+probes `statx` and `fstatat` with a NULL path, Chromium checks its
+protected memory is read-only by asking `prlimit64` for a limit into it,
+and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
+NULL. Any other syscall returns
 `ENOSYS` (programs often
 try one and fall back, as glibc does from `clone3` to `clone`).
 
@@ -82,8 +82,14 @@ runners, and the tests); otherwise `log!` and `missing` do nothing, not
 even format their message.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory with `user.rs`'s helpers (pointers
-unchecked but for `mm::writable`'s one case above: a bad one faults in the kernel, which panics), and reaches the
+reads and writes the program's memory with `user.rs`'s helpers. Pointers
+are not checked: a bad one (an address no mapping permits) faults in the
+kernel, and `arch::handle_exception` abandons the syscall, its frames
+with whatever they held, and returns `EFAULT` (`end_syscall`, then back to
+the program from the top of the kernel stack). What it held stays held
+(a file or pipe it was reading or writing stays borrowed, and its next
+use panics), and what it did stays done: environments are short-lived. A
+fault on a kernel address still panics. It reaches the
 VMM through `host.rs`: `host::call`, one request per VM exit, and over it
 output, stdin, the run's end, and the kernel's log.
 

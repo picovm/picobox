@@ -345,6 +345,12 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             }
         },
     };
+    end_syscall(frame, ret);
+}
+
+/// The syscall `frame` describes returns `ret` (or blocks), and the next
+/// thread to run is in `frame`.
+pub fn end_syscall(frame: &mut TrapFrame, ret: Result<u64>) {
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => {

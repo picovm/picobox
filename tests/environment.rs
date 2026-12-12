@@ -72,6 +72,13 @@ fn environment() {
     let printf = ["printf", "%s|", "a\\b", "two\nlines"];
     assert_eq!(run(&env, "", &printf), out("a\\b|two\nlines|", 0));
     assert_eq!(run(&env, "", &["nosuch"]).1, 127);
+    // A program passing a bad pointer to a syscall gets EFAULT (its exit
+    // code: -14), and the environment answers the next command.
+    let octal: String = bad_pointer_elf().iter().map(|b| format!("\\{b:03o}")).collect();
+    let write = format!("printf '{octal}' > /tmp/bad && chmod +x /tmp/bad");
+    assert_eq!(run(&env, "", &["sh", "-c", &write]), out("", 0));
+    assert_eq!(run(&env, "", &["/tmp/bad"]).1, 256 - 14);
+    assert_eq!(run(&env, "", &["echo", "alive"]), out("alive\n", 0));
 
     let copy = env.fork().unwrap();
     let id = copy.id().to_owned();
@@ -102,6 +109,43 @@ fn environment() {
     assert!(copied.starts_with(&first), "{copied}");
     assert!(copied.ends_with(&format!("copy\n{nonce} 0\n")), "{copied}");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A static x86-64 ELF program whose one syscall, clock_gettime, writes
+/// to address 8, which nothing maps; then exit with its result.
+fn bad_pointer_elf() -> Vec<u8> {
+    const BASE: u64 = 0x40_0000;
+    const CODE: u64 = 64 + 56; // after the ELF header and one program header
+    #[rustfmt::skip]
+    let code = [
+        0xb8, 228, 0, 0, 0, // mov eax, __NR_clock_gettime
+        0xbf, 1, 0, 0, 0,   // mov edi, CLOCK_MONOTONIC
+        0xbe, 8, 0, 0, 0,   // mov esi, 8
+        0x0f, 0x05,         // syscall
+        0x89, 0xc7,         // mov edi, eax
+        0xb8, 60, 0, 0, 0,  // mov eax, __NR_exit
+        0x0f, 0x05,         // syscall
+    ];
+    let size = CODE + code.len() as u64;
+    let mut elf = b"\x7fELF\x02\x01\x01".to_vec();
+    elf.resize(16, 0);
+    elf.extend(2u16.to_le_bytes()); // ET_EXEC
+    elf.extend(0x3eu16.to_le_bytes()); // EM_X86_64
+    elf.extend(1u32.to_le_bytes()); // EV_CURRENT
+    for word in [BASE + CODE, 64, 0] {
+        elf.extend(word.to_le_bytes()); // entry, program and section headers
+    }
+    elf.extend(0u32.to_le_bytes()); // flags
+    for half in [64u16, 56, 1, 64, 0, 0] {
+        elf.extend(half.to_le_bytes()); // sizes and counts
+    }
+    elf.extend(1u32.to_le_bytes()); // PT_LOAD
+    elf.extend(5u32.to_le_bytes()); // PF_R | PF_X
+    for word in [0, BASE, BASE, size, size, 0x1000] {
+        elf.extend(word.to_le_bytes()); // offset, addresses, sizes, align
+    }
+    elf.extend(code);
+    elf
 }
 
 /// What a replay of the journal `file` prints (the commands' output and

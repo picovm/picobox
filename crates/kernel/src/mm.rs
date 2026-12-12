@@ -19,7 +19,7 @@ pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 const STACK_SIZE: u64 = 8 << 20;
 const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
-const USER_END: u64 = 1 << 47;
+pub const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
 /// A read fault in a private file mapping maps the file's pages in this
 /// aligned window around it, as Linux's fault-around does (Linux's 16
@@ -192,14 +192,6 @@ pub fn futex_key(addr: u64) -> Option<u64> {
     let space = space();
     vma_at(&space.vmas, addr).filter(|v| v.shared())?;
     arch::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
-}
-
-/// [addr, addr + len) is mapped writable, for a syscall whose caller counts
-/// on Linux's EFAULT where it isn't (len at most a page).
-pub fn writable(addr: u64, len: u64) -> bool {
-    let vmas = &space().vmas;
-    let ok = |a| vma_at(vmas, a).is_some_and(|v| v.prot & PROT_WRITE != 0);
-    ok(addr) && ok(addr.saturating_add(len - 1))
 }
 
 /// The page tables follow VMAs lazily: the first touch of a page faults

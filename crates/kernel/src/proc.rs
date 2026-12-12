@@ -601,9 +601,11 @@ fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
 /// exit: the thread ends, and its process with its last thread.
 pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
-    if me.clear_tid != 0 {
-        user::bytes_mut(me.clear_tid, 4).fill(0);
-        futex_wake(futex_at(me.clear_tid, 0), 1);
+    // Taken first: at a bad address the write faults, and exit runs again.
+    let clear_tid = core::mem::take(&mut me.clear_tid);
+    if clear_tid != 0 {
+        user::bytes_mut(clear_tid, 4).fill(0);
+        futex_wake(futex_at(clear_tid, 0), 1);
     }
     me.run = Run::Exited;
     let others_live = threads() > 0;
