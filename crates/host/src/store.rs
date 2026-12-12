@@ -795,7 +795,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "65cea22895baf9b0"));
-        assert_eq!((META, digest(&meta).as_str()), (17, "6374b474f806b20e"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "a661243774ef433d"));
+        assert_eq!((META, digest(&meta).as_str()), (17, "0043aad3aaa629c4"));
     }
 }

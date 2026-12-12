@@ -2,7 +2,10 @@
 //! their first change (docs/files.md, I1): a write in the middle, read
 //! through another fd, the rest of the file as it was; an append; a
 //! truncate, then grown again, zeros past the cut; a write through a shared
-//! mapping, which a second process's later mapping sees. With `frames` (in
+//! mapping, which a second process's later mapping sees; and files changed
+//! by name or through an fd closed after, nothing holding them, as a
+//! later lookup sees them (the kernel frees an unchanged file's inode
+//! when nothing holds it, and makes it again). With `frames` (in
 //! the VM only), the frames that reading one opened to write, a truncate,
 //! and a write after `mprotect` take.
 
@@ -86,7 +89,31 @@ fn main() -> u64 {
     pread(fd, &mut got, 0);
     let text = core::str::from_utf8(&got);
     println!("read as {:?}, then written: the file {text:?}", first as char);
+    unheld();
     0
+}
+
+/// A mode, a time, data, and a count of names changed, each with nothing
+/// left holding the file: a lookup after finds them changed.
+fn unheld() {
+    syscall4(__NR_fchmodat, AT_FDCWD as u64, c"lower/b".as_ptr() as u64, 0o600, 0);
+    let times = [
+        timespec { tv_sec: 0, tv_nsec: UTIME_OMIT as i64 },
+        timespec { tv_sec: 1 << 30, tv_nsec: 0 },
+    ];
+    let (d, at) = (c"lower/d".as_ptr() as u64, times.as_ptr() as u64);
+    syscall4(__NR_utimensat, AT_FDCWD as u64, d, at, 0);
+    let fd = guest::open(c"lower/f", O_WRONLY) as u64;
+    guest::write(fd, b"F");
+    guest::close(fd);
+    syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/two".as_ptr() as u64, 0);
+    let mode = guest::stat(c"lower/b", 0).unwrap().st_mode & 0o777;
+    let mtime = guest::stat(c"lower/d", 0).unwrap().st_mtime;
+    let mut f = [0u8; 2];
+    guest::read(guest::open(c"lower/f", O_RDONLY) as u64, &mut f);
+    let nlink = guest::stat(c"data/one", 0).unwrap().st_nlink;
+    let f = core::str::from_utf8(&f);
+    println!("unheld, then looked up: mode {mode:o}, mtime {mtime}, data {f:?}, names {nlink}");
 }
 
 /// Opening a file from the image to write, reading it, and mapping it

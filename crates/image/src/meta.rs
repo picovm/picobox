@@ -44,7 +44,7 @@ pub struct Dentry {
 
 /// A file, symlink, directory, or character device: 40 bytes.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Dinode {
     /// Type and permissions, as in `st_mode` (a layer's: with flags).
     pub mode: u32,

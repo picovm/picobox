@@ -15,7 +15,8 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{RefCell, RefMut};
+use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
 use kernook_abi::Log;
 use kernook_image::PROC_FILES;
@@ -24,6 +25,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 pub type InodeRef = Rc<RefCell<Inode>>;
+/// An image inode's place in `INODES`: the inode made of it, if one lives.
+pub type Slot = Option<core::ptr::NonNull<RefCell<Inode>>>;
 
 /// Symlinks one path may pass through, as Linux.
 const MAX_SYMLINKS: u32 = 40;
@@ -47,6 +50,8 @@ pub struct Inode {
     /// and not gone: its path (`path_of`) needs no walk of the parent's
     /// names then.
     dentry: u32,
+    /// An image inode changed (`keep`), or a directory: its slot holds it too.
+    kept: bool,
     pub kind: Kind,
 }
 
@@ -250,6 +255,7 @@ impl Inode {
     /// (a write, a truncate, a write to a shared mapping). None, still
     /// lower, if RAM can't hold them.
     fn copy_up(&mut self, len: u64) -> Option<&mut Vec<u64>> {
+        self.keep();
         let image_pages = self.data().image_pages;
         if image_pages > 0 {
             let pages = image_pages.min(len.div_ceil(PAGE));
@@ -376,6 +382,17 @@ impl Drop for Inode {
         if let Kind::File(data) = &self.kind {
             data.frames.iter().copied().filter(|&f| f != 0).for_each(frame::put);
         }
+        // An image inode's slot is its alone: no other is made of its
+        // dinode while it lives (and none once its last name is gone).
+        if let Some(slot) = INODES.get().get_mut(self.ino as usize - 1) {
+            // One not kept is made again as the image has it: a change made
+            // without keeping it (`change`, `copy_up`) would be lost.
+            // (A closure, so that a release build reads nothing.)
+            let image = || META.get().inodes[self.ino as usize - 1];
+            let copied = matches!(&self.kind, Kind::File(data) if !data.frames.is_empty());
+            debug_assert!(self.kept || self.dinode == image() && !copied, "{} lost", self.ino);
+            *slot = None;
+        }
     }
 }
 
@@ -397,21 +414,24 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 static META: Global<Meta<'static>> = Global::new(Meta::EMPTY);
 static ROOT: Global<Option<InodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// The inodes made of the image's dinodes, by their place in the metadata, each
-/// kept while it has a name: a name not looked up yet holds no inode, and
-/// an inode made again would be a second copy of the file. A hard link's
-/// names are one dinode, so they find one inode. Off the heap, in memory
-/// the host zeroed (`frame::init`): a slot reads `None` (zero) until
-/// written, and a page of slots never written is never backed.
-static INODES: Global<&mut [Option<InodeRef>]> = Global::new(&mut []);
-const _: () = assert!(size_of::<Option<InodeRef>>() == kernook_abi::INODE_SLOT_BYTES as usize);
+/// The inodes made of the image's dinodes, by their place in the
+/// metadata, each there while it lives, so that a name's lookup finds the
+/// one inode of its file (a hard link's names are one dinode): one held (open,
+/// mapped, a cwd), changed from the image's (`keep`), or a directory. Any
+/// other, merely looked up, is freed when its last holder lets go,
+/// clearing its slot (`Inode`'s `Drop`), and made again by the next
+/// lookup. Off the heap, in memory the host zeroed (`frame::init`): a
+/// slot reads `None` (zero) until written, and a page of slots never
+/// written is never backed.
+static INODES: Global<&mut [Slot]> = Global::new(&mut []);
+const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 pub fn tree_root() -> InodeRef {
     ROOT.get().clone().unwrap()
 }
 
 /// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
-pub fn init(meta: Meta<'static>, inodes: &'static mut [Option<InodeRef>]) {
+pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
     *META.get() = meta;
     // The metadata's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = meta.inodes.len() as u64;
@@ -430,7 +450,7 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
     }
 }
 
-/// An inode made of the metadata's dinode `ino`, found by `dentry`, kept in `INODES`.
+/// An inode made of the metadata's dinode `ino`, found by `dentry`, in `INODES`.
 fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let meta = *META.get();
     let mut dinode = meta.inodes[ino as usize];
@@ -445,8 +465,13 @@ fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
         S_IFCHR => Kind::Dev(Dev::numbered(dinode.off)),
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
-    let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, dentry, kind }));
-    INODES.get()[ino as usize] = Some(inode.clone());
+    let kept = matches!(kind, Kind::Dir(_) | Kind::Proc(_));
+    let n = Inode { ino: ino as u64 + 1, dinode, parent, dentry, kept, kind };
+    let inode = Rc::new(RefCell::new(n));
+    // A directory's slot holds a count of its own (its `Dir` is state), as
+    // does a file of /proc's (its record, its `off` taken, isn't the image's).
+    let at = if kept { Rc::into_raw(inode.clone()) } else { Rc::as_ptr(&inode) };
+    INODES.get()[ino as usize] = core::ptr::NonNull::new(at.cast_mut());
     inode
 }
 
@@ -458,7 +483,7 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     let dinode =
         Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
     let ino = *NEXT_INO.get();
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kept: false, kind }))
 }
 
 pub fn is_dir(inode: &InodeRef) -> bool {
@@ -468,7 +493,25 @@ pub fn is_dir(inode: &InodeRef) -> bool {
     )
 }
 
+/// `inode`'s record to change (its mode, ids, time, or count of names):
+/// an image inode's kept from now on.
+pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
+    let mut n = inode.borrow_mut();
+    n.keep();
+    n
+}
+
 impl Inode {
+    /// An image inode at its first change from the image's dinode or data:
+    /// kept from now on by a count its slot holds, as it can't be made
+    /// again. (The kernel's own, past the image's, are their directory's.)
+    pub fn keep(&mut self) {
+        if let Some(Some(slot)) = INODES.get().get(self.ino as usize - 1).filter(|_| !self.kept) {
+            self.kept = true;
+            unsafe { Rc::increment_strong_count(slot.as_ptr()) };
+        }
+    }
+
     /// A directory's inode and `Dir`.
     fn dir(&mut self) -> Result<(&Dinode, &mut Dir)> {
         match self {
@@ -522,9 +565,11 @@ fn lookup_one(dir: &InodeRef, name: &[u8]) -> Option<(Place, Option<InodeRef>)> 
     }
     d.hint = at as u32;
     let ino = children[at].ino;
-    let inode = INODES.get()[ino as usize]
-        .clone()
-        .unwrap_or_else(|| from_image(ino, dinode.off + at as u32, Rc::downgrade(dir)));
+    let inode = match INODES.get()[ino as usize] {
+        // Alive (its `Drop` clears the slot): one holder more.
+        Some(p) => Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) })),
+        None => from_image(ino, dinode.off + at as u32, Rc::downgrade(dir)),
+    };
     Some((place, Some(inode)))
 }
 
@@ -746,12 +791,13 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     unname(&w.dir, w.name, place, inode);
     let mut n = inode.borrow_mut();
     n.dinode.nlink -= 1;
-    // A directory has one name, whatever its count says.
-    if n.dinode.nlink == 0 || matches!(n.kind, Kind::Dir(_)) {
-        // The kernel's own inodes, past the image's, aren't there.
-        if let Some(slot) = INODES.get().get_mut(n.ino as usize - 1) {
-            *slot = None;
-        }
+    // A directory has one name, whatever its count says. Its last gone, a
+    // kept image inode's slot lets go of it: it lives while held, marked
+    // kept so that a change through an fd then counts it no more.
+    if n.dinode.nlink > 0 && !matches!(n.kind, Kind::Dir(_)) {
+        n.keep();
+    } else if core::mem::replace(&mut n.kept, true) {
+        unsafe { Rc::decrement_strong_count(Rc::as_ptr(inode)) };
     }
     Ok(())
 }
@@ -768,7 +814,7 @@ pub fn link(inode: &InodeRef, w: &Walk) -> Result<()> {
         return Err(ENOENT);
     }
     name_it(&w.dir, w.name, place, inode.clone());
-    inode.borrow_mut().dinode.nlink += 1;
+    change(inode).dinode.nlink += 1;
     Ok(())
 }
 

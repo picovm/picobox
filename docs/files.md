@@ -96,9 +96,18 @@ looking up or adding a name: see the measurements); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
 the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
-heap: `memory.md`), each kept until its last name goes (a directory, its one name):
-a name not looked up yet holds no inode, so an inode made twice would free
-its pages twice, and a hard link's names, one dinode, find one inode. A lookup tries the added names, then
+heap: `memory.md`), each there while it lives, so a hard link's names,
+one dinode, find one inode, and an inode made twice can't free its
+pages twice. A slot holds no count of its own: a file merely looked up
+(a stat, a lookup on the way) is freed when its last holder (an open
+file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
+clearing the slot, and the next lookup makes it again from its dinode.
+A directory, and a file at its first change from the image, is held by
+its slot too (`Inode::keep`), until its last name goes (a directory, its
+one name): a change goes through one of two places, `copy_up` for its
+data and `fs::change` for its record (mode, ids, time, count of names),
+and in a debug build an inode freed unkept that differs from the image's
+(its record, or pages copied up) panics, so a path that forgot is caught. A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first,
 `hint`), comparing each dentry's first eight name bytes (`meta::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from

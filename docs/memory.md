@@ -123,9 +123,11 @@ Image files changed in place). When RAM is all used, a write is
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
-such a step. An image file keeps one inode until its last name goes
-(`fs::INODES`, by dinode, above): a name not looked up yet holds none, and a
-second inode, a hard link's other name's, would be a second copy.
+such a step. An image file's inode (`fs::INODES`, by dinode, above)
+lives while something holds it or it differs from the image's, a
+directory's until its name goes (`files.md`): a walk that stats every
+name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a
+SWE-bench django image, where keeping all of them held 8.6 MB.
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django

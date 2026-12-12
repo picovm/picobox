@@ -36,6 +36,9 @@ const FIXTURE: &[(&str, Content)] = &[
     // copyup.rs's: 64 pages and some.
     ("data/big", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
     ("data/big2", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
+    // copyup.rs's: one file, two names.
+    ("data/one", Content::File(b"one\n", 0o644)),
+    ("data/two", Content::Link("data/one")),
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
@@ -72,7 +75,8 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
                 fs::set_permissions(&path, unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
             }
             Content::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
-            _ => unreachable!("the fixture has files and symlinks"),
+            Content::Link(target) => fs::hard_link(dir.join(target), &path).unwrap(),
+            _ => unreachable!("the fixture has files, symlinks, and links"),
         }
     }
     let outcome = native(Command::new(program).args(args).current_dir(&dir));

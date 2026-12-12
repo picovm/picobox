@@ -83,6 +83,28 @@ print(z - free(), held)";
     assert!(pages[0] < 50, "200 children lost {} pages", pages[0]);
 }
 
+/// A file from the image deleted while open, then written through its fd
+/// (copied up) and closed, is freed with its frames: the change after its
+/// last name went once kept it for the slot that table of inodes holds,
+/// with nothing left to let it go. Prints the KiB lost, then what the
+/// write took while open (which shows the measure sees it).
+#[test]
+fn a_file_deleted_then_written_is_freed() {
+    let script = "import os
+free = lambda: os.sysconf('SC_AVPHYS_PAGES') * 4
+before = free()
+fd = os.open('/etc/passwd', os.O_RDWR)
+os.unlink('/etc/passwd')
+os.write(fd, b'x' * (16 << 20))
+held = before - free()
+os.close(fd)
+print(before - free(), held)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert!(kib[1] >= 16 << 10, "the write took {} KiB: the measure sees nothing", kib[1]);
+    assert!(kib[0] < 1 << 10, "{} KiB lost", kib[0]);
+}
+
 /// One file page mapped 70,000 times (more than a u16 counts), then
 /// 4,999 of them unmapped: the page stays the file's, and a file written
 /// next gets frames of its own. With 16-bit counts this one wrapped,

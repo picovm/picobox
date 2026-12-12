@@ -628,7 +628,7 @@ pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
 /// ignores it).
 fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
-    let mut n = inode.borrow_mut();
+    let mut n = fs::change(inode);
     if n.dinode.mode & S_IFMT == S_IFLNK {
         return Err(EOPNOTSUPP);
     }
@@ -653,7 +653,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
             (t.tv_sec, t.tv_nsec)
         }
     };
-    let mut n = inode.borrow_mut();
+    let mut n = fs::change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}
         UTIME_NOW => n.dinode.mtime = crate::time::realtime_ns(),
@@ -672,8 +672,8 @@ pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
 
 /// No permission checks, as for root; -1 leaves an id as it is.
 fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let n = &mut inode.borrow_mut().dinode;
-    for (id, new) in [(&mut n.uid, uid as u32), (&mut n.gid, gid as u32)] {
+    let n = &mut *fs::change(inode);
+    for (id, new) in [(&mut n.dinode.uid, uid as u32), (&mut n.dinode.gid, gid as u32)] {
         if new != u32::MAX {
             *id = new;
         }
