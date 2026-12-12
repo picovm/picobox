@@ -74,9 +74,12 @@ files as a socketpair does (Python's multiprocessing forkserver passes
 fds so). A
 `socketpair` is two Unix sockets, stream or seqpacket, connected at
 once (`files.md` has the rest). An unnamed sender (a socketpair's end,
-an unbound client) has an empty address in a receive. Abstract names,
-datagrams, and the abstract name Linux binds an unbound socket to at
-`listen` aren't there.
+an unbound client) has an empty address in a receive. Abstract names (a
+leading NUL) aren't there: binding one is `EINVAL`, and connecting to one
+is refused, as Linux answers for a name no one bound, so libxcb goes on
+to the X server's path (Xvfb binds both); both are logged as missing.
+Datagrams, and the abstract name Linux binds an unbound socket to at
+`listen`, aren't there either.
 
 The VMM is the boundary, so it decides where the guest may go: the
 internet only. Loopback and unspecified addresses answer `ECONNREFUSED`,

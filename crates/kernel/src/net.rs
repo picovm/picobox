@@ -154,6 +154,9 @@ fn parse(addr: &[u8]) -> Result<(u16, bool)> {
 /// port 0 picks a free one, from Linux's ephemeral range.
 fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     if s.family == AF_UNIX {
+        if abstract_name(addr) {
+            return Err(EINVAL);
+        }
         // A socket file at the path, which connects find the socket by.
         let (dir, name) = fs::resolve_parent(&fd::cwd(), unix_path(addr)?)?;
         let mode = S_IFSOCK | 0o777 & !fd::files().umask;
@@ -181,6 +184,16 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     local[2..4].copy_from_slice(&port.to_be_bytes());
     s.local = Some(local);
     Ok(())
+}
+
+/// Whether a sockaddr_un names an abstract socket (a leading NUL), which
+/// there are none of: a bind fails (EINVAL), a connect is refused.
+fn abstract_name(addr: &[u8]) -> bool {
+    let named = addr.len() > 3 && addr[2] == 0;
+    if named {
+        host::missing(format_args!("abstract Unix socket names"));
+    }
+    named
 }
 
 /// A sockaddr_un's path (abstract names, with a leading NUL, aren't
@@ -258,6 +271,12 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     if s.family == AF_UNIX {
+        // No abstract name is bound, so none listens: refused, as Linux's
+        // answer for one no one bound, after which libxcb tries the X
+        // server's path.
+        if abstract_name(addr) {
+            return Err(ECONNREFUSED);
+        }
         let file = fs::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
         let listener = UNIX.get().get(&file.borrow().ino).and_then(Weak::upgrade);
         let listening = |l: &SocketRef| !Rc::ptr_eq(l, &socket) && l.borrow().queue.is_some();

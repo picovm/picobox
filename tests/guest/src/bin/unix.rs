@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EINVAL, EPIPE};
+use guest::errno::{ECONNREFUSED, EINVAL, EPIPE};
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SO_PASSCRED,
@@ -152,5 +152,13 @@ fn main() -> u64 {
     let written = groups[..n].iter().all(|&g| g != u32::MAX);
     println!("getresuid: {} {}", ids[..3] == [uid; 3], ids[3] == u32::MAX);
     println!("getgroups: {} {}", written, groups[n] == u32::MAX);
+    // An abstract name (a leading NUL) no one bound refuses, as Linux's, so
+    // libxcb tries the X server's path next.
+    let mut abs = [0u8; 12];
+    abs[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    abs[3..10].copy_from_slice(b"nobody1");
+    let s = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
+    let r = guest::syscall3(__NR_connect, s, abs.as_ptr() as u64, abs.len() as u64);
+    guest::println!("abstract, unbound: ECONNREFUSED {}", -r == ECONNREFUSED as i64);
     0
 }
