@@ -46,14 +46,12 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
 /// touch, where the image would start: a write past RAM faults.
 const RAM: usize = 2 << 20;
 
-/// `bytes` as one VM's steps, each what a guest chooses: a frame walk's
-/// registers (0, then rip, rsp, and rbp: skipped since the profiler's
-/// walk is the host's, `profile::walk`, reading through the VMM's checked
-/// `Vm::kernel_memory`, out of the fuzz's reach), or a hypercall (any other
-/// byte): its port write (a length byte, below 9, and those bytes), then
-/// bytes written at HYPERCALL_BUF_ADDR (a u16 length, and those bytes; the
-/// rest of the buffer as the last step left it). The VM ends at its
-/// first exit or error; a stop is gone on from, as `Vm::run` does.
+/// `bytes` as one VM's steps, each a hypercall a guest chooses, after a
+/// byte that starts it (any: the found inputs begin each step with one):
+/// its port write (a length byte, below 9, and those bytes), then bytes
+/// written at HYPERCALL_BUF_ADDR (a u16 length, and those bytes; the rest
+/// of the buffer as the last step left it). The VM ends at its first exit
+/// or error; a stop is gone on from, as `Vm::run` does.
 pub fn steps(mut bytes: &[u8]) {
     let (tcp, _, peer) = peers();
     // Connections accepted before are bytes to read, then the end.
@@ -66,11 +64,7 @@ pub fn steps(mut bytes: &[u8]) {
     let guard = unsafe { memory.as_mut_slice().as_mut_ptr().add(RAM) };
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
-    while let [kind] = take(&mut bytes, 1) {
-        if *kind == 0 {
-            let _: [[u8; 8]; 3] = [(); 3].map(|_| word(&mut bytes));
-            continue;
-        }
+    while let [_] = take(&mut bytes, 1) {
         let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
         let port = take(&mut bytes, port_len).to_vec();
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
@@ -80,7 +74,8 @@ pub fn steps(mut bytes: &[u8]) {
         let Request { op, .. } = read_head(buf);
         let data = &mut buf[REQUEST_HEAD..];
         // A sockaddr (sockaddr_in's, sockaddr_in6's) is the peers' port on
-        // loopback; a WAIT waits a millisecond at most.
+        // loopback; a WAIT waits a millisecond at most: one with no
+        // deadline (FOREVER) would block the fuzzer for good.
         if matches!(op, DIAL | SEND) {
             data[2..4].copy_from_slice(&peer.to_be_bytes());
             data[4..8].copy_from_slice(&[127, 0, 0, 1]);
