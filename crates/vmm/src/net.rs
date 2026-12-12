@@ -118,10 +118,10 @@ impl Net {
         let data = &request[REQUEST_HEAD..];
         let out = &mut answer[ANSWER_HEAD..];
         // The VMM is the boundary: whatever the guest asks, it dials only
-        // internet addresses.
+        // internet addresses. The kernel checks a program's first, so a
+        // DIAL of none is a bad kernel's, and the unwraps end its VM.
         let to = socket_addr(data);
         let (result, extra) = match (op, self.channels.get(&channel).map(|(ch, _)| ch)) {
-            (DIAL, _) if to.is_none() => (-libc::EAFNOSUPPORT as i64, 0),
             (DIAL, _) if flags != DIAL_AGAIN => match dial(flags, to.unwrap()) {
                 Ok(dialed) => {
                     self.channels.insert(channel, dialed);

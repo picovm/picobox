@@ -121,8 +121,10 @@ memory's ends. A request only a taken-over kernel sends harms only its
 own guest: a DIAL with DIAL_AGAIN on a datagram channel `connect`s the host's
 UDP socket, which then takes datagrams from that peer alone (the kernel
 connects a datagram socket in the guest and never sends it). What its programs choose is checked as Linux would: a
-sockaddr not an internet one fails with `EAFNOSUPPORT`, as `network.md`
-says.
+sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
+`network.md` says, so a DIAL of one is a taken-over kernel's, and ends
+the VM; a datagram SEND's sockaddr, which comes with each send, the VMM
+checks too.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
 the KVM VM, guest RAM, the image, and the guest's dialed channels

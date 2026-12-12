@@ -145,15 +145,14 @@ fn a_failed_dial_makes_no_channel() {
     assert_eq!(call(RECV, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
-/// The VMM is the boundary: a DIAL of anything but an internet address,
-/// whatever the guest asks, fails (EAFNOSUPPORT), and so does a datagram
-/// to one.
+/// The VMM is the boundary: a datagram to anything but an internet
+/// address, whatever the guest asks, fails (EAFNOSUPPORT). (A DIAL of
+/// one, which the kernel never sends, ends the VM.)
 #[test]
 fn only_internet_addresses() {
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
     let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
     let none = [0; 16];
-    assert_eq!(call(DIAL, DIAL_STREAM, &none).0, -libc::EAFNOSUPPORT as i64);
     assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
     let to = [&none[..], b"x"].concat();
     assert_eq!(call(SEND, 0, &to).0, -libc::EAFNOSUPPORT as i64);
@@ -178,7 +177,8 @@ fn length(seed: &mut u64, most: u64) -> u64 {
 /// calls of random heads, lengths, and bytes, on stdin, two streams and a
 /// datagram channel with bytes to take, and ones not dialed), the call
 /// is answered, a count, a time, or -errno, a RECV's data as long as it
-/// says, or the VMM panics on a slice past its end, which ends the VM.
+/// says, or the VMM panics (on a slice past its end, or a DIAL of no
+/// internet address), which ends the VM.
 /// (RELEASE, which `Vm::run` answers itself, is lib.rs's unit test's.)
 /// The bytes start with zeros, so a WAIT doesn't wait (its timeout is 0)
 /// and a sockaddr isn't an internet one (nothing dials out).
