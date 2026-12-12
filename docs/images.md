@@ -18,17 +18,15 @@ by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
-our layers are one per layer blob, and once a layer is converted its
-blob is removed (`store::layers`; 2026-11-13: the
-blobs were 74 GB on this host, beside 156 GB of our layers; removing
-the 668 already converted took `oci/blobs` to 3.9 GB, 445 left, mostly
-manifests and configs, and the host's free disk from 102 to 172 GB), so our layer is its only copy (a conversion at once of the same layer
-that finds its blob gone maps the one that finished first); a
-layer counts as here, for a pull or a load, if either is (`store::here`):
-a pull fetches only what neither has, and a load skips a blob already
-converted. So a bump of `LAYER` costs a pull of every image again (and,
-for an image built here, its `docker save | nook load` again), and until
-then a run of it fails, saying so; a bump of `META` costs nothing more,
+our layers are one per layer blob, and a layer's blob is kept once it
+is converted (blobs are kept until done, so that
+`LAYER`'s bump converts from them; from 2026-11-13 until
+then they had been removed, which took the host's free disk from 102 to
+172 GB, and a layer converted in that time has no blob: it is pulled,
+or for an image built here loaded, again). A layer counts as here, for
+a pull, if either is (`store::here`): a pull fetches only what neither
+has. A run of an image a layer of which has neither fails, saying to
+pull it again; a bump of `META` costs nothing more,
 as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).

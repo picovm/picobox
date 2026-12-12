@@ -2,17 +2,17 @@
 //! each file as the registry serves it and named by its digest, and our
 //! layers converted from them (each layer once, whatever images share it),
 //! with each image's metadata, which merges its layers. A layer's blob is
-//! removed once it is converted (2026-11-13: the blobs were
-//! a third of the store), so our layer is its only copy, and a `LAYER` bump
-//! pulls (or loads) the image again.
+//! kept once it is converted,
+//! so a `LAYER` bump converts again from it; a layer whose blob an
+//! earlier store removed is pulled (or loaded) again.
 //!
 //! ```text
 //! oci/
 //!   names                a line per reference: it in full (docker.io/
 //!                        library/busybox:musl), a space, and its
 //!                        manifest's digest (hex)
-//!   blobs/sha256/<hex>   manifests, configs, and layers not yet
-//!                        converted, by their digest
+//!   blobs/sha256/<hex>   manifests, configs, and layers, by their
+//!                        digest
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it
 //! layers/ours.<i>.<v>    our layer over every image (`import::ours`), kept
@@ -117,9 +117,6 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
     let _lock = lock_names(data)?;
     for entry in fs::read_dir(layout.join("blobs/sha256"))? {
         let entry = entry?;
-        if converted(data, entry.file_name().to_str().ok_or("a blob's name")?).exists() {
-            continue; // a layer already ours: its blob would only be kept
-        }
         fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
@@ -534,9 +531,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
         let hex = sha256_hex(digest(descriptor)?)?;
         let path = converted(data, hex);
         if !path.exists() {
-            // A conversion at once removes the blob after its rename: so the
-            // blob is asked after first, and a failure checked against it.
-            if !blob(data, hex).exists() && !path.exists() {
+            if !blob(data, hex).exists() {
                 let error = format!("layer {hex} gone: pull the image again (or load its build)");
                 return Err(error.into());
             }
@@ -545,7 +540,6 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
             if !path.exists() {
                 written?;
             }
-            if_there(fs::remove_file(blob(data, hex)))?;
         }
         files.push(Layer::open(&path)?);
     }
@@ -857,7 +851,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "48c2e4a08aba2903"));
-        assert_eq!((META, digest(&meta).as_str()), (22, "776a73921669f461"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "fe8e8c29cccb8d9d"));
+        assert_eq!((META, digest(&meta).as_str()), (22, "fcd3945ea31e70e6"));
     }
 }
