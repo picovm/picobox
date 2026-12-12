@@ -94,7 +94,7 @@ clone:
     xor     edx, edx
     xor     r10d, r10d
     xor     r8d, r8d
-    mov     eax, 56
+    mov     eax, {clone}
     syscall
     test    rax, rax
     jnz     1f
@@ -108,9 +108,11 @@ clone:
     // Where SIGCHLD's handler returns: rt_sigreturn.
     .global restorer
 restorer:
-    mov     eax, 15
+    mov     eax, {rt_sigreturn}
     syscall
-"#
+"#,
+    clone = const linux_raw_sys::general::__NR_clone,
+    rt_sigreturn = const linux_raw_sys::general::__NR_rt_sigreturn,
 );
 
 unsafe extern "C" {

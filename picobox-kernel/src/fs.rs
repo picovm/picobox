@@ -564,8 +564,10 @@ impl Vnode {
         // The map's slots up to the page are on the heap, whose room used
         // up ends the run. So a write far past the data (a sparse file) is
         // ENOSPC instead, as on a full tmpfs, if growing the slots could take
-        // what is left.
-        let may_take = (index as u64 + 1) * 8 * size_of::<u64>() as u64;
+        // what is left: up to eight times the slots, as the new block's size
+        // class takes up to four times them and its alignment as much again.
+        const GROWTH: u64 = 8;
+        let may_take = (index as u64 + 1) * GROWTH * size_of::<u64>() as u64;
         if index >= frames.capacity() && may_take > crate::heap::left() {
             missing!("a sparse file's page map past the heap's room (ENOSPC)");
             return None;
