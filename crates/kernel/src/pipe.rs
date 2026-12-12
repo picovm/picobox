@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::ucred;
+use linux_raw_sys::net::{MSG_PEEK, MSG_TRUNC, ucred};
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
@@ -209,15 +209,17 @@ impl Ends {
     /// its first byte. A read goes up to a message with files and through
     /// it, and stops before another sender's if `passcred` asks for
     /// credentials,
-    /// as Linux's; a packet's read takes one message. A `peek` (MSG_PEEK)
-    /// copies what the read would take and leaves it there, passing
-    /// nothing. With nothing there yet but more to come, it waits, or fails
-    /// if `nonblock`.
+    /// as Linux's; a packet's read takes one message. A peek (MSG_PEEK in
+    /// `flags`) copies what the read would take and leaves it there,
+    /// passing nothing. With MSG_TRUNC a packet's read says its whole
+    /// length, however much was copied, as Linux's datagram sockets do
+    /// (iproute2 sizes its buffer so). With nothing there yet but more to
+    /// come, it waits, or fails if `nonblock`.
     pub fn recv(
         &self,
         out: &mut [u8],
         nonblock: bool,
-        peek: bool,
+        flags: u32,
         passcred: bool,
     ) -> Result<(usize, Passed)> {
         let Some(rx) = &self.rx else { return Ok((0, Default::default())) };
@@ -255,8 +257,9 @@ impl Ends {
         };
         let n = end.min(out.len());
         copy_front(buf, &mut out[..n]);
-        if peek {
-            return Ok((n, Default::default()));
+        let said = if packets && flags & MSG_TRUNC != 0 { end } else { n };
+        if flags & MSG_PEEK != 0 {
+            return Ok((said, Default::default()));
         }
         // A packet goes whole, what didn't fit dropped.
         let taken = if packets { end } else { n };
@@ -280,7 +283,7 @@ impl Ends {
             pipe.reads += 1;
             sched::wake(room);
         }
-        Ok((n, passed))
+        Ok((said, passed))
     }
 
     /// A write, passing `files` too. A writer ahead of its reader waits (or

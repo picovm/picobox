@@ -270,7 +270,10 @@ there either.
 A Unix datagram socket (Postfix's master and its postlogd, syslog's
 `/dev/log`) is its own queue of datagrams, a packet pipe (`pipe::Ends`
 whose two ends are the same pipe, `Pipe::datagram`): a read takes one
-datagram, dropping what doesn't fit, and waits on the pipe's read side
+datagram, dropping what doesn't fit (with `MSG_TRUNC` it says the
+datagram's whole length, a peek too, as Linux's: so does a seqpacket
+socket's and a netlink answer's, iproute2's `ip` sizing its buffer by a
+peek of it into none), and waits on the pipe's read side
 (a read of none waits however the socket shuts its write half); `bind`
 names it by path as a stream's. A send goes into the queue of the
 datagram socket bound at its address, or at the path it connected to

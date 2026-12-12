@@ -335,8 +335,7 @@ pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64)
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
-    let peek = flags as u32 & MSG_PEEK != 0;
-    let received = recv(&socket, mm::bytes_mut(buf, len as usize)?, nonblock, peek)?;
+    let received = recv(&socket, mm::bytes_mut(buf, len as usize)?, nonblock, flags as u32)?;
     if addr != 0 {
         mm::write_with_len(&received.from, addr, addr_len)?;
     }
@@ -481,9 +480,11 @@ pub fn send(
 }
 
 /// A receive: the bytes, who sent them, and what came with them; a peek
-/// (MSG_PEEK) leaves the bytes for the next: wget reads a response's head
-/// so, and Chromium and chromedriver peek over loopback.
-pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
+/// (MSG_PEEK in `flags`) leaves the bytes for the next: wget reads a
+/// response's head so, and Chromium and chromedriver peek over loopback.
+/// A datagram's in the guest with MSG_TRUNC says its whole length
+/// (`pipe::Ends::recv`).
+pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> Result<Received> {
     let s = &mut *socket.borrow_mut();
     let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
     let (ends, from) = match &mut s.state {
@@ -493,10 +494,10 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
         // A datagram's sender is not kept: unnamed too.
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Netlink(ends) => (ends, Addr::Netlink.bytes()),
-        State::Host(host) => return host.recv(out, nonblock, peek, 0),
+        State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
         _ => return Err(ENOTCONN),
     };
-    let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
+    let (n, passed) = ends.recv(out, nonblock, flags, passcred)?;
     Ok(Received { len: n as u64, from, passed })
 }
 
@@ -864,7 +865,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(HYPERCALL_BUF_SIZE)];
     let peek = flags as u32 & MSG_PEEK != 0;
-    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, peek)?;
+    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, flags as u32)?;
     let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
     // A host stream may hold more than the buffer took: more while each
@@ -879,7 +880,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         full = len == buf.len();
         buf.truncate(len);
     }
-    let n = buf.len() as u64;
+    // What was copied, or a datagram's whole length, past it (MSG_TRUNC).
+    let n = (buf.len() as u64).max(len);
     let mut rest = &buf[..];
     for b in bufs {
         let k = rest.len().min(b.len());

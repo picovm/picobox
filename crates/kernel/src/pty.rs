@@ -156,7 +156,7 @@ impl End {
     /// A read, as a pipe's; but the terminal closed, the master's is EIO,
     /// as Linux's (Python's pty and pexpect take it for the end).
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
-        let n = self.ends.recv(out, nonblock, false, false)?.0;
+        let n = self.ends.recv(out, nonblock, 0, false)?.0;
         if n == 0 && self.is_master() && !out.is_empty() { Err(EIO) } else { Ok(n) }
     }
 

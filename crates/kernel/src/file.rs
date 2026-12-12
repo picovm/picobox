@@ -171,8 +171,8 @@ impl OpenFile {
             Target::Channel(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
             Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
             Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
-            Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, false, false)?.0 as u64),
-            Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, false)?.len),
+            Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
+            Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
             Target::Epoll(_) => return Err(EINVAL),
