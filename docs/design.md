@@ -197,10 +197,12 @@ is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
 terminal. A `socketpair` (Unix, stream) is two pipes, one each way: an end
 (a `Stream`) reads one buffer and writes the other, where a pipe's read
-end has only the first and its write end only the second. Some answers are fixed: `flock` always succeeds (one
-environment, few contenders), `statfs` describes a tmpfs, `fallocate` is
-unsupported (callers fall back), and `utimensat` does nothing (a file's time is
-its creation's). `/proc/self/exe` is a symlink to the running
+end has only the first and its write end only the second. Some answers are fixed: `flock` and `fcntl`'s record
+locks always succeed (one environment, few contenders; `F_GETLK` finds
+nothing in the way), `statfs` describes a tmpfs, `fallocate` is
+unsupported (callers fall back), and `utimensat` only checks that the file
+exists (a file's time is its creation's). `chown` and `chmod` change the
+node as for root, with no permission checks (none are made anywhere). `/proc/self/exe` is a symlink to the running
 program's file, the only file in `/proc` so far.
 
 `poll.rs` has readiness: a pipe's or socketpair's end is readable with

@@ -322,7 +322,8 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let (dir, name) = parent_of(dirfd, path)?;
+    // ".", "..", and "/" exist (tar makes "." first).
+    let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !*UMASK.get();
     fs::insert(&dir, &name, mode, fs::empty_dir())?;
     Ok(0)
@@ -362,9 +363,57 @@ pub fn renameat(olddirfd: u64, old: u64, newdirfd: u64, new: u64) -> Result<u64>
 }
 
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let node = lookup(dirfd, user_cstr(path)?, true)?;
+    chmod(&lookup(dirfd, user_cstr(path)?, true)?, mode)
+}
+
+pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
+    chmod(&file(fd)?.borrow().node, mode)
+}
+
+fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
     let mut n = node.borrow_mut();
     n.mode = n.mode & S_IFMT | mode as u32 & 0o7777;
+    Ok(0)
+}
+
+/// File times stay their creation's, but the file must exist (busybox's
+/// touch creates it on ENOENT). A NULL path is `dirfd` itself (futimens).
+pub fn utimensat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
+    match path {
+        0 => file(dirfd).map(|_| 0),
+        _ => lookup(
+            dirfd,
+            user_cstr(path)?,
+            flags as u32 & AT_SYMLINK_NOFOLLOW == 0,
+        )
+        .map(|_| 0),
+    }
+}
+
+pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
+    let (flags, path) = (flags as u32, user_cstr(path)?);
+    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        return fchown(dirfd, uid, gid);
+    }
+    chown(
+        &lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?,
+        uid,
+        gid,
+    )
+}
+
+pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
+    chown(&file(fd)?.borrow().node, uid, gid)
+}
+
+/// No permission checks, as for root; -1 leaves an id as it is.
+fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
+    let n = &mut *node.borrow_mut();
+    for (id, new) in [(&mut n.uid, uid as u32), (&mut n.gid, gid as u32)] {
+        if new != u32::MAX {
+            *id = new;
+        }
+    }
     Ok(0)
 }
 

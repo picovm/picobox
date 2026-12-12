@@ -115,5 +115,23 @@ fn main() -> u64 {
     for name in &names[..count] {
         println!("entry {:?}", core::str::from_utf8(name).unwrap());
     }
+
+    let mkdir = |p: &core::ffi::CStr| guest::syscall3(__NR_mkdir, p.as_ptr() as u64, 0o755, 0);
+    println!("mkdir . and data/..: {} {}", mkdir(c"."), mkdir(c"data/.."));
+
+    // Record locks (dpkg's), process and OFD: granted, and F_GETLK finds
+    // nothing in the way. struct flock: l_type, l_whence (i16), l_start,
+    // l_len (i64), l_pid (i32).
+    let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
+    for (set, get) in [(F_SETLK, F_GETLK), (F_OFD_SETLK, F_OFD_GETLK)] {
+        let mut lock = [0u8; 32];
+        lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
+        let ptr = lock.as_mut_ptr() as u64;
+        let set = guest::syscall3(__NR_fcntl, fd, set as u64, ptr);
+        let get = guest::syscall3(__NR_fcntl, fd, get as u64, ptr);
+        let l_type = i16::from_le_bytes([lock[0], lock[1]]);
+        println!("lock: {set}, {get}, type {l_type}");
+    }
+    guest::close(fd);
     0
 }

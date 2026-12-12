@@ -149,7 +149,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
             | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr
             | __NR_removexattr | __NR_lremovexattr | __NR_fremovexattr => Err(EOPNOTSUPP),
-            __NR_utimensat => Ok(0), // file times stay their creation's
+            __NR_utimensat => file::utimensat(a0, a1, a3),
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),
@@ -161,6 +161,9 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
             __NR_renameat => file::renameat(a0, a1, a2, a3),
             __NR_fchmodat => file::fchmodat(a0, a1, a2),
+            __NR_fchmod => file::fchmod(a0, a1),
+            __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
+            __NR_fchown => file::fchown(a0, a1, a2),
             __NR_umask => file::umask(a0),
             __NR_chdir => fd::chdir(a0),
             __NR_getcwd => fd::getcwd(a0, a1),
@@ -239,6 +242,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_rename => file::renameat(CWD, a0, CWD, a1),
             __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
             __NR_chmod => file::fchmodat(CWD, a0, a1),
+            __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
+            __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
             __NR_dup2 => fd::dup3(a0, a1, 0),
             __NR_getrlimit => sys::prlimit64(a0, a1),
             __NR_epoll_create => poll::epoll_create1(0),
