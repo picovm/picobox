@@ -7,7 +7,7 @@
 //! run its chain's first journal's; then the events, each
 //! a response from outside (`Responder::respond`'s, all that comes in, stdin
 //! and the network, with the host's time where something came,
-//! `time.md`), as written into the hypercall buffer, a length (u32) and
+//! `time.md`), as written into the call area, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
 //! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
 //! replay makes its response again. A branch's file holds only its own

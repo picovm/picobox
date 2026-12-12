@@ -81,7 +81,7 @@ struct Frames {
     /// are allocated (`allocated`: 0 once all are freed, or while all are
     /// untouched), its first freed frame (freed frames are reused last
     /// freed first), and its place on its end's list of pages.
-    pages: &'static mut [HugePage],
+    huge_pages: &'static mut [HugePage],
     /// For each of RAM's frames, how many hold it, less one (`refs`). A
     /// file's frame counts the file (`fs::Pages`) and each mapping; a new
     /// frame's count is zero, as the host gave it. The counts are at abi's
@@ -96,7 +96,7 @@ struct Frames {
 
 /// RAM's frames and their counts. There are none until boot sets them up,
 /// so until then every allocation fails as out of memory.
-static RAM: Unchecked<Frames> = Unchecked::new(Frames { pages: &mut [], frames: &mut [], .. });
+static RAM: Unchecked<Frames> = Unchecked::new(Frames { huge_pages: &mut [], frames: &mut [], .. });
 const _: () = assert!(size_of::<u32>() == FRAME_BYTES as usize);
 
 impl Frames {
@@ -160,17 +160,17 @@ impl Frames {
         let end = if index >= self.untouched.end { Lifetime::Program } else { Lifetime::Lasting };
         let list = LIST + end as u16;
         let after =
-            if self.pages[page].allocated == 0 { self.lists[end as usize].prev } else { list };
+            if self.huge_pages[page].allocated == 0 { self.lists[end as usize].prev } else { list };
         let next = self.linked(after).next;
-        self.pages[page].prev = after;
-        self.pages[page].next = next;
+        self.huge_pages[page].prev = after;
+        self.huge_pages[page].next = next;
         self.linked(next).prev = page as u16;
         self.linked(after).next = page as u16;
     }
 
     /// `page` off its list.
     fn unlink(&mut self, page: usize) {
-        let HugePage { prev, next, .. } = self.pages[page];
+        let HugePage { prev, next, .. } = self.huge_pages[page];
         self.linked(prev).next = next;
         self.linked(next).prev = prev;
     }
@@ -180,7 +180,7 @@ impl Frames {
     fn linked(&mut self, link: u16) -> &mut HugePage {
         match link.checked_sub(LIST) {
             Some(end) => &mut self.lists[end as usize],
-            None => &mut self.pages[link as usize],
+            None => &mut self.huge_pages[link as usize],
         }
     }
 
@@ -189,32 +189,32 @@ impl Frames {
     /// because this is on the paths that allocate and free every frame (a
     /// checked index cost fork 0.63% and startup 0.33% more guest
     /// instructions). A frame allocated or freed is RAM's (the image's are
-    /// never freed: `release`), and `pages` covers RAM's pages.
+    /// never freed: `release`), and `huge_pages` covers RAM's pages.
     fn record(&mut self, page: usize) -> &mut HugePage {
-        debug_assert!(page < self.pages.len(), "page {page} past RAM");
+        debug_assert!(page < self.huge_pages.len(), "page {page} past RAM");
         // SAFETY: a frame allocated or freed is RAM's (above), as is a page on a
-        // list (only a freed frame's page joins one), and `pages` has a
+        // list (only a freed frame's page joins one), and `huge_pages` has a
         // record for each of RAM's 2 MiB pages (`init` counts only their
         // frames).
-        unsafe { self.pages.get_unchecked_mut(page) }
+        unsafe { self.huge_pages.get_unchecked_mut(page) }
     }
 }
 
 /// RAM of `ram` bytes (within abi's limits, which the host checks), and
 /// its tables, zeroed as the host left them.
 pub fn init(ram: u64) {
-    let huge_pages = (ram / HUGE_PAGE_SIZE) as usize;
+    let page_count = (ram / HUGE_PAGE_SIZE) as usize;
     // Whole 2 MiB pages, as the host gives them, each with its record.
-    let frame_count = huge_pages * HUGE_PAGE_FRAMES;
+    let frame_count = page_count * HUGE_PAGE_FRAMES;
     // The tables are at fixed places with room for the limits; the host
     // backs only the pages that get filled.
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.
-    let pages = unsafe { slice::from_raw_parts_mut(phys(HUGE_PAGES.0).cast(), huge_pages) };
+    let huge_pages = unsafe { slice::from_raw_parts_mut(phys(HUGE_PAGES.0).cast(), page_count) };
     // SAFETY: as above.
     let frames = unsafe { slice::from_raw_parts_mut(phys(FRAMES.0).cast(), frame_count) };
-    *RAM.get() = Frames { untouched: 0..frame_count, pages, frames, .. };
+    *RAM.get() = Frames { untouched: 0..frame_count, huge_pages, frames, .. };
 }
 
 /// RAM's size.
@@ -246,8 +246,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 /// frames come and go, because only meminfo and sysinfo ask for it, never
 /// the paths that allocate a frame or write a file.
 pub fn free_bytes() -> u64 {
-    let Frames { pages, frames, .. } = RAM.get();
-    let allocated: usize = pages.iter().map(|page| page.allocated as usize).sum();
+    let Frames { huge_pages, frames, .. } = RAM.get();
+    let allocated: usize = huge_pages.iter().map(|page| page.allocated as usize).sum();
     (frames.len() - allocated) as u64 * PAGE_SIZE
 }
 
