@@ -142,69 +142,94 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
     let nr = frame.rax as u32;
     let [a0, a1, a2, a3, a4, a5] = frame.args();
     const CWD: u64 = AT_FDCWD as u64;
+    // x86-64's older calls sit beside the ones that replaced them.
     match nr {
         // Open files: file.rs
+        __NR_openat => file::openat(a0, a1, a2, a3),
+        __NR_open => file::openat(CWD, a0, a1, a2),
+        __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
         __NR_read => file::read(a0, a1, a2),
         __NR_write => file::write(a0, a1, a2),
         __NR_readv => file::readv(a0, a1, a2),
         __NR_writev => file::writev(a0, a1, a2),
         __NR_pread64 => file::pread64(a0, a1, a2, a3),
         __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
-        __NR_openat => file::openat(a0, a1, a2, a3),
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),
         __NR_getdents64 => file::getdents64(a0, a1, a2),
         // sendfile(out, in, offset, count)
         __NR_sendfile => file::splice(a1, a2, a0, 0, a3),
         __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
-        __NR_pipe2 => pipe::pipe2(a0, a1),
 
         // Files themselves, their names and metadata: file.rs too
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
+        __NR_stat => file::newfstatat(CWD, a0, a1, 0),
+        __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
         __NR_statfs | __NR_fstatfs => file::statfs(a1),
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
+        __NR_access => file::faccessat(CWD, a0, a1),
         __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
+        __NR_readlink => file::readlinkat(CWD, a0, a1, a2),
         __NR_mkdirat => file::mkdirat(a0, a1, a2),
+        __NR_mkdir => file::mkdirat(CWD, a0, a1),
         __NR_mknodat => file::mknodat(a0, a1, a2),
         __NR_mknod => file::mknodat(CWD, a0, a1),
         __NR_symlinkat => file::symlinkat(a0, a1, a2),
+        __NR_symlink => file::symlinkat(a0, CWD, a1),
         __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
+        __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
         __NR_unlinkat => file::unlinkat(a0, a1, a2),
-        __NR_renameat => file::renameat2(a0, a1, a2, a3, 0),
+        __NR_unlink => file::unlinkat(CWD, a0, 0),
+        __NR_rmdir => file::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
         __NR_renameat2 => file::renameat2(a0, a1, a2, a3, a4),
+        __NR_renameat => file::renameat2(a0, a1, a2, a3, 0),
+        __NR_rename => file::renameat2(CWD, a0, CWD, a1, 0),
         __NR_fchmod => file::fchmod(a0, a1),
-        __NR_fchmodat => file::fchmodat(a0, a1, a2, 0),
         __NR_fchmodat2 => file::fchmodat(a0, a1, a2, a3),
+        __NR_fchmodat => file::fchmodat(a0, a1, a2, 0),
+        __NR_chmod => file::fchmodat(CWD, a0, a1, 0),
         __NR_fchown => file::fchown(a0, a1, a2),
         __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
+        __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
+        __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
         __NR_utimensat => file::utimensat(a0, a1, a2, a3),
 
         // File descriptors: fd.rs
         __NR_close => fd::close(a0),
-        __NR_umask => fd::umask(a0),
-        __NR_chdir => fd::chdir(a0),
-        __NR_chroot => fd::chroot(a0),
-        __NR_fchdir => fd::fchdir(a0),
         __NR_close_range => fd::close_range(a0, a1, a2),
-        __NR_getcwd => fd::getcwd(a0, a1),
-        __NR_ioctl => fd::ioctl(a0, a1, a2),
-        __NR_fcntl => fd::fcntl(a0, a1, a2),
         __NR_dup => fd::dup(a0),
         __NR_dup3 => fd::dup3(a0, a1, a2),
+        __NR_dup2 => fd::dup2(a0, a1),
+        __NR_fcntl => fd::fcntl(a0, a1, a2),
+        __NR_ioctl => fd::ioctl(a0, a1, a2),
+        __NR_umask => fd::umask(a0),
+        __NR_chdir => fd::chdir(a0),
+        __NR_fchdir => fd::fchdir(a0),
+        __NR_chroot => fd::chroot(a0),
+        __NR_getcwd => fd::getcwd(a0, a1),
+
+        // Pipes: pipe.rs
+        __NR_pipe2 => pipe::pipe2(a0, a1),
+        __NR_pipe => pipe::pipe2(a0, 0),
 
         // Waiting on files: poll.rs
         __NR_ppoll => signal::with_sigmask(a3, poll::poll(a0, a1, time::timeout(a2)?)),
+        __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2)),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
             let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5)? };
             signal::with_sigmask(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)?))
         }
+        __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
         __NR_epoll_create1 => poll::epoll_create1(a0),
+        __NR_epoll_create => poll::epoll_create1(0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
         __NR_epoll_pwait => signal::with_sigmask(a4, poll::epoll_pwait(a0, a1, a2, a3)),
+        __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
+        __NR_eventfd => poll::eventfd2(a0, 0),
 
         // Memory: mm.rs
         __NR_brk => mm::brk(a0),
@@ -217,31 +242,35 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
 
         // Time and randomness: time.rs; sleeping, proc.rs
         __NR_clock_gettime => time::clock_gettime(a0, a1),
-        __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
         __NR_gettimeofday => time::gettimeofday(a0),
+        __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
+        __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
+        __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
         __NR_getrandom => time::getrandom(a0, a1),
 
         // Processes and threads: proc.rs, proc/exec.rs
+        __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
+        __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
+        __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
+        __NR_execve => proc::execve(frame, a0, a1, a2),
+        __NR_exit => proc::exit(a0),
+        __NR_exit_group => proc::exit_group(a0),
+        __NR_wait4 => proc::wait4(a0, a1, a2),
+        __NR_waitid => proc::waitid(a0, a1, a2, a3),
         __NR_futex => proc::futex(a0, a1, a2, a3),
         __NR_sched_yield => proc::sched_yield(),
-        __NR_getpgrp => proc::getpgid(0),
-        __NR_getpgid => proc::getpgid(a0),
-        // One session is kept (see setsid): its group stands in.
-        __NR_getsid => proc::getpgid(a0),
-        __NR_setpgid => proc::setpgid(a0, a1),
         __NR_set_tid_address => proc::set_tid_address(a0),
         __NR_getpid => proc::getpid(),
         __NR_gettid => proc::gettid(),
         __NR_getppid => proc::getppid(),
+        __NR_getpgid => proc::getpgid(a0),
+        __NR_getpgrp => proc::getpgid(0),
+        // One session is kept (see setsid): its group stands in.
+        __NR_getsid => proc::getpgid(a0),
+        __NR_setpgid => proc::setpgid(a0, a1),
         __NR_setsid => proc::setsid(),
-        __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
-        __NR_execve => proc::execve(frame, a0, a1, a2),
-        __NR_wait4 => proc::wait4(a0, a1, a2),
-        __NR_waitid => proc::waitid(a0, a1, a2, a3),
-        __NR_exit => proc::exit(a0),
-        __NR_exit_group => proc::exit_group(a0),
+        __NR_arch_prctl => trap::arch_prctl(proc::fpu(), a0, a1),
 
         // User and group ids: proc/cred.rs
         __NR_getuid => cred::getid(Id::User, REAL),
@@ -258,27 +287,27 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setgroups => cred::setgroups(a0, a1),
 
         // Signals and timers: proc/signal.rs
-        __NR_setitimer => signal::setitimer(a0, a1, a2),
-        __NR_alarm => signal::alarm(a0),
+        __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
+        __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
+        __NR_rt_sigreturn => signal::rt_sigreturn(frame),
+        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0)?)),
         __NR_pause => signal::rt_sigsuspend(None),
         __NR_rt_sigtimedwait => signal::sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),
+        __NR_kill => signal::kill(a0, a1),
         __NR_tgkill => signal::tkill(a1, a2),
         __NR_tkill => signal::tkill(a0, a1),
-        __NR_kill => signal::kill(a0, a1),
-        __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
-        __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
-        __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0)?)),
-        __NR_rt_sigreturn => signal::rt_sigreturn(frame),
+        __NR_setitimer => signal::setitimer(a0, a1, a2),
+        __NR_alarm => signal::alarm(a0),
 
         // Sockets: net.rs
         __NR_socket => net::socket(a0, a1, a2),
         __NR_socketpair => net::socketpair(a0, a1, a3),
-        __NR_connect => net::connect(a0, a1, a2),
         __NR_bind => net::bind(a0, a1, a2),
         __NR_listen => net::listen(a0),
-        __NR_accept => net::accept4(a0, a1, a2, 0),
         __NR_accept4 => net::accept4(a0, a1, a2, a3),
+        __NR_accept => net::accept4(a0, a1, a2, 0),
+        __NR_connect => net::connect(a0, a1, a2),
         __NR_sendto => net::sendto(a0, a1, a2, a3, a4, a5),
         __NR_recvfrom => net::recvfrom(a0, a1, a2, a3, a4, a5),
         __NR_sendmsg => net::sendmsg(a0, a1, a2),
@@ -291,15 +320,22 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
 
         // Fixed answers: sys.rs
+        __NR_uname => sys::uname(a0),
+        __NR_sysinfo => sys::sysinfo(a0),
+        __NR_prlimit64 => sys::prlimit64(a1, a3),
+        __NR_getrlimit => sys::prlimit64(a0, a1),
+        __NR_getrusage => sys::getrusage(a1),
         __NR_prctl => sys::prctl(a0, a1),
         __NR_capget => sys::capget(a1),
-        __NR_uname => sys::uname(a0),
-        __NR_prlimit64 => sys::prlimit64(a1, a3),
         __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
-        __NR_sysinfo => sys::sysinfo(a0),
+        __NR_sched_getparam => sys::sched_getparam(a1),
+        __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
+        __NR_sched_setscheduler => Ok(0),
         __NR_getcpu => sys::getcpu(a0, a1),
-        __NR_getrusage => sys::getrusage(a1),
-
+        // Every process has nice 0, which getpriority gives as 20 - nice,
+        // and setting it changes nothing (CPU time isn't counted).
+        __NR_getpriority => Ok(20),
+        __NR_setpriority => Ok(0),
         // Optional for a file system; callers fall back (Go's linker
         // ftruncates instead).
         __NR_fallocate => Err(EOPNOTSUPP),
@@ -318,49 +354,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         // isn't supported.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
         __NR_ptrace => Err(EPERM),
-        // Every process has nice 0, which getpriority gives as 20 - nice,
-        // and setting it changes nothing (CPU time isn't counted).
-        __NR_getpriority => Ok(20),
-        __NR_setpriority => Ok(0),
-        // Every thread runs under SCHED_NORMAL, at its only priority, 0,
-        // and setting them changes nothing (ZeroMQ's threads read them
-        // and set them back, through pthread_{get,set}schedparam).
-        __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
-        __NR_sched_setscheduler => Ok(0),
-        __NR_sched_getparam => {
-            user::write_struct(a1, &0i32)?;
-            Ok(0)
-        }
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
-
-        // x86-64's older calls, as the ones that replaced them.
-        __NR_open => file::openat(CWD, a0, a1, a2),
-        __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
-        __NR_stat => file::newfstatat(CWD, a0, a1, 0),
-        __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
-        __NR_readlink => file::readlinkat(CWD, a0, a1, a2),
-        __NR_access => file::faccessat(CWD, a0, a1),
-        __NR_mkdir => file::mkdirat(CWD, a0, a1),
-        __NR_symlink => file::symlinkat(a0, CWD, a1),
-        __NR_unlink => file::unlinkat(CWD, a0, 0),
-        __NR_rmdir => file::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
-        __NR_rename => file::renameat2(CWD, a0, CWD, a1, 0),
-        __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
-        __NR_chmod => file::fchmodat(CWD, a0, a1, 0),
-        __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
-        __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
-        __NR_dup2 => fd::dup2(a0, a1),
-        __NR_getrlimit => sys::prlimit64(a0, a1),
-        __NR_epoll_create => poll::epoll_create1(0),
-        __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),
-        __NR_eventfd => poll::eventfd2(a0, 0),
-        __NR_pipe => pipe::pipe2(a0, 0),
-        __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
-        __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
-        __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
-        __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
-        __NR_time => time::time(a0),
-        __NR_arch_prctl => trap::arch_prctl(proc::fpu(), a0, a1),
         nr => {
             // Programs often try one and fall back.
             vmm::missing(format_args!("syscall {nr}"));

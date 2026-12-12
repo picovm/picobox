@@ -72,6 +72,12 @@ pub fn timespec(addr: u64) -> Result<u64> {
     Ok(t.tv_sec as u64 * SEC + t.tv_nsec as u64)
 }
 
+/// A timeout in ms, negative for none (poll's, epoll_wait's), in ns.
+pub fn timeout_ms(ms: u64) -> Option<u64> {
+    let ms = ms as i32;
+    (ms >= 0).then(|| ms as u64 * 1_000_000)
+}
+
 /// A timeout's timespec at `addr`, or none (NULL: wait for good).
 pub fn timeout(addr: u64) -> Result<Option<u64>> {
     (addr != 0).then(|| timespec(addr)).transpose()

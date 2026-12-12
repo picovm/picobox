@@ -40,26 +40,6 @@ pub struct Pipe {
     pub passcred: bool,
 }
 
-impl Pipe {
-    fn no_reader(&self) -> bool {
-        self.readers == 0 && self.had_reader
-    }
-
-    /// No writer left: once empty, a read is the end.
-    fn no_writer(&self) -> bool {
-        self.writers == 0 && self.had_writer
-    }
-
-    /// How much a peek could take now: all there is, or a seqpacket's
-    /// next message.
-    fn next(&self) -> usize {
-        match &self.messages {
-            Some(messages) if self.packets => messages.front().map_or(0, |m| m.len),
-            _ => self.buf.len(),
-        }
-    }
-}
-
 /// What a Unix socket's write sent besides its bytes: the files it passed
 /// (SCM_RIGHTS) and its sender's credentials.
 struct Message {
@@ -84,6 +64,24 @@ fn same_sender(a: &ucred, b: &ucred) -> bool {
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
 impl Pipe {
+    fn no_reader(&self) -> bool {
+        self.readers == 0 && self.had_reader
+    }
+
+    /// No writer left: once empty, a read is the end.
+    fn no_writer(&self) -> bool {
+        self.writers == 0 && self.had_writer
+    }
+
+    /// How much a peek could take now: all there is, or a seqpacket's
+    /// next message.
+    fn next(&self) -> usize {
+        match &self.messages {
+            Some(messages) if self.packets => messages.front().map_or(0, |m| m.len),
+            _ => self.buf.len(),
+        }
+    }
+
     pub fn new() -> PipeRef {
         let pipe = Pipe::fifo();
         pipe.borrow_mut().open(true, true);

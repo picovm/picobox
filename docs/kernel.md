@@ -38,8 +38,8 @@ names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
-`fork`, `pipe`, ...) are rows of the same table, calling the newer calls'
-handlers. A syscall returns a value or an errno, or `BLOCK`. Each is real,
+`fork`, `pipe`, ...) sit beside the calls that replaced them, calling
+their handlers. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
 - a fixed answer: `uname`, `prlimit64`, `sysinfo` with the RAM and what

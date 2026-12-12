@@ -169,7 +169,7 @@ pub fn ram() -> u64 {
 /// that needs more raises `-m`.
 pub fn out_of_memory() -> ! {
     crate::log!("out of memory: the run ends, killed");
-    crate::vmm::exit(137)
+    crate::vmm::exit(128 + linux_raw_sys::general::SIGKILL as u64)
 }
 
 /// A frame's bytes.

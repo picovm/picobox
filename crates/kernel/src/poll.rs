@@ -19,12 +19,6 @@ use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// A timeout in ms, negative for none (x86-64's poll), in ns.
-pub fn from_ms(ms: u64) -> Option<u64> {
-    let ms = ms as i32;
-    (ms >= 0).then(|| ms as u64 * 1_000_000)
-}
-
 /// `found` things ready, or with none, block until something happens or
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
@@ -155,15 +149,15 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         interest.seen = proc::event_count();
         if report != 0 {
             let e = &mut out[n * EVENT_SIZE..][..EVENT_SIZE];
-            e[..4].copy_from_slice(&report.to_le_bytes());
-            e[4..].copy_from_slice(&interest.data.to_le_bytes());
+            e[offset_of!(epoll_event, events)..][..4].copy_from_slice(&report.to_le_bytes());
+            e[offset_of!(epoll_event, data)..][..8].copy_from_slice(&interest.data.to_le_bytes());
             if interest.events & EPOLLONESHOT != 0 {
                 interest.events = 0;
             }
             n += 1;
         }
     }
-    found_or_wait(n as u64, from_ms(timeout))
+    found_or_wait(n as u64, crate::time::timeout_ms(timeout))
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
