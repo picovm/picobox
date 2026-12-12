@@ -6,7 +6,7 @@
 use picobox_host::Run;
 use picobox_host::checkpoint;
 use picobox_host::env::{Env, Server, Snapshot};
-use picobox_host::journal::Header;
+use picobox_host::journal::{self, Header};
 use picobox_host::oci::DEFAULT_PATH;
 use picobox_host::record::Record;
 use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
@@ -705,6 +705,7 @@ fn in_background(env: &Env, script: &str, up: &str) {
 
 /// A checkpoint, of an environment with files written (one of the image's
 /// in place) and a process running with memory, restored from its file:
+/// its index is its journal's events up to its end, and
 /// the restored environment goes on as the original does, given the same
 /// commands. The kernel's pages it never wrote (its entry's, code) are not
 /// in it: the restored VM maps the kernel's file as the original did.
@@ -721,7 +722,10 @@ fn checkpoints() {
     let file = served.dir.join("checkpoint");
     env.checkpoint(&file).unwrap();
     let mut input = File::open(&file).unwrap();
-    checkpoint::header(&mut input).unwrap();
+    let (_, parent, at) = checkpoint::header(&mut input).unwrap();
+    let journal = journal::read(Path::new(&parent.name)).unwrap();
+    let (_, events) = journal::parse(&journal[..parent.end as usize]).unwrap();
+    assert_eq!(journal::events(events).count() as u64, at, "its index, its journal's");
     let entry = picobox_abi::KERNEL_SLOT.0 as usize;
     checkpoint::pages(&mut input, |at, _| assert_ne!(at, entry, "the kernel's entry page"))
         .unwrap();
@@ -864,7 +868,7 @@ impl Served {
 
     /// An environment from the checkpoint `input`, `name` in `dir`.
     fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
-        let (header, _) = checkpoint::header(input).unwrap();
+        let (header, _, _) = checkpoint::header(input).unwrap();
         let snapshot = checkpoint::read(input, &header, image(&header.image)).unwrap();
         Served::serve(dir, name, header, Some(snapshot), false)
     }

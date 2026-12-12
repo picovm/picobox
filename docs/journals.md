@@ -114,7 +114,8 @@ exactly with `--console` (`the_console_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
-(`running.md`) points at its journal so far, so an environment branched
+(`running.md`) points at its journal so far and holds its index there,
+so an environment branched
 from it records on from there, a branch of that journal; an
 environment that wasn't recorded has no checkpoint.
 
@@ -128,8 +129,9 @@ parent's journal, read whole, where the branch's starts; then only its
 own responses. A checkpoint's header points the same way, at its
 journal's full path (a checkpoint may be written anywhere). The parent
 may go on growing (a live environment appends after a branch), and the
-prefix up to the end never changes, since a journal only appends. The
-response count isn't stored: it is the reading's (`journal::events`).
+prefix up to the end never changes, since a journal only appends. A
+branch's journal doesn't store the response count: it is the reading's
+(`journal::events`); a checkpoint does, its index.
 
 One reader, `journal::read`, gives a journal's bytes as one file
 holding it all would: the parent's, read so in turn (a branch of a
@@ -138,8 +140,9 @@ chain that comes back to a journal being read, its own name or one
 moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
-`branches_point_at_their_parents`). `pbox replay`, `--at`, a
-restore, and `pbox journal` read through it. `pbox journal --flatten FILE` writes it out, a journal
+`branches_point_at_their_parents`). `pbox replay`, `--at`, and `pbox
+journal` read through it (a restore reads no journal: the checkpoint
+holds its index). `pbox journal --flatten FILE` writes it out, a journal
 needing no other (to move a branch alone, or a checkpoint's journal to
 another machine). A parent missing fails at the read, naming its path;
 nothing compares the files (no validation between files pbox itself
@@ -164,7 +167,7 @@ after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `pbox replay <journal> --at
 <index>` (`picobox_host::env::replay`) makes a snapshot of the recorded
 environment as it was after that many events: its VM starts from the nearest
-checkpoint at or before there (a file beside the journal named
+checkpoint at or before there (by the index each holds; a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of
 another, a branch's named so, is passed over), or boots, replays the
 journal on (`Replay::from`, `Replay::until`),

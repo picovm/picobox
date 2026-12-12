@@ -653,11 +653,13 @@ Written in one pass and read in one. The format is
 the image's digest, the command, and the rest, RAM's size among them),
 pointing, as a branch's journal's does, at the environment's journal so
 far (its full path, the checkpoint being written anywhere, and its
-end), the vCPU's state (`picobox_vmm::Cpu`, KVM's structs as they
-are), then the count of extents of guest memory and the extents
+end), its index there (the events the VM had been given, as `pbox exec
+--index` counts them), the vCPU's state (`picobox_vmm::Cpu`, KVM's
+structs as they are), then the count of extents of guest memory and the extents
 (address, page count, bytes). The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
-another machine, or its restore fails naming it; `pbox journal --flatten
+another machine, since its branches' journals point at it; the restore
+doesn't read it, but fails naming it if it isn't there; `pbox journal --flatten
 <journal>` writes the journal whole (its parents' events in it), the
 way to move one alone. The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`pbox pull
@@ -697,11 +699,15 @@ back.
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` makes a snapshot of a checkpoint, its image
-already pulled, and prints its name. It reads the stream eagerly into a
+already pulled, and prints its name. It reads the file eagerly into a
 fresh VM's memory (`checkpoint::read`; mapping the file instead would
 split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
 `picobox_vmm::Frozen`, which a forked process holds as `pbox snapshot`'s
-does (`snapshot_at`), opening no journal. Each branch of it resumes as a
+does (`snapshot_at`), reading no journal, only checking it is there:
+the checkpoint holds its
+index and its journal's end, all a branch's journal needs (so the
+snapshot, however long it is held, holds no copy of the journal).
+Each branch of it resumes as a
 branch's copy does: host connections reset, the kernel's console as it
 was (no `--console`: the kernel read its flag at boot); and records on
 from the checkpoint's journal, a branch of it in `<journal>.<name>`

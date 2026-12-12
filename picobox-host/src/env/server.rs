@@ -514,9 +514,10 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 }
 
 /// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
-/// pointing at `from`, the journal `host` recorded up to it, written to
-/// `file`, the client's (made by it, empty), then `Written` to `client`;
-/// only a recorded environment's has one (unanswered, the client fails).
+/// pointing at `from`, the journal `host` recorded up to it, and its
+/// index there, written to `file`, the client's (made by it, empty), then
+/// `Written` to `client`; only a recorded environment's has one
+/// (unanswered, the client fails).
 fn write_checkpoint(
     snapshot: picobox_vmm::Frozen,
     host: Served,
@@ -529,7 +530,7 @@ fn write_checkpoint(
     let from = from.ok_or("not recorded")?;
     let journal = Parent { name: from, end: host.end() };
     let mut out = File::options().write(true).open(std::ffi::OsStr::from_bytes(file))?;
-    checkpoint::write(&mut out, host.header(), &journal, &snapshot)?;
+    checkpoint::write(&mut out, host.header(), &journal, host.host.source.at, &snapshot)?;
     Ok(client.write_all(&message(Reply::Written as u8, &[]))?)
 }
 

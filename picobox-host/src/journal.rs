@@ -40,8 +40,8 @@ pub struct Parent {
 
 impl Parent {
     /// The parent's journal up to the end, read in `dir` (the branch's) if
-    /// its name isn't a full path, below the branches `below` (`read_below`;
-    /// none for a checkpoint's).
+    /// its name isn't a full path, below the branches `below`
+    /// (`read_below`).
     pub fn journal(&self, dir: &Path, below: &mut Vec<FileId>) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut journal = read_below(&dir.join(&self.name), below)?;
         if journal.len() < self.end as usize {

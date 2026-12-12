@@ -4,7 +4,9 @@
 //! first frame, a u32 length and its bytes, `Header`: the image's digest and
 //! the run's boot block, RAM's size among it, and as its parent, as a
 //! branch's journal's header has, the journal so far: `Parent`, its full
-//! path and its end), the vCPU's state (`Cpu`'s bytes), then how many
+//! path and its end), the index there (a u64: the events the VM had
+//! been given, so a restore reads no journal), the vCPU's state (`Cpu`'s
+//! bytes), then how many
 //! extents of guest memory follow (a u64), each its guest physical address
 //! and page count (u64s) and those pages' bytes, so that a file cut short
 //! fails its read. The
@@ -33,18 +35,21 @@ use std::os::fd::AsRawFd;
 
 const PAGE: usize = PAGE_SIZE as usize;
 
-/// Write `snapshot`, of a run of `header` and its `journal` so far, to
-/// `out`. The pages are found before anything is written.
+/// Write `snapshot`, of a run of `header` and its `journal` so far, `at`
+/// its index there, to `out`. The pages are found before anything is
+/// written.
 pub(crate) fn write(
     out: &mut dyn Write,
     header: &Header,
     journal: &Parent,
+    at: u64,
     snapshot: &Frozen,
 ) -> io::Result<()> {
     let memory = snapshot.memory.writable();
     let extents = extents(memory)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_frame(header, Some(journal)))?;
+    out.write_all(&at.to_le_bytes())?;
     out.write_all(bytes(&snapshot.cpu))?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
     for extent in extents {
@@ -55,11 +60,12 @@ pub(crate) fn write(
     out.flush()
 }
 
-/// A checkpoint's header and its journal so far, its first part. Next,
-/// with the image mapped, the snapshot (`read`).
-pub fn header(input: &mut dyn Read) -> Result<(Header, Parent), Box<dyn Error>> {
+/// A checkpoint's header, its journal so far, and its index there, its
+/// first part. Next, with the image mapped, the snapshot (`read`).
+pub fn header(input: &mut dyn Read) -> Result<(Header, Parent, u64), Box<dyn Error>> {
     let (header, parent) = journal::header(&read_field(input)?)?;
-    Ok((header, parent.ok_or("not a checkpoint")?))
+    let parent = parent.ok_or("not a checkpoint")?;
+    Ok((header, parent, u64_of(input)?))
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
