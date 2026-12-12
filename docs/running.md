@@ -126,22 +126,14 @@ record at a time, so the copy has all of it. A recorded environment can also be 
 after it is gone, from its journal at any step (`nook branch <journal>
 --at <k>`, `journals.md`).
 
-Costs (the benchmarks):
-the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory
-in use (the host copies page tables; guest RAM is in 2 MiB pages, so
-they are few), and the copy is ready 0.8 ms after (a new KVM VM and
-vCPU). The price comes after: the first write to a shared page copies it,
-4 KiB at a time, about 6.5 µs each with the exits, in the original as in
-the copy. Writing 16 MB takes 9 ms before a branch and 63 ms after, and
-leaves each side with about 33 MB of its own; reading costs nothing
-extra. So a copy costs what it writes, and an original that only serves
-as a template, never run again, costs nothing.
-Those are the old 6.8 host's; on this 7.0 host (2026-11-09, loaded) the
-fork takes 0.70 to 2.75 ms with 256 MB in use, the copy is ready 0.84 to
-2.87 ms after the pause (2.1 to 4.5 while the benchmark's original held the
-copy's core through the slot's grace period, before 1ddf693), and a first
-write about 10 us a page (the measurements, A start, a step, and a
-branch on Linux 7.0).
+Costs (the benchmarks; the numbers are in the measurements, A
+start, a step, and a branch on Linux 7.0): the original's `fork` copies
+page tables (guest RAM is in 2 MiB pages, so they are few), and the copy
+is a new KVM VM and vCPU, ready in 1-3 ms. The price comes
+after: the first write to a shared page copies it, 4 KiB at a time, in
+the original as in the copy; reading costs nothing extra. So a copy
+costs what it writes, and an original that only serves as a template,
+never run again, costs nothing.
 
 ## Snapshot (`Env::snapshot`, `nook snapshot`)
 
@@ -189,13 +181,9 @@ remove the parent's on its way out. With `--log`, each copy (of an
 environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log`; a snapshot runs nothing, so it logs nothing.
 
-Costs (a `python:3-slim` environment after a Python step, unpinned;
-medians of 50, over runs; an earlier host's, to measure again here with
-a branch command): a snapshot takes
-0.7-0.9 ms and a branch of a snapshot
-1.1-1.3 ms. An idle snapshot holds 0.23 MB of its own
-(anonymous and kernel memory, in a cgroup: page tables), an idle branch of
-the same environment 0.63 MB (its KVM VM too).
+Costs: a snapshot's and a branch's of it, measured on the old host
+only, are the measurements' (A start, a step, and a branch on Linux
+7.0).
 
 ## Checkpoint (`Env::checkpoint`, `nook checkpoint`, `nook branch <file>`)
 
