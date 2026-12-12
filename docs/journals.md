@@ -25,23 +25,23 @@ DIAL's, LISTEN's, ACCEPT's, SEND's, POLL's, or HANGUP's result and bytes, and th
 where nothing came, `time.md`). A POLL's own timeout (it waited out
 its timeout, or a zero one looked, and nothing was ready) brings nothing
 from outside: the guest could predict it, so its response carries no
-host time and its event is empty, its length 0 and nothing after
-(`respond::timed_out`), and a replay, at a POLL, makes that
-response again (the timeout passed, nothing ready). It keeps its
-event, so indexes count it as before: 4 bytes, not 28 and a word a
-channel, so a desktop's journal is about 28% smaller (E2's sessions,
+host time and its event holds only the count of channels it awaited,
+a u32, shorter than any response's head (`respond::timed_out`,
+`journal::timeout_channels`); a replay, at a POLL, makes that
+response again (the timeout passed, nothing ready on that many
+channels), and a POLL awaiting another count fails there as a response
+that doesn't fit its call (below). It keeps its event, so indexes count
+it as before: 8 bytes with its length, not 28 and a word a channel, so
+a desktop's journal is about a quarter smaller (E2's sessions,
 the measurements).
-At an empty event, the replay makes as many words as its own POLL
-awaits: a diverged replay whose POLL awaits more channels or fewer
-is not caught there.
 Output, pages given back (RELEASE), the calls'
 requests, and the exit aren't recorded; a give-back follows from a POLL's
-response (its timeout passed, an empty event, or the host's early
+response (its timeout passed, its channel count alone, or the host's early
 answer after a branch, nothing ready, recorded whole: `memory.md`), so a replay gives back where the
 run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Each response is one writev (its
-length, head, and data, the data not copied; an empty event's, its
-length alone), made before the guest is
+length, head, and data, the data not copied; a timeout's, its
+length and channel count), made before the guest is
 handed it; nothing buffers or fsyncs a journal, so a VMM that dies loses
 no response its guest had (at most the one it was writing, cut short),
 and a host that crashes loses what writeback hadn't reached the disk. Output is not kept: the guest is
@@ -220,4 +220,5 @@ them apart: every event on its own line (a peek is one, the read after
 it another), with its index, seconds since the first host time (`-`
 for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped; a POLL's own
-timeout, its empty event, shows "timeout" for its result.
+timeout shows "timeout" for its result, and its channels' words for its
+length.

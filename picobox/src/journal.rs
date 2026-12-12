@@ -8,8 +8,8 @@
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the hypercall buffer, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
-//! as an empty event, its length 0 (`timed_out`): replay makes its
-//! response again. A branch's file holds only its own events: its journal is its
+//! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
+//! replay makes its response again. A branch's file holds only its own events: its journal is its
 //! parent's up to the end, then them (`read`). The guest is
 //! deterministic, so the same image, command, seed, and inputs give the
 //! same output and calls: replay responds from the journal, and checks only that
@@ -147,14 +147,15 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 
     /// Every response, a stop's too: its head, then its data; a POLL's own
-    /// timeout as an empty event (`timed_out`), the guest's, which a
-    /// replay makes again.
+    /// timeout as its channel count alone (`timed_out`), the guest's, which
+    /// a replay makes again.
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (head, n, then) = self.host.respond(call, data)?;
         let mut head_bytes = [0; RESPONSE_HEAD];
         head.write(&mut head_bytes);
+        let channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
         let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
-            (&[][..], &[][..])
+            (&channels[..], &[][..])
         } else {
             (&head_bytes[..], &data[..n])
         };
@@ -273,15 +274,13 @@ pub fn events(mut events: &[u8]) -> usize {
 /// event, `timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, mut events) = parse(journal)?;
-    let mut responses = Vec::new();
+    let mut all = Vec::new();
     while let Ok(bytes) = field(&mut events) {
-        // None for an empty event, a POLL's own timeout: nothing recorded.
-        let response =
-            (!bytes.is_empty()).then(|| (Response::read(bytes), &bytes[RESPONSE_HEAD..]));
-        responses.push(response);
+        all.push(bytes);
     }
+    let responses = all.iter().filter(|bytes| timeout_channels(bytes).is_none());
     let times: Vec<u64> =
-        responses.iter().flatten().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
+        responses.map(|bytes| Response::read(bytes).time).filter(|&t| t > 0).collect();
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
@@ -293,17 +292,17 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                 &format!("{at:>8}  RECV on {channel}: {reads} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
-    for (at, response) in responses.iter().enumerate() {
-        let Some((response, data)) = response else {
+    for (at, bytes) in all.iter().enumerate() {
+        if let Some(channels) = timeout_channels(bytes) {
             if verbose {
-                out += &format!(
-                    "{at:>8} {:>10} {:<14} {:>8} {:>6} \n",
-                    "-", "POLL on 0", "timeout", 0
-                );
+                let len = channels as usize * size_of::<u32>();
+                let (t, call) = ("-", "POLL on 0");
+                out += &format!("{at:>8} {t:>10} {call:<14} {:>8} {len:>6} \n", "timeout");
             }
             continue;
-        };
-        let Response { op, channel, result, time } = *response;
+        }
+        let Response { op, channel, result, time } = Response::read(bytes);
+        let data = &bytes[RESPONSE_HEAD..];
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
             let call = call_name(op, channel);
@@ -447,16 +446,19 @@ impl<'a, H: Source> Replay<'a, H> {
     }
 }
 
-/// The bytes a journal's empty event stands for, a POLL's own timeout
-/// (`timed_out`): nothing ready, the timeout passed, no host time. For a
-/// call other than a POLL, a POLL's on channel 0 still, which that call's
-/// replay refuses.
-fn timeout_event(call: &Hypercall) -> Vec<u8> {
-    let (timeout, words) = match *call {
-        Hypercall::Poll { timeout, interests } => (timeout, interests.len()),
-        _ => (0, 0),
-    };
-    let mut event = vec![0; RESPONSE_HEAD + words * size_of::<u32>()];
+/// The channel count a POLL's own timeout's event holds (`timed_out`), if
+/// `event` is one: 4 bytes, shorter than any response's head.
+fn timeout_channels(event: &[u8]) -> Option<u32> {
+    event.try_into().ok().map(u32::from_le_bytes)
+}
+
+/// The bytes a POLL's own timeout's event stands for (`timed_out`):
+/// nothing ready on its `channels`, the timeout passed, no host time. A
+/// POLL awaiting another count fails `check_response`; a call other than a
+/// POLL, given a POLL's on channel 0 still, fails as another call.
+fn timeout_event(call: &Hypercall, channels: u32) -> Vec<u8> {
+    let timeout = if let Hypercall::Poll { timeout, .. } = *call { timeout } else { 0 };
+    let mut event = vec![0; RESPONSE_HEAD + channels as usize * size_of::<u32>()];
     let result = timeout as i64; // FOREVER's is -1, which `check_response` refuses
     Response { op: POLL, channel: 0, result, time: 0 }.write(&mut event);
     event
@@ -474,15 +476,16 @@ impl<H: Source> Host for Replay<'_, H> {
     /// From the journal, if it responds to this call (its op and channel, in
     /// the response's head): the VM's sockets are never used (the outside
     /// world isn't there); one that doesn't fit the call (`check_response`) is a
-    /// corrupted journal's, or a diverged run's. An empty event is a POLL's
-    /// own timeout, its response made here (`timeout_event`).
+    /// corrupted journal's, or a diverged run's. A POLL's own timeout's
+    /// event, its channel count, is made a response here (`timeout_event`).
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
-        let bytes: Cow<[u8]> = match field(&mut self.events)? {
-            [] => timeout_event(&call).into(),
-            event => event.into(),
+        let event = field(&mut self.events)?;
+        let bytes: Cow<[u8]> = match timeout_channels(event) {
+            Some(channels) => timeout_event(&call, channels).into(),
+            None => event.into(),
         };
         let (asked, got) = (Response::to(&call, 0, 0), Response::read(&bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
@@ -906,11 +909,11 @@ mod tests {
 
     /// A POLL's own timeouts, a run of them before an input, each the
     /// guest's: answered with nothing ready and no host time, recorded as
-    /// empty events (4 bytes each), and made again by the replay as the
-    /// run had them, its words too; a call other than a POLL at
-    /// one is caught.
+    /// their channel count alone (8 bytes each, with the length), and made
+    /// again by the replay as the run had them, its words too; a
+    /// POLL awaiting another count at one, or another call, is caught.
     #[test]
-    fn timeouts_record_as_empty_events() {
+    fn timeouts_record_as_their_channel_count() {
         // Stdin a pipe nothing is written to: CONTROL awaited, never ready.
         let (stdin, _writer) = io::pipe().unwrap();
         let interests = [pair((CONTROL, 1))]; // POLLIN
@@ -933,9 +936,9 @@ mod tests {
         let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
         assert_eq!(ran, vec![(timed_out, vec![0; 4]); 3]);
         let events = parse(&journal).unwrap().1;
-        assert_eq!(events[..12], [0; 12]);
+        assert_eq!(events[..24], [4, 0, 0, 0, 1, 0, 0, 0].repeat(3));
         let shown = show(&journal, true).unwrap();
-        let line = "       0          - POLL on 0       timeout      0 \n";
+        let line = "       0          - POLL on 0       timeout      4 \n";
         assert!(shown.starts_with(line), "{shown}");
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let replayed: Vec<_> = (0..3).map(|_| respond(&mut replay)).collect();
@@ -946,6 +949,12 @@ mod tests {
         let err = ask(&mut replay, 64).unwrap_err();
         let want = "event 0: the run asked RECV on 0, the recording's response was POLL on 0";
         assert!(err.to_string().ends_with(want), "{err}");
+        let two = [pair((CONTROL, 1)), pair((FIRST_DIALED, 1))];
+        let diverged = Hypercall::Poll { timeout: 1_000_000, interests: &two };
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
+        let err = replay.respond(diverged, &mut [0; 8]).unwrap_err();
+        let want = "event 0: a response to Poll";
+        assert!(err.to_string().contains(want), "{err}");
     }
 
     #[test]

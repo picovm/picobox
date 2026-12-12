@@ -176,7 +176,7 @@ interception.
   them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel; one that waited out its timeout with
   nothing ready brought nothing, so its response carries no host time
-  and its event is empty (`journals.md`): the journal holds what the
+  and its event holds only its channel count (`journals.md`): the journal holds what the
   outside decided. A read of stdin with nothing read ahead
   asks the host for the next input (a RECV on CONTROL; `pbox run -i`'s
   host responds when input comes, the VM waiting); with none yet in a

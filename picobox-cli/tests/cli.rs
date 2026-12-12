@@ -1835,9 +1835,9 @@ fn events_of(mut events: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut responses = Vec::new();
     while let Some((len, rest)) = events.split_first_chunk() {
         let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        // An empty one is a POLL's own timeout, its result not kept: 0 here.
+        // 4 bytes, a POLL's own timeout's channel count: its result not kept, 0 here.
         let (result, data) = match response {
-            [] => (0, &[][..]),
+            [_, _, _, _] => (0, &[][..]),
             _ => {
                 let head = picobox_abi::Response::read(response);
                 (head.result, &response[picobox_abi::RESPONSE_HEAD..])
