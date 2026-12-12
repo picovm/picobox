@@ -30,7 +30,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `paging.rs` | page tables | `memory.md` |
 
 The files are flat; a call into another file mostly names it
-(`sched::wake_all`), though the process files import each other's few
+(`sched::wake`), though the process files import each other's few
 common names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `vmm.rs`,
 `time.rs`) call nothing above them but `main.rs`'s shared
 items, except where the CPU enters the kernel (`arch.rs` hands a page
@@ -83,8 +83,8 @@ A second rule, for waiting: a file's readiness (`ready`, a pipe's
 (`processes.md`'s wait lists; as Linux's `->poll` calls `poll_wait`
 first), and which changes wake a key is the object's choice: a key named
 only while the thing was not ready lost a wake-up each time (a later change's
-four). A listening or unconnected socket names none: what changes it
-(a connection, a connect) wakes every thread (`sched::wake_all`).
+four). A listener names its own key, which a connect wakes; an
+unconnected socket names none, and is always ready (`POLLHUP`).
 
 ## Where state lives
 

@@ -33,8 +33,8 @@ extern "C" fn futex_waiter() {
     done(1, guest::futex(&word, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, TIMEOUT.as_ptr() as u64));
 }
 
-/// The wait's result kept; then wait for good, as an exit would wake every
-/// blocked thread.
+/// The wait's result kept; then wait for good, as an exit once woke every
+/// blocked thread (`wake_all`, gone).
 fn done(i: usize, result: i64) {
     unsafe { (&raw mut RESULTS[i]).write_volatile(result) };
     DONE.fetch_add(1, SeqCst);

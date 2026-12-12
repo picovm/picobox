@@ -38,6 +38,8 @@ static mut STACK5: [u64; 2048] = [0; 2048];
 static mut STACK6: [u64; 2048] = [0; 2048];
 static mut STACK7: [u64; 2048] = [0; 2048];
 static mut STACK8: [u64; 2048] = [0; 2048];
+static mut STACK9: [u64; 2048] = [0; 2048];
+static mut STACK10: [u64; 2048] = [0; 2048];
 static mut BLOCKED: u32 = 0;
 static mut CAUGHT: u32 = 0;
 
@@ -68,6 +70,32 @@ extern "C" fn sigwaiter() {
     println!("a signal for the process outlives the thread it waited on: {got}");
     guest::syscall3(__NR_exit_group, 0, 0, 0);
 }
+
+/// Waits in sigtimedwait for SIGUSR1, which every thread blocks, before it
+/// is sent to the process.
+extern "C" fn timedwaiter() {
+    let (set, five) = (1u64 << (SIGUSR1 - 1), [5u64, 0]);
+    let (set, timeout) = (&raw const set as u64, five.as_ptr() as u64);
+    let start = monotonic();
+    let got = guest::syscall6(__NR_rt_sigtimedwait, set, 0, timeout, 8, 0, 0);
+    let at_once = monotonic() - start < 1_000_000_000;
+    println!("a sigtimedwait takes a signal sent as it waits: {got}, at once {at_once}");
+    guest::syscall3(__NR_exit_group, 0, 0, 0);
+}
+
+/// Waits in sigsuspend for SIGUSR1, which every thread blocks and which was
+/// sent to the process before this thread began.
+extern "C" fn suspender() {
+    let none = 0u64;
+    let got = guest::syscall6(__NR_rt_sigsuspend, &raw const none as u64, 8, 0, 0, 0, 0);
+    let caught = unsafe { (&raw const CAUGHT).read_volatile() };
+    println!(
+        "a sigsuspend ends for the exited thread's signal: {}",
+        -got == EINTR as i64 && caught == 1
+    );
+    guest::syscall3(__NR_exit_group, 0, 0, 0);
+}
+
 /// The futex two threads wait on in turn, and whether each has woken.
 static mut QUEUED: u32 = 0;
 static mut RETRIED_WOKE: u32 = 0;
@@ -338,6 +366,36 @@ fn main() -> u64 {
         guest::thread(&raw mut STACK7, sigwaiter);
         let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
         guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
+        guest::syscall3(__NR_exit, 0, 0, 0);
+    }
+    guest::wait(pid);
+    // The same, sent while the other thread waits in sigtimedwait (the
+    // signal on the sender's thread, the first, as every thread blocks it).
+    let pid = guest::fork();
+    if pid == 0 {
+        let usr1 = 1u64 << (SIGUSR1 - 1);
+        guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr1 as u64, 0, 8, 0, 0);
+        guest::thread(&raw mut STACK10, timedwaiter);
+        let hundredth = [0u64, 10_000_000];
+        guest::syscall6(__NR_nanosleep, hundredth.as_ptr() as u64, 0, 0, 0, 0, 0);
+        let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
+        guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
+        let ten = [10u64, 0];
+        guest::syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+    }
+    guest::wait(pid);
+    // The same, the other thread already in sigsuspend as the first exits:
+    // the signal handed on ends its wait (the thread was left waiting).
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::sigaction(SIGUSR1, caught as *const () as u64, 0);
+        let usr1 = 1u64 << (SIGUSR1 - 1);
+        guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr1 as u64, 0, 8, 0, 0);
+        let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
+        guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
+        guest::thread(&raw mut STACK9, suspender);
+        let hundredth = [0u64, 10_000_000];
+        guest::syscall6(__NR_nanosleep, hundredth.as_ptr() as u64, 0, 0, 0, 0, 0);
         guest::syscall3(__NR_exit, 0, 0, 0);
     }
     guest::wait(pid);

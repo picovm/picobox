@@ -9,7 +9,7 @@
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::pty::Pty;
-use crate::sched::{self, Key, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
+use crate::sched::{self, Key, Run, alarms_changed, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::{Rc, Weak};
@@ -388,13 +388,17 @@ pub fn exit(code: u64) -> Result<u64> {
         // At a bad address, the tid stays, as on Linux.
         mm::write_if_mapped(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
+        // Its joiner waits on that futex; nothing else waits for it.
     }
     me.run = Run::Exited;
-    if let Some(other) = threads_of(me.pid()).next() {
-        let shared = core::mem::take(&mut me.shared);
-        other.pending |= shared;
-        other.shared |= shared;
-        wake_all();
+    let (pid, shared) = (me.pid(), core::mem::take(&mut me.shared));
+    let threads = &mut TASKS.get().threads;
+    if let Some(other) = threads.iter().position(|t| t.live() && t.pid() == pid) {
+        // Its process's signals go on to another thread, queued to see
+        // them (a signal it doesn't block ends its wait).
+        threads[other].pending |= shared;
+        threads[other].shared |= shared;
+        sched::enqueue(other);
         return Ok(0);
     }
     end_process(exited_with(code))
@@ -425,11 +429,16 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     paging::activate(kernook_abi::BOOT_PAGE_TABLES);
     p.state = State::Zombie(status);
     unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
+    let orphaned = processes().any(|c| c.ppid == p.pid);
     processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
     if signal::sigchld(p.ppid, p.pid, status) {
         TASKS.get().processes.retain(|c| c.get().pid != p.pid);
     }
-    wake_all();
+    sched::wake(Key::Process(p.ppid));
+    // Pid 1, their new parent, may reap those already ended.
+    if orphaned {
+        sched::wake(Key::Process(1));
+    }
     Ok(0)
 }
 
@@ -476,6 +485,7 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
         } else if options & WNOHANG != 0 {
             Ok(None)
         } else {
+            sched::wait_on(Key::Process(me)); // a child's end wakes it
             Err(BLOCK)
         };
     };

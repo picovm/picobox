@@ -29,7 +29,7 @@ struct Sched {
     waiters: [VecDeque<Waiter>; BUCKETS],
     /// The last wait's number (`Thread.wait`).
     waits: u64,
-    /// Bumped by anything that may unblock a thread (`wake_all`).
+    /// Bumped by anything that may unblock a thread (`wake`).
     wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
     yielded: bool,
@@ -88,7 +88,8 @@ pub(crate) enum Key {
     /// An object, by its number (`file::object_ino`), not its address,
     /// which a new object may take while a wait on the freed one is live
     /// (another thread closed it), its wake then rousing that wait: a
-    /// pipe's read side, an eventfd, a datagram socket with no channel yet.
+    /// pipe's read side, an eventfd, a datagram socket with no channel yet,
+    /// a listener (a connect wakes it).
     Object(u64),
     /// A pipe's write side, by the pipe's number.
     PipeRoom(u64),
@@ -103,6 +104,10 @@ pub(crate) enum Key {
     /// A file's record locks, by its inode number (fd.rs's `Lock`): an
     /// F_SETLKW waits on it until a lock is let go.
     Locks(u64),
+    /// A process, by its pid: its `wait4` and `waitid` wait for a child's
+    /// end (pid 1's also for an end that leaves it orphans), its
+    /// `sigtimedwait` for a signal sent it, whichever thread that went to.
+    Process(u32),
 }
 
 /// A thread in a list of `Sched.waiters`, while it waits (blocked or
@@ -154,16 +159,6 @@ impl Thread {
 
 // Blocking. A syscall that must wait returns BLOCK; `syscall_done` rewinds it
 // and marks the thread, and the scheduler runs it again when it may get further.
-
-/// Something happened that may unblock a thread: a process exited, a
-/// connection came, a signal was sent; every blocked thread looks again
-/// (those waiting on no key are woken only so, or by their deadline).
-pub fn wake_all() {
-    SCHED.get().wakes += 1;
-    for i in 0..TASKS.get().threads.len() {
-        rouse(i);
-    }
-}
 
 /// What `key` names changed (a pipe written, or read where a writer may
 /// lack room, an eventfd written, a host channel ready, an epoll's set):
@@ -238,7 +233,7 @@ fn bucket(key: Key) -> usize {
     hash(match key {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
-        Key::Vfork { child: id } | Key::Channel(id) => id as u64,
+        Key::Vfork { child: id } | Key::Channel(id) | Key::Process(id) => id as u64,
         Key::Object(number) | Key::PipeRoom(number) | Key::Epoll(number) => number,
         Key::Locks(ino) => ino,
     }) as usize

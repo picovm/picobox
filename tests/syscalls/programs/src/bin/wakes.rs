@@ -29,8 +29,8 @@ extern "C" fn reader() {
     done();
 }
 
-/// One more done; then wait for good, as an exit would wake every
-/// blocked thread.
+/// One more done; then wait for good, as an exit once woke every blocked
+/// thread (`wake_all`, gone).
 fn done() {
     DONE.fetch_add(1, SeqCst);
     let never = 0u32;

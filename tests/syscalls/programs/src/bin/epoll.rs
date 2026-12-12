@@ -41,8 +41,8 @@ fn sleep_1ms() {
     syscall3(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0);
 }
 
-/// Each round's Todo; between rounds a futex wait, not an exit, which
-/// would wake every blocked thread.
+/// Each round's Todo; between rounds a futex wait, not an exit, which once
+/// woke every blocked thread (`wake_all`, gone).
 extern "C" fn other() {
     let round = || unsafe { (&raw const ROUND).read_volatile() };
     let mut seen = 0;

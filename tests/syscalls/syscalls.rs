@@ -272,6 +272,22 @@ fn a_timed_out_wait_ends_once() {
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
+/// A wait is woken by its own event and no other: unrelated.rs's epoll_wait
+/// on a listener and accept on another, each tried once more, only when
+/// connected to, not at a child's exit, a thread's exit, or another
+/// process's signal (each woke every blocked thread once).
+#[test]
+fn a_wait_wakes_for_its_own_event() {
+    let Some(lines) = marked("unrelated") else { return };
+    let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
+    let waiters = fields.filter(|f| ["1", "2"].contains(&f[1]));
+    let tries: Vec<String> = waiters.map(|f| format!("{} {} {}", f[1], f[2], f[7])).collect();
+    // tid, then epoll_pwait (281) or accept4 (288), and its result; then
+    // each parks on a futex (202).
+    let expected = ["1 281 0x1", "1 202 wait", "2 288 0x8", "2 202 wait"];
+    assert_eq!(tries, expected, "{lines:#?}");
+}
+
 /// An alarm due fires at the first syscall past it, even in a run of
 /// syscalls that never block, where the exit path tests what is due
 /// itself (`sched::syscall_done`): alarmdue.rs's 100 us alarm, then
@@ -448,6 +464,16 @@ fn pid_1_spared_but_a_fault() {
     let out = run_in_vm(&program("init"));
     let expected = "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
+}
+
+/// An orphan's end wakes pid 1, its new parent, while its old parent's
+/// parent lives: orphans.rs's wait4 for any child returns it (its end
+/// wakes only its parent, and pid 1 for the orphans it leaves).
+#[test]
+fn pid_1_reaps_an_orphan_at_once() {
+    let out = run_in_vm(&program("orphans"));
+    let expected = "reaped an orphan: true, its exit code 3\nA killed by 9\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
 /// A terminal's last end removes only its own /dev/pts/N, and only if

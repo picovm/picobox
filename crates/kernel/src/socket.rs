@@ -234,6 +234,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let s = &mut *socket.borrow_mut();
     let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
+    sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
     let conn = match queue.pop_front() {
         Some(conn) => conn,
         None => {
@@ -539,6 +540,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         }
         State::Netlink(ends) => (ends.ready(), 0),
         State::Listening { queue, host, .. } => {
+            sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
             let waiting = !queue.is_empty() || host.as_ref().is_some_and(Channel::acceptable);
             ((waiting, false), 0)
         }
@@ -750,7 +752,7 @@ fn connect_inside(
     *connections += 1;
     let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };
     s.state = State::Connected { ends: client_ends, peer };
-    sched::wake_all();
+    sched::wake(sched::Key::Object(l.ino));
     Ok(())
 }
 

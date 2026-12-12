@@ -39,20 +39,22 @@ thread goes back to the program, its waits are forgotten
 is stale once its thread waits no more (its `Run` neither blocked nor
 parked) or waits again under a new number, dropped at its list's next
 walk, or when a push would grow the list; so a syscall that never
-waits (a stat, a getdents) pays nothing for the lists at its end. A change no object is
-named for (`sched::wake_all`: a thread or process exiting, a connection
-waiting to be accepted, a signal sent) walks the table and wakes every
-blocked thread; a thread whose syscall named no key is woken only so,
-by its deadline, or by a signal, so every wait that names none has its
-event wake all (the audit, 2026-11-13):
+waits (a stat, a getdents) pays nothing for the lists at its end.
+Nothing wakes every thread: each wait is woken by its own event, and
+one that names no key only by its deadline or a signal (the audit of
+2026-11-13, and `wake_all`'s removal):
 
-| Wait that names no key | What ends it |
+| Wait | What ends it |
 |---|---|
-| `wait4`, `waitid` (a child not yet exited) | the child's exit: `end_process`'s `wake_all` (and its SIGCHLD) |
-| `accept` on a Unix listener | a connect: `socket::connect_inside`'s `wake_all` |
-| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's) | a signal: `signal::send`'s queue and `wake_all` |
-| `sigtimedwait` | a signal, as above; its deadline |
+| `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans, pid 1 their new parent) |
+| `accept`, or a poll of a listener | the listener's `Key::Object`: a connect (`socket::connect_inside`) |
+| `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`), whichever thread it went to; its deadline |
+| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` queues the thread it goes to |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
+
+A thread's exit, not its process's last, wakes its joiner (its tid's
+futex) and queues the thread its process's signals go on to
+(`proc::exit`); nothing else waits on it.
 
 A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or

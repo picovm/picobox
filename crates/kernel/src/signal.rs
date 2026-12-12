@@ -5,7 +5,7 @@
 use crate::arch::{Context, Regs};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::sched::{Run, enqueue, reschedule, wait_until, wake_all};
+use crate::sched::{Key, Run, enqueue, reschedule, wait_on, wait_until, wake};
 use crate::{Result, mm, time};
 use alloc::vec::Vec;
 use kernook_abi::*;
@@ -381,7 +381,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
         }
     }
     enqueue(i);
-    wake_all();
+    wake(Key::Process(pid));
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
@@ -416,6 +416,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
+    wait_on(Key::Process(process().pid)); // a signal sent it wakes it
     wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
     Err(EAGAIN)
 }
