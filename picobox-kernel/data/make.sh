@@ -29,17 +29,6 @@ dump 18 17 > rtm_getlink.bin
 dump 22 2 > rtm_getaddr.bin
 dump 26 2 > rtm_getroute.bin
 
-# The link dump's two links, each alone (netdev.rs's LINK_1, LINK_2):
-# lo's, the first message (its length its first 4 bytes), and eth0's, the
-# rest but NLMSG_DONE (20 bytes), with NLM_F_MULTI cleared (the flags at
-# byte 6), as an RTM_GETLINK of one interface answers.
-lo=$(od -An -tu4 -N4 rtm_getlink.bin | tr -d ' ')
-head -c "$lo" rtm_getlink.bin > rtm_getlink_1.bin
-tail -c +$((lo + 1)) rtm_getlink.bin | head -c -20 > rtm_getlink_2.bin
-for n in 1 2; do
-	printf '\0\0' | dd of=rtm_getlink_$n.bin bs=1 seek=6 conv=notrunc status=none
-done
-
 # statfs's answer (file.rs's STATFS), x86-64's struct statfs: f_type
 # (TMPFS_MAGIC), f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree,
 # f_fsid, f_namelen, f_frsize, then f_flags and f_spare, 0: 4 GiB in 4 KiB

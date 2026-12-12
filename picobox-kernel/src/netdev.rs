@@ -19,10 +19,6 @@ use linux_raw_sys::netlink::*;
 /// RTM_GETLINK's, and RTM_GETADDR's and RTM_GETROUTE's of IPv4 alone (the
 /// guest has no IPv6). Made by data/make.sh.
 const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
-/// The dump's two links, lo's and eth0's, each alone: NLM_F_MULTI cleared,
-/// as `link` answers. Made by data/make.sh, from the dump.
-const LINK_1: &[u8] = include_bytes!("../data/rtm_getlink_1.bin");
-const LINK_2: &[u8] = include_bytes!("../data/rtm_getlink_2.bin");
 const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");
 const ROUTES: &[u8] = include_bytes!("../data/rtm_getroute.bin");
 
@@ -74,7 +70,10 @@ pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
     } else if dump && ty == RTM_GETROUTE as u32 {
         of_family(ROUTES)
     } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
-        one.to_vec()
+        // A message alone, not a dump's part.
+        let mut one = one.to_vec();
+        one[NLMSG_FLAGS].fill(0);
+        one
     } else {
         missing!("netlink route request {ty}, flags {flags:#x}");
         // struct nlmsghdr (no flags; the sequence and port set below), then
@@ -98,11 +97,15 @@ pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
 const IFI_INDEX: Range<usize> = NLMSG_HDRLEN + 4..NLMSG_HDRLEN + 8;
 
 /// The interface a request's struct ifinfomsg names by its index, lo's
-/// 1 or eth0's 2: its message, or None if there is none.
+/// 1 or eth0's 2: its message in the link dump (lo's first, then eth0's,
+/// then NLMSG_DONE), or None if there is none.
 fn link(request: &[u8]) -> Option<&'static [u8]> {
+    let lo_len = u32::from_le_bytes(LINKS[NLMSG_LEN].try_into().unwrap()) as usize;
+    let (lo, rest) = LINKS.split_at(lo_len);
+    let eth0 = &rest[..rest.len() - DONE_LEN];
     match request.get(IFI_INDEX)? {
-        [1, 0, 0, 0] => Some(LINK_1),
-        [2, 0, 0, 0] => Some(LINK_2),
+        [1, 0, 0, 0] => Some(lo),
+        [2, 0, 0, 0] => Some(eth0),
         _ => None,
     }
 }
