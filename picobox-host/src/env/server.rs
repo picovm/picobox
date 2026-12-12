@@ -66,6 +66,11 @@ pub struct Server {
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
     wait: OwnedFd,
+    /// What a command's wait polls: one epoll, kept across commands,
+    /// holding the running command's client alone (`watch`), so an exec
+    /// opens no fd. Empty, never readable, once its client is let go
+    /// (closed, so out of it).
+    command_wait: OwnedFd,
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
     image: String,
@@ -105,6 +110,7 @@ impl Server {
         Ok(Server {
             image,
             wait: waits(&listener, owner.as_ref())?,
+            command_wait: epoll(&[], 0)?,
             owner,
             listener,
             path: Some(path),
@@ -149,9 +155,9 @@ impl Server {
     /// or once it reads (its client `Gone`), its client let go.
     fn cancel(&mut self, now: bool) {
         let command = std::mem::replace(&mut self.command, Command::Idle);
-        let (Command::For { wait, .. } | Command::Gone(wait)) = command else { return };
+        let (Command::For { .. } | Command::Gone) = command else { return };
         self.from_client.clear();
-        self.command = if now { Command::Cancelled(wait) } else { Command::Gone(wait) };
+        self.command = if now { Command::Cancelled } else { Command::Gone };
         if now {
             self.give(&message(SIGNAL, &(libc::SIGKILL as u32).to_le_bytes()));
         }
@@ -233,7 +239,6 @@ impl Server {
             };
             let (answer, copies): (Answer, u32) = match Request::from_byte(kind) {
                 Some(Request::Exec) => {
-                    let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
                     let counted = protocol::uncounted(&mut payload);
@@ -241,11 +246,16 @@ impl Server {
                     // from here until its EXITED.
                     let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
                     let counter = counted.then(open);
+                    self.command = Command::For { client, writing: true, feeding: false, counter };
+                    // Its watch failed (no memory for it): the client let
+                    // go, as one cut short, and the guest runs on.
+                    if self.watch(libc::EPOLL_CTL_ADD).is_err() {
+                        self.command = Command::Idle;
+                        continue;
+                    }
                     self.give(&message(kind, &payload));
                     let argv = crate::argv(&payload);
                     self.note(json!({"argv": argv, "started": now(), "at": self.index}));
-                    self.command =
-                        Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
                 }
                 Some(Request::Stop) => {
@@ -273,7 +283,7 @@ impl Server {
     /// up, or sending a message past `MOST_STDIN`, the command is killed.
     fn take_from_client(&mut self) -> io::Result<Option<Input>> {
         loop {
-            let Command::For { client, wait, writing, feeding, .. } = &mut self.command else {
+            let Command::For { client, writing, feeding, .. } = &mut self.command else {
                 unreachable!()
             };
             if let Some(head) = self.from_client.first_chunk::<HEAD>() {
@@ -285,13 +295,13 @@ impl Server {
                 let stdin = head[0] == STDIN;
                 if self.from_client.len() >= whole && !(stdin && *feeding) {
                     *feeding |= stdin;
-                    self.command.watch()?;
+                    self.watch(libc::EPOLL_CTL_MOD)?;
                     let message: Vec<u8> = self.from_client.drain(..whole).collect();
                     self.give(&message);
                     return Ok(None);
                 }
             }
-            if !readable(wait.as_raw_fd(), 0) {
+            if !readable(self.command_wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
             // Watched for its hangup alone (`watch`): it hung up.
@@ -310,7 +320,7 @@ impl Server {
                         return Ok(None);
                     }
                     self.from_client.extend(message(STDIN, &[]));
-                    self.command.watch()?;
+                    self.watch(libc::EPOLL_CTL_MOD)?;
                 }
                 Ok(n) => self.from_client.extend(&self.chunk[..n]),
                 Err(_) => {
@@ -327,7 +337,22 @@ impl Server {
         if let Command::For { feeding, .. } = &mut self.command {
             *feeding = false;
         }
-        self.command.watch()
+        self.watch(libc::EPOLL_CTL_MOD)
+    }
+
+    /// The command's client added to `command_wait`, or its entry changed
+    /// (`op`): watched for more while it writes and init can take more
+    /// (EPOLLIN), else for its hangup alone.
+    fn watch(&self, op: i32) -> io::Result<()> {
+        let Command::For { client, writing, feeding, .. } = &self.command else { return Ok(()) };
+        let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
+        let mut event = libc::epoll_event { events, u64: 0 };
+        let (epoll, fd) = (self.command_wait.as_raw_fd(), client.as_raw_fd());
+        // SAFETY: the kernel reads `event`.
+        if unsafe { libc::epoll_ctl(epoll, op, fd, &mut event) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -338,9 +363,9 @@ fn now() -> f64 {
 }
 
 /// The command a live environment runs, if any, as its server sees it.
-/// `wait`: an epoll of its client alone, readable once that client sent
-/// more (while it is `writing` and init isn't `feeding`), or else once it
-/// has hung up (a harness's timeout): the command is then killed.
+/// Its client is watched (the server's `command_wait`) for more, while it
+/// is `writing` and init isn't `feeding`, or else for its hangup (a
+/// harness's timeout): the command is then killed.
 enum Command {
     Idle,
     /// Running, for `client`; `feeding`: init holds a STDIN of its client's
@@ -349,32 +374,14 @@ enum Command {
     /// (none inside: this host has none), read at its end.
     For {
         client: UnixStream,
-        wait: OwnedFd,
         writing: bool,
         feeding: bool,
         counter: Option<Option<File>>,
     },
     /// Its client gone: SIGKILL is the guest's next read.
-    Gone(OwnedFd),
-    /// SIGKILL given, its end awaited (`wait` empty, never readable).
-    Cancelled(OwnedFd),
-}
-
-impl Command {
-    /// Its client watched for more while it writes and init can take more
-    /// (EPOLLIN), else for its hangup alone: its epoll's one entry changed.
-    fn watch(&mut self) -> io::Result<()> {
-        if let Command::For { client, wait, writing, feeding, .. } = self {
-            let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
-            let mut event = libc::epoll_event { events, u64: 0 };
-            let (epoll, fd) = (wait.as_raw_fd(), client.as_raw_fd());
-            // SAFETY: the kernel reads `event`.
-            if unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_MOD, fd, &mut event) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
-    }
+    Gone,
+    /// SIGKILL given, its end awaited (`command_wait` empty, never readable).
+    Cancelled,
 }
 
 impl Source for Server {
@@ -400,8 +407,8 @@ impl Source for Server {
             let next = match &self.command {
                 Command::Idle => self.ask()?,
                 Command::For { .. } => self.take_from_client()?,
-                Command::Cancelled(_) => Some(Input::NoneYet),
-                Command::Gone(_) => {
+                Command::Cancelled => Some(Input::NoneYet),
+                Command::Gone => {
                     self.cancel(true);
                     None
                 }
@@ -418,13 +425,13 @@ impl Source for Server {
     }
 
     /// What the idle wait polls: the listener's epoll (and the owner's),
-    /// or while a command runs, its client's; none (ready at once) for a
+    /// or while a command runs, its client's (`command_wait`); none (ready at once) for a
     /// SIGKILL to give.
     fn stdin_fd(&self) -> Option<RawFd> {
         match &self.command {
             Command::Idle => Some(self.wait.as_raw_fd()),
-            Command::For { wait, .. } | Command::Cancelled(wait) => Some(wait.as_raw_fd()),
-            Command::Gone(_) => None,
+            Command::For { .. } | Command::Cancelled => Some(self.command_wait.as_raw_fd()),
+            Command::Gone => None,
         }
     }
 
@@ -651,6 +658,7 @@ fn own(
     server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
+    server.command_wait = epoll(&[], 0)?;
     if copy {
         if let Some(original) = &host.journal {
             let journal = format!("{}.{name}", original.name);
@@ -741,8 +749,8 @@ pub(super) fn serve_snapshot(
 /// An epoll of `listener` and, if any, the owner's pidfd: what a server's
 /// idle wait polls, readable once a client or the owner's end is there.
 /// One pollable fd for the two, so the VMM's wait, which polls a single
-/// `stdin_fd`, takes it as it is. Each copy makes its own (a fork shares
-/// the epoll with its original).
+/// `stdin_fd`, takes it as it is. Each copy makes its own, and its own
+/// `command_wait` (a fork shares an epoll with its original).
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
@@ -783,5 +791,41 @@ mod tests {
         assert!(why.len() == 1 && why[0].starts_with(&said), "{why:?}");
         assert!(net.listeners().is_empty(), "the guest's alone");
         assert!(net.listen_at.is_some(), "its address kept");
+    }
+
+    /// An exec asked with one fd left, the accept's (the guest's sockets
+    /// at the limit), runs: its watch takes no fd (`command_wait`), so the
+    /// environment never ends for one. In a process of its own, the test
+    /// binary again, its fd limit 64.
+    #[test]
+    fn an_exec_with_one_fd_left_ends_no_environment() {
+        const ALONE: &str = "PBOX_TEST_ONE_FD_LEFT";
+        if std::env::var_os(ALONE).is_none() {
+            let test = "env::server::tests::an_exec_with_one_fd_left_ends_no_environment";
+            let mut alone = process::Command::new(std::env::current_exe().unwrap());
+            let ran = alone.args(["--exact", test]).env(ALONE, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pbox-one-fd-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("env.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut server = Server::new(listener, path.clone(), None, None, String::new()).unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        let argv = ["true".to_owned()];
+        client.write_all(&crate::exec_message(0, "", "", &argv, &[])).unwrap();
+        let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+        // SAFETY: the kernel reads `few`.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &few) }, 0);
+        let mut taken = Vec::new();
+        while let Ok(fd) = File::open("/dev/null") {
+            taken.push(fd);
+        }
+        taken.pop(); // one fd left
+        assert!(matches!(server.ask(), Ok(None)), "the exec not given to the guest");
+        drop(taken);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

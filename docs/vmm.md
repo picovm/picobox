@@ -108,7 +108,8 @@ at most the `i32` it is given), its pidfd taken as owned, and
 `pidfd_open` and its fd taken as owned (a new fd, closed once, by its
 `OwnedFd`), its epoll made by picobox-vmm's `epoll_of`, counted there (both
 fds it adds, the listener and the pidfd, live as long as the epoll: the `Server` holds
-all three, and a copy rebuilds its epoll in `own`),
+all three, and a copy rebuilds its epoll in `own`, as it does `command_wait`,
+the epoll of a running command's client, made empty with the server),
 and `readable`'s `poll` (one `pollfd`, on the stack for the call). live.rs stays on libc
 where std::net has a wrapper too: a non-blocking connect,
 the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and

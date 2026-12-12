@@ -850,6 +850,51 @@ fn a_checkpoint_cut_short_fails() {
 }
 
 /// A branch of `env`, stopped when dropped.
+/// A copy and its original run commands at once, each server watching its
+/// own command's client alone: a copy makes its own epoll for them
+/// (`Server`'s `command_wait`, made again in `own`), as a fork shares one,
+/// so the copy's client sending its stdin wakes nothing in the original,
+/// whose command (no stdin, so watched for its hangup alone) runs on to
+/// its end.
+#[test]
+fn a_copy_and_its_original_run_commands_at_once() {
+    let served = Served::start("at-once");
+    let copy = branch(&served.env);
+    let fed = thread::spawn({
+        let copy = copy.0.clone();
+        move || {
+            let argv = ["cat".to_owned()];
+            let stdin: Box<dyn Read + Send> = Box::new(Slowly(10));
+            let mut out = Vec::new();
+            copy.exec("", "", &argv, &[], 0, None, Some(stdin), &mut out, &mut io::sink()).unwrap();
+            out
+        }
+    });
+    let (done, slept) = std::sync::mpsc::channel();
+    let env = served.env.clone();
+    thread::spawn(move || done.send(run(&env, "", &["sh", "-c", "sleep 1; echo ok"])));
+    let slept = slept.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(slept, Ok(out("ok\n", 0)), "the original's command");
+    assert_eq!(fed.join().unwrap(), b"x".repeat(10), "the copy's command");
+    drop(copy);
+    served.stop();
+}
+
+/// Stdin of `n` bytes, one each 100 ms.
+struct Slowly(usize);
+
+impl Read for Slowly {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0 == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        thread::sleep(std::time::Duration::from_millis(100));
+        self.0 -= 1;
+        buf[0] = b'x';
+        Ok(1)
+    }
+}
+
 fn branch(env: &Env) -> Branch {
     Branch(env.branch().unwrap())
 }

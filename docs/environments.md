@@ -303,7 +303,8 @@ buffers let go and glibc's free heap trimmed (`malloc_trim`), so an
 upload leaves the server no bigger (8 MB through `exec -i`: +120 KiB of
 its own memory, +376 when it kept them). A smaller command's buffers
 stay: a trim each cost the next exec 5 us. The server watches
-the client while its command runs (`Command`'s epoll, `watch`): for
+the client while its command runs (`watch`, in the one epoll it keeps
+for every command's client, `command_wait`, so an exec opens no fd): for
 more while the client writes and init has taken its last STDIN, else
 for its hangup alone; it accepts no other client meanwhile. A request cut short (its client
 killed while writing it) is dropped, and one the server doesn't know
