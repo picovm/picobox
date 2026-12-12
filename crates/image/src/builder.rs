@@ -105,20 +105,15 @@ impl<W: Write + Seek> Builder<W> {
             self.nodes.insert(path, node);
             return;
         }
-        let mut p = parent(&path);
-        loop {
-            match self.nodes.get(p) {
-                Some(n) if matches!(n.kind, Kind::Dir) => {}
-                _ => {
-                    self.remove(p);
-                    self.nodes.insert(p.into(), Node::dir(0o755));
-                    self.layer.insert(p.into());
-                }
+        // From the top down: making a directory clears what is under its
+        // path, so bottom up it would take the directories made below it.
+        let ancestors = path.match_indices('/').map(|(i, _)| &path[..i]);
+        for p in ancestors {
+            if !matches!(self.nodes.get(p), Some(Node { kind: Kind::Dir, .. })) {
+                self.remove(p);
+                self.nodes.insert(p.into(), Node::dir(0o755));
+                self.layer.insert(p.into());
             }
-            if p.is_empty() {
-                break;
-            }
-            p = parent(p);
         }
         if !matches!(node.kind, Kind::Dir) {
             self.clear_dir(&path);

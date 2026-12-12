@@ -294,6 +294,15 @@ mod tests {
         assert_eq!(names(&img, &["q"]), ["z"]);
     }
 
+    /// A layer may leave out its directories' entries: they are implied, at
+    /// any depth.
+    #[test]
+    fn implied_directories() {
+        let layer = tar_layer(|t| file(t, "a/b/c", b"c"));
+        let bytes = build("implied", GZIP, &[layer]).unwrap();
+        assert_eq!(names(&Image::new(&bytes), &["a", "b"]), ["c"]);
+    }
+
     #[test]
     fn hard_link_to_missing_target_fails() {
         let layer = tar_layer(|t| link(t, tar::EntryType::Link, "a", "nowhere"));

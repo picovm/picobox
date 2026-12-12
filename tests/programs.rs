@@ -18,9 +18,11 @@ macro_rules! program {
     };
 }
 
+/// inner.txt comes first, so that the image has its two directories only
+/// as its parents (as a layer without directory entries has them).
 const FIXTURE: &[(&str, Content)] = &[
-    ("data/hello.txt", Content::File(b"hello world\n", 0o644)),
     ("data/sub/inner.txt", Content::File(b"inner\n", 0o600)),
+    ("data/hello.txt", Content::File(b"hello world\n", 0o644)),
     ("data/link", Content::Symlink("hello.txt")),
 ];
 
