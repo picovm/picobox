@@ -14,7 +14,7 @@
 //!   and dropped vnodes, their permissions.
 //! - A file's data: its pages, read and written.
 //! - Lookup: `Found`, one name in a directory, and the lookup caches.
-//! - Path walks: `Walk`, and the paths a call names.
+//! - Path walks: `WalkEnd`, and the paths a call names.
 //! - Changing names: create, remove, link, rename.
 //! - Names' syscalls: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`,
 //!   `linkat`, `unlinkat`, `renameat2`.
@@ -946,7 +946,7 @@ pub fn parent(vnode: &VnodeRef) -> VnodeRef {
 
 /// Where a walk ended: what every call that takes a path asks, whether
 /// it uses the vnode or changes the name.
-pub struct Walk<'a> {
+pub struct WalkEnd<'a> {
     /// The directory the last name is in (for ".", "..", and "/", the
     /// directory walked to): its vnode made only for a call that wants it
     /// (`dir`).
@@ -960,7 +960,7 @@ pub struct Walk<'a> {
     pub found: Option<Found>,
 }
 
-impl Walk<'_> {
+impl WalkEnd<'_> {
     /// The vnode of what it names, if anything, made if none lives.
     pub fn vnode(&self) -> Option<VnodeRef> {
         Some(self.found.clone()?.into_vnode(&self.dir))
@@ -987,7 +987,7 @@ pub fn walk<T>(
     path: &[u8],
     follow: bool,
     links: &mut u32,
-    last: impl FnOnce(Walk) -> Result<T>,
+    last: impl FnOnce(WalkEnd) -> Result<T>,
 ) -> Result<T> {
     if path.is_empty() {
         return Err(ENOENT);
@@ -1056,7 +1056,7 @@ pub fn walk<T>(
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }
-            return last(Walk { dir, name, spot, found });
+            return last(WalkEnd { dir, name, spot, found });
         } else {
             dir = found.ok_or(ENOENT)?;
         }
@@ -1070,7 +1070,7 @@ pub fn walk_at<T>(
     dirfd: u64,
     path: &[u8],
     follow: bool,
-    last: impl FnOnce(Walk) -> Result<T>,
+    last: impl FnOnce(WalkEnd) -> Result<T>,
 ) -> Result<T> {
     let start = match dirfd as i32 {
         // An absolute path ignores dirfd, as Linux's.
@@ -1115,13 +1115,13 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
 /// for a call that changes the name, all of them but unlinkat's through one
 /// copy of the walk (`nameless`), where a closure each made 4 to 6 KB of
 /// text each. The lookups keep their own, `walk` inlined into them.
-pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<Walk<'_>> {
-    Ok(Walk { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
+pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
+    Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
 }
 
 /// As `walk_to`, from `start`.
-pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
-    Ok(Walk { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
+pub fn walk_from(start: Found, path: &[u8]) -> Result<WalkEnd<'_>> {
+    Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
 }
 
 /// `vnode`, if it is a directory.
@@ -1136,14 +1136,14 @@ fn skip_slashes(path: &[u8]) -> &[u8] {
 /// What a walk ended at, which must be something. A function, not a
 /// closure: a closure's type would carry `walk`'s parameters, so `walk`
 /// calling itself through a symlink would instantiate without end.
-fn found_of(w: Walk) -> Result<Found> {
+fn found_of(w: WalkEnd) -> Result<Found> {
     w.found.ok_or(ENOENT)
 }
 
 /// A walk's end but its name, which, no symlink at the end followed, is
 /// the path's own (`last_name`).
-fn nameless(w: Walk) -> Result<Walk<'static>> {
-    Ok(Walk { name: &[], dir: w.dir, spot: w.spot, found: w.found })
+fn nameless(w: WalkEnd) -> Result<WalkEnd<'static>> {
+    Ok(WalkEnd { name: &[], dir: w.dir, spot: w.spot, found: w.found })
 }
 
 /// The last name in `path`, as `walk` takes it: the slashes at the end
@@ -1159,7 +1159,7 @@ fn last_name(path: &[u8]) -> &[u8] {
 
 /// A new vnode at the walk's last name: EEXIST if something is there (as
 /// ".", "..", and "/" are).
-pub fn create(w: &Walk, mode: u32, body: Body) -> Result<VnodeRef> {
+pub fn create(w: &WalkEnd, mode: u32, body: Body) -> Result<VnodeRef> {
     // Free first: a new vnode takes an inode number and reads the clock.
     let spot = vacant_spot(w)?;
     // The creator's, its group the directory's if that is set-group-ID
@@ -1177,7 +1177,7 @@ pub fn create(w: &Walk, mode: u32, body: Body) -> Result<VnodeRef> {
 
 /// Remove the walk's last name: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
-pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
+pub fn remove(w: &WalkEnd, want_dir: bool) -> Result<()> {
     // An image file none holds, its last name going: nothing of it but the
     // name changes, so no vnode is made (rm conda's unlinks: 23% of them).
     if let Some(found @ &Found::Image { ino, .. }) = w.found.as_ref()
@@ -1215,7 +1215,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
 }
 
 /// A new name for `vnode`, the walk's last.
-pub fn link(vnode: &VnodeRef, w: &Walk) -> Result<()> {
+pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
     let spot = vacant_spot(w)?;
     if is_dir(vnode) {
         return Err(EPERM);
@@ -1233,7 +1233,7 @@ pub fn link(vnode: &VnodeRef, w: &Walk) -> Result<()> {
 /// Move the name `from` walked to, to `to`'s, replacing what is there
 /// unless `noreplace` (EEXIST). Both spots stay good across the change
 /// (`Spot`).
-pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
+pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
     let vnode = from.vnode().ok_or(ENOENT)?;
     let (old, new) = (from.spot?, to.spot?);
     if is_removed(&to.dir) {
@@ -1258,7 +1258,7 @@ pub fn rename(from: &Walk, to: &Walk, noreplace: bool) -> Result<()> {
 /// The spot of the walk's last name, if it names nothing, in a directory
 /// that has a name itself (ENOENT, as Linux's, in one removed: a name made
 /// there, holding it as its parent, would never be freed).
-fn vacant_spot(w: &Walk) -> Result<Spot> {
+fn vacant_spot(w: &WalkEnd) -> Result<Spot> {
     if w.found.is_some() {
         return Err(EEXIST);
     }
@@ -1346,7 +1346,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     let slashed = path.ends_with(b"/");
     // Its own copy of the walk, rather than `walk_to`: rm conda's
     // 21,806 unlinks.
-    let remove = |w: Walk| {
+    let remove = |w: WalkEnd| {
         no_dir(&w, slashed)?;
         self::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
     };
@@ -1363,7 +1363,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     let (old, new) = (user::path(old)?, user::path(new)?);
     // A trailing slash on either name asks a directory of what moves.
     let slashed = old.ends_with(b"/") || new.ends_with(b"/");
-    let rename = |from: &Walk| {
+    let rename = |from: &WalkEnd| {
         no_dir(from, slashed)?;
         walk_arg(newdirfd, new, |to| self::rename(from, to, noreplace))
     };
@@ -1374,14 +1374,14 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 /// Walk a path argument, read, to its last name, a symlink there not
 /// followed: what a call that changes the name takes (`walk_to`). Lent,
 /// not moved out of the `Result`: moved, the walk's end is copied whole.
-fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
+fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&WalkEnd) -> Result<T>) -> Result<T> {
     walk_to(dirfd, path).as_ref().map_err(|&e| e).and_then(last)
 }
 
 /// ENOTDIR for a name to change that a trailing slash (`slashed`) asks a
 /// directory of but names something else (a link to one too, not
 /// followed), as Linux's: `unlink("file/")` would remove the file.
-fn no_dir(w: &Walk, slashed: bool) -> Result<()> {
+fn no_dir(w: &WalkEnd, slashed: bool) -> Result<()> {
     // Looked at only with a slash: an unlink from rm -r has none.
     let other = slashed && w.found.as_ref().is_some_and(|f| !f.is_dir());
     if other { Err(ENOTDIR) } else { Ok(()) }

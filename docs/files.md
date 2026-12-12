@@ -102,8 +102,8 @@ image inode, its vnode made only for a call that wants one. The walk passes
 through directories the same way: a directory none holds is
 searched from its image inode, as the image has it, and nothing is made for
 it; its vnode is made by a call that wants the directory (an open or a
-chdir of it, through `Walk::vnode`; a name made or removed in it,
-through `Walk::dir`), its parent's from its image inode, as one none holds
+chdir of it, through `WalkEnd::vnode`; a name made or removed in it,
+through `WalkEnd::dir`), its parent's from its image inode, as one none holds
 was never moved. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
