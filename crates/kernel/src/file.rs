@@ -28,7 +28,11 @@ pub struct OpenFile {
     pub node: NodeRef,
     pos: u64,
     pub flags: u32,
-    cursor: Option<DirCursor>,
+    /// A directory's listing by getdents64, in order of name: the last
+    /// name it gave, so it goes on after that name though names were
+    /// removed meanwhile (`rm -r` deleting as it reads); none once lseek
+    /// moves it.
+    last: Option<Vec<u8>>,
 }
 
 impl OpenFile {
@@ -160,18 +164,10 @@ impl OpenFile {
     }
 }
 
-/// A listing of a directory by getdents64, in order of name: the last
-/// name it gave, at `pos`, so it goes on after that name though names
-/// were removed meanwhile (`rm -r` deleting as it reads).
-struct DirCursor {
-    pos: u64,
-    last: Option<Vec<u8>>,
-}
-
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
 pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile { node, pos: 0, flags, cursor: None }))
+    Rc::new(RefCell::new(OpenFile { node, pos: 0, flags, last: None }))
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
@@ -279,6 +275,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     };
     let pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)?;
     f.pos = pos as u64;
+    f.last = None;
     Ok(pos as u64)
 }
 
@@ -318,10 +315,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     };
     let f = &mut *file.borrow_mut();
     // Going on where it was; else from the start, to the position sought.
-    let (mut last, skip) = match f.cursor.take() {
-        Some(c) if c.pos == f.pos => (c.last, 0),
-        _ => (None, f.pos.saturating_sub(DOTS) as usize),
-    };
+    let mut last = f.last.take();
+    let skip = if last.is_some() { 0 } else { f.pos.saturating_sub(DOTS) as usize };
     let mut rest = names.list(&n.inode, last.as_deref()).skip(skip);
     let out = mm::bytes_mut(buf, len as usize)?;
     let mut used = 0;
@@ -350,7 +345,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     if let Some(name) = given {
         last = Some(name.to_vec());
     }
-    f.cursor = Some(DirCursor { pos: f.pos, last });
+    f.last = last;
     if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
 }
 

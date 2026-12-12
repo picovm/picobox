@@ -105,6 +105,49 @@ fn remove_all(dir: &Path) {
     println!("rm -r {:?}: {}", dir.cstr(), at(__NR_unlinkat, dir, AT_REMOVEDIR as u64));
 }
 
+/// `dir`'s names read with an lseek to where it is before each read
+/// (glibc's seekdir to its telldir), and read again from a position a
+/// record gave: the same names follow.
+fn seek(dir: &Path) {
+    let fd = guest::open(dir.cstr(), O_RDONLY | O_DIRECTORY) as u64;
+    // The names from where the file is to the end, a record a read, joined
+    // in `out`; `here` lseeks to where it is before each read; `mark` is
+    // the position after the third record.
+    let rest = |out: &mut [u8; 512], here: bool, mark: &mut i64| {
+        let (mut used, mut dents, mut count) = (0, [0u8; 32], 0);
+        loop {
+            if here {
+                syscall3(__NR_lseek, fd, 0, SEEK_CUR as u64);
+            }
+            let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
+            if n <= 0 {
+                return used;
+            }
+            count += 1;
+            if count == 3 {
+                *mark = i64::from_le_bytes(dents[8..16].try_into().unwrap());
+            }
+            records(&dents, n as usize, |name, _| {
+                out[used..used + name.len()].copy_from_slice(name.as_bytes());
+                out[used + name.len()] = b'/';
+                used += name.len() + 1;
+            });
+        }
+    };
+    let (mut all, mut again, mut mark, mut unused) = ([0u8; 512], [0u8; 512], 0, 0);
+    let n = rest(&mut all, false, &mut mark);
+    syscall3(__NR_lseek, fd, 0, SEEK_SET as u64);
+    let m = rest(&mut again, true, &mut unused);
+    println!("an lseek to here before each read: {}", all[..n] == again[..m]);
+    syscall3(__NR_lseek, fd, mark as u64, SEEK_SET as u64);
+    let m = rest(&mut again, false, &mut unused);
+    println!(
+        "from the third's position, what followed it: {}",
+        m > 0 && all[n - m..n] == again[..m]
+    );
+    guest::close(fd);
+}
+
 fn main() -> u64 {
     // The fixture's lower/, made here: abcdefgh1, b, d, f, link (to b), and
     // sub/inner.
@@ -228,6 +271,8 @@ fn names(dir: &str) {
     list(&p("sub"), 4096);
     show(&p("sub/inner"));
     show(&path!("{dir}"));
+
+    seek(&path!("{dir}"));
 
     // The whole tree removed as it is read, then made again.
     write_file(&p("sub/new"), b"new\n");

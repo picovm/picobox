@@ -72,8 +72,8 @@ image symlink's target borrowed from the index, not copied). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 index's children with the map, giving inode and type from the index's
 dentry for an image name (reading no inode, making no node), and goes on
-after the last name it gave (`DirCursor`; from the start, counting, at a
-position sought to), so entries removed meanwhile (`rm -r` deleting as
+after the last name it gave (`OpenFile.last`; from the start, counting, once
+lseek moves it), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
 its node (the index's, then one more or fewer as a subdirectory is named
