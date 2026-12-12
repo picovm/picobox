@@ -6,8 +6,8 @@
 //!          .. top   page frames for programs and page tables, growing down
 //! ```
 //!
-//! They meet when RAM runs out. The host backs RAM with 2 MiB pages and
-//! zeroes each on first touch, so both stay packed at their ends, and freed
+//! They meet when RAM runs out. The host backs RAM with 2 MiB pages (above
+//! its first 4 MiB) and zeroes each on first touch, so both stay packed at their ends, and freed
 //! frames are reused first (LIFO): a run touches few host pages, and
 //! addresses are the same every run. Freed frames go back to the host
 //! (`give_back`) while the program waits for input, so a live environment

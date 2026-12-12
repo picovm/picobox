@@ -79,11 +79,14 @@ impl Mmap {
     /// Zeroed memory of at least `len` bytes, for guest RAM: in 2 MiB host
     /// pages where possible, so the guest's TLB misses walk shorter EPT
     /// tables (memory-heavy programs run up to 20% faster; a VM's pages are
-    /// then allocated 2 MiB at a time).
+    /// then allocated 2 MiB at a time). Not the first 4 MiB: the kernel and
+    /// the start of its heap touch little of them, and whole 2 MiB pages
+    /// there cost a VM 3 MB at no gain in speed.
     fn anon(len: usize) -> io::Result<Self> {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?;
-        unsafe { libc::madvise(m.ptr.cast(), m.len, libc::MADV_HUGEPAGE) };
+        const LOW: usize = 4 << 20;
+        unsafe { libc::madvise(m.ptr.add(LOW).cast(), m.len - LOW, libc::MADV_HUGEPAGE) };
         Ok(m)
     }
 

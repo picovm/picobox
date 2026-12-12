@@ -58,9 +58,9 @@ Guest physical memory (`crates/abi`): RAM (8 GiB, of which the host
 allocates only what is touched, but KVM's bookkeeping for the memory slot
 grows with its size: 0.16 ms a GiB, so a start takes 6.0 ms, not 4.9 ms
 with 1 GiB, which cargo builds outgrow; the kernel's frame counts grow
-with the frames used, not with RAM; in 2 MiB host pages where possible:
-memory-heavy programs run 10-20% faster, for about 18 MiB more host memory
-per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
+with the frames used, not with RAM; in 2 MiB host pages above its first
+4 MiB: memory-heavy programs run 10-20% faster, for about 15 MiB more
+host memory per VM) at 0, MMIO at 256 GiB and the image at 384 GiB, out of RAM's way
 (the image is a read-only memory slot: the VMM gets the image file
 mapped, so its pages load on first touch and VMs share them in the host's
 page cache). The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map the

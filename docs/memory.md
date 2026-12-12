@@ -8,8 +8,9 @@ order, so the same run gets the same addresses.
 
 ## Physical memory (`mm/frame.rs`)
 
-The host backs guest RAM with 2 MiB pages and zeroes each the first time
-it is touched, so the layout keeps a run's memory together. The first
+The host backs guest RAM with 2 MiB pages (but its first 4 MiB, where
+the kernel and the start of its heap touch little) and zeroes each the
+first time it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
 and `IO_BUF`; the kernel gets 512 KiB, which the VMM checks at compile
 time (an unoptimized kernel would outgrow it, so debug builds compile it
@@ -22,7 +23,10 @@ when they meet, whatever the mix. Never used frames need no zeroing, and
 freed ones are reused first, so the same run gets the same addresses;
 they carry a reference count, since fork shares them (and a file's frames
 for shared mappings count the file's own reference). The image's pages
-are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
+are mapped in place and never counted. A shell waiting for its first
+command holds about 2.5 MB of guest RAM: one 2 MiB page at the top, and
+the few 4 KiB pages of the bottom it touches (whole 2 MiB pages there
+made it 6).
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands: a VM exit that happens anyway): the
