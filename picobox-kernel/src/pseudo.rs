@@ -15,7 +15,7 @@ use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
-use picobox_image::meta::{Dirent, Meta};
+use picobox_image::meta::Dirent;
 use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 
 // ## Devices
@@ -84,18 +84,18 @@ fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
 
 // ## /proc
 //
-// /proc's files, which the kernel makes rather than the image holding
-// them. Our layer names /proc and /proc/self and the constant files in
-// them (`import::ours`'s), and each other name in them is made as it is
-// looked up, /proc/self's as the running process's /proc/<pid>. So a fork
-// or exit pays nothing and nothing goes stale (procps's ps, pgrep, and
-// pkill read /proc/<pid>: TUA-Bench's 034, 107, 109). Only what programs
-// read is here.
+// /proc's files that depend on processes, which the kernel makes rather
+// than the image holding them. Our layer names /proc and its constant
+// files (`import::ours`'s), and each other name in /proc is made as it is
+// looked up: `self`, a link to the running process's number, and each
+// process's directory. So a fork or exit pays nothing and nothing goes
+// stale (procps's ps, pgrep, and pkill read /proc/<pid>: TUA-Bench's 034,
+// 107, 109). Only what programs read is here.
 
 /// A node of /proc (a file or a directory) the kernel answers when used.
 #[derive(Clone, Copy)]
 pub enum ProcNode {
-    /// /proc/self/maps: looked up, a file of the address space as it is at
+    /// maps: looked up, a file of the address space as it is at
     /// an open's first read (`make_maps`).
     Maps,
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
@@ -105,58 +105,44 @@ pub enum ProcNode {
     /// reads to check that a process is single-threaded, and an empty
     /// directory for each live thread, which the sandbox waits on to go.
     Task,
-    /// /proc/<pid>: its exe, cmdline, comm, stat, and status, and the
-    /// running process's maps, fd, and task.
+    /// /proc/<pid>: its exe, cmdline, comm, stat, status, mounts, and
+    /// mountinfo, and the running process's maps, fd, and task.
     Pid(u32),
 }
 
-/// The names /proc/self lists: those `pid_file` answers (`boot_files`
-/// checks them).
-const SELF_NAMES: [&[u8]; 8] =
-    [b"cmdline", b"comm", b"exe", b"fd", b"maps", b"stat", b"status", b"task"];
+/// The names /proc/<pid> lists, between spaces: those `pid_file` answers.
+const PID_NAMES: &[u8] = b"cmdline comm exe fd maps mountinfo mounts stat status task";
 
-/// The inode numbers of /proc and /proc/self, which are our layer's; a
-/// getdents or a name not found compares against them.
-static PROC_INOS: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
+/// The inode number of /proc, which is our layer's, found at boot in the
+/// image's metadata (an inode's number is its place there; boot makes
+/// nothing for /proc); a getdents or a name not found compares against it.
+pub static PROC_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
-/// Find /proc's and /proc/self's numbers in the image's `meta` (an inode's
-/// number is its place there); boot makes nothing for /proc.
-pub fn init_proc(meta: &Meta) {
-    let ino = |path: &[u8]| meta.walk(picobox_image::meta::ROOT, path).unwrap() as u64;
-    PROC_INOS.set([ino(b"proc"), ino(b"proc/self")]);
+/// The listing of /proc: its names in the metadata (`image`), self, and
+/// each process's directory. It returns a `Dir`, not a `Result`, because
+/// getdents64's `?` on it cost every directory's listing (rm conda +0.20%).
+fn proc_entries(image: &'static [Dirent]) -> Dir {
+    let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
+    let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
+    // Their texts made only when looked up: ps lists /proc often.
+    let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
+    let added = [(b"self"[..].into(), self_link()), unmade(b"meminfo"), unmade(b"uptime")];
+    Dir::of(image, pids.chain(added))
 }
 
-/// Whether inode number `ino` is /proc/self, if it is it or /proc.
-pub fn proc_which(ino: u64) -> Option<bool> {
-    PROC_INOS.get().iter().position(|&proc| proc == ino).map(|at| at == 1)
+/// /proc/self: a link to the running process's number, as Linux's.
+fn self_link() -> VnodeRef {
+    let pid = alloc::format!("{}", task::process().pid).into_bytes();
+    new_vnode(S_IFLNK | 0o777, Body::Symlink(pid.into()))
 }
 
-/// The listing of /proc, or /proc/self if `is_self`: its names in the
-/// metadata (`image`) and what it adds to them: in /proc, each process's directory; in
-/// /proc/self, its files, each looked up to be listed (so its stat's text
-/// is made too; with RAM full, a file whose text can't be made isn't
-/// listed). It returns a `Dir`, not a `Result`, because getdents64's `?`
-/// on it cost every directory's listing (rm conda +0.20%).
-fn proc_entries(is_self: bool, image: &'static [Dirent]) -> Dir {
-    if !is_self {
-        let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
-        let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
-        // Their texts made only when looked up: ps lists /proc often.
-        let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
-        return Dir::of(image, pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
-    }
-    let file = |&name: &&[u8]| Some((name.into(), lookup_proc(true, name).ok()?));
-    Dir::of(image, SELF_NAMES.iter().filter_map(file))
-}
-
-/// A name not in the metadata: in /proc, meminfo, uptime, or the
-/// directory of the process it numbers; in /proc/self (`is_self`), the
-/// running process's file.
-pub fn lookup_proc(is_self: bool, name: &[u8]) -> Result<VnodeRef> {
-    match (is_self, name) {
-        (true, _) => pid_file(task::process().pid, name),
-        (_, b"meminfo") => meminfo(),
-        (_, b"uptime") => uptime(),
+/// A name in /proc not in the metadata: self, meminfo, uptime, or the
+/// directory of the process it numbers.
+pub fn lookup_proc(name: &[u8]) -> Result<VnodeRef> {
+    match name {
+        b"self" => Ok(self_link()),
+        b"meminfo" => meminfo(),
+        b"uptime" => uptime(),
         _ => {
             // Any spelling of the number ("+1", "01"), where Linux takes only
             // its own.
@@ -193,13 +179,19 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
     }
 }
 
-/// What /proc's directory `n` lists as it is read, beside its names
-/// (getdents64): /proc/self/fd's fds, /proc's and /proc/self's added
-/// names; None for any other vnode.
+/// What /proc's directory `n` lists as it is read (getdents64):
+/// /proc/self/fd's fds; /proc/<pid>'s files, each looked up to be listed
+/// (so its stat's text is made too; with RAM full, a file whose text can't
+/// be made isn't listed); /proc's names in the metadata and its added
+/// ones. None for any other vnode.
 pub fn listing(n: &Vnode) -> Option<Dir> {
     match &n.body {
         Body::Proc(ProcNode::Fd) => Some(fd_entries()),
-        Body::Dir(d) => Some(proc_entries(proc_which(n.ino)?, d.image)),
+        Body::Proc(ProcNode::Pid(pid)) => {
+            let file = |name: &[u8]| Some((name.into(), pid_file(*pid, name).ok()?));
+            Some(Dir::of(&[], PID_NAMES.split(|&b| b == b' ').filter_map(file)))
+        }
+        Body::Dir(d) if n.ino == PROC_INO.get() => Some(proc_entries(d.image)),
         _ => None,
     }
 }
@@ -269,7 +261,8 @@ fn pid_dir(pid: u32) -> VnodeRef {
 }
 
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
-/// and task only the running process's.
+/// and task only the running process's; mounts and mountinfo links to
+/// /proc's, which our layer holds.
 fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
     let p = task::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
@@ -281,6 +274,9 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
         b"exe" => {
             let exe = space.map_or_default(|s| fs::program_path(&s.exe));
             (S_IFLNK | 0o777, Body::Symlink(exe.into()))
+        }
+        b"mounts" | b"mountinfo" => {
+            (S_IFLNK | 0o777, Body::Symlink([b"/proc/", name].concat().into()))
         }
         b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcNode::Maps)),
         b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcNode::Fd)),

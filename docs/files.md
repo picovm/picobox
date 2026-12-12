@@ -205,15 +205,15 @@ falls back to serial without it), /dev's links into /proc/self/fd, and
 /proc's constant files, `cpuinfo`, `version`, `stat`, `filesystems`, and the
 mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` (`network.md`), `sys/kernel/pid_max`
 (the tids' ceiling, `processes.md`), and the
-directories /proc, /proc/self, /proc/net, /proc/sys, and /proc/sys/kernel (in /proc and
-/proc/self the kernel answers each other name as it is looked up, below) are in the metadata, from our
+directories /proc, /proc/net, /proc/sys, and /proc/sys/kernel (in /proc
+the kernel answers each other name as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is a vnode of type
 `S_IFCHR`, its number in its image inode's `off` (stat's `st_rdev`), which
 `from_image` makes a device vnode (`Body::Dev`) whose reads that number chooses
-(`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
-numbers from the metadata (`pseudo::init_proc`). Our init is there too,
+(`pseudo::dev_read`). Boot only reads /proc's inode
+number from the metadata (`pseudo::PROC_INO`). Our init is there too,
 `/pbox-init` (`environments.md`): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
 bytes (`images.md`); the loader reads only the ELF's segments. The devices
@@ -497,13 +497,14 @@ See `processes.md`.
 ### /proc
 
 `/proc`'s files are made by the kernel (`pseudo.rs`), not read from the
-image: but for our layer's files (`cpuinfo`, `version`, `stat`, `filesystems`,
-`net`'s two, /proc/self's `mounts` and `mountinfo`: below), each name in
-/proc, /proc/self, and /proc/<pid> is made as it is looked up, by a
-match on the name (`pseudo::lookup_proc` for /proc's meminfo, uptime, and processes,
-`pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
-for the running process, and /proc/self's listing adds to our layer's
-names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
+image: but for our layer's files, which are constant (`cpuinfo`, `version`, `stat`, `filesystems`,
+`net`'s two, `mounts` and `mountinfo`: below), each name in
+/proc and /proc/<pid> is made as it is looked up, by a
+match on the name (`pseudo::lookup_proc` for /proc's self, meminfo, uptime, and processes,
+`pseudo::pid_file` for /proc/<pid>'s); /proc is found by its inode
+number alone (`pseudo::PROC_INO`). `/proc/self` is a link to the running
+process's number, as Linux's, so its files are its /proc/<pid>'s, and
+/dev/fd and /dev/stdin, stdout, and stderr reach /proc/self/fd through it. `/proc/self/exe` is a symlink to the running program's file, by
 where exec found it (`Mm::exe`, a `fs::Program`: the program's vnode, and
 the directory its walk ended in with the name there, `fs::ExecName`), its path
 made only when read (`fs::program_path`): the directory's path by the
@@ -562,11 +563,12 @@ Tgid, Pid, PPid, Uid, Gid, Threads, and CapBnd, the capabilities
 `capget` gives (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
 process's is gone, and its number names another only once the tids
-have wrapped (`processes.md`); a file is the text of its lookup, and the directory itself
-lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self` is the
-running process's, and lists its names (`ps` checks `/proc/self/stat`
-before it lists); `maps`, `fd`, and `task` are only the running
-process's (in /proc/self or its own /proc/<pid>). A process's arguments are kept with
+have wrapped (`processes.md`); a file is the text of its lookup, and the
+directory lists its names (`pseudo::PID_NAMES`), each looked up to be
+listed; `mounts` and `mountinfo` are links to /proc's; `maps`, `fd`, and
+`task` are only the running process's (through /proc/self or its own
+/proc/<pid>), and a directory of /proc/<pid> has no parent
+(a known difference from Linux). A process's arguments are kept with
 its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it), named `Picobox virtual CPU` (xfce4-about's System tab shows it); `/proc/version` is uname's (LibreOffice's launcher takes
@@ -580,8 +582,9 @@ it; a known difference from Linux); and sysfs's lists of CPUs,
 holds them as files (`import::ETC`; version's text uname's,
 `data/uname.bin`'s release and version, as a test checks), their
 sizes their texts'. So is the mount table,
-constant as the kernel has no mounts: `/proc/self/mountinfo` and
-`/proc/self/mounts` (`/proc/mounts` a link to it, as Linux's) name one
+constant as the kernel has no mounts: `/proc/mountinfo` and
+`/proc/mounts` (each `/proc/<pid>/mounts` a link to it, where Linux's
+`/proc/mounts` is a link to `self/mounts`) name one
 tmpfs at / (statfs's answer, its source named overlay, as docker's;
 busybox's df hides one named rootfs) and /proc, /dev, /dev/pts, and /dev/shm,
 as docker mounts them, each on device 0:1 (st_dev 1), and

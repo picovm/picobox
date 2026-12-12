@@ -1,9 +1,16 @@
 exit 0
 no /proc/-1 true; its own true; /proc/self/stat its own true
 /proc lists self true, cpuinfo true
+/proc/self links to its pid true, a directory true, itself a link true
+/proc/mounts, self's, and <pid>'s the same true; mountinfo true
+/proc/self lists its names true
 first: listed true, stat Some((true, false, true)), parent Some(true), cmdline Some(true), exe true
+first: lists its names true, its mounts /proc's true
 exited: listed true, stat Some((true, true, true)), parent Some(true), cmdline Some(false), exe false
+exited: lists its names true
 reaped: /proc/<pid> gone true, listed false
 second: listed true, stat Some((true, false, true)), parent Some(true), cmdline Some(true), exe true
+second: lists its names true, its mounts /proc's true
 exited: listed true, stat Some((true, true, true)), parent Some(true), cmdline Some(false), exe false
+exited: lists its names true
 reaped: /proc/<pid> gone true, listed false

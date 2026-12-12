@@ -66,15 +66,15 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
         nodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\n\text4\n", 0o444),
     // The kernel's one file system at / (statfs's tmpfs, named overlay, as
     // docker's root; busybox's df hides one named rootfs), and /proc, /dev,
-    // /dev/pts, and /dev/shm, as docker mounts them (/proc/mounts links to
-    // it): psutil's disk_partitions reads it, mount and findmnt without
-    // mountinfo.
-    ("proc/self/mounts", b"overlay / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
+    // /dev/pts, and /dev/shm, as docker mounts them (each /proc/<pid>/mounts,
+    // the kernel's, links to it): psutil's disk_partitions reads it, mount
+    // and findmnt without mountinfo.
+    ("proc/mounts", b"overlay / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
         tmpfs /dev tmpfs rw,nosuid 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec 0 0\n\
         shm /dev/shm tmpfs rw,nosuid,nodev,noexec 0 0\n", 0o444),
     // The same, each on device 0:1 (st_dev is 1 everywhere): df reads only
     // it, failing without; mount and findmnt it first.
-    ("proc/self/mountinfo", b"1 0 0:1 / / rw - tmpfs overlay rw\n\
+    ("proc/mountinfo", b"1 0 0:1 / / rw - tmpfs overlay rw\n\
         2 1 0:1 / /proc rw,nosuid,nodev,noexec - proc proc rw\n\
         3 1 0:1 / /dev rw,nosuid - tmpfs tmpfs rw\n\
         4 3 0:1 / /dev/pts rw,nosuid,noexec - devpts devpts rw\n\
@@ -188,8 +188,8 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// own, and return its changeset. The kernel's /dev and /proc: /dev's devices the kernel answers
 /// (`DEVICES`), /dev/shm (where glibc keeps POSIX semaphores: Python's
 /// multiprocessing), the links into /proc/self/fd, and /proc (its
-/// constant files in `ETC`) and /proc/self, whose other files the kernel
-/// answers (`pseudo.rs`), both opaque, as docker mounts its own over an
+/// constant files in `ETC`), whose other names the kernel answers
+/// (`pseudo.rs`): both opaque, as docker mounts its own over an
 /// image's: what an image has there is never seen. And docker's
 /// /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes them into
 /// every container, whatever the image has (ubuntu's are empty, busybox
@@ -212,11 +212,9 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
         builder.insert(path, Node::new(Kind::Symlink(target.into()), 0o777));
     }
     builder.insert("proc", Node { mode: 0o555, ..opaque });
-    builder.insert("proc/self", Node::dir(0o555));
     builder.insert("proc/net", Node::dir(0o555));
     builder.insert("proc/sys", Node::dir(0o555));
     builder.insert("proc/sys/kernel", Node::dir(0o555));
-    builder.insert("proc/mounts", Node::new(Kind::Symlink("self/mounts".into()), 0o777));
     for (path, data, mode) in ETC {
         let kind = builder.file(data)?;
         builder.insert(path, Node::new(kind, mode));
@@ -970,7 +968,7 @@ mod tests {
         }
     }
 
-    /// /dev's devices, shm, and links, and /proc and /proc/self, are the kernel's
+    /// /dev's devices, shm, and links, and /proc, are the kernel's
     /// over every image, as docker's mounts are: what an image has under
     /// /dev and /proc (a file, a whiteout, a name of its own) is hidden.
     #[test]
@@ -983,7 +981,7 @@ mod tests {
         assert_eq!(bare.names(&["dev"]), dev);
         assert_eq!(
             bare.names(&["proc"]),
-            ["cpuinfo", "filesystems", "mounts", "net", "self", "stat", "sys", "version"]
+            ["cpuinfo", "filesystems", "mountinfo", "mounts", "net", "stat", "sys", "version"]
         );
         // /proc/version says what uname's canned answer does (the kernel's
         // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).
@@ -994,8 +992,7 @@ mod tests {
         };
         let version = format!("Linux version {} {}\n", field(2), field(3));
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
-        assert_eq!(bare.names(&["proc", "self"]), ["mountinfo", "mounts"]);
-        assert_eq!(bare.data(&["proc", "mounts"]), b"self/mounts");
+        assert!(bare.data(&["proc", "mounts"]).starts_with(b"overlay / tmpfs"));
         let at = bare.lookup(&["dev", "null"]).at;
         let null = bare.inode(at);
         assert_eq!((bare.layer(at.0).perm(&null).mode, null.off), (S_IFCHR | 0o666, 0x103));
@@ -1009,7 +1006,7 @@ mod tests {
             file(t, "proc/version", b"own");
         });
         let own = build("dev-own", GZIP, &[own]).unwrap();
-        for dir in [&["dev"][..], &["proc"], &["proc", "self"]] {
+        for dir in [&["dev"][..], &["proc"]] {
             assert_eq!(own.names(dir), bare.names(dir), "{dir:?}");
         }
         assert_eq!(own.inode(own.lookup(&["dev", "null"]).at).off, 0x103);

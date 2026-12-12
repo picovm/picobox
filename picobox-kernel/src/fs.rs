@@ -77,8 +77,7 @@ pub enum Body {
     // Answered by the kernel as each is read or written.
     /// A device, by its number (`st_rdev`, `pseudo::dev_read`, `dev_write`).
     Dev(u32),
-    /// A file of /proc the kernel answers when it is used (/proc/self's for
-    /// the process using it).
+    /// A file of /proc the kernel answers when it is used.
     Proc(ProcNode),
     // Names for a live anon file, which an open or a connect reaches.
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
@@ -171,8 +170,8 @@ impl Changes {
 
 impl Dir {
     /// A directory whose names are `image`'s and the added `names`
-    /// (/proc/self/fd's as it is read; /proc's processes, beside its names in
-    /// the metadata).
+    /// (/proc/self/fd's and /proc/<pid>'s as they are read; /proc's self
+    /// and processes, beside its names in the metadata).
     pub fn of(image: &'static [Dirent], names: impl Iterator<Item = (Box<[u8]>, VnodeRef)>) -> Dir {
         // Inserted one by one: `collect` sorts first, and its sort was 19 KB of text.
         let mut changes = Box::<Changes>::default();
@@ -862,17 +861,12 @@ pub fn walk<T>(
             // (EPERM), as Linux.
             _ => match lookup_one(&dir, name) {
                 Some((spot, Some(found))) => (Ok(spot), Some(found)),
-                // Not there: in /proc, a process's directory; in
-                // /proc/self, the running process's file (`lookup_proc`).
-                Some((spot, None)) => {
-                    // The number copied out: /proc stays unborrowed while
-                    // `lookup_proc` makes the name.
-                    let ino = dir.borrow().ino;
-                    match pseudo::proc_which(ino) {
-                        Some(is_self) => (Err(EPERM), Some(pseudo::lookup_proc(is_self, name)?)),
-                        None => (Ok(spot), None),
-                    }
+                // Not there: in /proc, self or a process's directory
+                // (`lookup_proc`; the guard's borrow of /proc ends before it).
+                Some((_, None)) if dir.borrow().ino == pseudo::PROC_INO.get() => {
+                    (Err(EPERM), Some(pseudo::lookup_proc(name)?))
                 }
+                Some((spot, None)) => (Ok(spot), None),
                 // None: `dir` is no `Body::Dir`: a process's directory,
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.

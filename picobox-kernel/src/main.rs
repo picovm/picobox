@@ -135,7 +135,7 @@ extern "C" fn kmain() -> ! {
     // while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };
     fs::init(meta);
-    pseudo::init_proc(&meta);
+    pseudo::PROC_INO.set(meta.walk(picobox_image::meta::ROOT, b"proc").unwrap() as u64);
     net::init(control);
     // After fs::init: fd::init opens the root (`fs::tree_root`).
     task::init(fd::init());
