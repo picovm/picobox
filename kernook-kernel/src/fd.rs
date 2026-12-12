@@ -115,12 +115,6 @@ pub fn file(fd: u64) -> Result<&'static OpenFileRef> {
     Ok(&slot(fd)?.file)
 }
 
-/// fd's file of the tree, for a call that wants a directory: an object is
-/// none (ENOTDIR).
-pub fn dir_inode(fd: u64) -> Result<InodeRef> {
-    file(fd)?.borrow().inode().cloned().ok_or(ENOTDIR)
-}
-
 /// Put `file` at the lowest free fd >= `min`.
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
@@ -183,7 +177,9 @@ pub fn chdir(path: u64) -> Result<u64> {
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    files().cwd = dir(dir_inode(fd)?)?;
+    // An object is no directory.
+    let inode = file(fd)?.borrow().inode().cloned().ok_or(ENOTDIR)?;
+    files().cwd = dir(inode)?;
     Ok(0)
 }
 

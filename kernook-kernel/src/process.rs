@@ -235,16 +235,6 @@ pub fn files() -> &'static mut fd::Files {
     files
 }
 
-/// How many threads the current process has.
-pub fn thread_count() -> usize {
-    threads_of(process().pid).count()
-}
-
-/// `tid` is a live thread of this process.
-pub fn is_thread(tid: u32) -> bool {
-    threads_of(process().pid).any(|t| t.tid == tid)
-}
-
 // ## Made, replaced, ended, waited for
 
 /// clone's flags: glibc's clone() takes an int, whose register's upper half

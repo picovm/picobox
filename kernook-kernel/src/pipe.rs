@@ -262,10 +262,11 @@ impl PipeEnd {
             Shape::Bytes => buf.len(),
             Shape::Packets(messages) => messages.front().unwrap().len,
             Shape::Stream(messages) => {
-                let cred = messages.front().unwrap().cred;
+                let ucred { pid, uid, gid } = messages.front().unwrap().cred;
                 let mut end = 0;
                 for m in messages.iter() {
-                    if passcred && !same_sender(&m.cred, &cred) {
+                    let sender = (m.cred.pid, m.cred.uid, m.cred.gid);
+                    if passcred && sender != (pid, uid, gid) {
                         break;
                     }
                     end += m.len;
@@ -369,10 +370,6 @@ impl PipeEnd {
     pub fn ended(&self) -> bool {
         self.rx.as_ref().is_none_or(|p| p.borrow().no_writer())
     }
-}
-
-fn same_sender(a: &ucred, b: &ucred) -> bool {
-    a.pid == b.pid && a.uid == b.uid && a.gid == b.gid
 }
 
 /// `PipeEnd::send`'s write into `tx`, which a Unix datagram socket's send

@@ -26,7 +26,7 @@ use crate::fd::{self, install};
 use crate::fs::{self, Body, Found, InodeRef, Pages, Walk, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
-use crate::process::files;
+use crate::process::{self, files};
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::time::SEC;
@@ -158,7 +158,9 @@ impl OpenFile {
             Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
-        (ino, Stat { perm: object_perm(mode), nlink: 1, ..Stat::default() }, rdev)
+        // Root's, as its index in the perms.
+        let perm = fs::perm_at(Perm { mode, uid: 0, gid: 0 });
+        (ino, Stat { perm, nlink: 1, ..Stat::default() }, rdev)
     }
 
     pub fn readable(&self) -> bool {
@@ -339,11 +341,6 @@ impl OpenFile {
     fn is_stream(&self) -> bool {
         matches!(self.target, Target::Pipe(_) | Target::Socket(_) | Target::Pty(_))
     }
-}
-
-/// An object's mode, root's: its index in the perms.
-fn object_perm(mode: u32) -> u32 {
-    fs::perm_at(Perm { mode, uid: 0, gid: 0 })
 }
 
 /// The inode a walk ends at for `file`: its file of the tree, or for an
@@ -798,7 +795,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     if let Body::Proc(file) = n.body {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
-            st.st_nlink = 2 + crate::process::thread_count() as u64;
+            st.st_nlink = 2 + process::threads_of(process::process().pid).count() as u64;
         }
     }
     st

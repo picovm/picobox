@@ -75,11 +75,12 @@ pub fn init() {
     CHANNELS.get().push(Some(Known::default())); // STDIN is 0
 }
 
-impl Channel {
-    fn known(&self) -> &'static mut Known {
-        CHANNELS.get()[self.number as usize].as_mut().unwrap()
-    }
+/// Channel `id`'s record in `CHANNELS`.
+fn known(id: u32) -> &'static mut Known {
+    CHANNELS.get()[id as usize].as_mut().unwrap()
+}
 
+impl Channel {
     /// A connection the host's listener on this channel accepted, on a new
     /// channel, and its peer; EAGAIN (awaiting one) if none waits.
     /// With no channel free for it (`new_channel` logs it), it is dropped,
@@ -107,7 +108,7 @@ impl Channel {
     /// Whether a connection waits on this listening channel (its response to
     /// the poll's `ask`), awaited if not.
     pub fn acceptable(&self) -> bool {
-        let waits = self.known().response & POLLIN != 0;
+        let waits = known(self.number).response & POLLIN != 0;
         if !waits {
             awaits(self.number, POLLIN);
         }
@@ -295,7 +296,7 @@ impl Outbound {
             self.awaits_channel();
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
-        if let Some(e) = channel.known().error.take() {
+        if let Some(e) = known(channel.number).error.take() {
             return Err(e);
         }
         let flags = if peek { MSG_PEEK } else { 0 };
@@ -327,7 +328,7 @@ impl Outbound {
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {
-                    channel.known().error = Some(e);
+                    known(channel.number).error = Some(e);
                     break;
                 }
             };
@@ -344,7 +345,7 @@ impl Outbound {
     /// what the host's socket takes now, of what fits in one SEND. A
     /// datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if let Some(e) = self.channel().and_then(|c| c.known().error.take()) {
+        if let Some(e) = self.channel().and_then(|c| known(c.number).error.take()) {
             return Err(e);
         }
         let to = match self {
@@ -388,7 +389,7 @@ impl Outbound {
             self.awaits_channel();
             return ((false, true), 0);
         };
-        let events = channel.known().response;
+        let events = known(channel.number).response;
         awaits(channel.number, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
@@ -430,7 +431,7 @@ pub fn awaits(channel: u32, events: u32) {
 /// once) are ready for now, for their sockets' `ready`.
 pub fn ask(channels: impl Iterator<Item = u32>) {
     let all = POLLIN | POLLOUT | EDGE;
-    channels.for_each(|id| CHANNELS.get()[id as usize].as_mut().unwrap().asked = all);
+    channels.for_each(|id| known(id).asked = all);
     wait_for(0, false);
 }
 
@@ -496,5 +497,5 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket
 /// reports what is ready again once it moved.
 pub fn edges(id: u32) -> u64 {
-    CHANNELS.get()[id as usize].as_ref().unwrap().edge
+    known(id).edge
 }

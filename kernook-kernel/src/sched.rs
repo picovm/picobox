@@ -255,17 +255,14 @@ fn live(w: &Waiter) -> bool {
 /// The list of `Sched.waiters` the threads waiting on `key` are in, with
 /// those of any other key of the same hash (`walk` matches `key`).
 fn bucket(key: Key) -> usize {
-    hash(match key {
+    let n = match key {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork { child: id } | Key::Channel(id) | Key::Process(id) => id as u64,
         Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
-    }) as usize
-}
-
-/// A number's hash, of 6 bits (a multiplicative hash's top ones).
-fn hash(n: u64) -> u64 {
-    n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
+    };
+    // Its hash, of 6 bits (a multiplicative hash's top ones).
+    (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize
 }
 
 /// How many lists the waiters are in (`Sched.waiters`): one of 6 bits'

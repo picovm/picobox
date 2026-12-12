@@ -322,7 +322,11 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         _ => {}
     }
     if s.family == AF_UNIX {
-        let listener = unix_listener(&socket, addr)?;
+        // ENOENT with no file there, ECONNREFUSED with no listener. No
+        // abstract name is bound, so none listens: refused, as Linux's
+        // answer for one no one bound, after which libxcb tries the X
+        // server's path.
+        let listener = unix_bound(addr)?.filter(|l| can_accept(&socket, l)).ok_or(ECONNREFUSED)?;
         connect_inside(&socket, s, &listener, Addr::Unix(unix_path(addr)?.to_vec()))?;
         return Ok(0);
     }
@@ -624,7 +628,8 @@ pub fn channel(socket: &SocketRef) -> Option<u32> {
 /// socket's name holds it instead (`bind_path`).
 static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
-/// A bound socket's key in `BOUND`: its family and port.
+/// A bound socket's key in `BOUND`: its family and port (an alias, as
+/// clippy finds the map's type too complex without it).
 type Port = (u32, u16);
 
 impl Drop for Socket {
@@ -689,18 +694,9 @@ fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
     !Rc::ptr_eq(listener, socket) && matches!(listener.borrow().state, State::Listening { .. })
 }
 
-/// The listener at a Unix socket's path: ENOENT with no file there,
-/// ECONNREFUSED with no listener. No abstract name is bound, so none
-/// listens: refused, as Linux's answer for one no one bound, after which
-/// libxcb tries the X server's path.
-fn unix_listener(socket: &SocketRef, addr: &[u8]) -> Result<SocketRef> {
-    unix_bound(addr)?.filter(|listener| can_accept(socket, listener)).ok_or(ECONNREFUSED)
-}
-
 /// The queue of the Unix datagram socket bound at a path (`None` within:
-/// shut for reading), as `unix_listener` finds a listener: `EPROTOTYPE`
-/// if a stream's; `None` if it is `socket`'s own, whose state the caller
-/// holds.
+/// shut for reading), as connect finds a listener: `EPROTOTYPE` if a
+/// stream's; `None` if it is `socket`'s own, whose state the caller holds.
 fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<Option<Option<pipe::PipeRef>>> {
     let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
     if Rc::ptr_eq(&bound, socket) {

@@ -130,7 +130,8 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
         }
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
-            tid.filter(|&tid| process::is_thread(tid)).ok_or(ENOENT)?;
+            let thread = process::threads_of(process::process().pid).find(|t| Some(t.tid) == tid);
+            thread.ok_or(ENOENT)?;
             Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }
