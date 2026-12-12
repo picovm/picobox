@@ -210,7 +210,7 @@ Netlink is route sockets alone (`socket.rs`'s `route`), enough for
 pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump and an RTM_GETADDR dump of IPv4, each ended by
 NLMSG_DONE, are bytes captured once from a container on Docker's
-network (`crates/kernel/src/netlink/`; the comment above them gives the
+network (crates/kernel/src's `rtm_getlink.bin` and `rtm_getaddr.bin`; the comment above them gives the
 command that captures them again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`
 and `getsockname` name it, whatever port id the request put). So the interfaces are lo (127.0.0.1/8) and eth0

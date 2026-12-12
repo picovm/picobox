@@ -952,9 +952,9 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
 const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 
 /// A route netlink socket's dumps, as a container on Docker's network has
-/// them (Docker 29, Linux 7.0): lo (127.0.0.1/8, index 1) and eth0
+/// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and eth0
 /// (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE.
-/// Captured by running, in crates/kernel/src/netlink, inside the first
+/// Captured by running, in crates/kernel/src, inside the first
 /// container on docker0 (the one given 172.17.0.2):
 ///
 /// ```sh
@@ -965,17 +965,17 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// out = b""
 /// while out[-20:-14] != b"\x14\0\0\0\3\0":
 ///     out += s.recv(65536)
-/// sys.stdout.buffer.write(out)' 18 17 > links.bin
+/// sys.stdout.buffer.write(out)' 18 17 > rtm_getlink.bin
 /// ```
 ///
 /// for RTM_GETLINK (of AF_PACKET, as glibc asks; 0x301 is NLM_F_REQUEST
 /// and NLM_F_DUMP, and the loop reads up to NLMSG_DONE), and the same
-/// ending in `22 2 > addrs.bin` for RTM_GETADDR of IPv4 alone. Docker's lo
+/// ending in `22 2 > rtm_getaddr.bin` for RTM_GETADDR of IPv4 alone. Docker's lo
 /// also has ::1; it is left out because the guest has no IPv6. (If
 /// another container holds 172.17.0.2, add `--network container:<it>` to
 /// share its network.)
-const LINKS: &[u8] = include_bytes!("netlink/links.bin");
-const ADDRS: &[u8] = include_bytes!("netlink/addrs.bin");
+const LINKS: &[u8] = include_bytes!("rtm_getlink.bin");
+const ADDRS: &[u8] = include_bytes!("rtm_getaddr.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;
