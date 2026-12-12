@@ -434,6 +434,10 @@ fn pbox_alone_names_the_kernels_functions() {
     std::fs::create_dir_all(&dir).unwrap();
     let copy = format!("{dir}/pbox");
     std::fs::copy(env!("CARGO_BIN_EXE_pbox"), &copy).unwrap();
+    // For a pull, if its image isn't here yet.
+    let images = format!("{dir}/pbox-images");
+    let _ = std::fs::remove_file(&images);
+    std::fs::hard_link(env!("CARGO_BIN_EXE_pbox-images"), images).unwrap();
     let alone = |args: &[&str]| {
         let mut command = Command::new(&copy);
         command.env_clear().env("HOME", std::env::var_os("HOME").unwrap()).env("PATH", &dir);
@@ -2190,37 +2194,7 @@ fn stdin_is_read_only() {
 #[test]
 fn remove_an_image() {
     let home = std::env::temp_dir().join(format!("pbox-gc-{}", std::process::id()));
-    // An image of one layer, a static test program, as docker save writes
-    // it, loaded into a store of the test's own.
-    let program = std::fs::read(env!("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_zeroread"));
-    let program = program.unwrap();
-    let mut layer = tar::Builder::new(Vec::new());
-    let mut header = tar::Header::new_gnu();
-    header.set_size(program.len() as u64);
-    header.set_mode(0o755);
-    header.set_uid(0);
-    header.set_gid(0);
-    header.set_mtime(0);
-    layer.append_data(&mut header, "prog", &program[..]).unwrap();
-    let layer = layer.into_inner().unwrap();
-    let config = b"{}".to_vec();
-    let layer_hex = picobox_host::oci::sha256(&layer);
-    let config_hex = picobox_host::oci::sha256(&config);
-    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let manifest = serde_json::json!({
-        "schemaVersion": 2,
-        "mediaType": media_type,
-        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
-            "digest": format!("sha256:{config_hex}")},
-        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar",
-            "digest": format!("sha256:{layer_hex}")}],
-    });
-    let manifest = manifest.to_string().into_bytes();
-    let hex = &picobox_host::oci::sha256(&manifest);
-    let size = manifest.len();
-    let blobs = [(&layer_hex, layer), (&config_hex, config), (hex, manifest)];
-    let files = blobs.into_iter().map(|(hex, bytes)| (format!("blobs/sha256/{hex}"), bytes));
-    let save = docker_save(&media_type, hex, size, files.collect());
+    let save = program_image(&[]);
     let store = home.join("store");
     let pbox = |args: &[&str]| pbox_command().env("PBOX_DATA", &store).args(args).output().unwrap();
     let ran = b"a read of 0 bytes of stdin: 0\n";
@@ -2273,6 +2247,60 @@ fn remove_an_image() {
     assert!(pbox(&["gc"]).status.success());
     assert!(old.iter().all(|dir| !dir.exists()), "a bare gc left older versions'");
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// An image of a static test program (`/prog`, a layer of its own), then
+/// the layers `more`, as docker save writes it.
+fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
+    let program = std::fs::read(env!("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_zeroread"));
+    let program = program.unwrap();
+    let mut layer = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_mode(0o755);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    layer.append_data(&mut header, "prog", &program[..]).unwrap();
+    let layer = layer.into_inner().unwrap();
+    let config = b"{}".to_vec();
+    let layers: Vec<Vec<u8>> = [layer].into_iter().chain(more.iter().cloned()).collect();
+    let hexes: Vec<String> = layers.iter().map(|l| picobox_host::oci::sha256(l)).collect();
+    let config_hex = picobox_host::oci::sha256(&config);
+    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
+    let manifest = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": media_type,
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": format!("sha256:{config_hex}")},
+        "layers": hexes.iter().map(|hex| serde_json::json!({
+            "mediaType": "application/vnd.oci.image.layer.v1.tar",
+            "digest": format!("sha256:{hex}")})).collect::<Vec<_>>(),
+    });
+    let manifest = manifest.to_string().into_bytes();
+    let hex = &picobox_host::oci::sha256(&manifest);
+    let size = manifest.len();
+    let blobs = hexes.iter().zip(layers).chain([(&config_hex, config), (hex, manifest)]);
+    let files = blobs.map(|(hex, bytes)| (format!("blobs/sha256/{hex}"), bytes));
+    docker_save(&media_type, hex, size, files.collect())
+}
+
+/// A loaded image with a layer its load left a blob (not gzip or ustar
+/// by its look: docker's empty layer, 1024 zero bytes) runs: `pbox`
+/// converts nothing, so `pbox-images local` converts it, pulling nothing
+/// (the proxy refuses; a loaded image has no registry).
+#[test]
+fn a_loaded_layer_left_a_blob_converts_at_its_run() {
+    let store = std::env::temp_dir().join(format!("pbox-converted-{}", std::process::id()));
+    let save = program_image(&[vec![0; 1024]]);
+    assert!(load(&store, "localhost/empty-layer", &save).status.success());
+    let mut run = pbox_command();
+    run.env("PBOX_DATA", &store).env("ALL_PROXY", "http://127.0.0.1:9");
+    let ran = run.args(["run", "localhost/empty-layer", "/prog"]).output().unwrap();
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.stdout, b"a read of 0 bytes of stdin: 0\n", "{err}");
+    assert!(err.contains("converting a layer") && !err.contains("pulling"), "{err}");
+    std::fs::remove_dir_all(&store).unwrap();
 }
 
 /// What `docker save` writes: an OCI layout as a tar, `files` its blobs
@@ -3224,4 +3252,47 @@ fn the_ui_shows_an_environment() {
     // As far as it was then: a live journal grows.
     let file = std::fs::read(journal).unwrap();
     assert!(status == 200 && !bytes.is_empty() && file.starts_with(&bytes), "{status}");
+}
+
+/// `pbox`, which serves every VM, links none of the image commands' code
+/// (TLS, HTTP, archives, the UI: `pbox-images`'), seen by their crates'
+/// source paths, which their panics' locations carry; `pbox-images`
+/// has each.
+#[test]
+fn pbox_links_no_image_commands() {
+    let has = |bin: &str, path: &str| {
+        let bytes = std::fs::read(bin).unwrap();
+        bytes.windows(path.len()).any(|w| w == path.as_bytes())
+    };
+    for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-", "picobox-ui/src/"] {
+        assert!(!has(env!("CARGO_BIN_EXE_pbox"), path), "pbox has {path}");
+        assert!(has(env!("CARGO_BIN_EXE_pbox-images"), path), "pbox-images lacks {path}");
+    }
+}
+
+/// An image command runs the `pbox-images` beside `pbox` in its place,
+/// with its arguments; a run of an image not here runs its `local` first,
+/// and fails as it did. Here a stand-in that records them, written by a
+/// process of its own (one of this test's threads' forks holding it open
+/// would fail its exec, ETXTBSY), beside a link to `pbox`.
+#[test]
+fn image_commands_run_pbox_images() {
+    let dir = format!("{}/stand-in-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_pbox"), format!("{dir}/pbox")).unwrap();
+    let mut write = Command::new("sh");
+    write.args(["-c", "cat > \"$0\" && chmod +x \"$0\"", &format!("{dir}/pbox-images")]);
+    let mut write = write.stdin(Stdio::piped()).spawn().unwrap();
+    let stand_in = b"#!/bin/sh\necho \"$@\" >> \"$0.args\"\nexit 3\n";
+    write.stdin.take().unwrap().write_all(stand_in).unwrap();
+    assert!(write.wait().unwrap().success());
+    let missing = format!("localhost/pbox-test-missing-{}", std::process::id());
+    for args in [&["gc", "--dry-run"][..], &["run", &missing, "true"]] {
+        let ran = Command::new(format!("{dir}/pbox")).args(args).output().unwrap();
+        assert_eq!(ran.status.code(), Some(3), "{args:?}");
+    }
+    let asked = std::fs::read_to_string(format!("{dir}/pbox-images.args")).unwrap();
+    assert_eq!(asked, format!("gc --dry-run\nlocal {missing}\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

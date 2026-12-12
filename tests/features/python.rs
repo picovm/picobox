@@ -230,7 +230,7 @@ time.sleep(600)
         }
         let run = picobox_host::store::data_dir().join("run");
         for name in names {
-            let mut exec = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
+            let mut exec = Command::new(picobox_tests::pbox());
             let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{name}: {why}");
@@ -327,7 +327,7 @@ fn python() -> Command {
         module
     });
     let mut python = Command::new(interpreter);
-    python.env("PYTHONPATH", module).env("PICOBOX_PBOX", env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
+    python.env("PYTHONPATH", module).env("PICOBOX_PBOX", picobox_tests::pbox());
     python
 }
 

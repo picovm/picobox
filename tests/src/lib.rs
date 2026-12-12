@@ -15,9 +15,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// An image's pinned reference, by its name in commands.json or apps.json.
 pub fn reference(name: &str) -> String {
@@ -30,6 +30,31 @@ pub fn reference(name: &str) -> String {
 /// The repository.
 pub fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
+}
+
+/// `pbox`, with `pbox-images` beside it, as it execs that: cargo keeps
+/// each binary of the artifact dependency in a directory of its own, so
+/// both are hard-linked into one (a symlink's exe would be its target),
+/// each link made aside and renamed over the last; once per process.
+pub fn pbox() -> &'static Path {
+    static PBOX: OnceLock<PathBuf> = OnceLock::new();
+    PBOX.get_or_init(|| {
+        let dir = Path::new(env!("OUT_DIR")).join("pbox");
+        fs::create_dir_all(&dir).unwrap();
+        let bins = [
+            ("pbox", env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")),
+            ("pbox-images", env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox-images")),
+        ];
+        for (name, built) in bins {
+            let aside = dir.join(format!("{name}.{}", std::process::id()));
+            let _ = fs::remove_file(&aside); // a gone process's of this pid
+            fs::hard_link(built, &aside).unwrap();
+            fs::rename(&aside, dir.join(name)).unwrap();
+            // Left if the two were one file already (rename does nothing).
+            let _ = fs::remove_file(&aside);
+        }
+        dir.join("pbox")
+    })
 }
 
 /// The config of `reference`, pulled first if it isn't (as `image`).

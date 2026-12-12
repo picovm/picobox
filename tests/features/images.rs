@@ -668,7 +668,7 @@ fn a_dockerfile_builds_and_replays() {
         assert!(picobox_host::store::converted(&data, hex).exists(), "{hex}: not converted");
         assert!(!picobox_host::oci::blob(&data, hex).exists(), "{hex}: its tar kept as a blob");
     }
-    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(["run", &image]).output();
+    let ran = Command::new(picobox_tests::pbox()).args(["run", &image]).output();
     let ran = ran.unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);
     // A copied file keeps its time, as docker's COPY.
@@ -725,7 +725,7 @@ fn builds_share_their_steps() {
     let mut built = Vec::new();
     // `pbox build` of `args`: its image's layers, and how many RUNs were cached.
     let mut build = |args: &[&str]| {
-        let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"))
+        let ran = Command::new(picobox_tests::pbox())
             .args(["build"])
             .args(args)
             .arg(&dir)
@@ -787,7 +787,7 @@ fn builds_share_their_steps() {
         fs::remove_file(picobox_host::oci::blob(&data, &picobox_host::oci::sha256(&manifest)))
             .unwrap();
     }
-    let replayed = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"))
+    let replayed = Command::new(picobox_tests::pbox())
         .args(["build", "--replay", &format!("sha256:{}", built.last().unwrap())])
         .status();
     assert!(replayed.unwrap().success(), "pbox build --replay");
@@ -829,7 +829,7 @@ fn a_multi_stage_build() {
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
     // `pbox build` of the Dockerfile: its image's digest, and how many steps were cached.
     let build = |args: &[&str]| {
-        let pbox = env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox");
+        let pbox = picobox_tests::pbox();
         let ran = Command::new(pbox).args(["build", "-t", &image]).args(args).arg(&dir).output();
         let ran = ran.unwrap();
         let err = String::from_utf8_lossy(&ran.stderr).into_owned();
@@ -967,7 +967,7 @@ fn a_failing_run_keeps_its_journal() {
     let said = format!("failing-{}", std::process::id());
     let dockerfile = format!("FROM {}\nRUN echo {said} && exit 3\n", reference("busybox"));
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
-    let pbox_bin = env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox");
+    let pbox_bin = picobox_tests::pbox();
     let built = Command::new(pbox_bin).arg("build").arg(&dir).output().unwrap();
     assert!(!built.status.success());
     let err = String::from_utf8_lossy(&built.stderr);
@@ -997,7 +997,7 @@ fn built(test: &str, steps: &str) -> (String, Owned) {
 
 /// `pbox run`'s exit code, output and errors.
 fn run(args: &[&str]) -> (i32, String, String) {
-    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(args).output().unwrap();
+    let ran = Command::new(picobox_tests::pbox()).args(args).output().unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     (ran.status.code().unwrap(), text(ran.stdout), text(ran.stderr))
 }
@@ -1092,7 +1092,7 @@ fn pbox(args: &[&str]) -> String {
 /// process (`--end-with`), so a test run killed leaves none.
 fn started(image: &str) -> String {
     let id = std::process::id().to_string();
-    let mut pbox = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
+    let mut pbox = Command::new(picobox_tests::pbox());
     served(pbox.args(["run", "-d", "--end-with", &id, image]))
 }
 
@@ -1107,7 +1107,7 @@ struct Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let pbox = env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox");
+        let pbox = picobox_tests::pbox();
         for id in &self.envs {
             if !Command::new(pbox).args(["stop", id]).status().is_ok_and(|s| s.success()) {
                 eprintln!("{id}: not stopped");

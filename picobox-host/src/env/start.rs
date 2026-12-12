@@ -142,14 +142,14 @@ pub(super) type Planned = (Vec<Layer>, Header);
 
 /// As `docker run`: the image's layers and a run of it, whose config
 /// decides the command (with `args` and `--entrypoint` overriding it), the
-/// environment, and the directory. None if there is no command.
+/// environment, and the directory; of the image `store::local` found (its
+/// manifest's digest and its layers). None if there is no command.
 pub fn plan(
     data: &Path,
-    image: &str,
+    (hex, image): store::Stored,
     args: &[&str],
     opts: &Options,
 ) -> Result<Option<Planned>, Box<dyn Error>> {
-    let (hex, image) = store::image(data, image)?;
     let config = oci::config(data, &hex)?;
     let cmd = config.argv(args, opts.entrypoint);
     if cmd.is_empty() {
@@ -254,7 +254,7 @@ pub fn replay(
 ) -> Result<Snapshot, Box<dyn Error>> {
     let journal = journal::read(file.as_ref())?;
     let (header, _) = journal::parse(&journal)?;
-    let image = store::layers(data, &header.image)?;
+    let image = store::local_layers(data, &header.image)?;
     let mut nearest = None;
     let dir = Path::new(file).parent().unwrap();
     let name = format!("{}.", Path::new(file).file_name().unwrap().to_string_lossy());
@@ -299,8 +299,7 @@ pub fn full(path: &str) -> io::Result<String> {
 pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Snapshot, Box<dyn Error>> {
     let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
     let (header, parent) = checkpoint::header(&mut input)?;
-    let image = store::layers(data, &header.image)
-        .map_err(|e| format!("image sha256:{} (pbox pull it): {e}", header.image))?;
+    let image = store::local_layers(data, &header.image)?;
     let state = checkpoint::read(&mut input, &header, &image)?;
     let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
     let n = journal::events(journal::parse(&journal)?.1).count();

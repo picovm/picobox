@@ -29,8 +29,10 @@ SWE-bench image's store 2.60 GiB, not 3.56). A stream's media type is
 in a manifest that may come after it (`docker save` writes the blobs
 first), so a blob is taken for a layer by its look, gzip or a tar's
 `ustar`; one of another look (a pre-POSIX tar; a zstd layer, which
-fails at its first run as before) is kept as a blob and converted at
-its first run, as its media type says. A pulled or loaded blob
+fails there) is kept as a blob and converted, as its media type says,
+by `store::layers`: a pulled image's at its pull, a loaded image's
+(docker's empty layer, 1024 zero bytes, among them) at its first run,
+which has `pbox-images local` convert it (running.md). A pulled or loaded blob
 is written aside as it is read and removed once the layer is converted,
 so it seldom reaches the disk (writeback is cancelled). A layer `pbox
 image` or `pbox build` makes (below) is kept the same way: its tar is
@@ -51,9 +53,10 @@ store still holds from before (25.4 GB of the user's on 2026-11-17)
 converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
 for a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
-pull it again. Each cached format has a version (`store.rs`):
+pull it again (a replay or a restore says so too). Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
-which converts again every layer whose blob is here and needs every
+which converts again every layer whose blob is here (at the image's
+next run or pull) and needs every
 other pulled, loaded, or built again; and `META`, what the
 merge writes, a bump of which only merges the changesets again, reading
 no blob: the kernel's format (`meta.rs`) is the metadata's alone, so a change
@@ -172,13 +175,16 @@ renamed into place, so blocks there are a layer converted. The
 largest, the SWE-bench conda layer's (167,534 paths), is 35 MB
 (the measurements).
 
-`store::layers` opens the layers already converted in turn, then converts
-the rest at once, a thread each (no thread when none is left: a
-thread's start and join were 0.1 ms of a start), each under an flock on
+`store::converted_layers` opens an image's layers if all are converted
+(`pbox`'s, which converts nothing: `store::local` for `pbox run`,
+`store::local_layers` for a replay or a restore; running.md);
+`store::layers` (`pbox-images`': a pull, a build) converts the rest
+first, at once, a thread each, each under an flock on
 its layer's blob, checking again once it holds it whether another
-converted it meanwhile: runs at once of an image not
-yet converted (trials of a new image) convert each layer once.
-Once an image's layers are converted, `store::layers` merges their
+converted it meanwhile: pulls at once of an image not
+yet converted (trials' runs of a new image, each pulling it) convert
+each layer once. Once an image's layers are converted,
+`store::converted_layers` merges their
 changesets into its metadata (`picobox_image::write_meta`, `merge.rs`): each
 changeset made a layer's metadata in memory (`picobox_image::layer`, in the
 metadata's format, with what only layers have: whiteouts, an inode of mode

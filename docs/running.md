@@ -4,9 +4,29 @@
 harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands.
 
-`pbox` is linked statically (Cargo.toml's picobox-cli profile: the
-Python binding, a shared library, can't be) and loads no
-libraries as it starts; only its name lookup (`pbox pull`'s registry)
+`pbox` is two binaries of one build (picobox-cli; `cargo install`
+installs both, side by side). `pbox` itself (`main.rs`) runs, drives
+and reads environments: run, exec, branch, snapshot, checkpoint,
+restore, replay, stop, ps, journal, report; it serves every VM.
+`pbox-images` beside it (`images.rs`) has the commands of images:
+pull, load, build, gc, image, cp, and ui (`args.rs` the usage and the
+parsing both share). `pbox` execs it in its own
+place for those, with their arguments, and `pbox run` runs `pbox-images
+local` for an image not here whole (`store::local`: not named here, or
+with a layer not converted), then goes on: as `store::image`, it pulls
+an image not named here, else converts the layers whose blobs a load
+or a build left, pulling nothing. So a start of an image here
+is one exec, as before, and the process a guest talks to links no TLS,
+HTTP, archive, build or UI code: 2.60 MB of text, against 5.50 MB
+for the two in one, and a start and a branch no slower (
+the measurements). The tests' `pbox` is the artifact
+dependency's, which cargo keeps apart from `pbox-images`: both are
+hard-linked into one directory (`picobox_tests::pbox`).
+
+Both are linked statically (Cargo.toml's picobox-cli profile: the
+Python binding, a shared library, can't be) and load no
+libraries as they start; only `pbox-images`' name lookup (a pull's
+registry, a run's of an image not here too)
 loads the host's NSS modules, which must be of the glibc it was built
 with. So `pbox` runs where it was built (`cargo install` on the host);
 on another host its name lookup needs a matching glibc (a known gap).
@@ -480,7 +500,9 @@ none: it runs nothing.
 with a token: `pbox ui: http://127.0.0.1:8216/?token=<hex>`. It is a
 client of what is above (`picobox_host` alone), with nothing of its own
 in the host library, a crate of its own, `picobox-ui` (`serve(data,
-listen)`, its page and assets), `pbox ui` a call into it:
+listen)`, its page and assets), `pbox ui` (`pbox-images`') a call
+into it, which runs `pbox replay` and `pbox branch` as the `pbox`
+beside it:
 an HTTP server of std's (`TcpListener`, a connection a thread, one
 request a connection but for a screen's WebSocket; a request must come
 within ten seconds), the page (`ui.html`, HTML and JavaScript embedded

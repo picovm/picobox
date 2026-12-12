@@ -109,7 +109,7 @@ job clippy lints
 if on unit || on syscalls; then
 	job build-debug cargo test --no-run --lib --test syscalls
 fi
-cargo build --release --bin pbox # the benchmarks' live.rs tests drive it
+cargo build --release --bin pbox --bin pbox-images # the benchmarks' live.rs tests drive it
 cargo test --release --no-run
 if on syscalls; then
 	job syscalls cargo test --release --test syscalls

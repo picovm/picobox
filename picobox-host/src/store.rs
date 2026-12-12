@@ -106,15 +106,26 @@ pub(crate) fn write_aside(
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// The manifest digest of `reference` and our files of it, mapped
-/// (`layers`): pulled and converted on first use.
-pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<dyn Error>> {
+/// An image in the store: its manifest's digest (hex) and our files of
+/// it, mapped (`layers`).
+pub type Stored = (String, Vec<Layer>);
+
+/// The image `reference`: pulled and converted on first use.
+pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
         None => pull(data, reference)?,
     };
     let layers = layers(data, &hex)?;
     Ok((hex, layers))
+}
+
+/// `image`, if `reference` is here and its layers converted
+/// (`converted_layers`): `pbox`'s, which pulls and converts nothing
+/// (`pbox-images` does: running.md).
+pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Error>> {
+    let Some(hex) = resolve(data, reference)? else { return Ok(None) };
+    Ok(converted_layers(data, &hex)?.map(|layers| (hex, layers)))
 }
 
 /// What conversion writes, a layer's blocks and its changeset: bump it
@@ -143,43 +154,55 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them: its layers' blocks, oldest first, then ours (`import::ours`), then
-/// its metadata (last, as the VMM lays them out in the guest); each made unless
-/// already there, the layers to convert at once.
+/// them (`converted_layers`), its layers converted first unless already
+/// there, a thread each.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
+    if let Some(files) = converted_layers(data, hex)? {
+        return Ok(files);
+    }
+    let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
+    let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
+    // An error as a String: a Box<dyn Error> can't cross threads.
+    let convert = |descriptor| convert_layer(data, descriptor).map_err(|e| e.to_string());
+    thread::scope(|s| {
+        let threads: Vec<_> = descriptors.iter().map(|d| s.spawn(move || convert(d))).collect();
+        threads.into_iter().try_for_each(|thread| thread.join().unwrap())
+    })?;
+    Ok(converted_layers(data, hex)?.ok_or("a layer converted is gone")?)
+}
+
+/// Our files of the image of manifest `hex`, mapped, as a VM boots from
+/// them: its layers' blocks, oldest first, then ours (`import::ours`), then
+/// its metadata (last, as the VMM lays them out in the guest), ours and
+/// the metadata made unless already there; None if a layer isn't converted
+/// (`layers` converts it).
+pub fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<Layer>>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
     let ours = ours(data)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    // An error as a String: a Box<dyn Error> can't cross threads.
-    let open = |descriptor: &Value| layer(data, descriptor).map_err(|e| e.to_string());
-    let there = |descriptor: &Value| {
-        let hex = digest(descriptor).and_then(sha256_hex);
-        hex.is_ok_and(|hex| converted(data, hex).exists())
-    };
-    // The converted first, here (every run but an image's first: a thread's
-    // start and join were 0.12 ms of a start); then the rest, a thread each.
-    let mut opened: Vec<_> = descriptors.iter().map(|d| there(d).then(|| open(d))).collect();
-    if opened.iter().any(Option::is_none) {
-        thread::scope(|s| {
-            let unopened = opened.iter_mut().zip(descriptors).filter(|(slot, _)| slot.is_none());
-            let mut threads = Vec::new();
-            for (slot, descriptor) in unopened {
-                threads.push((slot, s.spawn(move || open(descriptor))));
-            }
-            for (slot, thread) in threads {
-                *slot = Some(thread.join().unwrap());
-            }
-        });
+    let mut files = Vec::with_capacity(descriptors.len() + 2);
+    for descriptor in descriptors {
+        let blocks = converted(data, sha256_hex(digest(descriptor)?)?);
+        let Some(layer) = if_there(Layer::open(&blocks))? else { return Ok(None) };
+        files.push(layer);
     }
-    let mut files = opened.into_iter().map(Option::unwrap).collect::<Result<Vec<_>, _>>()?;
     files.push(ours);
     let meta = meta_path(data, hex);
     if !meta.exists() {
         write_meta(&meta, &files)?;
     }
     files.push(Layer::open(&meta)?);
-    Ok(files)
+    Ok(Some(files))
+}
+
+/// The image of manifest `hex`'s layers (`converted_layers`), or an error
+/// saying to pull it: a replay's or a restore's, which names it by its
+/// digest alone, so `pbox` pulls nothing for it.
+pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
+    let pull_it = |why| format!("image sha256:{hex} (pbox pull it): {why}");
+    let layers = converted_layers(data, hex).map_err(pull_it)?;
+    Ok(layers.ok_or_else(|| pull_it("a layer not converted".into()))?)
 }
 
 /// Write to `path` the metadata of `layers` (their blocks, oldest first), from
@@ -207,10 +230,10 @@ pub(crate) fn convert(
     })
 }
 
-/// Our layer of the layer `descriptor` names, mapped, converted unless
-/// already there: under a lock on its blob, so that runs at once (two
-/// trials of a new image) convert it once.
-fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
+/// Our layer of the layer `descriptor` names converted, unless already
+/// there: under a lock on its blob, so that pulls at once (two trials'
+/// runs of a new image) convert it once.
+fn convert_layer(data: &Path, descriptor: &Value) -> Result<(), Box<dyn Error>> {
     let hex = sha256_hex(digest(descriptor)?)?;
     let path = converted(data, hex);
     if !path.exists() {
@@ -228,7 +251,7 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
             convert(&path, |f| import::layer(&blob(data, hex), media_type, f))?;
         }
     }
-    Ok(Layer::open(&path)?)
+    Ok(())
 }
 
 /// Where our layer is kept, for this pbox's init.
@@ -475,6 +498,28 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// An image named here with a layer not converted is not `pbox`'s to
+    /// run (`local`: None, so a run has `pbox-images` pull it), nor to
+    /// replay or restore (`local_layers`: an error saying to pull it).
+    #[test]
+    fn a_layer_not_converted_is_not_local() {
+        let data = std::env::temp_dir().join(format!("pbox-local-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap(); // makes the versions' directories
+        let (converted_hex, blob_hex) = (sha256(b"converted"), sha256(b"blob"));
+        fs::write(converted(&data, &converted_hex), b"blocks").unwrap(); // mapped: not empty
+        fs::write(blob(&data, &blob_hex), b"blob").unwrap();
+        let bytes = serde_json::to_vec(&manifest(&[&converted_hex, &blob_hex], "")).unwrap();
+        let hex = sha256(&bytes);
+        fs::write(blob(&data, &hex), &bytes).unwrap();
+        write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
+        assert!(converted_layers(&data, &hex).unwrap().is_none());
+        assert!(local(&data, "localhost/half").unwrap().is_none());
+        let error = local_layers(&data, &hex).err().unwrap().to_string();
+        assert!(error.contains("(pbox pull it): a layer not converted"), "{error}");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
     /// `path` last written before `GRACE`, so a gc may take it.
     fn aged(path: &Path) {
         let then = SystemTime::now() - GRACE - Duration::from_secs(60);
@@ -586,7 +631,7 @@ mod tests {
         let descriptor = json!({ "digest": format!("sha256:{hex}") });
         let waited = std::thread::scope(|scope| {
             let conversion =
-                scope.spawn(|| layer(&data, &descriptor).map(drop).map_err(|e| e.to_string()));
+                scope.spawn(|| convert_layer(&data, &descriptor).map_err(|e| e.to_string()));
             std::thread::sleep(std::time::Duration::from_millis(100)); // it waits on the lock
             fs::remove_file(blob(&data, &hex)).unwrap();
             drop(sweep);
