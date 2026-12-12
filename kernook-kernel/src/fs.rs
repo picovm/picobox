@@ -368,6 +368,8 @@ impl Inode {
             && let Some(Some(slot)) = INODES.get().get(slot_of(self.ino))
         {
             self.kept = true;
+            #[cfg(debug_assertions)]
+            crate::alloc_trace::kept(self);
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
         }
     }
@@ -438,6 +440,8 @@ fn slot_of(ino: u64) -> usize {
 
 /// An inode made of the metadata's dinode `dino`, found by `dentry`, in `INODES`.
 fn from_lower(dino: u32, name: Name) -> InodeRef {
+    #[cfg(debug_assertions)]
+    let _cache = crate::alloc_trace::cache();
     let meta = *META.get();
     let dinode = &meta.dinodes[dino as usize];
     let body = match perm(dinode.stat.perm).mode & S_IFMT {

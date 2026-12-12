@@ -458,6 +458,11 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
     let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::wait(
+        timeout,
+        CHANNELS.get()[kernook_abi::STDIN as usize].as_ref().is_some_and(|c| c.asked != 0),
+    );
     let (waited, responses) = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {

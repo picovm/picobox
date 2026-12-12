@@ -151,6 +151,8 @@ pub fn exit(code: u64) -> ! {
 /// The run's end (EXIT, with the exit code or EXIT_PANIC): the VMM stops
 /// the VM, so this never returns.
 fn end(how: u32) -> ! {
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::flush();
     let _ = call(EXIT, 0, 0, how, &[]);
     loop {
         core::hint::spin_loop();

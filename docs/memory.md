@@ -68,6 +68,22 @@ before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
 program doing each of them many times (`hot.rs`, which touches a fresh
 page before a round's syscalls), failing on any allocation once warm.
 
+A debug kernel also traces allocation (`alloc_trace.rs`, compiled out of
+the release kernel, which `size.rs` doesn't count): each frame taken and
+freed and what for (a program's page, a file's copy or new page, a page
+table, the heap's, told by the file of `frame::alloc`'s caller), each heap
+block allocated and freed with its size class and whether it is cache (an
+image inode made by a lookup and not changed since, a /proc inode) or
+state, and each WAIT, in a fixed buffer sent on LOG in batches when the
+log is on (`nook run -d --log`, so a live environment's `<id>.log`; the
+hypercall buffer saved and put back around each batch, which may come in
+the middle of another call). Debug assertions in an optimized kernel
+(`cargo build --release --config
+'profile.release.package.kernook-kernel.debug-assertions=true'`) trace at
+release speed. the benchmark harness replays a trace through candidate frame
+allocators and heaps, today's handing out the very frames the trace shows
+(the measurements have the tables).
+
 The counts and the free list are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the

@@ -67,6 +67,8 @@ impl FreeList {
     /// old data.
     fn pop(&mut self, zero: bool) -> Option<u64> {
         let frame = self.free.pop()?;
+        #[cfg(debug_assertions)]
+        crate::alloc_trace::took(frame);
         self.released = self.released.min(self.free.len());
         if zero {
             bytes(frame).fill(0);
@@ -95,6 +97,8 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     *UNUSED_START.get() = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::boot(*UNUSED_START.get(), ram);
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES, HEAP_VIRT);
     unsafe { slice::from_raw_parts_mut(phys(table).cast(), inodes) }
 }
@@ -119,22 +123,27 @@ pub fn free_bytes() -> u64 {
 }
 
 /// A zeroed frame, for the kernel or a program.
+#[cfg_attr(debug_assertions, track_caller)]
 pub fn alloc() -> u64 {
     take(true)
 }
 
 /// A frame its caller writes whole (copy-on-write's copy), so one reused
 /// isn't zeroed first.
+#[cfg_attr(debug_assertions, track_caller)]
 pub fn alloc_to_overwrite() -> u64 {
     take(false)
 }
 
+#[cfg_attr(debug_assertions, track_caller)]
 fn take(zero: bool) -> u64 {
     if cfg!(debug_assertions) {
         *FRAMES_TAKEN.get() += 1;
     }
     // Its count is 0 (one holder) either way: never written, or set back
     // when freed.
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::taking(zero, core::panic::Location::caller());
     FREE.get().pop(zero).unwrap_or_else(|| unused(true))
 }
 
@@ -147,9 +156,13 @@ fn unused(from_top: bool) -> u64 {
     }
     if from_top {
         *end -= PAGE;
+        #[cfg(debug_assertions)]
+        crate::alloc_trace::took(*end);
         return *end;
     }
     *start += PAGE;
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::took(*start - PAGE);
     *start - PAGE
 }
 
@@ -174,6 +187,8 @@ pub fn put(frame: u64) {
     if *refs == u32::MAX {
         *refs = 0;
         FREE.get().free.push(frame);
+        #[cfg(debug_assertions)]
+        crate::alloc_trace::put(frame);
     }
 }
 
@@ -203,7 +218,7 @@ const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 /// whole pages mapped at the heap's top, kept mapped when it is freed
 /// (unmapped, a directory's listing copying its names cost rm conda 0.8%:
 /// docs/memory.md says why).
-struct KernelHeap {
+pub struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
     free: Global<[*mut u8; CLASSES]>,
     /// Each class's page being cut, as needed (threading a fresh page's
@@ -221,8 +236,8 @@ const SMALLEST: usize = 16;
 const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
-#[global_allocator]
-static HEAP: KernelHeap = KernelHeap {
+#[cfg_attr(not(debug_assertions), global_allocator)]
+pub static HEAP: KernelHeap = KernelHeap {
     free: Global::new([ptr::null_mut(); CLASSES]),
     fresh: Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
     top: Global::new(HEAP_VIRT),
@@ -265,7 +280,7 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
-fn class(layout: Layout) -> usize {
+pub fn class(layout: Layout) -> usize {
     let size = layout.size().max(layout.align()).max(SMALLEST).next_power_of_two();
     (size.trailing_zeros() - SMALLEST.trailing_zeros()) as usize
 }
@@ -289,6 +304,8 @@ impl KernelHeap {
 
 /// A frame for the heap: a freed one, else the next from the bottom.
 fn heap_frame() -> u64 {
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::taking_for_heap();
     FREE.get().pop(false).unwrap_or_else(|| unused(false))
 }
 
@@ -322,6 +339,8 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// must not depend on them (the kernel showed them, in wait keys and
 /// pipes' numbers, until both were counted: `file::object_ino`).
 pub fn give_back() {
+    #[cfg(debug_assertions)]
+    crate::alloc_trace::give_back();
     let pool = FREE.get();
     let pages = ram().div_ceil(HUGE) as usize;
     // Each page's free frames, counted in the list's room past its end
