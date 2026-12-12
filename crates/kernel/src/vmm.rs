@@ -90,18 +90,16 @@ fn call_with(
 /// The most one SEND carries.
 pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
 
+/// The most channels one WAIT carries (8,189), after its timeout: as many
+/// as can be dialed (`net.rs`'s `dial`), so a wait asks for all it awaits.
+pub const WAIT_ROOM: usize = (MAX_SEND - size_of::<u64>()) / 8;
+
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
 /// took), until one of `channels` (each a channel, listed once, and the
 /// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
 /// error or a hangup counts as what it awaits, for whoever reads or writes
-/// to find), in their order, read from the answer in place. Those past
-/// the buffer's room aren't awaited, nor answered.
+/// to find), in their order, read from the answer in place.
 pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> impl Iterator<Item = u32> {
-    let room = (MAX_SEND - size_of::<u64>()) / 8;
-    if channels.len() > room {
-        missing(format_args!("a wait for more than {room} host channels at once"));
-    }
-    let channels = &channels[..channels.len().min(room)];
     let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());

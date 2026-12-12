@@ -69,9 +69,15 @@ impl Outbound {
     }
 
     /// Dial `to` on a new channel, the lowest free one (a stream's connect
-    /// goes on); an error dials nothing.
+    /// goes on); an error dials nothing. No more than one WAIT carries
+    /// (`vmm::WAIT_ROOM`): one past them could never be waited on. Refused
+    /// as a connect is when Linux's local ports run out.
     fn dial(&mut self, to: &[u8]) -> Result<()> {
         let channels = CHANNELS.get();
+        if channels.len() == vmm::WAIT_ROOM {
+            crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
+            return Err(EADDRNOTAVAIL);
+        }
         let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
         let kind = if self.stream { DIAL_STREAM } else { DIAL_DATAGRAM };
         vmm::call(DIAL, id, 0, kind, &[to]).0?;

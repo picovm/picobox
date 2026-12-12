@@ -121,9 +121,11 @@ poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a WAIT with the earliest
 timeout, so time passes for real only while a program waits on a
-channel; each channel once, for all its threads' events, and only as
-many as the call buffer holds, 8,189, the rest not waited for, logged
-as missing: `manychannels.rs`); a channel's
+channel; each channel once, for all its threads' events). There are
+only as many channels as one WAIT carries, 8,189: a dial past them is
+`EADDRNOTAVAIL`, as a connect when local ports run out, logged as
+missing (`manychannels.rs`), so a wait asks for
+every channel awaited. A channel's
 error or hangup makes it readable and writable, for the next call to
 find, and its poll reports them as the host's socket does (`POLLERR`,
 `POLLHUP`): a refused connect's is `POLLOUT|POLLERR|POLLHUP`, as Linux's,

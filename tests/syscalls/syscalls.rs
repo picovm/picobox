@@ -348,19 +348,26 @@ fn inet() {
     assert_eq!(vm, host, "{program}: VM vs. host");
 }
 
-/// manychannels.rs's run in the VM holds some 18,000 host fds in this
+/// manychannels.rs's run in the VM holds some 16,000 host fds in this
 /// process: a program started natively beside it would inherit an fd table
 /// that large (select.rs's n past the table reads it), so it runs alone.
 static FDS: RwLock<()> = RwLock::new(());
 
+/// Only in the VM: natively nothing is refused (Linux has no such limit).
+/// The 811 refusals are logged once.
 #[test]
 fn manychannels() {
-    let program = program("manychannels");
-    let vm = {
+    let (out, log) = {
         let _alone = FDS.write().unwrap_or_else(PoisonError::into_inner);
-        run_in_vm(&program)
+        vm_log(&image(&program("manychannels")), &["/prog"], &[], "/", None)
     };
-    assert_eq!(vm, run_natively(&program), "VM vs. host");
+    assert_eq!(log.matches("missing more than 8189 host channels at once").count(), 1, "{log}");
+    let mut expected: String =
+        (0..8).map(|i| format!("process {i}: 0 connects EADDRNOTAVAIL\n")).collect();
+    expected += "process 8: 811 connects EADDRNOTAVAIL\n\
+        9 polls of 1000 sockets each at once found [0, 0, 0, 0, 0, 0, 0, 0, 0]\n\
+        then a connect: 0\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected.as_str(), Exit::Code(0)));
 }
 
 /// dirs.rs runs in the VM as natively, but for the order of its listings
