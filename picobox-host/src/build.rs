@@ -382,9 +382,9 @@ impl Building<'_> {
         // names, modes and contents (their tar with every time 0), not their
         // times, so a new checkout of the same files is a hit, its layer
         // the earlier build's, with the times its files had then.
-        let mut content = oci::Hashing::new();
+        let mut content = tar::Builder::new(oci::Hashing::new());
         oci::host_files(&real, &target, Some(0), &mut content)?;
-        let content = content.hex();
+        let content = content.into_inner()?.hex();
         let key = oci::sha256(format!("{}\n{target}\n{content}", self.image.hex()?).as_bytes());
         let cached = self.data.join("builds/cache").join(&key);
         let entry = self.entry(&cached);
@@ -393,7 +393,11 @@ impl Building<'_> {
             eprintln!("pbox build: cached, sha256:{hex}");
             return self.push((hex.to_owned(), size.parse()?));
         }
-        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, None, out))?;
+        let layer = oci::store_tar(self.data, |out| {
+            let mut tar = tar::Builder::new(out);
+            oci::host_files(&real, &target, None, &mut tar)?;
+            Ok(tar.finish()?)
+        })?;
         if entry.is_some() {
             let _ = fs::remove_dir_all(&cached); // its layer gone from the store
         }

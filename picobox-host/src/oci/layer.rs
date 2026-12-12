@@ -152,7 +152,7 @@ impl<W: Write> Writer<'_, W> {
             }
             let moved = nodump && there != Some(ino);
             if moved {
-                self.copy(&at, ino)?;
+                entry(&self.base, &mut self.copied, &mut self.tar, &at, ino)?;
             }
             // A changed directory's names are listed; an image directory
             // moved is copied whole; one in place is walked only to the
@@ -172,38 +172,79 @@ impl<W: Write> Writer<'_, W> {
         let first = self.changed.range(prefix.clone()..).next();
         first.is_some_and(|(p, _)| p.starts_with(&prefix))
     }
+}
 
-    /// The image's inode `ino` at `path`, as a tar entry: a file (its data
-    /// from the image's blocks, or a hard link to where it was copied
-    /// first), a symlink, or a directory (what is in it follows).
-    fn copy(&mut self, path: &str, ino: u32) -> io::Result<()> {
-        let meta = &self.base.meta;
-        let inode = &meta.dinodes[ino as usize];
-        let perm = meta.perm(inode);
-        let mut header = header(perm, inode.stat.mtime);
-        match perm.mode & S_IFMT {
-            S_IFREG => {
-                if let Some(first) = self.copied.get(&ino) {
-                    header.set_entry_type(tar::EntryType::Link);
-                    return self.tar.append_link(&mut header, path, first);
-                }
-                self.copied.insert(ino, path.to_owned());
-                let data = self.base.data(inode);
-                header.set_size(data.len() as u64);
-                self.tar.append_data(&mut header, path, data)
+/// The image's inode `ino` at `path`, as a tar entry: a file (its data
+/// from the image's blocks, or a hard link to where `copied` says it was
+/// written first), a symlink, or a directory (what is in it follows).
+/// The entry keeps the inode's owner, mode and time.
+fn entry(
+    base: &Base,
+    copied: &mut HashMap<u32, String>,
+    tar: &mut tar::Builder<impl Write>,
+    path: &str,
+    ino: u32,
+) -> io::Result<()> {
+    let meta = &base.meta;
+    let inode = &meta.dinodes[ino as usize];
+    let perm = meta.perm(inode);
+    let mut header = header(perm, inode.stat.mtime);
+    match perm.mode & S_IFMT {
+        S_IFREG => {
+            if let Some(first) = copied.get(&ino) {
+                header.set_entry_type(tar::EntryType::Link);
+                return tar.append_link(&mut header, path, first);
             }
-            S_IFLNK => {
-                header.set_entry_type(tar::EntryType::Symlink);
-                let target = String::from_utf8_lossy(meta.target(inode)).into_owned();
-                self.tar.append_link(&mut header, path, target)
+            copied.insert(ino, path.to_owned());
+            let data = base.data(inode);
+            header.set_size(data.len() as u64);
+            tar.append_data(&mut header, path, data)
+        }
+        S_IFLNK => {
+            header.set_entry_type(tar::EntryType::Symlink);
+            let target = String::from_utf8_lossy(meta.target(inode)).into_owned();
+            tar.append_link(&mut header, path, target)
+        }
+        S_IFDIR => {
+            header.set_entry_type(tar::EntryType::Directory);
+            tar.append_data(&mut header, path, io::empty())
+        }
+        _ => Ok(()), // devices: our layer's alone, under /dev, which dump skips
+    }
+}
+
+/// Append to `tar` the files of `image` (`store::layers`'s) at `path` (a
+/// layer path, its symlinks followed) as `name` (`pbox build`'s COPY
+/// --from): a directory as what is in it, not itself (as `host_files`),
+/// each entry as `entry` writes it, a hard link within the subtree a link.
+#[allow(dead_code)] // until a later step (`pbox build`'s COPY --from)
+pub(crate) fn image_files(
+    image: &[Layer],
+    path: &str,
+    name: &str,
+    tar: &mut tar::Builder<impl Write>,
+) -> Result<(), Box<dyn Error>> {
+    let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
+    let base = Base { meta: Meta::new(meta), blocks };
+    let ino = base.meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
+    let mut copied = HashMap::new();
+    // A worklist, as `layer`'s: each inode, its name, and whether it is
+    // `path` itself.
+    let mut todo = vec![(ino, name.to_owned(), true)];
+    while let Some((ino, name, top)) = todo.pop() {
+        let dir = base.is_dir(ino);
+        if !(top && dir) {
+            entry(&base, &mut copied, tar, &name, ino)?;
+        }
+        if dir {
+            let children = base.meta.children(&base.meta.dinodes[ino as usize]);
+            for e in children.iter().rev() {
+                let child = String::from_utf8_lossy(base.meta.name(e));
+                todo.push((e.ino(), join(&name, &child), false));
             }
-            S_IFDIR => {
-                header.set_entry_type(tar::EntryType::Directory);
-                self.tar.append_data(&mut header, path, io::empty())
-            }
-            _ => Ok(()), // devices: our layer's alone, under /dev, which dump skips
         }
     }
+    Ok(())
 }
 
 /// An empty tar entry's header, a regular file's (`set_entry_type` for
@@ -223,7 +264,7 @@ pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
-/// Write to `out` a layer of the host's file or directory `path` (followed,
+/// Append to `tar` the host's file or directory `path` (followed,
 /// if a symlink) as `name` (`pbox build`'s COPY), a directory as what is in
 /// it, not itself (its place keeps the image's directory, or is made 0755).
 /// Entries are root's, of their file's mode and time (`mtime`, in ns, in
@@ -234,9 +275,8 @@ pub(crate) fn host_files(
     path: &Path,
     name: &str,
     mtime: Option<i64>,
-    out: impl Write,
+    tar: &mut tar::Builder<impl Write>,
 ) -> Result<(), Box<dyn Error>> {
-    let mut tar = tar::Builder::new(out);
     // A worklist, as `layer`'s: each host path, its metadata, its name, and
     // whether it is `path` itself.
     let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
@@ -265,7 +305,7 @@ pub(crate) fn host_files(
             tar.append_data(&mut header, &name, File::open(&path)?)?;
         }
     }
-    Ok(tar.finish()?)
+    Ok(())
 }
 
 /// Write to `out` the layer of a run's changes over `image` (its files, as
@@ -807,6 +847,56 @@ mod tests {
             layered(&store.data, &store.base, "layer-test", layer).unwrap()
         };
         assert_eq!(made(), made());
+    }
+
+    /// A subtree of an image written as another's layer (`image_files`):
+    /// a directory's contents under the new name, each entry's owner,
+    /// mode and time the image's, a hard link within it one inode, a
+    /// symlink as it is, the top directory not written; a file as the name
+    /// itself.
+    #[test]
+    fn an_image_s_files_copied() {
+        let store = Store::new("image-files");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &[], &[("src", NEW, false)]);
+        let mut t = dump();
+        // Its own mode, which the copy's top directory doesn't take.
+        let mut h = header(tar::EntryType::Directory, 0, 0o700);
+        t.append_data(&mut h, "src/", io::empty()).unwrap();
+        let mut h = header(tar::EntryType::Regular, 1, 0o640);
+        h.set_uid(1000);
+        h.set_gid(1000);
+        t.append_data(&mut h, "src/f", &b"f"[..]).unwrap();
+        let mut h = header(tar::EntryType::Link, 0, 0o640);
+        t.append_link(&mut h, "src/h", "src/f").unwrap();
+        let mut h = header(tar::EntryType::Symlink, 0, 0o777);
+        t.append_link(&mut h, "src/l", "f").unwrap();
+        dir(&mut t, "src/d/");
+        file(&mut t, "src/d/g", b"g");
+        let source = store.image(t, &listing);
+        let layer = store_tar(&store.data, |out| {
+            let mut tar = tar::Builder::new(out);
+            image_files(&source.0, "src", "dst", &mut tar)?;
+            image_files(&source.0, "src/d/g", "one", &mut tar)?;
+            Ok(tar.finish()?)
+        });
+        let hex = layered(&store.data, &store.base, "layer-test", layer.unwrap()).unwrap();
+        let image = Image(store::layers(&store.data, &hex).unwrap());
+        assert_eq!(image.read("dst/f"), some(b"f"));
+        assert_eq!(image.read("dst/d/g"), some(b"g"));
+        assert_eq!(image.read("one"), some(b"g"));
+        assert_eq!(image.ino("dst/h"), image.ino("dst/f"), "a hard link, one inode");
+        let base = image.base();
+        let inode = |path| &base.meta.dinodes[image.ino(path).unwrap() as usize];
+        let perm = base.meta.perm(inode("dst/f"));
+        assert_eq!((perm.uid, perm.gid, perm.mode & 0o7777), (1000, 1000, 0o640));
+        assert_eq!(inode("dst/f").stat.mtime, 1000 * 1_000_000_000);
+        assert_eq!(base.meta.perm(inode("dst")).mode & 0o7777, 0o755, "the converter's, not src's");
+        let link = base.meta.children(inode("dst")).iter().find(|e| base.meta.name(e) == b"l");
+        let link = base.meta.inode(link.unwrap());
+        assert_eq!(base.meta.target(link), b"f", "a symlink as it is");
+        let missing = image_files(&source.0, "nowhere", "x", &mut tar::Builder::new(Vec::new()));
+        assert!(missing.unwrap_err().to_string().contains("/nowhere: not found"));
     }
 
     /// A tar the converter refuses (a sparse file) fails its step at once,
