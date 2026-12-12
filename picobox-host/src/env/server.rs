@@ -363,11 +363,16 @@ enum Command {
 
 impl Command {
     /// Its client watched for more while it writes and init can take more
-    /// (EPOLLIN), else for its hangup alone.
+    /// (EPOLLIN), else for its hangup alone: its epoll's one entry changed.
     fn watch(&mut self) -> io::Result<()> {
         if let Command::For { client, wait, writing, feeding, .. } = self {
             let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
-            *wait = epoll(&[client.as_raw_fd()], events)?;
+            let mut event = libc::epoll_event { events, u64: 0 };
+            let (epoll, fd) = (wait.as_raw_fd(), client.as_raw_fd());
+            // SAFETY: the kernel reads `event`.
+            if unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_MOD, fd, &mut event) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         Ok(())
     }

@@ -41,8 +41,8 @@ const GIVE_BACK_AFTER_MS: i32 = 10_000;
 /// count alone, which a replay makes a response again
 /// (`journal::timeout_event`).
 pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
-    let nothing_ready = data.iter().all(|&byte| byte == 0);
-    matches!(call, Hypercall::Poll { .. }) && result == 0 && nothing_ready
+    let poll_done = matches!(call, Hypercall::Poll { .. }) && result == 0;
+    poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
 }
 
 /// What a read of stdin found (`Source::stdin`).
