@@ -226,7 +226,9 @@ impl Stream {
     /// ones take what fits, so poll's writable (`PIPE_BUF` free) means any
     /// write makes progress.
     pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
-        let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
+        // No write half: a socket shut for writing (a pipe's read end
+        // fails EBADF before here, by its mode).
+        let mut pipe = self.tx.as_ref().ok_or(EPIPE)?.borrow_mut();
         if pipe.no_reader() {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
         }

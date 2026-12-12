@@ -8,8 +8,9 @@
 use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
-    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, MSG_PEEK, SHUT_WR, SO_PASSCRED, SO_REUSEADDR,
-    SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_RDWR,
+    SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    TCP_NODELAY,
 };
 use guest::{println, syscall3};
 
@@ -118,6 +119,21 @@ fn main() -> u64 {
     println!("SO_PASSCRED {set}; shutdown {shut}, then a reads {}", guest::read(a, &mut buf));
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
+    // Shut for reading, an end reads its end and its peer's sends fail;
+    // shut both ways, neither end reads or sends.
+    let send = |fd: u64| -sys(__NR_sendto, fd, b"x".as_ptr() as u64, 1, MSG_NOSIGNAL as u64);
+    let nonblocking = (SOCK_STREAM | O_NONBLOCK) as u64;
+    for how in [SHUT_RD, SHUT_RDWR] {
+        sys(__NR_socketpair, AF_UNIX as u64, nonblocking, 0, fds.as_mut_ptr() as u64);
+        let (a, b) = (fds[0] as u64, fds[1] as u64);
+        let shut = sys(__NR_shutdown, a, how as u64, 0, 0);
+        let a_reads = guest::read(a, &mut buf);
+        let b_sends = send(b) == EPIPE as i64;
+        let (a_sends, b_reads) = (send(a), guest::read(b, &mut buf));
+        println!(
+            "shutdown({how}) {shut}: a reads {a_reads}, b EPIPE {b_sends}; a sends {a_sends}, b reads {b_reads}"
+        );
+    }
 
     // A seqpacket pair (Rust's spawning uses one), through sendmsg and
     // recvmsg (struct msghdr: name, its length, iovecs, how many, control,
