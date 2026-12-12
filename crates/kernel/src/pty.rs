@@ -70,9 +70,9 @@ fn path(n: u32) -> Vec<u8> {
 
 /// Walk to /dev/pts/N in the tree itself, not from the caller's root: the
 /// last end may close as its process exits, its root going.
+/// A program may have removed or replaced /dev/pts: the walk fails then.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
-    let pts = fs::mkdir_p(b"dev/pts", 0o755);
-    fs::walk(fs::Found::Inode(pts), alloc::format!("{n}").as_bytes(), false, &mut 0, last)
+    fs::walk(fs::Found::Inode(fs::tree_root()), &path(n), false, &mut 0, last)
 }
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
@@ -116,10 +116,15 @@ fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> End {
     End { ends: Ends::open(rx, tx), pty: pty.clone(), rdev }
 }
 
-/// Both ends closed: /dev/pts/N goes.
+/// Both ends closed: /dev/pts/N goes, if it is still ours (a program may
+/// have put a file there, the one open_master's create failed on).
 impl Drop for Pty {
     fn drop(&mut self) {
-        let _ = at_pts(self.n, |w| fs::remove(&w, false));
+        let ours = |w: fs::Walk| match w.inode() {
+            Some(node) if node.borrow().ino == self.ino => fs::remove(&w, false),
+            _ => Ok(()),
+        };
+        let _ = at_pts(self.n, ours);
     }
 }
 

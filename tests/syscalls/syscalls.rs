@@ -306,6 +306,16 @@ fn pid_1_spared_but_a_fault() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
 }
 
+/// A terminal's last end removes only its own /dev/pts/N, and only if
+/// the path still leads there: see ptydrop.rs.
+#[test]
+fn a_terminal_removes_only_its_own_name() {
+    let out = run_in_vm(&program("ptydrop"));
+    let expected = "/dev/ptmx over a file at its name: EEXIST true\nthe file kept: true\n\
+        the master closed, /dev a file: /old/pts/0 kept true\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
 /// TSC (so not compared with the host), and rdtscp reads the same clock, on
 /// CPU 0: see timer.rs.
