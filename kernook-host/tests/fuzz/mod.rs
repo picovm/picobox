@@ -30,15 +30,19 @@ impl Source for Stdin {
 }
 
 /// A TCP listener and a UDP socket on one loopback port: where every
-/// sockaddr the guest gives goes, so nothing dials out.
+/// sockaddr the guest gives goes, so nothing dials out. Another port if
+/// another process's UDP socket has the listener's (2 of 5,377 runs beside
+/// a loop of tests, 2026-11-14).
 fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        let udp = UdpSocket::bind(("127.0.0.1", port)).unwrap();
-        tcp.set_nonblocking(true).unwrap();
-        (tcp, udp, port)
+        loop {
+            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = tcp.local_addr().unwrap().port();
+            let Ok(udp) = UdpSocket::bind(("127.0.0.1", port)) else { continue };
+            tcp.set_nonblocking(true).unwrap();
+            return (tcp, udp, port);
+        }
     })
 }
 
