@@ -75,6 +75,11 @@ the host: a guest's randomness is its run's seed, so a secret made
 inside it is predictable ([`docs/running.md`](docs/running.md), "Seeing a
 GUI program").
 
+A Linux desktop is started the same way: the benchmarks' desktop-gui image
+(Debian's Xfce and Firefox ESR) or an Ubuntu-based desktop image
+(Ubuntu 24.04's Xfce and Mozilla's Firefox, built from its Dockerfile),
+each run with `-m 4g` and an `--addr` of its own.
+
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and
 [`tests/apps/apps.json`](tests/apps/apps.json), each with the output docker gives.

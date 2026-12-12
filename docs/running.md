@@ -592,4 +592,5 @@ but a scrollbar's (2026-11-14), with no kernel change. xfwm4 runs
 without its compositor: one coming up after Firefox's window has Firefox
 reset its renderer, after which the window stays black or empty, under
 docker 1 start in 3, here every start (the schedule is the same each
-time).
+time). a benchmark script runs the same start.sh on Ubuntu 24.04,
+its `$BROWSER` Mozilla's Firefox and no `$SITE` (2026-11-16).
