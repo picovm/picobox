@@ -66,10 +66,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 /// How long `gc` leaves a file no name reaches after it was last written:
-/// `pbox build` stores a step's layer before the step names it, as
-/// a pull or load stores blobs before naming their manifest, so a gc
-/// beside them (Harbor's `--evict-each`) took a layer a build then missed.
-/// Git's gc keeps young loose objects so.
+/// a build, pull or load stores blobs before naming them (images.md).
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// Where images live: one place whatever directory `pbox` runs in, as docker's;
@@ -82,7 +79,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
-/// `gc` leaves while its process lives (`writing`).
+/// `gc` leaves while it is young (`GRACE`: each write keeps it so).
 pub(crate) fn aside(path: &Path) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
@@ -262,16 +259,15 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// converted (its changeset holds all the metadata needs); all else in
 /// the current versions' oci/, layers/, and meta/ goes: what no name
 /// reaches (an image forgotten, a pull killed part way), and the files a
-/// killed write left (`write_aside`'s, of a process gone). Older versions'
+/// killed write left (`write_aside`'s). Older versions'
 /// directories, and tree/ (the metadata's from before a later change), go whole, but only
 /// with no `images`: they are every image's, not those names'; so do other
 /// builds' kernels (`kernel_path`), which are no image's. Under the names'
-/// lock, so nothing gc takes is named meanwhile (a pull at once
-/// fetches again: `pull`); a
-/// blob a conversion holds the lock of (`layer`) stays, and so does what
-/// no name reached before this gc, written within `GRACE`. Returns each path
-/// that goes and its size on disk, removed (and the names forgotten)
-/// unless `dry_run`.
+/// lock, so nothing gc takes is named meanwhile (a pull at once fetches
+/// again: `pull`); a blob a conversion holds the lock of (`layer`) stays,
+/// and so does what no name reached before this gc, written within
+/// `GRACE`. Returns each path that goes and its size on disk, removed (and
+/// the names forgotten) unless `dry_run`.
 pub fn gc(
     data: &Path,
     images: &[&str],
@@ -280,14 +276,15 @@ pub fn gc(
 ) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
-    let named = reached(data, &names, false)?;
+    let mut forgotten = Vec::new();
     for image in images {
         let image = qualified(image)?;
-        let before = names.len();
-        names.retain(|(name, _)| *name != image);
-        if names.len() == before {
+        let (gone, kept): (Vec<_>, _) = names.into_iter().partition(|(name, _)| *name == image);
+        if gone.is_empty() {
             return Err(format!("no image {image}").into());
         }
+        forgotten.extend(gone);
+        names = kept;
     }
     let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), meta_path(data, "")];
     let ours = ours_path(data);
@@ -299,16 +296,18 @@ pub fn gc(
         kernel_path(data),
     ]
     .into();
-    keep.extend(reached(data, &names, blobs)?);
+    let (reach, freed) = reached(data, &names, blobs)?;
+    keep.extend(reach);
+    // What a name reached until now goes at once, however young, so an
+    // eviction frees its disk: an image forgotten, a blob `blobs` frees.
+    let (mut goes_now, _) = reached(data, &forgotten, false)?;
+    goes_now.extend(freed);
     let young_since = SystemTime::now() - GRACE;
     let keeps = |path: &Path| -> io::Result<bool> {
-        if keep.contains(path) || writing(path) {
+        if keep.contains(path) {
             return Ok(true);
         }
-        // What a name reached until now goes at once, however young, so an
-        // eviction frees its disk (a write of the same digest meanwhile
-        // finds it gone when it names it, as an old one's would).
-        if named.contains(path) {
+        if goes_now.contains(path) {
             return Ok(false);
         }
         Ok(fs::symlink_metadata(path)?.modified()? > young_since)
@@ -364,26 +363,28 @@ pub fn gc(
 }
 
 /// The files `names` reach: each manifest, its metadata, its layers as
-/// pulled and ours, and its config; with `blobs`, not a converted layer's
-/// blob.
+/// pulled and ours, and its config; with `blobs`, a converted layer's blob
+/// apart, in the second set.
 fn reached(
     data: &Path,
     names: &[(String, String)],
     blobs: bool,
-) -> Result<HashSet<PathBuf>, Box<dyn Error>> {
-    let mut reached = HashSet::new();
+) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), Box<dyn Error>> {
+    let (mut reached, mut freed) = (HashSet::new(), HashSet::new());
     for (_, hex) in names {
         reached.extend([blob(data, hex), meta_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
             let blocks = converted(data, &named);
             // A config has no blocks: its blob always stays.
-            if !(blobs && blocks.exists()) {
+            if blobs && blocks.exists() {
+                freed.insert(blob(data, &named));
+            } else {
                 reached.insert(blob(data, &named));
             }
             reached.extend([changeset(&blocks), blocks]);
         }
     }
-    Ok(reached)
+    Ok((reached, freed))
 }
 
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
@@ -412,15 +413,6 @@ fn sweep(
         }
     }
     Ok(())
-}
-
-/// Whether `path` is a file `write_aside` is writing (`.tmp<pid>-<n>`, its
-/// process alive).
-fn writing(path: &Path) -> bool {
-    let name = path.file_name().unwrap().to_string_lossy();
-    let Some((_, tmp)) = name.rsplit_once(".tmp") else { return false };
-    let pid = tmp.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok());
-    pid.is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
 }
 
 /// The bytes `path` takes on disk, a directory's all its files'.

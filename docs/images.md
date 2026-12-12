@@ -260,8 +260,8 @@ pbox's init: another init's is swept, and made again at its next run) and
 sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
-their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
-stays). Older versions' directories, and `tree/` (the older metadata),
+their place (`.tmp<pid>-<n>`, once old: a live write keeps its file
+young). Older versions' directories, and `tree/` (the older metadata),
 go whole only with a bare `pbox gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 2026-11-14), and neither Harbor's environment nor `--evict` runs one;
@@ -288,12 +288,8 @@ blobs before naming the manifest, so an eviction beside them (Harbor's
 `--evict-each` beside Polyglot's `--pbox-build`, 2026-11-17) took a
 layer a build then missed ("a blob of its image is gone"). Every file
 is written aside and renamed, so its mtime is its last write; a blob
-stored again (the same layer, a rebuild) is written again, so young.
-A cached step or a load that finds a file here (`oci::here`) writes
-nothing, so one left unnamed and old (its image forgotten since the
-last gc) can still go under it, as can a pull's or load's first blobs
-if it takes longer than the grace: the naming finds it gone and fails,
-to be run again (a pull fetches again). What a name reached until this
+stored again (the same layer, a rebuild) is written again, so young
+(what can still go under a build: a known gap). What a name reached until this
 gc (an image `gc <image>` forgets) goes at once, however young, so an
 eviction frees its disk at once; a write of the same digest meanwhile
 fails so too. Older versions' directories, other builds' kernels,
