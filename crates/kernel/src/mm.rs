@@ -376,15 +376,15 @@ pub fn maps() -> Vec<u8> {
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    let space = space();
     let pages = || (addr..end).step_by(PAGE as usize);
-    let mapped = |p: u64| vma_at(&space.vmas, p).is_some();
-    if !pages().all(mapped) {
+    if !pages().all(|p| vma_at(&space().vmas, p).is_some()) {
         return Err(ENOMEM);
     }
     let out = user::bytes_mut(vec, ((end - addr) / PAGE) as usize)?;
     for (b, page) in out.iter_mut().zip(pages()) {
-        *b = paging::translate(space.pml4, page).is_some() as u8;
+        // The space not held across the write: a fault there takes it.
+        let present = paging::translate(space().pml4, page).is_some();
+        *b = present as u8;
     }
     Ok(0)
 }

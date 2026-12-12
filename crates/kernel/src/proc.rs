@@ -207,6 +207,11 @@ pub fn is_thread(tid: u32) -> bool {
 
 // Processes: made, replaced, ended, waited for.
 
+/// clone's flags: glibc's clone() takes an int, whose register's upper half
+/// the x86-64 ABI leaves undefined (Linux's lower_32_bits); clone3's are 64
+/// bits.
+pub const CLONE_FLAGS: u64 = u32::MAX as u64;
+
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
 /// sharing the open files; a thread, its process's.
@@ -222,6 +227,31 @@ pub fn clone(
     if has(CLONE_FILES) && !has(CLONE_THREAD) {
         return Err(crate::unsupported!(EINVAL, "CLONE_FILES for a new process"));
     }
+    // No namespaces, nor pidfds: EINVAL, as for CLONE_FILES.
+    let not_here = CLONE_PIDFD
+        | CLONE_NEWNS
+        | CLONE_NEWCGROUP
+        | CLONE_NEWUTS
+        | CLONE_NEWIPC
+        | CLONE_NEWUSER
+        | CLONE_NEWPID
+        | CLONE_NEWNET;
+    if flags as u32 & not_here != 0 {
+        return Err(crate::unsupported!(EINVAL, "clone flags {:#x}", flags as u32 & not_here));
+    }
+    // clone3's (glibc's posix_spawn): the handlers as exec leaves them; a
+    // thread's are its process's, so Linux refuses it one.
+    let clear = flags & CLONE_CLEAR_SIGHAND != 0;
+    if clear && has(CLONE_THREAD) {
+        return Err(EINVAL);
+    }
+    let exit_signal = flags as u32 & CSIGNAL;
+    if !has(CLONE_THREAD) && exit_signal != SIGCHLD {
+        crate::missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
+    }
+    // Before any borrow of the task table: forking the space reaches it
+    // (`mm::space`).
+    let space = (!has(CLONE_THREAD) && !has(CLONE_VM)).then(mm::fork);
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
     tasks.next_tid += 1;
@@ -233,14 +263,12 @@ pub fn clone(
         me.process.clone()
     } else {
         let p = me.process.get();
-        // clone3's (glibc's posix_spawn): the handlers as exec leaves them.
-        let clear = flags & CLONE_CLEAR_SIGHAND != 0;
         let child = Process {
             pid: tid,
             ppid: p.pid,
             pgid: p.pgid,
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
-            mm: Some(if has(CLONE_VM) { p.mm.clone().unwrap() } else { mm::fork() }),
+            mm: Some(space.unwrap_or_else(|| p.mm.clone().unwrap())),
             files: p.files.clone(),
             ids: p.ids,
             ..Default::default()
@@ -263,21 +291,22 @@ pub fn clone(
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.sigmask = me.sigmask;
-    if has(CLONE_PARENT_SETTID) {
-        user::write_struct(ptid, &tid)?;
-    }
     if has(CLONE_VFORK) {
         me.run = Run::Vfork(tid);
     }
     tasks.threads.push(t);
+    // After the table's last borrow: a fault writing the program enters it.
+    // At a bad address, not written, the child made anyway, as on Linux.
+    if has(CLONE_PARENT_SETTID) {
+        let _ = user::write_struct(ptid, &tid);
+    }
     Ok(tid as u64)
 }
 
 /// clone3 (glibc's pthread_create and posix_spawn call it first): clone's
 /// arguments in a struct clone_args, the stack a range, and one flag
 /// more, CLONE_CLEAR_SIGHAND. A child's tid asked for (`set_tid`) and a
-/// cgroup aren't there; the exit signal is clone's, SIGCHLD whatever it
-/// asks.
+/// cgroup aren't there; the exit signal goes to clone with the flags.
 pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     // glibc's size, the whole struct; Linux takes an older, smaller one too
     // (but none under 64 bytes).
@@ -288,14 +317,15 @@ pub fn clone3(frame: &TrapFrame, args: u64, size: u64) -> Result<u64> {
     if a.set_tid | a.set_tid_size != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3's set_tid"));
     }
-    if a.flags & !(u32::MAX as u64 | CLONE_CLEAR_SIGHAND) != 0 {
+    if a.flags & !(CLONE_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
         return Err(crate::unsupported!(EINVAL, "clone3 flags {:#x}", a.flags));
     }
     if (a.stack == 0) != (a.stack_size == 0) {
         return Err(EINVAL);
     }
     // clone's stack is where the stack pointer starts: the range's top.
-    clone(frame, a.flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
+    let flags = a.flags | a.exit_signal & CSIGNAL as u64;
+    clone(frame, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
 }
 
 /// The vfork parent of the current process may go on.

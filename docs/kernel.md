@@ -89,7 +89,8 @@ command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` of a device
 (`EPERM`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`
-for a new process (`EINVAL`); `clone3`'s `set_tid`, a flag past 32 bits
+for a new process, a namespace's `CLONE_NEW*`, and `CLONE_PIDFD`
+(`EINVAL`); a child's exit signal but SIGCHLD (SIGCHLD sent); `clone3`'s `set_tid`, a flag past 32 bits
 but `CLONE_CLEAR_SIGHAND` (`CLONE_INTO_CGROUP`), and a struct of any
 size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
@@ -124,8 +125,9 @@ Linux faults only on the bytes it copies, so a range checked whole can be
 on any address is a kernel bug, and panics. A signal frame the program's
 stack has no room for (`signal.rs`), or a `rt_sigreturn` from one
 that can't be read, kills the process with SIGSEGV, as on Linux; the
-tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
-are skipped, as Linux skips them. It reaches the
+tid writes of `set_tid_address`, `CLONE_CHILD_SETTID`, and
+`CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
+(the child made all the same). It reaches the
 VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which

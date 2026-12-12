@@ -265,6 +265,7 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
 /// the table (the current one may have been one).
 fn switch(frame: &mut TrapFrame, next: usize) {
     let tasks = TASKS.get();
+    let mut set_tid = 0;
     if next != tasks.current {
         let me = &mut tasks.threads[tasks.current];
         if me.live() {
@@ -280,10 +281,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         // Current from here: a fault writing its memory is in its space.
         tasks.current = next;
         tasks.syscalls = 0;
-        if t.set_tid != 0 {
-            // At a bad address, not written, as on Linux.
-            let _ = user::write_struct(core::mem::take(&mut t.set_tid), &t.tid);
-        }
+        set_tid = core::mem::take(&mut t.set_tid);
         t.fpu.restore();
         *frame = t.frame.clone();
     }
@@ -294,6 +292,11 @@ fn switch(frame: &mut TrapFrame, next: usize) {
     let tid = tasks.threads[next].tid;
     tasks.threads.retain(Thread::live);
     tasks.current = tasks.threads.iter().position(|t| t.tid == tid).unwrap();
+    // After the table's last borrow: a fault writing the program enters it.
+    // At a bad address, not written, as on Linux.
+    if set_tid != 0 {
+        let _ = user::write_struct(set_tid, &tid);
+    }
 }
 
 // Futexes and sleeps.

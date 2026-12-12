@@ -3,7 +3,8 @@
 //! socket of a family not there, an internet socketpair, a datagram
 //! socket's bind (it stays in the guest), fallocate, an
 //! arch_prctl code not there, and the options, flags, and commands of
-//! other calls that aren't there (clone3's among them).
+//! other calls that aren't there (clone's and clone3's among them); a
+//! clone whose parent's tid is at a bad address makes the child anyway.
 
 #![no_std]
 #![no_main]
@@ -84,6 +85,33 @@ fn main() -> u64 {
     let into_cgroup = clone_args { flags: CLONE_INTO_CGROUP, cgroup: u64::MAX, ..none };
     if !clone3(clone_args { set_tid: 1, ..none }) || !clone3(into_cgroup) {
         return 2;
+    }
+    // clone's flags with no code here, asked so that Linux fails them too:
+    // a namespace (CLONE_NEWNS with CLONE_FS), a pidfd (with
+    // CLONE_PARENT_SETTID, which takes its place in clone's arguments),
+    // and CLONE_CLEAR_SIGHAND for a thread, which Linux refuses as is.
+    let clone = |flags: u32, ptid: u64| guest::syscall6(__NR_clone, flags as u64, 0, ptid, 0, 0, 0);
+    let mut pidfd = 0u32;
+    if -clone(CLONE_NEWNS | CLONE_FS, 0) != EINVAL as i64
+        || -clone(CLONE_PIDFD | CLONE_PARENT_SETTID, &raw mut pidfd as u64) != EINVAL as i64
+    {
+        return 3;
+    }
+    let thread = (CLONE_THREAD | CLONE_SIGHAND | CLONE_VM) as u64 | CLONE_CLEAR_SIGHAND;
+    if !clone3(clone_args { flags: thread, ..none }) {
+        return 4;
+    }
+    // A child with no exit signal (SIGCHLD sent all the same); a parent's
+    // tid at a bad address, not written, the child made anyway.
+    if clone(0, 0) == 0 {
+        guest::exit(0);
+    }
+    let child = clone(CLONE_PARENT_SETTID | SIGCHLD, 8);
+    if child == 0 {
+        guest::exit(0);
+    }
+    if child < 0 || guest::syscall4(__NR_wait4, child as u64, 0, 0, 0) != child {
+        return 5;
     }
     guest::syscall3(999, 0, 0, 0);
     -guest::syscall3(999, 0, 0, 0) as u64

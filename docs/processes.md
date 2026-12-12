@@ -90,9 +90,12 @@ threads); `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
 and one flag more: `CLONE_CLEAR_SIGHAND`, posix_spawn's, gives the child
 the handlers exec would leave (`signal::after_exec`); its `set_tid`,
 `CLONE_INTO_CGROUP`, and a struct but of glibc's size (88 bytes: Linux
-takes an older one too) are `EINVAL`, logged as missing. A child's exit
-sends SIGCHLD whatever exit signal it asked for (clone's low byte,
-clone3's `exit_signal`); clone's flags are 32 bits, as Linux's.
+takes an older one too) are `EINVAL`, logged as missing, and so are a
+namespace (`CLONE_NEW*`) and a pidfd (`CLONE_PIDFD`); `CLONE_CLEAR_SIGHAND`
+for a thread is `EINVAL`, as on Linux. A child's exit sends SIGCHLD
+whatever exit signal it asked for (clone's low byte, clone3's
+`exit_signal`; another is logged as missing); clone's flags are 32 bits,
+as Linux's.
 `CLONE_SETTLS` and `CLONE_PARENT_SETTID` are as Linux's;
 `CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
 lands in the child's memory. A futex is its address in its process,

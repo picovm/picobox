@@ -100,6 +100,9 @@ fn enosys() {
         "missing CLONE_FILES for a new process",
         "missing clone3's set_tid",
         "missing clone3 flags 0x200000000", // CLONE_INTO_CGROUP
+        "missing clone flags 0x20000",      // CLONE_NEWNS
+        "missing clone flags 0x1000",       // CLONE_PIDFD
+        "missing a child's exit signal 0 (SIGCHLD sent)",
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
