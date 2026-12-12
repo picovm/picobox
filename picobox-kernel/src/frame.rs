@@ -178,15 +178,9 @@ impl Frames {
     }
 
     /// The record of the 2 MiB page `page`: the page of a frame being
-    /// allocated or freed, or a page on a list. The index is unchecked
-    /// because this is on the paths that allocate and free every frame.
+    /// allocated or freed, or a page on a list.
     fn record(&mut self, page: usize) -> &mut HugePage {
-        debug_assert!(page < self.huge_pages.len(), "page {page} past RAM");
-        // SAFETY: a frame allocated or freed is RAM's (above), as is a page on a
-        // list (only a freed frame's page joins one), and `huge_pages` has a
-        // record for each of RAM's 2 MiB pages (`init` counts only their
-        // frames).
-        unsafe { self.huge_pages.get_unchecked_mut(page) }
+        &mut self.huge_pages[page]
     }
 }
 
