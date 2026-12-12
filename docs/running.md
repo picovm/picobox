@@ -50,7 +50,12 @@ Commands run one at a time, in arrival order. While the server waits for
 the next one, the whole VM waits (a read of stdin is a call to the host),
 so nothing in the background runs between commands, and virtual time
 doesn't pass; a command a client gave up on (a harness's timeout) runs
-to its end, its output dropped.
+to its end, its output dropped, and the commands after it wait. One that
+never ends (a server, a loop) would hold the environment, so `wl stop`
+gives an environment a second to take its request and then kills its
+process (the socket's owner, from `SO_PEERCRED`): a harness that times
+out a step can always stop the environment and start another. Ending
+just the command needs signals in the guest.
 
 ## Fork (`Vm::fork`, `wl fork`)
 

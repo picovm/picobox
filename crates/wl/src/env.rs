@@ -213,13 +213,37 @@ pub fn exec(socket: &Path, cwd: &str, argv: &[String], out: &mut dyn Write) -> i
     }
 }
 
-/// End the environment at `socket`, returning once its VM is gone.
+/// End the environment at `socket`, returning once its VM is gone. One
+/// busy with a command that never ends (a harness gave up on it) never
+/// reads the request: after a second, its process is killed.
 pub fn stop(socket: &Path) -> io::Result<()> {
     let mut s = UnixStream::connect(socket)?;
+    let pid = peer_pid(&s)?;
     s.write_all(b"s")?;
     s.shutdown(std::net::Shutdown::Write)?;
-    s.read_to_end(&mut Vec::new())?;
-    Ok(())
+    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    match s.read_to_end(&mut Vec::new()) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::fs::remove_file(socket)
+        }
+        r => r.map(|_| ()),
+    }
+}
+
+/// The process listening on `s`'s other end.
+fn peer_pid(s: &UnixStream) -> io::Result<i32> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(s);
+    let opt = (&raw mut cred).cast();
+    match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) } {
+        0 => Ok(cred.pid),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Fork the environment at `socket`; returns the copy's id.

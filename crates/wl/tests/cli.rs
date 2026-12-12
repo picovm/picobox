@@ -28,3 +28,34 @@ fn network_none() {
     let offline = wl(&["run", "--network", "none", &image, "sh", "-c", lookup]);
     assert_ne!(offline, "0\n");
 }
+
+/// A step that never ends (a harness gave up on it) doesn't take the
+/// environment hostage: `wl stop` still ends it.
+#[test]
+fn stop_a_busy_environment() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let id = wl(&["run", "-d", &busybox()]).trim().to_owned();
+    let mut endless = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
+        .current_dir(root)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    endless.kill().unwrap(); // the harness's timeout
+    endless.wait().unwrap();
+    let start = std::time::Instant::now();
+    let mut stop = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args(["stop", &id])
+        .current_dir(root)
+        .spawn()
+        .unwrap();
+    while stop.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 5 {
+            stop.kill().unwrap();
+            panic!("wl stop hangs");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let socket = format!("{root}/data/run/{id}.sock");
+    assert!(!std::path::Path::new(&socket).exists(), "{socket} is left");
+}
