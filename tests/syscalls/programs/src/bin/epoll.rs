@@ -113,6 +113,8 @@ fn main() -> u64 {
     let (r, w) = guest::pipe(O_NONBLOCK);
     let mut buf = [0u8; 8];
     println!("empty read: {}", -guest::read(r, &mut buf) == EAGAIN as i64);
+    // A read of no bytes is 0 at once, nothing written or not.
+    println!("a read of 0 bytes: {}", guest::read(r, &mut buf[..0]));
 
     // poll (x86-64's own) with nothing ready: 0 at once, or after its timeout.
     let mut pfd = [0u8; 8];

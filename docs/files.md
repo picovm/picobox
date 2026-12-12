@@ -258,7 +258,7 @@ leaves garbage there).
 
 fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
 its end at once for a run with none (`nook run` without `-i`:
-a known difference from Linux): a read that
+a known difference from Linux): a read of 0 bytes is 0 at once, and one that
 finds nothing ahead is a RECV of stdin, the guest asking for its next
 input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
 socket, other threads running (`running.md`), O_NONBLOCK ignored
@@ -324,7 +324,8 @@ writer running ahead of its reader filled memory, and
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
 writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a
 read blocks while the
-pipe is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`,
+pipe is empty and has writers (a read of 0 bytes is 0 at once, as of
+stdin) (or fails with `EAGAIN` with `O_NONBLOCK`,
 set at open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says
 how much a read would get from a pipe or a socket connected in the guest
 (the JDK's `available()` asks a pipe), and is `ENOTTY` for anything else

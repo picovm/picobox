@@ -166,6 +166,9 @@ impl OpenFile {
         let (file, pos) = match &mut self.target {
             Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EISDIR),
+            // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
+            // for input (nor, for stdin, a RECV journaled).
+            Target::Channel(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
             Target::Channel(STDIN) => return Ok(vmm::stdin_read(out)? as u64),
             Target::Channel(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, false, false)?.0 as u64),

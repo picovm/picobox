@@ -582,6 +582,23 @@ impl Source for NothingYet {
     }
 }
 
+/// zeroread.rs with stdin never written in the VM (`NothingYet`, as a live
+/// environment's between commands) and natively (an empty pipe).
+#[test]
+fn zeroread() {
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let image = image(&program("zeroread"));
+    let (input, _writer) = io::pipe().unwrap();
+    let host = NothingYet { captured: Captured::default(), input, _writer };
+    let mut journal = Vec::new();
+    let record = Record::new(Live::new(host), &mut journal, &header);
+    let finish =
+        |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
+    let (vm, _) = run_on(&image, &header.run, true, record.unwrap(), finish);
+    let host = run_natively(&program("zeroread"));
+    assert_eq!((vm.output, vm.exit), (host.output, host.exit));
+}
+
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
 /// 812 refusals, not 9,000 less 8,189: STDIN's entry takes one of the
 /// WAIT's places (a fact of the design), so a blocked stdin reader beside
