@@ -288,7 +288,7 @@ pub fn replay(
 
 /// `path` in full: an environment's journal is named so, as a checkpoint
 /// of it, written anywhere, points at it by that name.
-fn full(path: &str) -> io::Result<String> {
+pub fn full(path: &str) -> io::Result<String> {
     Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
 }
 

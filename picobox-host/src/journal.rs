@@ -273,6 +273,25 @@ pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
     })
 }
 
+/// The commands among a journal's events, as `pbox ui`'s timeline marks
+/// them: each RECV on CONTROL (the kernel's, for init's read) that begins
+/// with an EXEC message, at its index, with its arguments. The server
+/// gives one message at a time, so a RECV starts at one; an EXEC longer
+/// than the kernel's RECV (`MAX_RECV`) spans two, its arguments cut
+/// short (a known gap).
+pub fn commands(recorded: &[u8]) -> Vec<(usize, Vec<String>)> {
+    let read = |(at, event): (usize, Event)| match event {
+        Event::Response(Response { op: RECV, channel: CONTROL, .. }, data)
+            if data.first() == Some(&picobox_init::EXEC) =>
+        {
+            let message = data.get(picobox_init::HEAD..).unwrap_or_default();
+            Some((at, crate::env::argv(message)))
+        }
+        _ => None,
+    };
+    events(recorded).enumerate().filter_map(read).collect()
+}
+
 /// A journal as a person reads it (`pbox journal`), with no VM: a line
 /// per thing to recognize, each at its index (the events before it,
 /// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
@@ -650,6 +669,26 @@ mod tests {
         assert!(own.ends_with("j: a branch of itself"), "{own}");
         assert!(cycle.ends_with("a: a branch of itself"), "{cycle}");
         assert!(linked.ends_with("l: a branch of itself"), "{linked}");
+    }
+
+    /// A journal's commands are its RECVs on CONTROL that begin with an
+    /// EXEC, at their indexes: not a STDIN there, an EXEC's bytes on
+    /// another channel, or a read with none yet.
+    #[test]
+    fn commands_are_control_execs() {
+        let argv = ["echo".to_string(), "hi".to_string()];
+        let exec = crate::exec_message(0, "", "", &argv, &[]);
+        let stdin = picobox_init::head(picobox_init::STDIN, 0);
+        let none_yet = -libc::EAGAIN as i64;
+        let recorded = [
+            response(RECV, CONTROL, exec.len() as i64, 0, &exec),
+            response(RECV, CONTROL, stdin.len() as i64, 0, &stdin),
+            response(RECV, 5, exec.len() as i64, 0, &exec),
+            response(RECV, CONTROL, none_yet, 0, &[]),
+            response(RECV, CONTROL, exec.len() as i64, 0, &exec),
+        ]
+        .concat();
+        assert_eq!(commands(&recorded), [(0, argv.to_vec()), (4, argv.to_vec())]);
     }
 
     /// No arguments, one empty one, and several read back as written.

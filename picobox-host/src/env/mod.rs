@@ -40,4 +40,4 @@ pub use list::{Status, list};
 pub use picobox_init::TERMINAL;
 pub use protocol::{COUNTED, Exited, argv};
 pub use server::{Server, serve};
-pub use start::{Addr, Options, journal, plan, random_hex, replay, restore, start};
+pub use start::{Addr, Options, full, journal, plan, random_hex, replay, restore, start};

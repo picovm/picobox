@@ -222,3 +222,9 @@ for none), its call (its op and channel: a read of stdin is "RECV on 0"), its re
 length (with the sender), and its first 32 bytes escaped; a POLL's own
 timeout shows "timeout" for its result, and its channels' words for its
 length.
+`journal::commands` reads a journal's commands alone, for `pbox ui`'s
+timeline (`running.md`): each RECV on CONTROL (the kernel's, for
+init's read, at most `MAX_RECV` bytes) that begins with an EXEC
+message, at its index, with its arguments. The server gives one message
+at a time, so a RECV starts at one; an EXEC longer than `MAX_RECV`
+spans two, its arguments cut short (a known gap).

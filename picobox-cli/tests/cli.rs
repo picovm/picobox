@@ -2751,7 +2751,7 @@ fn http(addr: &str, path: &str, token: Option<&str>, body: Option<&str>) -> (u32
     (status, answer[split + 4..].to_vec())
 }
 
-/// `pbox ui`'s routes: the page; with the token alone, the list (an
+/// `pbox ui`'s routes: the page and its fonts; with the token alone, the list (an
 /// environment's record with its memory, CPU, journal, and commands) and
 /// the actions: an exec through the page's POST (its output, its exit
 /// code, then in the list), a branch (listed under its source), a
@@ -2768,6 +2768,9 @@ fn the_ui_lists_and_acts() {
     let (status, page) = http(&addr, "/", None, None);
     let page = String::from_utf8(page).unwrap();
     assert!(status == 200 && page.contains("<title>pbox ui</title>"), "{status}");
+    let (status, font) = http(&addr, "/fonts/JetBrainsMono-Regular.woff2", None, None);
+    assert!(status == 200 && font.starts_with(b"wOF2"), "{status}");
+    assert_eq!(http(&addr, "/fonts/missing.woff2", None, None).0, 404);
     assert_eq!(http(&addr, "/api/envs", None, None).0, 403);
     assert_eq!(http(&addr, "/api/envs", Some("wrong"), None).0, 403);
     assert_eq!(http(&addr, &format!("/api/envs?token={token}"), None, None).0, 200);
@@ -2934,4 +2937,63 @@ fn the_ui_bridges_a_screen() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert_eq!(reached, "hello\n");
+}
+
+/// `pbox ui`'s timeline of a recording: its three commands as marks,
+/// each with the index it left the environment at (the last, the
+/// journal's end); the first's and second's frames are the output so far
+/// (the journal replayed to there), kept beside the journal and read
+/// from there after; an index the journal hasn't is refused; a branch
+/// from the second has the files the first two wrote, not the third's;
+/// and the recording, its environment gone, has the same timeline.
+#[test]
+fn the_ui_replays_a_recording_to_a_command() {
+    use serde_json::{Value, json};
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/timeline.pbox"));
+    let frames = format!("{journal}.frames");
+    let _ = std::fs::remove_dir_all(&frames);
+    let env = Stopping::run(&["--journal", journal, &image]);
+    for word in ["one", "two", "three"] {
+        pbox(&["exec", &env, "sh", "-c", &format!("echo {word}; echo {word} >> /root/f")]);
+    }
+    let (_ui, addr, token) = ui(None);
+    let post = |action: &str, body: Value| -> (u32, Vec<u8>) {
+        http(&addr, &format!("/api/{action}"), Some(&token), Some(&body.to_string()))
+    };
+    let (status, timeline) = post("timeline", json!({"journal": journal}));
+    assert_eq!(status, 200);
+    let timeline: Value = serde_json::from_slice(&timeline).unwrap();
+    let commands = timeline["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 3, "{timeline}");
+    assert_eq!(commands[1]["argv"], json!(["sh", "-c", "echo two; echo two >> /root/f"]));
+    let after = commands[1]["after"].as_u64().unwrap();
+    assert_eq!(after, commands[2]["at"].as_u64().unwrap(), "{timeline}");
+    assert_eq!(commands[2]["after"], timeline["events"], "{timeline}");
+    let (status, output) = post("frame", json!({"journal": journal, "after": after}));
+    assert_eq!((status, String::from_utf8(output).unwrap()), (200, "one\ntwo\n".into()));
+    let first = commands[0]["after"].as_u64().unwrap();
+    let (_, output) = post("frame", json!({"journal": journal, "after": first}));
+    assert_eq!(String::from_utf8(output).unwrap(), "one\n");
+    let kept = format!("{frames}/{after}.txt");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "one\ntwo\n");
+    std::fs::write(&kept, "kept\n").unwrap();
+    let (_, output) = post("frame", json!({"journal": journal, "after": after}));
+    assert_eq!(output, b"kept\n", "made again, not read from where it was kept");
+    let (_, timeline) = post("timeline", json!({"journal": journal}));
+    let timeline: Value = serde_json::from_slice(&timeline).unwrap();
+    let frames_kept = timeline["frames"].as_array().unwrap();
+    assert!(frames_kept.contains(&json!(format!("{after}.txt"))), "{timeline}");
+    let past = timeline["events"].as_u64().unwrap() + 1;
+    assert_eq!(post("frame", json!({"journal": journal, "after": past})).0, 500);
+    assert_eq!(post("frame", json!({"journal": journal, "after": 0})).0, 500);
+    let (status, branch) = post("branch-at", json!({"journal": journal, "after": after}));
+    let branch: Value = serde_json::from_slice(&branch).unwrap();
+    assert_eq!(status, 200, "{branch}");
+    let branch = Stopping(branch["name"].as_str().unwrap().to_owned());
+    assert_eq!(pbox(&["exec", &branch, "cat", "/root/f"]), "one\ntwo\n");
+    pbox(&["stop", &env]);
+    let (_, gone) = post("timeline", json!({"journal": journal}));
+    let gone: Value = serde_json::from_slice(&gone).unwrap();
+    assert_eq!(gone["commands"].as_array().unwrap().len(), 3, "{gone}");
 }
