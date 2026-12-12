@@ -116,8 +116,8 @@ debug ones too, and /proc's numbers) and the structs of `Cell`s
 whose `Unchecked` fields keep `Unchecked`'s rule. `Unchecked` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
 `FS`, `LOOKUP`, `FRAMES`, `LOCKS`, `PASSED`, the network's and the
-sockets' tables. `Cell` fields in a container (`Tasks.current`,
-`Tasks.next_tid`) are still reached through its `get`. The CPU's
+sockets' tables. A `Cell` field in a container (`Tasks.current`) is still reached
+through its `get`. The CPU's
 tables (arch.rs) and the boot page tables (paging.rs) are `static mut`s.
 
 A state struct's fields carry their starting values (the unstable

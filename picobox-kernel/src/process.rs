@@ -116,7 +116,7 @@ pub(crate) struct Tasks {
     pub(crate) threads: Vec<Thread> = Vec::new(),
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef> = Vec::new(),
-    next_tid: Cell<u32> = Cell::new(2),
+    next_tid: u32 = 2,
 }
 
 pub(crate) static TASKS: Unchecked<Tasks> = Unchecked::new(Tasks { .. });
@@ -203,8 +203,8 @@ const PID_WRAP: u32 = 300;
 /// checks its children's), so the count wraps.
 fn new_tid(tasks: &mut Tasks) -> u32 {
     loop {
-        let tid = tasks.next_tid.get();
-        tasks.next_tid.set(if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 });
+        let tid = tasks.next_tid;
+        tasks.next_tid = if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 };
         let thread_holds = tasks.threads.iter().any(|t| t.live() && t.tid == tid);
         let mut processes = tasks.processes.iter().map(|p| p.get());
         let process_holds = processes.any(|p| p.pid == tid || p.pgid == tid);
