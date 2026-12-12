@@ -82,10 +82,6 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn dup(fd: u64) -> Result<u64> {
-    install(get(fd)?, 0, false)
-}
-
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     let file = get(fd)?;

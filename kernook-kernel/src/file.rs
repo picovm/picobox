@@ -136,7 +136,7 @@ impl OpenFile {
     /// character device's; an eventfd or an epoll Linux's anonymous inode,
     /// one number for them all. One name, no size, time 0. The numbers are
     /// `object_ino`'s, or near `u64::MAX`, so none meets a tree file's.
-    pub fn object_stat(&self) -> (u64, Stat, u32) {
+    fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
             Target::Stdio(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
@@ -188,21 +188,21 @@ impl OpenFile {
             Target::Epoll(_) => return Err(EINVAL),
         };
         pseudo::make_maps(file)?;
-        // The position to read or write at, moved on past it: the file's own,
-        // or for pread's and pwrite's, a copy left behind.
-        let mut copy = at.unwrap_or(0);
-        let pos = if at.is_some() { &mut copy } else { pos };
-        let mut inode = file.borrow_mut();
-        let n = match &mut inode.body {
+        let start = at.unwrap_or(*pos);
+        let inode = file.borrow();
+        let n = match inode.body {
             Body::File(_) => {
                 drop(inode); // fs::read borrows it
-                fs::read(file, *pos, out)
+                fs::read(file, start, out)
             }
-            Body::Dev(rdev) => pseudo::dev_read(*rdev, out),
+            Body::Dev(rdev) => pseudo::dev_read(rdev, out),
             // A symlink with O_PATH (the other kinds open as another).
             _ => return Err(EISDIR),
         };
-        *pos += n as u64;
+        // pread's and splice's `at` leaves the file's own position where it was.
+        if at.is_none() {
+            *pos = start + n as u64;
+        }
         Ok(n as u64)
     }
 
@@ -216,7 +216,6 @@ impl OpenFile {
         let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
         let (file, pos) = match &mut self.target {
             Target::File { inode, pos } => (&*inode, pos),
-            Target::Dir { .. } => return Err(EINVAL), // not opened to write
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
             Target::Stdio(STDIN) => return Ok((bytes.len() as u64, 0)),
             Target::Stdio(channel) => {
@@ -239,24 +238,25 @@ impl OpenFile {
             }
             Target::Pty(end) => return Ok((end.write(bytes, nonblock)? as u64, 0)),
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
-            Target::Epoll(_) => return Err(EINVAL),
+            // A directory isn't open to write (`openat`'s EISDIR).
+            Target::Dir { .. } | Target::Epoll(_) => return Err(EINVAL),
         };
-        let mut copy = at.unwrap_or(0); // as read_at's
-        let pos = if at.is_some() { &mut copy } else { pos };
-        let mut inode = file.borrow_mut();
-        let n = match &mut inode.body {
-            Body::File(_) => {
-                let off = if append { inode.stat.size } else { *pos };
-                drop(inode); // fs::write borrows it
-                let n = fs::write(file, off, bytes)? as u64;
-                *pos = off + n;
-                return Ok((n, off));
-            }
-            Body::Dev(_) => bytes.len() as u64, // dropped
+        let start = at.unwrap_or(*pos);
+        let inode = file.borrow();
+        let off = match inode.body {
+            Body::File(_) if append => inode.stat.size,
+            Body::File(_) => start,
+            Body::Dev(_) => return Ok((bytes.len() as u64, start)), // dropped
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
-        Ok((n, *pos))
+        drop(inode); // fs::write borrows it
+        let n = fs::write(file, off, bytes)? as u64;
+        // pwrite's and splice's `at` leaves the file's own position where it was.
+        if at.is_none() {
+            *pos = off + n;
+        }
+        Ok((n, off))
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
@@ -284,7 +284,8 @@ impl OpenFile {
         // read a child's output to it.
         let ended = ends.ended() && self.readable();
         let error = if broken { POLLERR } else { 0 };
-        (ends.ready(), error | if ended { POLLHUP } else { 0 })
+        let hangup = if ended { POLLHUP } else { 0 };
+        (ends.ready(), error | hangup)
     }
 
     /// The events that ever came to it (bytes, room, a connection, a
@@ -420,9 +421,10 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
         return Err(EISDIR);
     }
     let mode = S_IFREG | mode & 0o7777 & !files().umask;
+    let excl = flags & O_EXCL != 0;
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
-        Some(found) if flags & O_EXCL == 0 && found.is_dir() => Err(EISDIR),
-        Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
+        Some(found) if !excl && found.is_dir() => Err(EISDIR),
+        Some(_) if !excl => w.inode().ok_or(ENOENT),
         _ => fs::create(&w, mode, Body::File(Pages::Upper(Vec::new()))),
     })
 }
@@ -489,8 +491,9 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Target::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
         _ => return Err(ESPIPE),
     };
-    let size = match &inode.borrow().body {
-        Body::File(_) => inode.borrow().stat.size as i64,
+    let n = inode.borrow();
+    let size = match n.body {
+        Body::File(_) => n.stat.size as i64,
         Body::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
@@ -563,13 +566,17 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let bytes = &buf[..n as usize];
     let to = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
     let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
-    let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
+    let moved = |file: &OpenFileRef, at| {
+        if let Some(pos) = file.borrow_mut().pos() {
+            *pos = at;
+        }
+    };
     match out_off {
-        0 => drop(moved(&out, to + written)),
+        0 => moved(&out, to + written),
         _ => user::write_struct(out_off, &(to + written))?,
     }
     match in_off {
-        0 => drop(moved(&input, pos + written)),
+        0 => moved(&input, pos + written),
         _ => user::write_struct(in_off, &(pos + written))?,
     }
     Ok(written)
@@ -767,12 +774,13 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     st.st_dev = 1;
     st.st_ino = ino;
     let perm = fs::perm(of.perm);
+    let ty = perm.mode & S_IFMT;
     st.st_nlink = of.nlink as _;
     st.st_mode = perm.mode as _;
     st.st_uid = perm.uid as _;
     st.st_gid = perm.gid as _;
     st.st_blksize = 4096;
-    if perm.mode & S_IFMT == S_IFCHR {
+    if ty == S_IFCHR {
         st.st_rdev = rdev as _;
     }
     let secs = of.mtime.div_euclid(SEC as i64);
@@ -781,10 +789,10 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its inode's `size` is
     // its children in the metadata).
-    st.st_size = if perm.mode & S_IFMT == S_IFDIR { 4096 } else { of.size as _ };
+    st.st_size = if ty == S_IFDIR { 4096 } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
-    if st.st_mode & S_IFMT != S_IFLNK {
+    if ty != S_IFLNK {
         st.st_blocks = ((st.st_size as u64).div_ceil(4096) * 8) as _;
     }
     st
@@ -888,7 +896,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     if flags as u32 & !RENAME_NOREPLACE != 0 {
         return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}"));
     }
-    let noreplace = flags as u32 != 0;
+    let noreplace = flags as u32 & RENAME_NOREPLACE != 0;
     // A trailing slash on either name asks a directory of what moves.
     let slashed = user::path(old)?.ends_with(b"/") || user::path(new)?.ends_with(b"/");
     let rename = |from: &Walk| {
@@ -919,22 +927,6 @@ fn no_dir(w: &Walk) -> Result<()> {
 
 // ## Changing metadata
 
-pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
-    chmod(&changeable_of(fd)?, mode)
-}
-
-pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&changeable_at(dirfd, path, flags)?, mode)
-}
-
-pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&changeable_of(fd)?, uid, gid)
-}
-
-pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&changeable_at(dirfd, path, flags)?, uid, gid)
-}
-
 /// Sets a file's modification time (the only time kept; make and tar -x
 /// count on it): `times` is two timespecs, access then modification, or
 /// NULL for now. The file must exist (busybox's touch creates it on
@@ -942,8 +934,8 @@ pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result
 /// with AT_EMPTY_PATH is.
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
-        0 => changeable_of(dirfd)?,
-        _ => changeable_at(dirfd, path, flags)?,
+        0 => target_of(dirfd)?,
+        _ => target_at(dirfd, path, flags)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
@@ -969,7 +961,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let inode = changeable(path_at(AT_FDCWD as u64, user::path(path)?, true)?);
+    let inode = path_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mtime = match times {
         0 => crate::sched::realtime_ns(),
         // The second timeval: modification. Past the address space's top
@@ -985,7 +977,7 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
 
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
 /// ignores it).
-fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
+pub fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
     let mut n = fs::change(inode);
     let perm = n.perm();
     if perm.mode & S_IFMT == S_IFLNK {
@@ -996,7 +988,7 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
-fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
+pub fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
     let mut n = fs::change(inode);
     let mut perm = n.perm();
     for (id, new) in [(&mut perm.uid, uid as u32), (&mut perm.gid, gid as u32)] {
@@ -1008,29 +1000,20 @@ fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// The file whose mode, ids, or time a call changes: the file at `path`
-/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path, as by its
-/// fd (`changeable_of`).
-fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+/// The file at `path` from `dirfd` under the *at flags: a symlink there
+/// followed but with AT_SYMLINK_NOFOLLOW, and with AT_EMPTY_PATH and no
+/// path, `dirfd`'s own (`target_of`).
+pub fn target_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = user::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return changeable_of(dirfd);
+        return target_of(dirfd);
     }
-    Ok(changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?))
+    path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
 
-/// `inode`, whose stat a call changes. An object's, by its fd or walked to
-/// through /proc/self/fd/N, isn't kept: the call changes an inode made
-/// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
-fn changeable(inode: InodeRef) -> InodeRef {
-    if let Body::Object(_) = inode.borrow().body {
-        crate::missing!("an object's mode, ids, or time (not kept)");
-    }
-    inode
-}
-
-/// The file whose mode, ids, or time a call on `fd` changes (`changeable`).
-fn changeable_of(fd: u64) -> Result<InodeRef> {
-    Ok(changeable(as_inode(fd::file(fd)?)))
+/// The file `fd` is open to: its inode, or for an object one made for the
+/// call (`as_inode`).
+pub fn target_of(fd: u64) -> Result<InodeRef> {
+    Ok(as_inode(fd::file(fd)?))
 }

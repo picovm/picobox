@@ -340,9 +340,15 @@ pub fn is_dir(inode: &InodeRef) -> bool {
 }
 
 /// `inode`'s stat to change (its mode, ids, time, or count of names):
-/// an image inode's kept from now on.
+/// an image inode's kept from now on. An object's, by its fd or walked to
+/// through /proc/self/fd/N, isn't kept: the call changes an inode made
+/// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
 pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
     let mut n = inode.borrow_mut();
+    if let Body::Object(_) = n.body {
+        core::hint::cold_path();
+        crate::missing!("an object's mode, ids, or time (not kept)");
+    }
     n.keep();
     n
 }
