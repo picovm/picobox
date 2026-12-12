@@ -2,14 +2,9 @@
 //! pipe a child reads: all of it, none short (Wine's client fails on a
 //! short write to its server).
 
-#![no_std]
-#![no_main]
-
-guest::entry!(main);
-
 static mut BUF: [u8; 100000] = [0; 100000];
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // Not `&mut BUF` as clippy suggests: references to a `static mut` are
     // denied in Rust 2024.
     #[allow(clippy::deref_addrof)]

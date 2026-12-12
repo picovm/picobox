@@ -2,14 +2,9 @@
 //! write end sees POLLERR (asyncio watches a child's stdin so), a read end
 //! POLLHUP; a Unix stream whose peer shut writing polls POLLRDHUP.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 /// The waits' timeout: the close must wake them well before it, within
 /// `IN_TIME_NS`.
@@ -69,7 +64,7 @@ fn poll(fd: u64) -> (i64, i16) {
     (n, pfd.revents)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let ((n, events), in_time) = closed_by_child(true, epoll);
     println!("write end, epoll: {n} {}, in time {in_time}", events == EPOLLERR);
     let ((n, revents), in_time) = closed_by_child(true, poll);

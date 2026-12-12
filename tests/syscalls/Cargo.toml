@@ -33,11 +33,6 @@ path = "src/bin/backlog.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "bigwrite"
-path = "src/bin/bigwrite.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "copyup"
 path = "src/bin/copyup.rs"
 required-features = ["programs"]
@@ -133,18 +128,8 @@ path = "src/bin/paths.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "pipecap"
-path = "src/bin/pipecap.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pipehup"
-path = "src/bin/pipehup.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pipewake"
-path = "src/bin/pipewake.rs"
+name = "pipes"
+path = "src/bin/pipes/main.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -200,16 +185,6 @@ required-features = ["programs"]
 [[bin]]
 name = "slotreuse"
 path = "src/bin/slotreuse.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "splicekeeps"
-path = "src/bin/splicekeeps.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "splicepart"
-path = "src/bin/splicepart.rs"
 required-features = ["programs"]
 
 [[bin]]

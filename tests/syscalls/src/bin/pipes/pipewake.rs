@@ -2,14 +2,9 @@
 //! one written and one closed; then a sleeper beside unrelated pipe
 //! writes. The test counts the retries in the trace.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 const N: usize = 4;
 static mut STACKS: [[u64; 2048]; N + 1] = [[0; 2048]; N + 1];
@@ -37,7 +32,7 @@ extern "C" fn sleeper() {
     done();
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut writers = [0u64; N];
     for (i, w) in writers.iter_mut().enumerate() {
         let (r, tx) = guest::pipe(0);

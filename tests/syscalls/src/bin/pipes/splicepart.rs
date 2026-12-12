@@ -2,18 +2,13 @@
 //! is given (its room nearly full) moves only what the terminal took: the
 //! rest stays in the pipe, as Linux's splice leaves it, none lost.
 
-#![no_std]
-#![no_main]
-
 use guest::ioctl::{FIONREAD, TIOCGPTN, TIOCSPTLCK};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
 
-guest::entry!(main);
-
 const SENT: i64 = 8192;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let master = guest::open(c"/dev/ptmx", O_RDWR | O_NOCTTY) as u64;
     let (mut n, unlock) = (0u32, 0u32);
     syscall3(__NR_ioctl, master, TIOCGPTN as u64, &raw mut n as u64);

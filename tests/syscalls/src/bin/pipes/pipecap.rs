@@ -1,15 +1,10 @@
 //! A blocking pipe write over 1 MiB takes what fits, a short count, where
 //! Linux's waits until all is in (so not compared with the host).
 
-#![no_std]
-#![no_main]
-
-guest::entry!(main);
-
 const LEN: usize = (1 << 20) + 1;
 static mut BUF: [u8; LEN] = [0; LEN];
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // Not `&mut BUF` as clippy suggests: references to a `static mut` are
     // denied in Rust 2024.
     #[allow(clippy::deref_addrof)]

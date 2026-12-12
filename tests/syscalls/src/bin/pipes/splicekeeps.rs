@@ -1,15 +1,10 @@
 //! A splice whose write can't go ahead (EPIPE, EAGAIN) consumes nothing of
 //! its input.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, Ordering};
 use guest::linux::*;
 use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
 use guest::{println, syscall4, syscall6};
-
-guest::entry!(main);
 
 static SIGPIPES: AtomicU32 = AtomicU32::new(0);
 
@@ -43,7 +38,7 @@ fn socket() -> (u64, u64) {
     (fds[0] as u64, fds[1] as u64)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGPIPE, counted as *const () as u64, 0);
     let (reader, broken) = guest::pipe(0);
     guest::close(reader);
