@@ -472,7 +472,7 @@ and so is every thread blocked for good. The speed of preparing an image
 What the kernel assumes of the machine and the system it presents,
 true today and relied on: one file system and no mounts (every path's
 `st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
-`link` never `EXDEV` but of /proc's files and of objects, which are no
+`link` never `EXDEV` but of /proc's files and of anon files, which are no
 file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and only /proc, /proc/self, /proc/net, /proc/sys, /proc/sys/kernel, and their constant files

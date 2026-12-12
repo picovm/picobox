@@ -379,7 +379,7 @@ impl Regs {
     /// A new program: zeroed registers, as Linux does, and IF.
     pub fn new(entry: u64, sp: u64) -> Self {
         Regs {
-            rip: canonical(entry),
+            rip: canonical_or_zero(entry),
             cs: USER_CS,
             rflags: RFLAGS_IF | RFLAGS_RESERVED,
             rsp: sp,
@@ -406,7 +406,7 @@ impl Regs {
         self.rax = ret.unwrap_or_else(|e| -(e as i64) as u64);
     }
     /// End a syscall that was to run again.
-    pub fn finish_syscall(&mut self, ret: crate::Result<u64>) {
+    pub fn end_rewound_syscall(&mut self, ret: crate::Result<u64>) {
         self.rip += SYSCALL_LEN;
         self.set_result(ret);
     }
@@ -429,13 +429,13 @@ impl Regs {
             s.rdx, s.rax, s.rcx, s.rsp, s.rip,
         ] = r[..17].try_into().unwrap();
         s.rflags = (s.rflags & !FIX_EFLAGS) | (r[17] & FIX_EFLAGS);
-        s.rip = canonical(s.rip);
+        s.rip = canonical_or_zero(s.rip);
     }
 
     /// Enter `handler(sig, info, uc)` with the stack at `sp`, which holds the
     /// address to return to; DF clear, as the ABI wants at a call.
     pub fn enter_handler(&mut self, handler: u64, sp: u64, args: [u64; 3]) {
-        self.rip = canonical(handler);
+        self.rip = canonical_or_zero(handler);
         self.rsp = sp;
         self.rax = 0;
         [self.rdi, self.rsi, self.rdx] = args;
@@ -447,7 +447,7 @@ impl Regs {
 /// faults there (sysret and iret would fault in the kernel, sysret on the
 /// user's stack). An address is canonical when bits 63-48 copy bit 47,
 /// because x86-64 uses 48 address bits (the shifts sign-extend it).
-fn canonical(rip: u64) -> u64 {
+fn canonical_or_zero(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 

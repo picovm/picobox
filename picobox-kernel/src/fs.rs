@@ -80,7 +80,7 @@ pub enum Body {
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
     Proc(ProcNode),
-    // Names for a live object, which an open or a connect reaches.
+    // Names for a live anon file, which an open or a connect reaches.
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
     /// /dev/pts/N: opening it gives its terminal end.
@@ -102,7 +102,7 @@ impl Body {
 
 /// Where a vnode's name is. It is the root's; or in a directory, given by
 /// its parent (`dir`) and the place, among the parent's image names, of
-/// the dirent it was first found by; or none (never named: an object's,
+/// the dirent it was first found by; or none (never named: an anon file's,
 /// /proc's, shared anonymous memory's). The place is UNSEARCHED while none
 /// is known yet (for an ancestor, a "..", or a name the program gave, until
 /// its first print looks among the parent's image names: `push_name`), and
@@ -343,7 +343,7 @@ pub fn init(image: Meta<'static>) {
 
 pub fn tree_root() -> VnodeRef {
     let slot = FS.get().image_vnodes[picobox_image::meta::ROOT as usize];
-    alive(slot.expect("the root lives (`init`)"))
+    slot_vnode(slot.expect("the root lives (`init`)"))
 }
 
 /// A vnode not (yet) in the tree, root's.
@@ -351,7 +351,7 @@ pub fn new_vnode(mode: u32, body: Body) -> VnodeRef {
     new_owned(Perm { mode, uid: 0, gid: 0 }, body)
 }
 
-/// An object's vnode for a walk (`Body::Anon`): its number and stat its
+/// An anon file's vnode for a walk (`Body::Anon`): its number and stat its
 /// fstat's.
 pub fn anon_vnode(ino: u64, stat: Stat, file: crate::file::OpenFileRef) -> VnodeRef {
     let body = Body::Anon(file);
@@ -379,7 +379,7 @@ pub fn is_dir(vnode: &VnodeRef) -> bool {
 }
 
 /// `vnode`'s stat, to change (its mode, ids, time, or count of names). An
-/// image file's vnode is pinned from now on. An object's vnode, by its fd
+/// image file's vnode is pinned from now on. An anon file's vnode, by its fd
 /// or walked to through /proc/self/fd/N, is never pinned: the call changes
 /// a vnode made for it alone, and this is logged (a known difference from Linux: GNU `touch
 /// -` sets stdout's time).
@@ -502,10 +502,10 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     vnode
 }
 
-/// A number no file or object has had, for a new vnode, a pipe, a socket,
-/// an epoll, or an eventfd (it is also its `Key::Object`). It is counted on
+/// A number no file or anon file has had, for a new vnode, a pipe, a socket,
+/// an epoll, or an eventfd (it is also its `Key::Ino`). It is counted on
 /// from the image's inodes, so every one is its own (record locks wait on
-/// a tree file's number as a `Key::Object` too). It is counted rather than
+/// a tree file's number as a `Key::Ino` too). It is counted rather than
 /// an address, so that a run's numbers, and so its journal, don't depend
 /// on the heap's layout, and no kernel address shows.
 pub fn new_ino() -> u64 {
@@ -526,7 +526,7 @@ fn new_owned(perm: Perm, body: Body) -> VnodeRef {
 }
 
 /// The vnode a slot holds (its `Drop` clears the slot): one holder more.
-fn alive(p: core::ptr::NonNull<RefCell<Vnode>>) -> VnodeRef {
+fn slot_vnode(p: core::ptr::NonNull<RefCell<Vnode>>) -> VnodeRef {
     // SAFETY: as `pin`'s; `ManuallyDrop`, so the slot's pointer is
     // borrowed, not its count taken.
     Rc::clone(&ManuallyDrop::new(unsafe { Rc::from_raw(p.as_ptr()) }))
@@ -752,7 +752,7 @@ impl Found {
         match self {
             Found::Vnode(vnode) => vnode,
             Found::Image { ino, dirent, .. } => match FS.get().image_vnodes[ino as usize] {
-                Some(p) => alive(p),
+                Some(p) => slot_vnode(p),
                 None => from_image(ino, Name::In { dir: parent(), dirent: Cell::new(dirent) }),
             },
         }
@@ -913,7 +913,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
 /// UNSEARCHED): its vnode if one lives, else itself.
 fn found_image(ino: u32, dirent: u32, ty: u32) -> Found {
     match FS.get().image_vnodes[ino as usize] {
-        Some(p) => Found::Vnode(alive(p)),
+        Some(p) => Found::Vnode(slot_vnode(p)),
         None => Found::Image { ino, dirent, ty },
     }
 }
@@ -1147,16 +1147,16 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
 
 /// Where `path` ends, relative to `dirfd`, with a symlink there not
 /// followed: for a call that changes the name. All of them but unlinkat go
-/// through one copy of the walk (`nameless`), where a closure for each made
+/// through one copy of the walk (`without_name`), where a closure for each made
 /// 4 to 6 KB of text each. The lookups keep their own copies, with `walk`
 /// inlined into them.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
-    Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
+    Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, without_name)? })
 }
 
 /// As `walk_to`, from `start`.
 pub fn walk_from(start: Found, path: &[u8]) -> Result<WalkEnd<'_>> {
-    Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
+    Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, &mut 0, without_name)? })
 }
 
 /// `vnode`, if it is a directory.
@@ -1177,7 +1177,7 @@ fn found_of(w: WalkEnd) -> Result<Found> {
 
 /// A walk's end but its name, which, no symlink at the end followed, is
 /// the path's own (`last_name`).
-fn nameless(w: WalkEnd) -> Result<WalkEnd<'static>> {
+fn without_name(w: WalkEnd) -> Result<WalkEnd<'static>> {
     Ok(WalkEnd { name: &[], dir: w.dir, spot: w.spot, found: w.found })
 }
 
@@ -1369,7 +1369,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let vnode = lookup_at(olddirfd, user::path(old)?, follow)?;
-    // /proc's files and objects (a pipe's end, through /proc/self/fd/N)
+    // /proc's files and anon files (a pipe's end, through /proc/self/fd/N)
     // are no file of the tree: as on Linux, another file system. Named
     // in a directory, a pipe's write end would stay open for good.
     if !has_name(&vnode) {
@@ -1508,7 +1508,7 @@ pub fn vnode_at(dirfd: u64, path: u64, flags: u64) -> Result<VnodeRef> {
     lookup_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
 
-/// The file `fd` is open to: its vnode, or for an object one made for the
+/// The file `fd` is open to: its vnode, or, for an anon file, one made for the
 /// call (`as_vnode`).
 pub fn vnode_of_fd(fd: u64) -> Result<VnodeRef> {
     Ok(as_vnode(fd::file(fd)?))

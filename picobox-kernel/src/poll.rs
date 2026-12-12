@@ -56,7 +56,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
             ..0 => 0,
             // An error or hangup is reported whether asked for or not, as
             // on Linux.
-            fd => match fd::get(fd as u64) {
+            fd => match fd::hold(fd as u64) {
                 Ok(f) => (events | POLLERR | POLLHUP) & f.borrow().ready(),
                 Err(_) => POLLNVAL,
             },
@@ -187,7 +187,7 @@ const MAX_NESTS: usize = 4;
 pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
-    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Object`.
+    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Ino`.
     ino: u64,
 }
 
@@ -226,7 +226,7 @@ impl Epoll {
     /// an epoll, or in a poll, is readable (Electron's embed thread waits on
     /// libuv's). A change to its set also wakes the waiters of this look.
     pub fn ready(&self, depth: usize) -> bool {
-        wait::wait_on(Key::Object(self.ino));
+        wait::wait_on(Key::Ino(self.ino));
         // If its own wait already holds its set, this look has looped back
         // to it.
         let Ok(set) = self.interests.try_borrow() else { return false };
@@ -261,8 +261,8 @@ pub fn epoll_create1(flags: u64) -> Result<u64> {
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let (set, ino) = interests(epfd)?;
-    let file = fd::get(fd)?;
-    if Rc::ptr_eq(&file, &fd::get(epfd)?) {
+    let file = fd::hold(fd)?;
+    if Rc::ptr_eq(&file, &fd::hold(epfd)?) {
         return Err(EINVAL); // itself
     }
     let map = &mut set.borrow_mut().by_fd;
@@ -290,7 +290,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    wait::wake(Key::Object(ino));
+    wait::wake(Key::Ino(ino));
     Ok(0)
 }
 
@@ -307,7 +307,7 @@ pub fn epoll_pwait(
     }
     let max = max as usize;
     let (set, ino) = interests(epfd)?;
-    wait::wait_on(Key::Object(ino));
+    wait::wait_on(Key::Ino(ino));
     let mut set = set.borrow_mut();
     // EFAULT comes before any interest is marked reported, for NULL or an
     // address past the program's half (at a bad address inside it, EFAULT
@@ -357,7 +357,7 @@ pub fn epoll_pwait(
 
 /// An epoll's set and ino.
 fn interests(epfd: u64) -> Result<(Interests, u64)> {
-    match &fd::get(epfd)?.borrow().backing {
+    match &fd::hold(epfd)?.borrow().backing {
         Backing::Epoll(Epoll { interests, ino }) => Ok((interests.clone(), *ino)),
         _ => Err(EINVAL),
     }
@@ -371,7 +371,7 @@ pub struct EventFd {
     count: Cell<u64>,
     /// How many writes ever came.
     pub writes: Cell<u64>,
-    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Object`.
+    /// Its number (`fs::new_ino`), which is also its waiters' `Key::Ino`.
     ino: u64,
 }
 
@@ -390,7 +390,7 @@ impl EventFd {
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.count.get() == 0 {
-            wait::wait_on(Key::Object(self.ino));
+            wait::wait_on(Key::Ino(self.ino));
             return Err(would_block(nonblock));
         }
         *out = self.count.take().to_le_bytes();
@@ -402,7 +402,7 @@ impl EventFd {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
-        wait::wake(Key::Object(self.ino));
+        wait::wake(Key::Ino(self.ino));
         Ok(bytes.len())
     }
 
@@ -410,7 +410,7 @@ impl EventFd {
     /// waited on even when readable, because an EPOLLET entry that reported
     /// it waits for its next write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        wait::wait_on(Key::Object(self.ino));
+        wait::wait_on(Key::Ino(self.ino));
         (self.count.get() > 0, true)
     }
 }

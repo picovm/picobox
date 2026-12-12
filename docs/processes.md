@@ -24,13 +24,13 @@ eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `wait::await_channel` onto
 `Thread.waits.channels`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
-`files.md`). An object's key is its number (`fs::new_ino`), not
-its address: a waiter on an object another thread closed (its wait still
-live) would otherwise be woken by a new object the heap put in its place
-(`reused` in the syscalls tier), and which objects share a place depends
+`files.md`). An anon file's key is its number (`fs::new_ino`), not
+its address: a waiter on an anon file another thread closed (its wait still
+live) would otherwise be woken by a new anon file the heap put in its place
+(`reused` in the syscalls tier), and which anon files share a place depends
 on the heap's layout. If it blocks, `after_syscall` puts the thread in each key's
 list of 256, by a hash of the key (`Waiters.waiters`), under a number for
-this wait (`Thread.wait_id`). A change of the object wakes its key
+this wait (`Thread.wait_id`). A change of the anon file wakes its key
 (`wait::wake`: a pipe or an eventfd written, a pipe read where a
 writer may lack room, a pipe's end closed, a socket ready, an epoll's
 set changed), which walks the one list and wakes the waiters on that
@@ -50,7 +50,7 @@ one that names no key only by its deadline or a signal:
 | Wait | What ends it |
 |---|---|
 | `wait4`, `waitid` (a child not yet exited) | `Key::Process` of the waiter, named only as it blocks: a child's end (`end_process`, which wakes pid 1's too when it leaves orphans that have ended, pid 1 their new parent) |
-| `accept`, or a poll of a listener | the listener's `Key::Object`: a connect (`socket::connect_inside`) |
+| `accept`, or a poll of a listener | the listener's `Key::Ino`: a connect (`socket::connect_inside`) |
 | `sigtimedwait` | `Key::Process` of its process, named only as it blocks: a signal sent to it (`signal::send`); its deadline |
 | `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's), or any wait a signal it doesn't block ends | that signal: `signal::send` has `wait::interrupt` queue each thread that doesn't block it |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
@@ -64,7 +64,7 @@ an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
-`Key::Object` by the file's inode number: `files.md`). Woken (its
+`Key::Ino` by the file's inode number: `files.md`). Woken (its
 `Run`'s `woke`: `Woken` by a change it waits on, or `Again` at a
 switch to it), or past its deadline, it retries; a futex wait and a
 vfork parent take `Woken` as their answer (0; the child's tid), not

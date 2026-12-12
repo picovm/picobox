@@ -80,7 +80,7 @@ name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same vnode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE; nor is a file of
-/proc or an object, a pipe's end through /proc/self/fd/N: EXDEV, as
+/proc or an anon file, a pipe's end through /proc/self/fd/N: EXDEV, as
 Linux's other file systems, where a pipe's write end named in a
 directory would stay open for good), and the tree,
 being guest memory, will branch with the VM. Hard links are common: a
@@ -185,7 +185,7 @@ about 219 guest instructions (a directory's 43), at most 0.7% of a
 workload (grep's). A vnode holds where its name is (`fs::Name`: the
 root's; `In` a directory, its parent, strong, and the place among its image
 names of the dirent it was found by;
-or none, an object's, /proc's, shared anonymous memory's, which nothing
+or none, an anon file's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
 parents a vnode alone held go as it does, in a loop, not each inside its
 child's drop (20,000 nested directories removed from the bottom overflowed
@@ -252,9 +252,9 @@ copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
 the one thing every kind has) and a `Backing` (BSD's `struct file` and its `f_type`, beside the vnode): a file of the tree (its
 vnode and position, `Backing::File`), a directory
 (its vnode, position, and listing's last name, `Backing::Dir`; the kind
-fixed at the open), or an object no path names, which has no vnode, no
+fixed at the open), or an anon file no path names, which has no vnode, no
 image inode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, an
-epoll, or an inotify fd, each kind's state its own. An object's fstat is made from its kind, as
+epoll, or an inotify fd, each kind's state its own. An anon file's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::anon_stat`): a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
 as the pipe is made by the counter that numbers the tree's new files too,
@@ -346,7 +346,7 @@ msghdr's, `EMSGSIZE`), as Linux's.
 ### FIFOs
 
 A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is a vnode holding a
-pipe, whose opening gives one of its ends (`pipe::open_fifo`), an object
+pipe, whose opening gives one of its ends (`pipe::open_fifo`), an anon file
 with no vnode of its own, as a pipe2 end. Opening
 doesn't wait for the other end as Linux's does, but until a writer has
 opened a read waits rather than ending, and until a reader has a write
@@ -366,7 +366,7 @@ there, or moved /dev away; with /dev/pts gone, opening /dev/ptmx is
 `ENOENT`, with /dev/pts a file or a link to one (/dev/ptmx) `ENOTDIR`,
 and one that finds a file at its name is `EEXIST`). A
 pseudo-terminal is two pipes, what is typed and what is shown, each end
-an object (`Backing::Pty`) holding a pipe's ends to read and poll, its
+an anon file (`Backing::Pty`) holding a pipe's ends to read and poll, its
 fstat a character device's (the master /dev/ptmx's number, the terminal
 /dev/pts/N's number and inode number, as ttyname compares them), its link the
 terminal's path, and the terminal's /proc/self/fd/N opening a terminal
@@ -465,7 +465,7 @@ Linux's: SQLite's unix VFS defers its closes while it holds a lock, and
 a fork's child holds none of its parent's. `F_GETLK` names the first lock in the way, its range, type,
 and pid (`wineserver -k`
 signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
-start), and `F_SETLKW` waits on the file's locks (`wait::Key::Object`, by its inode number)
+start), and `F_SETLKW` waits on the file's locks (`wait::Key::Ino`, by its inode number)
 until one is let go: an unlock wakes its waiters, and so does a close
 or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
@@ -541,8 +541,8 @@ beside that path).
 is fd N's file itself, not its path walked (bash's `<(...)` hands a pipe
 on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it. An
-object's is a vnode made for the walk (`fs::anon_vnode`), whose stat
-is the object's fstat; a channel's (`/dev/stdout`) opens the channel
+anon file's is a vnode made for the walk (`fs::anon_vnode`), whose stat
+is the anon file's fstat; a channel's (`/dev/stdout`) opens the channel
 again, a pipe end's a new end of its pipe as the open asks (a write end's
 to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
 an eventfd's or an epoll's (`EACCES`, as Linux's
@@ -553,7 +553,7 @@ a known difference from Linux).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a
 nameless one, its kind and inode number (`pipe:[ino]`, `socket:[ino]`,
-`anon_inode:[ino]`, an object's number its fstat's; an opened FIFO is a
+`anon_inode:[ino]`, an anon file's number its fstat's; an opened FIFO is a
 pipe): systemd finds an fd's
 path so, and `find /proc` (busybox's) doesn't descend into its own fd
 of a directory there without end. `/proc/self/fd`, read as a directory,
@@ -691,7 +691,7 @@ writer may lack room, under `PIPE_BUF` free or a seqpacket's message, so
 a read gives a writable pipe no edge, as on Linux; a Unix stream's
 writer is not woken when its reader takes a whole message, where
 Linux's is.) An
-epoll is itself waited on: its waiters name its key (`Key::Object`,
+epoll is itself waited on: its waiters name its key (`Key::Ino`,
 by its number), and every `epoll_ctl` that changes the set
 wakes them (`wait::wake`, no file's count moved, so no `EPOLLET`
 entry takes it for an edge), so a thread blocked in `epoll_wait` looks

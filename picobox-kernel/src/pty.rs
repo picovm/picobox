@@ -116,7 +116,7 @@ pub fn open_tty() -> Result<PtyEnd> {
     Ok(open(&tty, DEV_TTY))
 }
 
-/// An end of `pty`, an object of its own, as a pipe's ends are.
+/// An end of `pty`, an anon file of its own, as a pipe's ends are.
 fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> PtyEnd {
     let p = pty.borrow();
     let (rx, tx) = if rdev == DEV_PTMX { (&p.output, &p.input) } else { (&p.input, &p.output) };
@@ -218,13 +218,13 @@ impl PtyEnd {
         let vintr = t.c_cc[VINTR as usize];
         for &b in bytes {
             if !self.is_master() {
-                p.show(&mut sent, b);
+                p.put_output(&mut sent, b);
             } else if t.c_lflag & ISIG != 0 && vintr != 0 && b == vintr {
                 interrupt = true;
             } else {
                 let b = if b == b'\r' && t.c_iflag & ICRNL != 0 { b'\n' } else { b };
                 if t.c_lflag & ECHO != 0 {
-                    p.show(&mut echo, b);
+                    p.put_output(&mut echo, b);
                 }
                 sent.push(b);
             }
@@ -244,7 +244,7 @@ impl PtyEnd {
 
 impl Pty {
     /// Put `b` in `out` as shown: `\n` as `\r\n` with ONLCR.
-    fn show(&self, out: &mut Vec<u8>, b: u8) {
+    fn put_output(&self, out: &mut Vec<u8>, b: u8) {
         if b == b'\n' && self.termios.c_oflag & (OPOST | ONLCR) == OPOST | ONLCR {
             out.push(b'\r');
         }

@@ -105,7 +105,7 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
             t.reset_waits();
             // The syscall is done, so its time is charged once, however
             // many tries it took.
-            time::charge();
+            time::advance_clock();
             SCHED.syscalls.update(|n| n + 1);
             t
         }

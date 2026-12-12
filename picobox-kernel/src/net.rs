@@ -280,7 +280,7 @@ impl Inet {
     /// to dial one.
     fn awaits_channel(&self, ino: u64) {
         if matches!(self, Inet::Datagram { .. }) {
-            wait::wait_on(Key::Object(ino));
+            wait::wait_on(Key::Ino(ino));
         }
     }
 
@@ -465,7 +465,7 @@ impl Inet {
                             DialKind::Udp { v6, to: *peer }
                         };
                         *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
-                        wait::wake(Key::Object(ino));
+                        wait::wake(Key::Ino(ino));
                     }
                     channel.as_ref().unwrap().id
                 }

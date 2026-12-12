@@ -180,7 +180,7 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
         ProcNode::Pid(pid) => pid_file(pid, name),
         ProcNode::Fd => {
             let fd = text.and_then(|n| n.parse().ok());
-            let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
+            let file = fd.and_then(|fd| fd::hold(fd).ok()).ok_or(ENOENT)?;
             // Held by the call that walked here: a loop (a known difference from Linux).
             if !is_borrowable(&file) {
                 return Err(ELOOP);
@@ -365,7 +365,7 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
 /// readlink, a listing), as on Linux: a link to its file's path, or to
-/// "kind:[ino]" for a nameless file (an object's number is its fstat's).
+/// "kind:[ino]" for a nameless file (an anon file's number is its fstat's).
 /// Followed, it is the file itself (a pipe's end is the same end), not its
 /// path walked.
 fn fd_link(file: &OpenFileRef) -> VnodeRef {

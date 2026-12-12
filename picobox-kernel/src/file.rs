@@ -53,7 +53,7 @@ pub struct OpenFile {
 // An open file is made per open, and fits in 48 bytes (`last_name` boxed).
 const _: () = assert!(size_of::<OpenFile>() <= 48);
 
-/// What an open file is of: a file of the tree, or an object no path
+/// What an open file is of: a file of the tree, or an anon file no path
 /// names, which has no vnode, no image inode, and no inode number. Whether
 /// a tree file is open as a file or as a directory is fixed at the open.
 pub enum Backing {
@@ -91,7 +91,7 @@ pub fn open_file(backing: Backing, flags: u32) -> OpenFileRef {
 }
 
 impl OpenFile {
-    /// The file of the tree it is of; none for an object.
+    /// The file of the tree it is of; none for an anon file.
     pub fn vnode(&self) -> Option<&VnodeRef> {
         match &self.backing {
             Backing::File { vnode, .. } | Backing::Dir { vnode, .. } => Some(vnode),
@@ -107,7 +107,7 @@ impl OpenFile {
         }
     }
 
-    /// What fstat says: a tree file's stat, or an object's.
+    /// What fstat says: a tree file's stat, or an anon file's.
     pub fn stat(&self) -> stat {
         match &self.backing {
             Backing::File { vnode, .. } | Backing::Dir { vnode, .. } => stat_of(vnode),
@@ -118,7 +118,7 @@ impl OpenFile {
         }
     }
 
-    /// An object's number, stat, and device number, as its fstat gives
+    /// An anon file's number, stat, and device number, as its fstat gives
     /// them, made from its backing. A pipe's end has its pipe's; a socket
     /// has its own (the VMM's channels too, because stdio is sockets); a
     /// terminal's end has a character device's; and an eventfd, an epoll, or
@@ -335,8 +335,8 @@ impl OpenFile {
     }
 }
 
-/// The vnode a walk ends at for `file`: its file of the tree, or for an
-/// object one made for the walk (`fs::anon_vnode`), whose stat is its
+/// The vnode a walk ends at for `file`: its file of the tree, or, for an
+/// anon file, one made for the walk (`fs::anon_vnode`), whose stat is its
 /// fstat.
 pub fn as_vnode(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
@@ -390,7 +390,7 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
         Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
         Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
         Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
-        // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
+        // /proc/self/fd/N of an anon file: stdout's socket (/dev/stdout) opens
         // it again (`socket::is_reopenable`); a pipe's end opens a new end of
         // its pipe as the open asks (a write end's to read too, as on Linux);
         // a terminal's end opens its terminal. Another socket's, an
@@ -445,7 +445,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Vnod
 
 /// The file behind `fd`, for mmap, and whether `fd` may write it.
 pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
-    let f = fd::get(fd)?;
+    let f = fd::hold(fd)?;
     let f = f.borrow();
     let vnode = f.vnode().ok_or(ENODEV)?;
     match (&vnode.borrow().body, f.flags & O_ACCMODE) {
@@ -459,12 +459,12 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
 
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    fd::get(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, at)
+    fd::hold(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, at)
 }
 
 /// write, or pwrite64 at `at` (as `read`).
 pub fn write(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, at)?.0)
+    Ok(fd::hold(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, at)?.0)
 }
 
 /// An offset a call is given, which must not be negative (as a signed
@@ -474,7 +474,7 @@ pub fn offset(off: u64) -> Result<u64> {
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
-    let f = fd::get(fd)?;
+    let f = fd::hold(fd)?;
     let mut f = f.borrow_mut();
     let (vnode, pos, last_name) = match &mut f.backing {
         Backing::File { vnode, pos } => (&*vnode, pos, None),
@@ -508,7 +508,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 }
 
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
-    let f = fd::get(fd)?;
+    let f = fd::hold(fd)?;
     let f = f.borrow();
     let mut vnode = f.vnode().ok_or(EINVAL)?.borrow_mut();
     match &mut vnode.body {
@@ -539,7 +539,7 @@ const MAX_RW_COUNT: u64 = 0x7fff_f000;
 /// leaving the rest there, as on Linux (`splicepart.rs`); but bytes read
 /// from a socket or a terminal are gone if the write takes less.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
-    let (out, input) = (fd::get(out)?, fd::get(input)?);
+    let (out, input) = (fd::hold(out)?, fd::hold(input)?);
     if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
         return Err(ESPIPE);
     }
@@ -663,7 +663,7 @@ const DOTS: u64 = 2;
 const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let file = fd::get(fd)?;
+    let file = fd::hold(fd)?;
     let dir = file.borrow().vnode().ok_or(ENOTDIR)?.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // the listing borrows the directory (the root is its own parent).
@@ -732,7 +732,7 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 // ## Metadata
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    user::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
+    user::write_struct(buf, &fd::hold(fd)?.borrow().stat())?;
     Ok(0)
 }
 
@@ -856,7 +856,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
 }
 
 /// What stat says of `vnode`. /proc's files have no size, as on Linux, and
-/// /proc/self/task's link count is 2 plus one per thread; an object's stat
+/// /proc/self/task's link count is 2 plus one per thread; an anon file's stat
 /// is its fstat.
 fn stat_of(vnode: &VnodeRef) -> stat {
     let n = vnode.borrow();

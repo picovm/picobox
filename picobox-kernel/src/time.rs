@@ -119,7 +119,7 @@ pub const CHARGE: u64 = 10_000;
 /// A syscall is done (counted once, however many times it was run again
 /// while it waited: `sched::after_syscall`), or an rdtsc or rdtscp ran, so
 /// time since boot advances by `CHARGE`.
-pub fn charge() {
+pub fn advance_clock() {
     CLOCK.monotonic.update(|now| now + CHARGE);
 }
 
@@ -127,7 +127,7 @@ pub fn charge() {
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    charge();
+    advance_clock();
     monotonic() + xorshift(&CLOCK.noise) % 1000
 }
 

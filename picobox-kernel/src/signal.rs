@@ -523,8 +523,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     // asks for restarts (SA_RESTART) and the syscall restarts. Because it
     // ends here, not in `after_syscall`, its time is charged here.
     if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
-        regs.finish_syscall(Err(EINTR));
-        time::charge();
+        regs.end_rewound_syscall(Err(EINTR));
+        time::advance_clock();
     }
     let old_mask = t.sigmask_to_save();
     t.context.save_fpu();

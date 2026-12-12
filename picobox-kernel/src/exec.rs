@@ -43,7 +43,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
 /// Replace the current program with the one at `path` and return its
 /// entry point and stack pointer. Errors come before the old program is
 /// gone. Returns None if the program can't be loaded at a point where
-/// Linux has already given the old one up (`place`), so the process dies.
+/// Linux has already given the old one up (`load_range`), so the process dies.
 pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<(u64, u64)>> {
     let mut program = program_file(path)?;
     let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
@@ -77,9 +77,9 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     // interpreter, a shared object, goes in the highest room under the
     // stack, above the program and its heap (where `mm::find_gap` would
     // find room).
-    let Some((base, end)) = place(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
+    let Some((base, end)) = load_range(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
     let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= end);
-    let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| place(ld, room)) else {
+    let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| load_range(ld, room)) else {
         return Ok(None);
     };
 
@@ -226,7 +226,7 @@ fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
 /// file part must not be longer than the segment nor end past the largest
 /// file, and its offset within a page must equal its address's, as Linux's
 /// mapping asks.
-fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
+fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
         let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
@@ -250,7 +250,7 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
 }
 
 /// Map each PT_LOAD segment from the file at its address plus `base`
-/// (`place`'s, which checked them; its pages load on first touch), with
+/// (`load_range`'s, which checked them; its pages load on first touch), with
 /// zeros for the rest of it (.bss), and its permissions.
 fn load_elf(elf: &Elf, base: u64) -> Loaded {
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);

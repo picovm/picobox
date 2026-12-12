@@ -260,7 +260,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let s = &mut *socket.borrow_mut();
     let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
-    wait::wait_on(wait::Key::Object(s.ino)); // a connect wakes it
+    wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
     let conn = match queue.pop_front() {
         Some(conn) => conn,
         None => {
@@ -285,7 +285,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             Rc::new(RefCell::new(conn))
         }
     };
-    wait::wake(wait::Key::PipeRoom(s.ino)); // room for a connect
+    wait::wake(wait::Key::Room(s.ino)); // room for a connect
     if addr != 0 {
         user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
@@ -498,7 +498,7 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
 /// An fd's socket, and whether a call on it that would block fails
 /// instead (O_NONBLOCK, or `flags`' MSG_DONTWAIT).
 fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
-    let file = fd::get(fd)?;
+    let file = fd::hold(fd)?;
     let open = file.borrow();
     let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
     let Backing::Socket(socket) = &open.backing else { return Err(ENOTSOCK) };
@@ -646,7 +646,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
             (ends.ready(), rdhup | hup)
         }
         State::Listening { queue, host, .. } => {
-            wait::wait_on(wait::Key::Object(s.ino)); // a connect wakes it
+            wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
             // A branch's copy: the host's listener is gone, the guest's
             // stays, readable for its queue alone (as accept4 finds it).
             if host.as_ref().is_some_and(HostChannel::is_lost) {
@@ -714,7 +714,7 @@ impl Drop for Socket {
     fn drop(&mut self) {
         // A connect waiting for room finds no listener now: refused.
         if matches!(self.state, State::Listening { .. }) {
-            wait::wake(wait::Key::PipeRoom(self.ino));
+            wait::wake(wait::Key::Room(self.ino));
         }
         let name = match &self.local {
             Some(Addr::Inet(at)) => Name::Port(self.family, self.ty, at.port()),
@@ -860,7 +860,7 @@ fn connect_inside(
     };
     let bounded = s.family == AF_UNIX || !nonblock;
     if bounded && queue.len() > *backlog {
-        wait::wait_on(wait::Key::PipeRoom(l.ino));
+        wait::wait_on(wait::Key::Room(l.ino));
         return Err(would_block(nonblock));
     }
     if let Addr::Inet(to) = peer {
@@ -886,7 +886,7 @@ fn connect_inside(
     *connections += 1;
     let client_ends = PipeEnds::open(Some(&to_client), Some(&to_server));
     s.state = State::Connected { ends: client_ends, peer, cred: *cred };
-    wait::wake(wait::Key::Object(l.ino));
+    wait::wake(wait::Key::Ino(l.ino));
     Ok(())
 }
 
@@ -1239,7 +1239,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
                 return Err(EINVAL);
             }
             for fd in fds {
-                files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
+                files.push(fd::hold(u32::from_le_bytes(*fd) as u64)?);
             }
         }
         at += len.next_multiple_of(CMSG_ALIGN);

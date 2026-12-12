@@ -134,7 +134,7 @@ impl Frames {
     }
 
     /// Free `frame`: put it on its page's list, and move the page to its
-    /// place on its end's list as its class changes (`reclass`).
+    /// place on its end's list as its class changes (`relist`).
     fn push(&mut self, frame: u64) {
         let index = ref_index(frame);
         let page = index / PAGE_FRAMES;
@@ -144,7 +144,7 @@ impl Frames {
         let all_free = record.allocated == 0;
         self.frames[index] = first as u32;
         if all_free || first == 0 {
-            self.reclass(index, first != 0);
+            self.relist(index, first != 0);
         }
     }
 
@@ -158,7 +158,7 @@ impl Frames {
     /// the moves in, `release` and `pop` were calls: fork +2.8% guest
     /// instructions).
     #[inline(never)]
-    fn reclass(&mut self, index: usize, listed: bool) {
+    fn relist(&mut self, index: usize, listed: bool) {
         let page = index / PAGE_FRAMES;
         if listed {
             self.unlink(page);

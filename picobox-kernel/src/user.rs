@@ -231,7 +231,7 @@ fn scratch_frame() -> u64 {
 /// vfork parent; `on_its_own`'s pages are put back at once. Returns whether
 /// there were any.
 pub fn put_back(from: usize) -> bool {
-    let saved = seen().saved.get();
+    let saved = fenced_record().saved.get();
     if saved.len() == from {
         return false;
     }
@@ -247,16 +247,16 @@ pub fn put_back(from: usize) -> bool {
 /// and it fails with EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
     ABSORBED.in_syscall.set(true);
-    seen(); // set before the syscall's first access, which may fault
+    fenced_record(); // set before the syscall's first access, which may fault
     let ret = syscall();
-    seen().in_syscall.set(false);
+    fenced_record().in_syscall.set(false);
     if !absorbed() {
         return ret; // nearly every syscall: put_back not called
     }
     // Log its first page, so that a kernel bug's wild access shows. It is
     // logged here because the fault may have come in the middle of a
     // hypercall's copy.
-    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().saved.get()[0].0);
+    log!("absorbed: syscall {nr}'s fault at {:#x}", fenced_record().saved.get()[0].0);
     put_back(0);
     Err(EFAULT)
 }
@@ -268,9 +268,9 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
 fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.saved.get().len());
     ABSORBED.in_syscall.set(true);
-    seen(); // set before the access, which may fault
+    fenced_record(); // set before the access, which may fault
     let result = access();
-    seen().in_syscall.set(in_syscall);
+    fenced_record().in_syscall.set(in_syscall);
     if put_back(before) {
         return None;
     }
@@ -281,7 +281,7 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
 /// act for good on what it read (a path, a struct, a file's write) checks
 /// this and fails first.
 pub fn absorbed() -> bool {
-    !seen().saved.get().is_empty()
+    !fenced_record().saved.get().is_empty()
 }
 
 /// The record, read only after every earlier access to the program's
@@ -289,7 +289,7 @@ pub fn absorbed() -> bool {
 /// sees, so without the barrier the compiler may read the record before
 /// the access that faults. It is also called after `in_syscall` is set, so
 /// that the access isn't moved before that.
-fn seen() -> &'static Absorbed {
+fn fenced_record() -> &'static Absorbed {
     // SAFETY: no instructions; not `nomem`, so the compiler takes it as
     // reading and writing any memory (a compiler barrier, Linux's
     // `barrier()`).

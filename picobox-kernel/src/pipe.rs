@@ -106,7 +106,7 @@ impl Pipe {
     /// Its read side's key, by its number: a write, and its last writer's
     /// close, wake it.
     fn read_side(&self) -> Key {
-        Key::Object(self.ino)
+        Key::Ino(self.ino)
     }
 
     /// Its write side's key. A read that leaves room for a write that
@@ -114,7 +114,7 @@ impl Pipe {
     /// Linux's two wait queues (so a writer that is writable gets no wake,
     /// and no EPOLLET edge, from a read).
     fn write_side(&self) -> Key {
-        Key::PipeRoom(self.ino)
+        Key::Room(self.ino)
     }
 
     fn no_reader(&self) -> bool {

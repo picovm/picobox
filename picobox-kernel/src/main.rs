@@ -294,7 +294,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // flock is always granted (one environment, few contenders), there
         // is nothing to persist, and advice is only advice.
         __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
-        __NR_syncfs => fd::get(a0).map(|_| 0),
+        __NR_syncfs => fd::hold(a0).map(|_| 0),
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
@@ -303,7 +303,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // There is one answer for every file system; the path or fd only
         // has to exist.
         __NR_statfs => fs::found_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
-        __NR_fstatfs => fd::get(a0).and_then(|_| file::statfs(a1)),
+        __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
         // Its flags are ignored. AT_EACCESS changes nothing, because no ids
         // are checked (glibc's eaccess asks for it); the others are logged.
         __NR_faccessat2 if a3 & !(AT_EACCESS as u64) != 0 => {
@@ -350,7 +350,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
             fd::close_range(a0 as u32, a1 as u32);
             Ok(0)
         }
-        __NR_dup => fd::install(fd::get(a0)?, 0, false),
+        __NR_dup => fd::install(fd::hold(a0)?, 0, false),
         __NR_dup3 => fd::dup3(a0, a1, a2),
         __NR_dup2 => fd::dup2(a0, a1),
         __NR_fcntl => fd::fcntl(a0, a1, a2),

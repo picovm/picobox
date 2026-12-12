@@ -83,7 +83,7 @@ pub fn close_range(first: u32, last: u32) {
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
-    let file = get(fd)?;
+    let file = hold(fd)?;
     if new >= files().nofile as u64 {
         return Err(EBADF);
     }
@@ -100,13 +100,13 @@ pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     if fd == new {
-        get(fd)?;
+        hold(fd)?;
         return Ok(new);
     }
     dup3(fd, new, 0)
 }
 
-pub fn get(fd: u64) -> Result<OpenFileRef> {
+pub fn hold(fd: u64) -> Result<OpenFileRef> {
     Ok(slot(fd)?.file.clone())
 }
 
@@ -195,7 +195,7 @@ pub fn chdir(path: u64) -> Result<u64> {
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    // An object is no directory.
+    // An anon file is no directory.
     let vnode = file(fd)?.borrow().vnode().cloned().ok_or(ENOTDIR)?;
     files().cwd = fs::as_dir(vnode)?;
     Ok(0)
@@ -233,7 +233,7 @@ pub fn root_dir() -> VnodeRef {
 const SOCK_IOC_TYPE: u32 = 0x89;
 
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = get(fd)?;
+    let f = hold(fd)?;
     match cmd as u32 {
         // An int, as Linux takes it.
         F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as u32 as usize, cmd as u32 == F_DUPFD_CLOEXEC),
@@ -255,7 +255,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
 }
 
 pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
-    let f = get(fd)?;
+    let f = hold(fd)?;
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
@@ -330,7 +330,7 @@ impl Drop for Fd {
         let pid = task::process().pid;
         let run = run_of(locks, ino);
         if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
-            wait::wake(Key::Object(ino));
+            wait::wake(Key::Ino(ino));
         }
     }
 }
@@ -408,7 +408,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             Ok(0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
-            wait::wait_on(Key::Object(lock.ino));
+            wait::wait_on(Key::Ino(lock.ino));
             Err(BLOCK)
         }
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
@@ -429,7 +429,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             if l_type != F_UNLCK {
                 locks.insert(run.start, Lock { ino, pid, start, end, write });
             }
-            wait::wake(Key::Object(ino)); // one let go, or made a read lock
+            wait::wake(Key::Ino(ino)); // one let go, or made a read lock
             Ok(0)
         }
     }

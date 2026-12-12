@@ -91,24 +91,26 @@ pub(crate) enum Key {
     /// A vfork parent's wait, keyed by the tid of the thread clone made (a
     /// child process's pid, or with CLONE_THREAD the new thread's tid).
     Vfork(u32),
-    /// An object, keyed by its number (`fs::new_ino`) and not its address,
-    /// because a new object may take the address while a wait on the freed
-    /// one is live (another thread closed it), and its wake would then rouse
-    /// that wait. Such objects are a pipe's read side, an eventfd, a datagram
-    /// socket with no channel yet, and a listener (a connect wakes it).
+    /// A file, by its inode number: something to read in it, a change to
+    /// it, or its locks. Keyed by number (`fs::new_ino`) and not address,
+    /// because a new file may take the address while a wait on the freed
+    /// one is live (another thread closed it), and its wake would then
+    /// rouse that wait. Something to read: a pipe's read side, an eventfd,
+    /// a datagram socket with no channel yet, and a listener (a connect
+    /// wakes it), all anon files.
     /// An epoll's set is one too. A change to it wakes its waiters so they
     /// look at what they should wait on now (another thread's epoll_ctl, as
     /// when tokio registers a connection from a worker while its driver
     /// waits). No file's count moves, so EPOLLET entries see no edge, though
-    /// the epoll's new entries report anyway. A file's record locks are an
-    /// object too, keyed by the file's inode number (fd.rs's `Lock`), which
-    /// F_SETLKW waits on until a lock is let go. One counter numbers both files and objects, so
-    /// no two keys meet.
-    Object(u64),
+    /// the epoll's new entries report anyway. A tree file's record locks are
+    /// keyed by its inode number too (fd.rs's `Lock`), which F_SETLKW waits
+    /// on until a lock is let go. One counter numbers both tree and anon
+    /// files, so no two keys meet.
+    Ino(u64),
     /// A pipe's write side, keyed by the pipe's number; or the room in a
     /// listener's queue, keyed by the listener's number (a connect past its
     /// backlog waits on it).
-    PipeRoom(u64),
+    Room(u64),
     /// A host channel, by its number.
     Channel(u32),
     /// A process, keyed by its pid. Its `wait4` and `waitid` wait for a
@@ -311,7 +313,7 @@ fn bucket(key: Key) -> usize {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork(id) | Key::Channel(id) | Key::Process(id) => id as u64,
-        Key::Object(n) | Key::PipeRoom(n) => n,
+        Key::Ino(n) | Key::Room(n) => n,
     };
     // The hash is the top bits of a multiplicative hash, as many as BUCKETS
     // needs.
