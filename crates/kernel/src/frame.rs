@@ -29,7 +29,8 @@ const HEAP_GROWTH: usize = 2 << 20;
 /// The lowest frame handed out so far; below it, frames never were.
 static NEXT: Global<u64> = Global::new(worldline_abi::RAM_SIZE);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
-/// FREE[..RELEASED] went back to the host: they read as zero.
+/// FREE[..RELEASED] went back to the host, lazily: they read as their old
+/// data or as zero.
 static RELEASED: Global<usize> = Global::new(0);
 /// How many mappings share each frame handed out, from the top of RAM down
 /// (it grows as they do, not with RAM's size); a file's frame for shared
@@ -81,11 +82,10 @@ pub fn free_bytes() -> u64 {
 /// A zeroed frame. Running out panics (there is no OOM killer).
 pub fn alloc() -> u64 {
     let frame = match FREE.get().pop() {
-        Some(frame) if FREE.get().len() < *RELEASED.get() => {
-            *RELEASED.get() = FREE.get().len();
-            frame // the host's again, so zero
-        }
+        // Given back or not, it may hold old data (see give_back).
         Some(frame) => {
+            let released = RELEASED.get();
+            *released = (*released).min(FREE.get().len());
             unsafe { phys(frame).write_bytes(0, PAGE as usize) };
             frame
         }
@@ -127,7 +127,7 @@ pub fn release(frame: u64) {
 
 /// Free frames kept back from the host (32 MiB), the last freed, which are
 /// reused first: a typical next step runs in them, without the host
-/// faulting pages in again (giving all back cost a Python step 20%).
+/// faulting pages in again (giving all back cost a Python step 9%).
 const KEEP: usize = 8192;
 
 /// Give the host back the frames freed since the last time, but `KEEP`.

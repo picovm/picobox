@@ -183,15 +183,17 @@ impl<'a> Vm<'a> {
         })
     }
 
-    /// How much guest RAM the host holds now, in bytes.
+    /// How much guest RAM the host holds now and can't take back, in
+    /// bytes: resident, less what was freed lazily (`release`).
     pub fn resident(&self) -> usize {
-        let mut pages = vec![0u8; self.ram.len.div_ceil(4096)];
-        let p = self.ram.ptr.cast();
-        assert_eq!(
-            unsafe { libc::mincore(p, self.ram.len, pages.as_mut_ptr()) },
-            0
-        );
-        pages.iter().filter(|&&b| b & 1 != 0).count() * 4096
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let start = format!("{:x}-", self.ram.ptr as usize);
+        let (_, ram) = smaps.split_once(&start).unwrap();
+        let kb = |field: &str| -> usize {
+            let line = ram.lines().find(|l| l.starts_with(field)).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        };
+        (kb("Rss:") - kb("LazyFree:")) << 10
     }
 
     /// A copy of this paused VM in a new process: `fork` returns true
@@ -286,15 +288,17 @@ impl<'a> Vm<'a> {
 }
 
 /// Give the host back the guest's free `frames` (from the guest: only
-/// page-aligned ones in RAM count), a run of adjacent ones at a time; they
-/// read as zero after.
+/// page-aligned ones in RAM count), a run of adjacent ones at a time,
+/// lazily: the host takes them when it is short of memory, and until then
+/// the guest's next use costs no fault-in. What they read after is the old
+/// data or zeros, so the guest zeroes a frame it reuses.
 fn release(ram: &Mmap, mut frames: Vec<u64>) {
     frames.retain(|&f| f % 4096 == 0 && f < ram.len as u64);
     frames.sort_unstable();
     let mut runs = frames.chunk_by(|a, b| b - a == 4096);
     for run in &mut runs {
         let addr = unsafe { ram.ptr.add(run[0] as usize) };
-        unsafe { libc::madvise(addr.cast(), run.len() * 4096, libc::MADV_DONTNEED) };
+        unsafe { libc::madvise(addr.cast(), run.len() * 4096, libc::MADV_FREE) };
     }
 }
 

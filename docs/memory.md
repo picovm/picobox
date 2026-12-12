@@ -26,13 +26,16 @@ are mapped in place and never counted. `busybox true` touches 3 of the host's 2 
 
 Memory goes back to the host when the program waits for input (a live
 environment, between commands: a VM exit that happens anyway): the
-kernel sends the frames freed since then (`RELEASE`), and the VMM drops
-them (`madvise(MADV_DONTNEED)`), so they read as zero, and taking one
-again needs no zeroing. The 32 MiB freed last stay, since they are
-reused first: giving all back cost the next Python step 20%, re-faulting
-its pages. So an environment holds what it uses plus 32 MiB, not the
-most it ever used: after a step that built a million strings, 28 MB
-instead of 63. Asking for memory needs no register: the host gives a
+kernel sends the frames freed since then (`RELEASE`), and the VMM frees
+them lazily (`madvise(MADV_FREE)`): the host takes them when it is short
+of memory, and until then a step reusing them costs no fault-in (a
+repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
+may read as the old data or as zero, so the kernel zeroes every frame it
+reuses, which keeps runs the same either way. The 32 MiB freed last stay,
+since they are reused first: giving all back cost the next Python step
+9%. So an environment holds what it uses plus 32 MiB, not the most it
+ever used (`Vm::resident` counts what the host can't take back: resident
+less `LazyFree`). Asking for memory needs no register: the host gives a
 page the first time the guest touches it.
 
 ## Virtual memory (`mm.rs`, `arch/paging.rs`)
