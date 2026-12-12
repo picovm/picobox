@@ -112,21 +112,6 @@ fn layers_in_the_kernel() {
     assert_eq!(parts[3], "", "inode numbers repeat");
 }
 
-/// A name's key is its first eight bytes, big-endian, zero-padded, at
-/// every length around eight.
-#[test]
-fn a_name_s_key_is_its_first_eight_bytes() {
-    let name = b"abcdefghij";
-    for len in 0..=9 {
-        let mut padded = [0; 8];
-        let n = len.min(8);
-        padded[..n].copy_from_slice(&name[..n]);
-        let key = picobox_image::meta::key(&name[..len]);
-        assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
-    }
-    assert!(picobox_image::meta::key(b"a") < picobox_image::meta::key(b"a\x01"));
-}
-
 /// File-reading applets see the image.
 #[test]
 fn busybox_files() {

@@ -387,6 +387,20 @@ mod tests {
     use super::*;
     use crate::S_IFREG;
 
+    /// A name's key is its first eight bytes, big-endian, zero-padded, at
+    /// every length around eight.
+    #[test]
+    fn a_name_s_key_is_its_first_eight_bytes() {
+        let name = b"abcdefghij";
+        for len in 0..=9 {
+            let mut padded = [0; 8];
+            let n = len.min(8);
+            padded[..n].copy_from_slice(&name[..n]);
+            assert_eq!(key(&name[..len]), u64::from_be_bytes(padded), "a name of {len} bytes");
+        }
+        assert!(key(b"a") < key(b"a\x01"));
+    }
+
     /// `walk`'s rules, on a tree of `/bin/sh` and, in the root, a file, a
     /// symlink to `bin` (relative), one to `/bin/sh` (absolute), one to
     /// itself, and one to the file with a trailing slash.
