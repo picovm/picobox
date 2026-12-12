@@ -1476,6 +1476,25 @@ fn a_pinned_load_is_of_its_digest() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+/// `nook` is static-pie (kernook-cli's profile links it with
+/// +crt-static, Cargo.toml; running.md): no program interpreter, so a
+/// start loads no libraries, and position-independent.
+#[test]
+fn nook_is_static_pie() {
+    const ET_DYN: u16 = 3;
+    const PT_INTERP: u32 = 3;
+    let elf = std::fs::read(env!("CARGO_BIN_EXE_nook")).unwrap();
+    let u16_at = |at: usize| u16::from_le_bytes(elf[at..at + 2].try_into().unwrap());
+    let u32_at = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
+    // ELF64's header: e_type, then the program headers' offset, size, and count.
+    assert_eq!(u16_at(0x10), ET_DYN, "nook isn't position-independent");
+    let (headers, size, count) = (u64_at(0x20) as usize, u16_at(0x36), u16_at(0x38));
+    let header = |i: u16| headers + usize::from(i) * usize::from(size);
+    let kinds: Vec<u32> = (0..count).map(|i| u32_at(header(i))).collect();
+    assert!(!kinds.contains(&PT_INTERP), "nook names an interpreter: not static");
+}
+
 /// A server killed (SIGKILL, as an `--end-with` server's end is) can't
 /// remove its control socket: `nook gc` would sweep it (here only
 /// listed: `--dry-run`, the store being the user's), and the next request
