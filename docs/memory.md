@@ -67,7 +67,7 @@ on a shared page copies it, or just makes it writable if no one else maps
 it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
 `mprotect`, and `brk` split VMAs, and anonymous memory mapped next to
-anonymous memory alike joins its VMA, as on Linux (malloc maps each big
+anonymous memory alike joins its VMA, but the stack's, as on Linux (malloc maps each big
 block: 12,000 of them took Python 1.5 s, now 0.1 s); `mremap` shrinks a mapping, grows it in
 place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
 `mprotect`) visit only the entries in their range and skip missing tables; the space's pages and page tables go, in one walk, when the last thread

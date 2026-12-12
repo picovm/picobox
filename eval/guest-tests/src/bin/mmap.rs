@@ -18,6 +18,8 @@ fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
+    // The first mapping, kept: right below the stack here.
+    mmap(4096);
     // More than 1 GiB touched (cargo building tokio needs it).
     let big = mmap(5 << 28) as *mut u8;
     let mut i = 0;
@@ -112,7 +114,8 @@ fn main() -> u64 {
     let mut maps = [0u8; 8192];
     let fd = guest::open(c"/proc/self/maps", O_RDONLY);
     let n = guest::read(fd as u64, &mut maps).max(0) as usize;
-    let perms = |addr: u64| {
+    // The line holding `addr`: its length and permissions.
+    let line = |addr: u64| {
         let lines = maps[..n].split(|&b| b == b'\n');
         let hex =
             |s: &[u8]| s.iter().fold(0, |a, &c| a * 16 + (c as char).to_digit(16).unwrap() as u64);
@@ -122,9 +125,10 @@ fn main() -> u64 {
             let (start, end) = (hex(&l[..dash]), hex(&l[dash + 1..space]));
             (start..end)
                 .contains(&addr)
-                .then(|| core::str::from_utf8(&l[space + 1..space + 5]).unwrap())
+                .then(|| (end - start, core::str::from_utf8(&l[space + 1..space + 5]).unwrap()))
         })
     };
+    let perms = |addr: u64| line(addr).map(|(_, p)| p);
     let local = 0u8;
     guest::println!(
         "maps: stack {:?}, code {:?}",
@@ -132,6 +136,9 @@ fn main() -> u64 {
         perms(main as *const () as u64)
     );
     guest::println!("unlinked file mapped: {:?}", perms(file as u64));
+    // Memory mapped below the stack doesn't join it.
+    let stack = line(&raw const local as u64).map(|(len, _)| len);
+    guest::println!("the stack's mapping at most 8 MiB: {}", stack.is_some_and(|n| n <= 8 << 20));
 
     let fd = guest::open(c"data/shared", O_RDWR | O_CREAT) as u64;
     guest::write(fd, &[0; 4096]);

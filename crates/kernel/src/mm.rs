@@ -141,9 +141,10 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared:
     let i = vmas.partition_point(|v| v.start < start);
     // Anonymous memory next to anonymous memory alike joins it, as on
     // Linux: malloc maps each big block, and walks of the list (find_gap's
-    // on every mmap) grew with their count.
+    // on every mmap) grew with their count. Not the stack, right above the
+    // mmap area: glibc finds it in /proc/self/maps.
     if file.is_none() {
-        let alike = |v: &Vma| v.file.is_none() && v.prot == prot;
+        let alike = |v: &Vma| v.file.is_none() && v.prot == prot && v.end != STACK_TOP;
         let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
         let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
         match (below, above) {
