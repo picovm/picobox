@@ -66,10 +66,11 @@ $ pbox run python:3-slim python3 -c 'import random, uuid, time; print(random.ran
 Multithreaded execution interleaves identically too:
 
 ```console
-$ pbox run python:3-slim python3 -c 'import os, threading; b=threading.Barrier(4); [threading.Thread(target=lambda c=c: (b.wait(), [os.write(1, c) for _ in range(3)])).start() for c in (b"a", b"b", b"c", b"d")]'
-ddbdacacacbb
-$ pbox run python:3-slim python3 -c 'import os, threading; b=threading.Barrier(4); [threading.Thread(target=lambda c=c: (b.wait(), [os.write(1, c) for _ in range(3)])).start() for c in (b"a", b"b", b"c", b"d")]'
-ddbdacacacbb
+$ code='from threading import *; b=Barrier(8); [Thread(target=lambda c=c: (b.wait(), print(c, end=""))).start() for c in "abcdefgh"]'
+$ pbox run python:3-slim python3 -c "$code"
+habcefgd
+$ pbox run python:3-slim python3 -c "$code"
+habcefgd
 ```
 
 External I/O is recorded into a compact journal, so even live HTTP requests
