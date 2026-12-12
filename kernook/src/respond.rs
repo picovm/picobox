@@ -359,10 +359,11 @@ impl Net {
                         |dialed: &Dialed| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
                     self.channels.get(&channel).map_or((-1, -1), fds)
                 };
+                let polled = (events & !EDGE) as i16; // the POLL* events awaited
                 // Awaiting only an edge, its socket's hangup is no response.
-                let socket = if events as i16 == 0 { -1 } else { socket };
+                let socket = if polled == 0 { -1 } else { socket };
                 let edge = if events & EDGE != 0 { libc::POLLIN } else { 0 };
-                [pollfd(socket, events as i16), pollfd(edges, edge)]
+                [pollfd(socket, polled), pollfd(edges, edge)]
             })
             .collect();
         // Not worked out from the fds (STDIN's awaiting only an edge are -1
@@ -417,7 +418,9 @@ impl Net {
                 unsafe { libc::epoll_wait(edges.fd, &mut event, 1, 0) };
             }
             let edge = edge || (gone && edges.events != 0);
-            *o = (revents as u16 as u32 | if edge { EDGE } else { 0 }).to_le_bytes();
+            let edge_bit = if edge { EDGE } else { 0 };
+            let word = revents as u16 as u32 | edge_bit;
+            *o = word.to_le_bytes();
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * size_of::<u32>())
     }
@@ -504,10 +507,11 @@ fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64
     let sender = if datagram { SOCKADDR_IN6_SIZE } else { 0 };
     let (from, buf) = out.split_at_mut(sender);
     let mut len = sender as libc::socklen_t;
-    let (buf, from) = (buf[..max].as_mut_ptr().cast(), from.as_mut_ptr().cast());
+    let buf_ptr = buf[..max].as_mut_ptr().cast();
+    let from_ptr = from.as_mut_ptr().cast();
     // SAFETY: the kernel writes at most `max` bytes of `buf` (`buf[..max]`
     // checked it) and `len` of `from`.
-    let n = result(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
+    let n = result(unsafe { libc::recvfrom(fd, buf_ptr, max, flags, from_ptr, &mut len) });
     (n, if n < 0 { 0 } else { sender + n as usize })
 }
 

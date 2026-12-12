@@ -134,7 +134,8 @@ impl<'a> Trace<'a> {
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
             self.pending = entry(vm, regs.rdi, position, instructions);
-            match word(vm, regs.rsp).filter(|_| self.pending.is_some()) {
+            let returns = if self.pending.is_some() { word(vm, regs.rsp) } else { None };
+            match returns {
                 Some(returns) => vm.probe(&[HANDLE_SYSCALL, returns, RESCHEDULE])?,
                 None => vm.probe(&[HANDLE_SYSCALL])?,
             }
@@ -332,7 +333,8 @@ pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
     let in_kernel: Vec<u64> = rips.iter().copied().filter(|&rip| rip >= KERNEL_VIRT).collect();
     let mut counts = BTreeMap::<&str, usize>::new();
     for &rip in &in_kernel {
-        *counts.entry(symbols::function(&symbols, rip).unwrap_or("?")).or_default() += 1;
+        let name = symbols::function(&symbols, rip).unwrap_or("?");
+        *counts.entry(name).or_default() += 1;
     }
     let share = |n: usize| 100.0 * n as f64 / rips.len().max(1) as f64;
     let kernel = share(in_kernel.len());

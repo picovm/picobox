@@ -62,7 +62,8 @@ fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Vec<u8>> {
     }
     let head = [&(stdin.len() as u64).to_le_bytes()[..], &(strings.len() as u32).to_le_bytes()];
     let body = [&head.concat()[..], &strings, stdin].concat();
-    Ok([&[Ask::Exec as u8][..], &(body.len() as u64).to_le_bytes(), &body].concat())
+    let len = (body.len() as u64).to_le_bytes();
+    Ok([&[Ask::Exec as u8][..], &len, &body].concat())
 }
 
 /// What a client asks of the control socket, its request's first byte
@@ -634,7 +635,8 @@ pub fn replay_at(
     let mut nearest = None;
     let dir = Path::new(file).parent().unwrap();
     let name = format!("{}.", Path::new(file).file_name().unwrap().to_string_lossy());
-    for entry in fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })? {
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         let found = path.file_name().unwrap().to_string_lossy();
         if !(found.starts_with(&name) && found.ends_with(".checkpoint")) {

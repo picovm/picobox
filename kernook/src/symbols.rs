@@ -29,7 +29,8 @@ pub fn symbols(symtab: &[u8], strtab: &[u8]) -> Vec<Symbol> {
     for sym in symtab.as_chunks::<SYM>().0 {
         let word = |at: usize| u64::from_le_bytes(sym[at..at + 8].try_into().unwrap());
         let name_at = u32::from_le_bytes(sym[..4].try_into().unwrap()) as usize;
-        let name = CStr::from_bytes_until_nul(&strtab[name_at..]).unwrap().to_str().unwrap();
+        let names = &strtab[name_at..];
+        let name = CStr::from_bytes_until_nul(names).unwrap().to_str().unwrap();
         if name.is_empty() {
             continue;
         }

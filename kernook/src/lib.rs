@@ -170,7 +170,11 @@ fn program(tree: &Tree, run: &Run) -> String {
         let from = if candidate.starts_with('/') { Some(ROOT) } else { cwd };
         let found = from.and_then(|from| tree.walk(from, candidate.as_bytes()));
         let mode = found.map(|ino| tree.mode(ino));
-        mode.is_some_and(|mode| mode & S_IFMT == S_IFREG && mode & 0o111 != 0)
+        mode.is_some_and(|mode| {
+            let is_file = mode & S_IFMT == S_IFREG;
+            let executable = mode & 0o111 != 0;
+            is_file && executable
+        })
     };
     let mut candidates = path.split(':').map(|dir| format!("{dir}/{cmd}"));
     candidates.find(is_program).unwrap_or_default()

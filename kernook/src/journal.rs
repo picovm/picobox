@@ -197,7 +197,8 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
 /// boot block by abi's `read_boot`, and its parent.
 pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
-    let (block, end) = bytes[nul + 1..].split_last_chunk::<8>().ok_or("not a journal")?;
+    let after_image = &bytes[nul + 1..];
+    let (block, parent_end) = after_image.split_last_chunk::<8>().ok_or("not a journal")?;
     if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
     }
@@ -215,7 +216,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     };
     take(1)?; // the program's path, empty
     let name = take(1)?.concat();
-    let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*end) });
+    let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*parent_end) });
     Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
 
@@ -421,8 +422,9 @@ impl<H: Source> Host for Replay<'_, H> {
         let bytes = field(&mut self.records)?;
         let (asked, got) = (Response::to(&call, 0, 0), Response::read(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
-            let (at, asked, got) =
-                (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
+            let at = self.at;
+            let asked = call_name(asked.op, asked.channel);
+            let got = call_name(got.op, got.channel);
             return Err(diverged(&format!(
                 "position {at}: the run asked {asked}, the recording's response was {got}"
             )));

@@ -342,8 +342,8 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     }
     let registry = Registry::new(reference)?;
     let get = |version: &str| -> Result<(Vec<u8>, String, Value), Box<dyn Error>> {
-        let bytes =
-            registry.get(&format!("manifests/{version}"), ACCEPT)?.body_mut().read_to_vec()?;
+        let mut response = registry.get(&format!("manifests/{version}"), ACCEPT)?;
+        let bytes = response.body_mut().read_to_vec()?;
         let hex = sha256(&bytes);
         if version.starts_with("sha256:") && hex != sha256_hex(version)? {
             return Err(format!("{version}: the registry served other bytes").into());
@@ -552,7 +552,8 @@ fn unix_ns(time: &str) -> Option<u64> {
     let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
     let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
     let secs = days * 86_400 + h * 3600 + min * 60 + s;
-    let ns = format!("{frac:0<9}").get(..9)?.parse::<u64>().ok()?;
+    let padded = format!("{frac:0<9}");
+    let ns = padded.get(..9)?.parse::<u64>().ok()?;
     let whole = u64::try_from(secs).ok()?.checked_mul(1_000_000_000)?;
     whole.checked_add(ns)
 }
@@ -613,8 +614,11 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let mut opened: Vec<_> = descriptors.iter().map(|d| there(d).then(|| open(d))).collect();
     if opened.iter().any(Option::is_none) {
         thread::scope(|s| {
-            let slots = opened.iter_mut().zip(descriptors).filter(|(slot, _)| slot.is_none());
-            let threads: Vec<_> = slots.map(|(slot, d)| (slot, s.spawn(move || open(d)))).collect();
+            let unopened = opened.iter_mut().zip(descriptors).filter(|(slot, _)| slot.is_none());
+            let mut threads = Vec::new();
+            for (slot, descriptor) in unopened {
+                threads.push((slot, s.spawn(move || open(descriptor))));
+            }
             for (slot, thread) in threads {
                 *slot = Some(thread.join().unwrap());
             }

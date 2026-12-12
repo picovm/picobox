@@ -80,7 +80,8 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
         if pages == 0 {
             break;
         }
-        input.read_exact(&mut memory.ram_mut(ram as usize)[at..][..pages * PAGE])?;
+        let guest = memory.ram_mut(ram as usize);
+        input.read_exact(&mut guest[at..][..pages * PAGE])?;
     }
     Ok(Frozen { memory, ram, cpu })
 }
@@ -143,8 +144,9 @@ fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
+        let offset = |address: u64| (address - base) as usize;
         let found = regions[..n as usize].iter();
-        scanned.extend(found.map(|r| (r.start - base) as usize..(r.end - base) as usize));
+        scanned.extend(found.map(|r| offset(r.start)..offset(r.end)));
         start = arg.walk_end;
     }
     let mut extents: Vec<Range<usize>> = Vec::new();
