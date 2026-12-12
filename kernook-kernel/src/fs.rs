@@ -709,7 +709,7 @@ impl Found {
         match self {
             Found::Inode(inode) => inode,
             Found::Lower { ino, .. } => {
-                self.made(|| lower(dinode(ino).parent, 0, S_IFDIR).into_dir())
+                self.made(|| found_dinode(dinode(ino).parent, 0, S_IFDIR).into_dir())
             }
         }
     }
@@ -728,7 +728,7 @@ impl Found {
     fn parent(&self) -> Found {
         match *self {
             Found::Inode(ref inode) => Found::Inode(parent(inode)),
-            Found::Lower { ino, .. } => lower(dinode(ino).parent, 0, S_IFDIR),
+            Found::Lower { ino, .. } => found_dinode(dinode(ino).parent, 0, S_IFDIR),
         }
     }
 
@@ -844,12 +844,12 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     }
     *hint = at as u32;
     let e = &children[at];
-    Some((spot, Some(lower(e.ino(), first + at as u32, e.ty()))))
+    Some((spot, Some(found_dinode(e.ino(), first + at as u32, e.ty()))))
 }
 
 /// The metadata's dinode `ino`, of type `ty`, found by `dentry` (0 for
 /// none): its inode if one lives, else itself.
-fn lower(ino: u32, dentry: u32, ty: u32) -> Found {
+fn found_dinode(ino: u32, dentry: u32, ty: u32) -> Found {
     match FS.get().inodes[ino as usize] {
         Some(p) => Found::Inode(alive(p)),
         None => Found::Lower { ino, dentry, ty },
