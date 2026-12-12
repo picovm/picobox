@@ -328,7 +328,7 @@ the connection dropped (its peer reads the end). The listener's readiness is its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's HANGUP (all), which closes the host's socket. An accept's
-response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
+response is an input as a RECV's, recorded in the journal, so a session with
 incoming connections replays. A branch of a restored or replayed
 snapshot (`pbox restore`, `pbox replay --at`) has lost the host's
 listeners the checkpoint's or journal's VM had, and each goes on in the

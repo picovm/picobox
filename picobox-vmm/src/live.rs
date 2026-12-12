@@ -123,6 +123,12 @@ impl<S: Stdio> Responder for Live<S> {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
                 let (result, len) = self.net.respond(call, data, stdin, give_back);
+                // The host's own poll failed (more pollfds than its fd
+                // limit: a POLL our kernel, listing each channel once, never
+                // makes): the host's error, ending the VM.
+                if matches!(call, Hypercall::Poll { .. }) && result < 0 {
+                    return Err(io::Error::from_raw_os_error(-result as i32));
+                }
                 // With the host's time where input came: a result not -errno,
                 // nor a POLL's own timeout, which brings nothing.
                 let came = result >= 0 && !timed_out(&call, result, &data[..len]);
@@ -396,9 +402,8 @@ impl Net {
                 break n;
             }
         };
-        // Its poll failed (more fds than RLIMIT_NOFILE: a POLL our kernel,
-        // listing each channel once, never makes): -errno, which
-        // `check_response` refuses, ending the VM, not an answer of stale events.
+        // Its poll failed (more fds than RLIMIT_NOFILE): -errno, which the
+        // responder makes the host's error (`Live::respond`).
         if n < 0 {
             return (result(n as isize), 0);
         }

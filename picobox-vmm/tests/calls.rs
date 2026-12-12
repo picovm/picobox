@@ -174,9 +174,8 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
 /// same channel the host doesn't know (each answered ready at once), is
 /// answered within the response area: a word a pair (with the soft fd
 /// limit at the hard one, as `pbox` raises it). Under a soft limit below
-/// its pollfds (two a pair) the host's poll fails, its -errno a response
-/// `check_response` refuses, so the host's error ends the VM, not a
-/// response of stale events. One pair more, or as many as a request holds,
+/// its pollfds (two a pair) the host's poll fails, the host's error,
+/// which ends the VM, not a response of stale events. One pair more, or as many as a request holds,
 /// is a request the kernel never makes, refused before the host allocates
 /// for it. Our kernel lists each channel once: only a hostile guest's POLL
 /// comes to this.
@@ -213,7 +212,7 @@ fn the_largest_poll() {
     assert!(matches!(ran, Ok(None)), "{ran:?}");
     assert!(response.op == POLL && response.result >= 0, "{response:?}");
     let (ran, _) = poll_under(MAX_CHANNELS, 1024); // systemd's
-    assert!(ran.as_ref().is_err_and(|e| e.contains("result: -22")), "{ran:?}");
+    assert!(ran.as_ref().is_err_and(|e| e.contains("Invalid argument")), "{ran:?}");
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
     for n in [MAX_CHANNELS + 1, most] {
         let (ran, _) = poll_under(n, 1024);

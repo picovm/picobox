@@ -4,13 +4,12 @@
 //! bytes' choosing, of any size and content, and now and then a stop.
 //! Whatever comes, the VMM never panics and writes nothing of guest memory
 //! but the response area; a request `decode` refuses (the guest breaking
-//! the contract) ends the VM `Exit::Violation`; and a response that doesn't
-//! fit its call (`check_response`: a corrupted journal, a bug of ours) is the
-//! responder's error, never handed to the guest.
+//! the contract) ends the VM `Exit::Violation`; and the responder's
+//! response is written as it gave it (the host is trusted).
 #![no_main]
 
 use picobox_abi::*;
-use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, check_response, hypercall};
+use picobox_vmm::{Exit, Memory, Mmap, Ran, Responder, Then, hypercall};
 use std::io;
 use std::mem::offset_of;
 
@@ -90,30 +89,12 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
             (Hypercall::Send { channel, .. }, Ok(None)) if !channel.is_dialed() => {}
-            (call, ran) => {
-                let (head, len) = host.given.expect("the responder was asked");
-                let fits = check_response(&call, &head, len).is_ok();
-                assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
-                let Ok(ran) = ran else { return };
+            (_, ran) => {
+                let (head, _) = host.given.expect("the responder was asked");
+                let ran = ran.expect("a responder's response is written");
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
                 let written = Response::read(&memory.guest_bytes()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the responder gave it");
-                // What the guest was handed, judged apart from `check_response`: a
-                // RECV's count within what it asked, an accept's the channel
-                // it named, a POLL's words one a pair, time only on input.
-                let handed = match call {
-                    Hypercall::Recv { most, .. } => {
-                        written.result <= most as i64
-                    }
-                    Hypercall::Accept { into, .. } => {
-                        written.result < 0 || written.result == i64::from(into.number())
-                    }
-                    Hypercall::Poll { channels, .. } => {
-                        written.result >= 0 && len == size_of::<u32>() * channels.len()
-                    }
-                    _ => true,
-                };
-                assert!(handed && (written.time == 0 || call.brings_input()), "{written:?}");
             }
         }
     }

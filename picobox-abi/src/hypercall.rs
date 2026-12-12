@@ -317,7 +317,7 @@ impl Hypercall<'_> {
     /// (stdin, the network), the only responses that may carry the host's
     /// time, -errno or not (a live host gives an -errno none, nor a POLL's
     /// own timeout: live.rs's `timed_out`). `Response::to` keeps a time
-    /// by it, and `check_response` tests one.
+    /// by it, and a replay checks a recorded one by it.
     pub fn brings_input(&self) -> bool {
         matches!(self, Recv { .. } | Accept { .. } | Poll { .. })
     }

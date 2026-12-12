@@ -30,8 +30,7 @@ use std::{mem, ptr, slice};
 //
 // What the guest may ask is a `Hypercall`, which only abi's
 // `Hypercall::decode` makes; this section checks what needs the VM's
-// facts, and never acts: the port write's length (`request_len`), each
-// response against its call before the guest sees it (`check_response`); the
+// facts, and never acts: the port write's length (`request_len`); the
 // MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
 // `msr_filter` installs; and the pages the guest's counts of frames allocated say it
 // gives back (`free_ranges`). (A guest's addresses are not checked: they go
@@ -47,30 +46,6 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
     let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
     let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
-}
-
-/// Whether `response` (its head, and `len` bytes of data) answers `call`
-/// as the guest may be handed it, a live responder's or a journal's: a read's
-/// count at most what it asked, an accept's channel the one it named, a
-/// POLL's data a word for each pair, and the host's time only where input
-/// comes (`brings_input`, `Response::to`'s rule, which a journal's bytes
-/// must keep too).
-/// The host and its journals are trusted: one that doesn't fit is our
-/// side's error (a corrupted journal, a bug), which ends the run loudly
-/// before the guest sees it.
-pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
-    let result = response.result;
-    let fits = match *call {
-        Hypercall::Recv { most, .. } => result <= most as i64,
-        Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
-        Hypercall::Poll { channels, .. } => result >= 0 && len == channels.len() * size_of::<u32>(),
-        _ => true,
-    };
-    let timed = response.time == 0 || call.brings_input();
-    if fits && timed {
-        return Ok(());
-    }
-    Err(format!("a response to {call:?} the guest can't be handed: {response:?}"))
 }
 
 /// The byte ranges, from RAM's start, of adjacent 2 MiB pages whose
@@ -106,8 +81,8 @@ pub trait Responder {
     /// and the end): a live one's (`live::Live`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
-    /// whether the VM stops after it. The VMM checks it (`check_response`) and
-    /// writes it. `give_back` gives the host the guest's free memory
+    /// whether the VM stops after it. The VMM writes it as it is: the host
+    /// and its journals are trusted. `give_back` gives the host the guest's free memory
     /// lazily (`Memory::give_back`): a live one's wait calls it once the
     /// guest has waited idle a while; a wrapper passes it on.
     fn respond(
@@ -240,8 +215,7 @@ impl Vm {
 
 /// The guest's hypercall, `port` its port write (the request's length),
 /// on its `memory`: responded to (None), or the VM's end (a refused
-/// request among them; a response `check_response` refuses is the responder's
-/// `Err`). A function of the memory alone, so fuzz/ drives one with no KVM.
+/// request among them; the responder's error is its `Err`). A function of the memory alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
     memory: &mut Memory,
     responder: &mut dyn Responder,
@@ -268,11 +242,10 @@ pub fn hypercall(
         Hypercall::Panic => return Ok(Some(Ran::Exited(Exit::KernelPanic))),
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
-            let (response, len, then) = responder.respond(call, data, &mut || {
+            let (response, _, then) = responder.respond(call, data, &mut || {
                 memory.give_back(libc::MADV_FREE);
                 memory.give_back_top();
             })?;
-            check_response(&call, &response, len)?; // the responder's fault, not the guest's
             (response, then)
         }
     };
@@ -950,38 +923,6 @@ mod tests {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize, RW, flags, -1);
         Memory::from_map(map.unwrap(), PAGE_SIZE, no_image());
-    }
-
-    /// A response is handed to the guest only if it fits its call: a
-    /// RECV's count at most what it asked, an accept's channel the one it
-    /// named, a POLL's data a word a pair, and the host's time only on a
-    /// call that brings input; any other is the host's error (`check_response`).
-    #[test]
-    fn a_response_must_fit_its_call() {
-        let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
-        let pairs = [[0; 8]; 2];
-        let fits = |call: Hypercall, result, time, len| {
-            check_response(&call, &Response::to(&call, result, 0), len).is_ok()
-                && check_response(&call, &Response { time, ..Response::to(&call, result, 0) }, len)
-                    .is_ok()
-        };
-        let recv = Hypercall::Recv { channel: listener, most: 10, peek: false };
-        assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));
-        let accept = Hypercall::Accept { listener, into };
-        assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
-        let poll = Hypercall::Poll { channels: &pairs, timeout: 0 };
-        assert!(fits(poll, 0, 1, 8) && !fits(poll, 0, 1, 4) && !fits(poll, -1, 1, 8));
-        let hangup = Hypercall::Hangup { channel: into, how: How::All };
-        assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));
-    }
-
-    /// An accept answered with 0 is refused: channel 0 is CONTROL, never
-    /// one an accept names.
-    #[test]
-    fn an_accept_never_answers_control() {
-        let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
-        let accept = Hypercall::Accept { listener, into };
-        assert!(check_response(&accept, &Response::to(&accept, 0, 0), 28).is_err());
     }
 
     /// The port write is 4 bytes, a length from REQUEST_HEAD to REQUEST_HEAD

@@ -72,7 +72,7 @@ recorded, then exits by itself:
 - an exit while responses are left fails there, "the program exited
   early";
 - a response longer than the call's buffer fails, "a smaller buffer";
-- a response that doesn't fit its call (the VMM's `check_response`: a RECV's count
+- a response that doesn't fit its call (replay's `fits`: a RECV's count
   past what it asked, which the kernel would copy past its buffer, an
   accept onto another channel than it named, a POLL's words not one a
   pair, the host's time on a call that brings no input) fails there,
@@ -98,7 +98,7 @@ arguments nor output is compared, so a replay that diverged (another
 kernel, a changed image, a bug) but makes the same calls on the same
 channels passes, and one that makes another call fails at the first,
 not necessarily where it went wrong; but a response must fit its call
-(the VMM's `check_response`, above: an ACCEPT's the channel it named), or the
+(replay's `fits`, above: an ACCEPT's the channel it named), or the
 replay fails at it (the journal holds no hash of the output to compare).
 
 A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),

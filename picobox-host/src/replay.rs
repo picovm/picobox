@@ -9,7 +9,7 @@
 use crate::journal::{call_name, diverged, field, parse, timeout_channels, timeout_event};
 use picobox_abi::*;
 use picobox_vmm::live::Stdio;
-use picobox_vmm::{Responder, Then, check_response};
+use picobox_vmm::{Responder, Then};
 use std::borrow::Cow;
 use std::error::Error;
 use std::io;
@@ -77,8 +77,9 @@ impl<H: Stdio> Responder for Replay<'_, H> {
 
     /// From the journal, if it responds to this call (its op and channel, in
     /// the response's head): the VM's sockets are never used (the outside
-    /// world isn't there); one that doesn't fit the call (`check_response`) is a
-    /// corrupted journal's, or a diverged run's. A POLL's own timeout's
+    /// world isn't there); its op and channel must be the call's, and it
+    /// must fit the call (`fits`), or the run diverged (or the journal is
+    /// corrupted). A POLL's own timeout's
     /// event, its channel count, is made a response here (`timeout_event`).
     fn respond(
         &mut self,
@@ -104,13 +105,32 @@ impl<H: Stdio> Responder for Replay<'_, H> {
             )));
         }
         let recorded = &bytes[RESPONSE_HEAD..];
-        let at = self.at;
-        check_response(&call, &got, recorded.len())
-            .map_err(|e| diverged(&format!("event {at}: {e}")))?;
+        if !fits(&call, &got, recorded.len()) {
+            let at = self.at;
+            let why =
+                format!("event {at}: a response to {call:?} the guest can't be handed: {got:?}");
+            return Err(diverged(&why));
+        }
         self.at += 1;
         let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(recorded);
         let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
         Ok((got, recorded.len(), then))
     }
+}
+
+/// Whether a recorded `response` (its head, and `len` bytes of data) fits
+/// `call` as the run asks it now: a read's count at most what it asked, an
+/// accept's channel the one it named, a POLL's data a word for each pair,
+/// and the host's time only where input comes (`brings_input`). A run
+/// that asks otherwise than the recorded one did has diverged.
+fn fits(call: &Hypercall, response: &Response, len: usize) -> bool {
+    let result = response.result;
+    let fits = match *call {
+        Hypercall::Recv { most, .. } => result <= most as i64,
+        Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
+        Hypercall::Poll { channels, .. } => result >= 0 && len == channels.len() * size_of::<u32>(),
+        _ => true,
+    };
+    fits && (response.time == 0 || call.brings_input())
 }

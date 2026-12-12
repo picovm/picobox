@@ -353,7 +353,7 @@ pub(crate) fn timeout_channels(event: &[u8]) -> Option<u32> {
 
 /// The bytes a POLL's own timeout's event stands for (`timed_out`):
 /// nothing ready on its `channels`, no host time. A POLL awaiting another
-/// count fails `check_response`; a call other than a POLL, given a POLL's
+/// count fails replay's `fits`; a call other than a POLL, given a POLL's
 /// on channel 0 still, fails as another call.
 pub(crate) fn timeout_event(channels: u32) -> Vec<u8> {
     let mut event = vec![0; RESPONSE_HEAD + channels as usize * size_of::<u32>()];
