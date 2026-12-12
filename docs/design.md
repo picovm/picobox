@@ -262,6 +262,16 @@ accepted and ignored; the local address reads as any address, port 0, and
 binding is only to that. Clients only so far: no `listen` or `accept`.
 Without `--net` there are no internet sockets (`EAFNOSUPPORT`).
 
+The VMM is the boundary, so it decides where the guest may go: the
+internet only. The host's own addresses (loopback, any address) answer
+`ECONNREFUSED`, as a container's own localhost does with nothing
+listening, and link-local (cloud metadata at 169.254.169.254), private,
+and shared (CGNAT) addresses `ENETUNREACH`, but for the nameservers in
+the guest's `/etc/resolv.conf` on port 53, which are often private or
+link-local. Every connect and every send naming an address is checked.
+`--net=host` lets the guest reach whatever the host can, as `docker run
+--net=host` does.
+
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: with `--net`, `wl` puts one in place of
 the image's, as Docker does, from the host's (without loopback

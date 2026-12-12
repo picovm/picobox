@@ -2,19 +2,26 @@
 //! sockets here, which we use on its behalf (requests: see worldline-abi).
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
 //! as programs see it. Requests come from the guest, so they are checked:
-//! a bad one is an error answer, never a panic.
+//! a bad one is an error answer, never a panic, and the guest reaches only
+//! the addresses it may (see `Net::refuse`).
 
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
     NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN, NET_SOCKET, NET_WAIT,
 };
 
-/// A guest's host sockets, by the number the guest knows them by.
+/// A guest's host sockets, by the number the guest knows them by, and
+/// where it may connect and send.
 #[derive(Default)]
 pub struct Net {
     sockets: Vec<Option<OwnedFd>>,
+    /// The nameservers its /etc/resolv.conf names: reachable on port 53.
+    nameservers: Vec<IpAddr>,
+    /// Everything is reachable, as with `docker run --net=host`.
+    host: bool,
 }
 
 fn u32_at(data: &[u8], i: usize) -> Option<u32> {
@@ -45,6 +52,59 @@ fn sockaddr(addr: &[u8]) -> Option<&[u8]> {
 const EINVAL: i64 = -libc::EINVAL as i64;
 
 impl Net {
+    /// The network for a guest given `resolv_conf`; with `host`, the
+    /// host's own and private addresses are reachable too.
+    pub fn new(resolv_conf: &str, host: bool) -> Self {
+        let nameservers = (resolv_conf.lines())
+            .filter_map(|l| l.strip_prefix("nameserver")?.trim().parse().ok())
+            .collect();
+        Net {
+            nameservers,
+            host,
+            ..Net::default()
+        }
+    }
+
+    /// Why the guest may not reach `addr` (a sockaddr), if it may not. The
+    /// host's own addresses answer as if nothing listened there (as a
+    /// container's own localhost would), and link-local (cloud metadata),
+    /// private, and shared (CGNAT) networks are unreachable, but for the
+    /// nameservers on port 53: the VMM is the boundary, and these are
+    /// behind it.
+    fn refuse(&self, addr: &[u8]) -> Option<i64> {
+        let port = u16::from_be_bytes([addr[2], addr[3]]);
+        let ip = match addr.len() {
+            16 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&addr[4..8]).unwrap())),
+            _ => {
+                let v6 = Ipv6Addr::from(<[u8; 16]>::try_from(&addr[8..24]).unwrap());
+                v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
+            }
+        };
+        if self.host || port == 53 && self.nameservers.contains(&ip) {
+            return None;
+        }
+        let (own, local) = match ip {
+            IpAddr::V4(a) => {
+                let [x, y, ..] = a.octets();
+                let shared = x == 100 && y & 0xc0 == 64;
+                let own = a.is_loopback() || a.is_unspecified();
+                (
+                    own,
+                    a.is_private() || a.is_link_local() || a.is_broadcast() || shared,
+                )
+            }
+            IpAddr::V6(a) => (
+                a.is_loopback() || a.is_unspecified(),
+                a.is_unicast_link_local() || a.is_unique_local(),
+            ),
+        };
+        match (own, local) {
+            (true, _) => Some(-libc::ECONNREFUSED as i64),
+            (_, true) => Some(-libc::ENETUNREACH as i64),
+            _ => None,
+        }
+    }
+
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let (result, out) = answer.split_at_mut(8);
@@ -60,7 +120,7 @@ impl Net {
                                 self.sockets[sock as usize] = None;
                                 (0, 0)
                             }
-                            _ => Self::use_socket(fd, op, &request[8..], out),
+                            _ => self.use_socket(fd, op, &request[8..], out),
                         }
                     }
                     None => (-libc::EBADF as i64, 0),
@@ -89,9 +149,10 @@ impl Net {
     }
 
     /// Connecting blocks (the whole VM waits); sending and receiving don't.
-    fn use_socket(fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
+    fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
             NET_CONNECT => match sockaddr(data) {
+                Some(addr) if let Some(e) = self.refuse(addr) => (e, 0),
                 Some(addr) => {
                     let len = addr.len() as libc::socklen_t;
                     (
@@ -110,6 +171,7 @@ impl Net {
                 };
                 let (to, to_len) = match (addr_len, sockaddr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
+                    (_, Some(a)) if let Some(e) = self.refuse(a) => return (e, 0),
                     (_, Some(a)) => (a.as_ptr(), a.len() as libc::socklen_t),
                     (_, None) => return (-libc::EAFNOSUPPORT as i64, 0),
                 };
