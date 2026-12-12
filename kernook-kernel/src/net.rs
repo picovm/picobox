@@ -412,7 +412,11 @@ impl Outbound {
     /// Shut it down as Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR in `how` say.
     pub fn shutdown(&mut self, how: u32) -> Result<()> {
         let channel = self.channel().ok_or(ENOTCONN)?.id;
-        let how = [How::Read, How::Write, How::Both][how as usize];
+        let how = match how {
+            SHUT_RD => How::Read,
+            SHUT_WR => How::Write,
+            _ => How::Both,
+        };
         hypercall::call(&Hypercall::Hangup { channel, how }).0.map(drop)
     }
 
