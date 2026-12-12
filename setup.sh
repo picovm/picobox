@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs what pbox needs to build, run, and test on an Ubuntu host with
-# KVM (with sudo). Images go in ~/.local/share/picobox: link it to a large
-# disk first if / is small.
+# KVM (with sudo). Images go in ~/.local/share/picobox, which pbox makes:
+# link it to a large disk first if / is small.
 set -e
 cd "$(dirname "$0")"
 
@@ -12,12 +12,9 @@ if [ "$(printf '%s\n' 6.8 "$kernel" | sort -V | head -n1)" != 6.8 ]; then
 	exit 1
 fi
 
-missing=
-command -v cc >/dev/null || missing="$missing gcc" # Rust's linker
-command -v curl >/dev/null || missing="$missing curl"
-if [ "$missing" ]; then
+if ! command -v cc >/dev/null; then # Rust's linker
 	sudo apt-get update
-	sudo apt-get install -y $missing
+	sudo apt-get install -y gcc
 fi
 
 if ! command -v rustup >/dev/null; then
@@ -46,5 +43,4 @@ printf 'kernel.perf_event_paranoid = 1\nnet.ipv4.ping_group_range = 0 2147483647
 	sudo tee /etc/sysctl.d/60-picobox.conf >/dev/null
 sudo sysctl -q -p /etc/sysctl.d/60-picobox.conf
 
-mkdir -p ~/.local/share/picobox
 ln -sfn ~/.local/share/picobox data
