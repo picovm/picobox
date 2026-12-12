@@ -188,13 +188,8 @@ impl Mm {
     fn unmap(&mut self, start: u64, end: u64) {
         self.split(start, end);
         let gone = overlapping(&self.vmas, start, end);
-        let mut unmapped = 0;
         for vma in self.vmas.drain(gone) {
-            let release = &mut |_, frame| frame::release(frame);
-            unmapped += paging::unmap(self.pml4, vma.start, vma.end, release);
-        }
-        if unmapped > 0 {
-            paging::free_empty_tables(self.pml4, start, end);
+            paging::unmap(self.pml4, vma.start, vma.end, &mut |_, frame| frame::release(frame));
         }
     }
 

@@ -33,7 +33,7 @@ const USER_ENTRIES: usize = ENTRIES / 2;
 /// would refill the whole TLB after each small mprotect (a JIT's W^X, a GC).
 const FLUSH_ALL_PAST: usize = 32;
 /// The entries in a cache line (64 bytes), passed over together by one OR
-/// when all are 0 (`walk`, `free_user_half`, `is_empty`).
+/// when all are 0 (`walk`, `free_user_half`).
 const LINE: usize = 8;
 
 /// An entry's flags that map a frame for the kernel alone (as an absorbed
@@ -237,48 +237,9 @@ pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32)
 }
 
 /// Unmap the pages in [start, end) of the active space, handing each
-/// page's address and frame to `free`; returns how many there were.
-pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) -> usize {
-    update_range(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK))
-}
-
-/// Free each table of the active space under [start, end) that holds no
-/// entry now, so that a table outlives the last mapping under it only
-/// while a syscall's fault is absorbed there (`user::absorb`). Only a
-/// leaf table loses entries to an unmap, so a table above is looked at
-/// only once one below it went.
-pub fn free_empty_tables(pml4: u64, start: u64, end: u64) {
-    /// Returns whether it freed a table.
-    fn free_if_empty(table_frame: u64, level: u32, base: u64, start: u64, end: u64) -> bool {
-        let size = span(level);
-        let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
-        let first = (start.saturating_sub(base) / size) as usize;
-        let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
-        let mut freed = false;
-        for i in first..last {
-            let e = &mut table(table_frame)[i];
-            if *e == 0 {
-                continue;
-            }
-            let child = *e & ADDR_MASK;
-            let addr = base + i as u64 * size;
-            let may_be_empty = level == 1 || free_if_empty(child, level - 1, addr, start, end);
-            if may_be_empty && is_empty(table(child)) {
-                *e = 0;
-                // invlpg of any address drops the CPU's cached upper entries too.
-                flush(addr);
-                crate::frame::release(child);
-                freed = true;
-            }
-        }
-        freed
-    }
-    free_if_empty(pml4, TOP, 0, start, end);
-}
-
-fn is_empty(t: &[u64; ENTRIES]) -> bool {
-    let (lines, _) = t.as_chunks::<LINE>();
-    lines.iter().all(|line| line.iter().fold(0, |all, e| all | e) == 0)
+/// page's address and frame to `free`.
+pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
+    update_range(pml4, start, end, |addr, e| free(addr, core::mem::replace(e, 0) & ADDR_MASK));
 }
 
 /// Move the pages of [start, end) of the active space to the range from
@@ -286,12 +247,9 @@ fn is_empty(t: &[u64; ENTRIES]) -> bool {
 /// its frame.
 pub fn move_pages(pml4: u64, start: u64, end: u64, to: u64, prot: &dyn Fn(u64) -> u32) {
     let mut entry = entry_cursor(pml4);
-    let moved = unmap(pml4, start, end, &mut |addr, frame| {
+    unmap(pml4, start, end, &mut |addr, frame| {
         *entry(to + (addr - start)) = frame | pte_flags(prot(frame));
     });
-    if moved > 0 {
-        free_empty_tables(pml4, start, end);
-    }
 }
 
 /// Each address's entry in `pml4`, its tables made if missing, for a run
@@ -357,7 +315,7 @@ fn walk(
 /// Call `f` to change the entry of each page mapped in [start, end) of the
 /// active space, then flush those pages from the TLB: page by page, or all
 /// at once past FLUSH_ALL_PAST pages.
-fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64)) -> usize {
+fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64)) {
     let mut changed = 0;
     walk(pml4, TOP, 0, start, end, &mut |addr, e| {
         f(addr, e);
@@ -369,5 +327,4 @@ fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64
     if changed > FLUSH_ALL_PAST {
         activate(pml4);
     }
-    changed
 }
