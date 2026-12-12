@@ -440,10 +440,19 @@ fn main() -> u64 {
         -paused == EINTR as i64,
         unsafe { CAUGHT }
     );
-    // A tv_usec far out of range (Linux: EINVAL) mustn't overflow; then
-    // the timer is disarmed.
-    let huge = [0u64, 0, 0, u64::MAX];
-    syscall6(__NR_setitimer, ITIMER_REAL as u64, huge.as_ptr() as u64, 0, 0, 0, 0);
+    // One buffer for the new value and the old: the new is read before the
+    // old is written over it, so the timer is armed for 5 s.
+    let mut both = [0u64, 0, 5, 0];
+    let at = both.as_mut_ptr() as u64;
+    syscall6(__NR_setitimer, ITIMER_REAL as u64, at, at, 0, 0, 0);
+    let armed = syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0);
+    println!("setitimer into its own new value: armed {armed}, old {both:?}");
+    // A tv_usec far out of range (Linux: EINVAL) mustn't overflow, nor
+    // write the old value; then the timer is disarmed.
+    let (huge, mut kept) = ([0u64, 0, 0, u64::MAX], [7u64; 4]);
+    let (at, old) = (huge.as_ptr() as u64, kept.as_mut_ptr() as u64);
+    let refused = syscall6(__NR_setitimer, ITIMER_REAL as u64, at, old, 0, 0, 0);
+    println!("setitimer of a bad tv_usec: {refused}, the old one unwritten {}", kept == [7; 4]);
     let off = [0u64; 4];
     syscall6(__NR_setitimer, ITIMER_REAL as u64, off.as_ptr() as u64, 0, 0, 0, 0);
 

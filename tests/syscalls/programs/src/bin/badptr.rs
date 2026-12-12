@@ -230,6 +230,16 @@ fn main() -> u64 {
     // setitimer's itimerval there too: its value's address would wrap to 0.
     let timer = syscall3(__NR_setitimer, ITIMER_REAL as u64, u64::MAX - 15, 0);
     println!("setitimer of an itimerval at 2^64 - 16: EFAULT {}", efault(timer));
+    // A new value that can't be read fails before the old one is written.
+    syscall3(__NR_alarm, 3, 0, 0);
+    let mut old = [7u64; 4];
+    let timer = syscall4(__NR_setitimer, ITIMER_REAL as u64, BAD, old.as_mut_ptr() as u64, 0);
+    syscall3(__NR_alarm, 0, 0, 0);
+    let unwritten = old == [7; 4];
+    println!(
+        "setitimer of a bad new value: EFAULT {}, the old one unwritten {unwritten}",
+        efault(timer)
+    );
     // A bad argv for exec, or bad args for clone3, read as zeros would
     // still run a program, or make a child: EFAULT first.
     let me = guest::args().next().unwrap().as_ptr() as u64;

@@ -212,16 +212,19 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
     }
-    // struct itimerval: the interval, then the value, as timevals.
+    // struct itimerval: the interval, then the value, as timevals. As on
+    // Linux, the new one is read and checked first and the old written
+    // last: they may be one buffer, or either unusable.
+    let times = |t: itimerval| Ok((timeval_ns(t.it_interval)?, timeval_ns(t.it_value)?));
+    let new = (new != 0).then(|| user::read_struct(new).and_then(times)).transpose()?;
     let left = alarm_left(pid);
-    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
-    if new != 0 {
-        let new: itimerval = user::read_struct(new)?;
-        if timeval_ns(new.it_interval)? != 0 {
+    if let Some((interval, value)) = new {
+        if interval != 0 {
             missing!("setitimer's interval (fires once)");
         }
-        set_alarm(pid, timeval_ns(new.it_value)?);
+        set_alarm(pid, value);
     }
+    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     Ok(0)
 }
 

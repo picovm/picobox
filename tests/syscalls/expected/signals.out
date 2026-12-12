@@ -20,6 +20,8 @@ SIGCHLD of a killed child: code 2, status 15
 SIGPIPE: status 0xd, ignored 0x100
 pselect6 with a mask: (true, 17, 4, true); ppoll: (true, 17, 4, true)
 setitimer: pause EINTR true, handler ran 1; alarm left 5; unhandled: signal 14
+setitimer into its own new value: armed 5, old [0, 0, 0, 0]
+setitimer of a bad tv_usec: -22, the old one unwritten true
 read: EINTR true; ready, then the handler: 1; sleep EINTR true
 SA_RESTART: read (1, true), poll (-4, true), sleep (-4, true), futex (-4, true)
 process group: its own true, not ours true, killed whole: 15, none: ESRCH true
