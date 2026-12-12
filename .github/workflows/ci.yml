@@ -1,0 +1,29 @@
+# test.sh's unit tier on each push and pull request to main: formatting,
+# shellcheck, clippy, the unit tests (release and debug), and the
+# repository's checks (docs, public, data). The other tiers need the
+# images (data/) and a host set up by setup.sh, so they run on one.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Some unit tests run a VM; the runner has /dev/kvm, root's alone.
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      # rust-toolchain.toml's pinned nightly, with its target.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6 # test.sh's shellcheck runs under uvx
+      - run: ./test.sh unit
