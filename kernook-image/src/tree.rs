@@ -200,7 +200,14 @@ impl<'a> Tree<'a> {
 
     #[inline]
     pub fn children(&self, dir: &Dinode) -> &'a [Dentry] {
-        &self.dentries[dir.off as usize..][..dir.stat.size as usize]
+        self.children_at(dir.off, dir.stat.size)
+    }
+
+    /// The `len` dentries from `first`: a directory's children (`children`,
+    /// and the kernel's directory inodes, which keep where theirs start).
+    #[inline]
+    pub fn children_at(&self, first: u32, len: u64) -> &'a [Dentry] {
+        &self.dentries[first as usize..][..len as usize]
     }
 
     /// Where `name` is among a directory's `children` (sorted by name), or

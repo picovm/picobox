@@ -197,7 +197,7 @@ impl Dir {
 
     /// Its children in the metadata, `stat` its inode's.
     fn lower_dentries(&self, stat: &Stat) -> &'static [Dentry] {
-        &FS.get().lower.dentries[self.first as usize..][..stat.size as usize]
+        FS.get().lower.children_at(self.first, stat.size)
     }
 
     /// Mark the image's name `at` among its `children` ones removed, or
