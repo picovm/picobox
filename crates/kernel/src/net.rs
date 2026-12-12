@@ -11,25 +11,25 @@
 
 use crate::socket::{self, Received};
 use crate::{Global, Result, proc, sched, vmm, would_block};
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
     DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
-    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE, STDIN,
+    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 
-/// The channels dialed, and STDIN, by number: a WAIT lists those asked
+/// The channels dialed, and STDIN, by number (dense: `dial` takes the
+/// lowest free; None a free one): a WAIT lists those asked
 /// about in this order, each once, however many threads (or a poll's fds)
 /// await it, so it never outgrows HYPERCALL_BUF. One WAIT for all a poll's
 /// channels (or all the blocked threads'), each socket's `ready` taking
 /// its answer: a WAIT is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each:
 /// the measurements, "An idle Chrome").
-static CHANNELS: Global<BTreeMap<u32, Known>> = Global::new(BTreeMap::new());
+static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
 
 /// A channel as `CHANNELS` knows it.
 #[derive(Default)]
@@ -51,7 +51,7 @@ struct Known {
 
 /// STDIN's channel, which a reader of stdin awaits as a socket's.
 pub fn init() {
-    CHANNELS.get().insert(STDIN, Known::default());
+    CHANNELS.get().push(Some(Known::default())); // STDIN is 0
 }
 
 /// The current syscall found `channel` not ready for `events` (or awaits
@@ -91,7 +91,7 @@ pub struct Channel {
 impl Drop for Channel {
     fn drop(&mut self) {
         let _ = vmm::call(HANGUP, self.id, 0, HANGUP_CLOSE, &[]);
-        CHANNELS.get().remove(&self.id);
+        CHANNELS.get()[self.id as usize] = None;
     }
 }
 
@@ -102,13 +102,15 @@ impl Drop for Channel {
 /// Linux's local ports run out.
 fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     let channels = CHANNELS.get();
-    if channels.len() == vmm::WAIT_ROOM {
+    let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
+    // STDIN's is one of the places.
+    let Some(id) = (FIRST_DIALED..).take(vmm::WAIT_ROOM - 1).find(free) else {
         crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
-    }
-    let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
+    };
     vmm::call(DIAL, id, 0, kind, &[to]).0?;
-    channels.insert(id, Known::default());
+    channels.resize_with(channels.len().max(id as usize + 1), || None);
+    channels[id as usize] = Some(Known::default());
     Ok(Channel { id, error: None })
 }
 
@@ -300,7 +302,7 @@ impl Outbound {
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
-        let events = CHANNELS.get()[&id].answer;
+        let events = CHANNELS.get()[id as usize].as_ref().unwrap().answer;
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
@@ -309,7 +311,8 @@ impl Outbound {
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once) are ready for now, for their sockets' `ready`.
 pub fn ask(channels: impl Iterator<Item = u32>) {
-    channels.for_each(|id| CHANNELS.get().get_mut(&id).unwrap().asked = POLLIN | POLLOUT | EDGE);
+    let all = POLLIN | POLLOUT | EDGE;
+    channels.for_each(|id| CHANNELS.get()[id as usize].as_mut().unwrap().asked = all);
     wait_for(0);
 }
 
@@ -321,7 +324,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> 
     for (id, events) in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
-        if let Some(channel) = CHANNELS.get().get_mut(&id).filter(|c| !c.gone) {
+        if let Some(channel) = CHANNELS.get()[id as usize].as_mut().filter(|c| !c.gone) {
             channel.asked |= events;
         }
     }
@@ -332,13 +335,12 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> 
 /// answers kept. The ready ones' keys (`sched::wake_bit`; 0: none); None
 /// if none was asked about (no WAIT made).
 fn wait_for(timeout: u64) -> Option<u64> {
-    let channels = CHANNELS.get();
-    let asked = || channels.iter().filter(|(_, c)| c.asked != 0).map(|(&id, c)| (id, c.asked));
+    let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
+    let asked = || all().filter(|(_, c)| c.asked != 0);
     asked().next()?;
-    let answers = vmm::wait(timeout, asked());
+    let answers = vmm::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = 0;
-    let listed = channels.iter_mut().filter(|(_, c)| c.asked != 0);
-    for ((&id, channel), answer) in listed.zip(answers) {
+    for ((id, channel), answer) in asked().zip(answers) {
         let events = u32::from_le_bytes(*answer);
         (channel.asked, channel.answer) = (0, events);
         let key = sched::wake_bit(id as usize);
@@ -362,5 +364,5 @@ fn wait_for(timeout: u64) -> Option<u64> {
 /// channel dialed again doesn't repeat one): an EPOLLET entry on its
 /// socket reports what is ready again once it moved.
 pub fn edges(id: u32) -> u64 {
-    CHANNELS.get()[&id].edge
+    CHANNELS.get()[id as usize].as_ref().unwrap().edge
 }
