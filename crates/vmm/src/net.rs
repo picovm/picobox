@@ -156,7 +156,7 @@ impl Net {
                 libc::pollfd { fd, events: events as i16, revents: 0 }
             })
             .collect();
-        let any_gone = fds.iter().any(|p| p.fd < 0);
+        let any_gone = fds.iter().any(|pollfd| pollfd.fd < 0);
         let ms = if any_gone {
             0
         } else if timeout == u64::MAX {
@@ -175,9 +175,10 @@ impl Net {
         } else {
             (start.elapsed().as_nanos() as u64).min(timeout)
         };
-        for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
+        for (o, pollfd) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
             // A gone socket is ready for its reader or writer to find.
-            let revents = if p.fd < 0 { libc::POLLERR | libc::POLLHUP } else { p.revents };
+            let gone = pollfd.fd < 0;
+            let revents = if gone { libc::POLLERR | libc::POLLHUP } else { pollfd.revents };
             o.copy_from_slice(&(revents as u16 as u32).to_le_bytes());
         }
         (passed.min(i64::MAX as u64) as i64, fds.len() * 4)
