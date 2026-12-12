@@ -86,4 +86,5 @@ pull names its manifest under the same lock, and only once all it names
 is here, else it fetches again: a layer it found here may have been
 evicted since. A journal of a run on an image whose blobs are gone
 replays only once the image is pulled again. the benchmark harness's `--evict` uses
-it (the evaluation).
+it (the evaluation), and so does `nook rmi`, by which the Harbor
+environment removes an image it built for a trial.

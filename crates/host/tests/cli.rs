@@ -412,3 +412,40 @@ fn stdin_read_ahead() {
     let reads = trace.lines().filter(|l| l.contains(r#""event":"stdin""#)).count();
     assert!(reads < 10, "{reads} reads of the host");
 }
+
+/// `nook rmi` removes an image as loaded: our image of it and its blobs,
+/// leaving nothing in a store of its own (HOME), so a harness that built
+/// an image for one trial keeps no copy.
+#[test]
+fn remove_an_image() {
+    let pinned = pinned("busybox");
+    let hex = pinned.rsplit(':').next().unwrap();
+    let blobs = host::store::data_dir().join("oci/blobs/sha256");
+    let home = std::env::temp_dir().join(format!("nook-rmi-{}", std::process::id()));
+    let layout = home.join("layout");
+    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
+    let manifest = std::fs::read(blobs.join(hex)).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let named = parsed["layers"].as_array().unwrap().iter().chain([&parsed["config"]]);
+    let named = named.map(|d| d["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap());
+    for blob in named.chain([hex]) {
+        std::fs::copy(blobs.join(blob), layout.join("blobs/sha256").join(blob)).unwrap();
+    }
+    let descriptor = serde_json::json!({"mediaType": parsed["mediaType"], "digest": format!("sha256:{hex}"), "size": manifest.len()});
+    std::fs::write(
+        layout.join("index.json"),
+        serde_json::json!({"manifests": [descriptor]}).to_string(),
+    )
+    .unwrap();
+    let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
+    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/rmi"]).status.success());
+    assert_eq!(nook(&["run", "localhost/rmi", "echo", "hi"]).stdout, b"hi\n");
+    assert!(nook(&["rmi", "localhost/rmi"]).status.success());
+    let store = home.join(".local/share/kernook");
+    let left = |dir: &str| std::fs::read_dir(store.join(dir)).map_or(0, |d| d.count());
+    assert_eq!(left("images"), 0, "our image is left");
+    assert_eq!(left("oci/blobs/sha256"), 0, "a blob is left");
+    assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
+    assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");
+    std::fs::remove_dir_all(&home).unwrap();
+}
