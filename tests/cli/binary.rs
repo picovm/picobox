@@ -1,0 +1,61 @@
+//! `pbox` the binary: static, and `pbox-images` run for the image commands.
+
+use super::*;
+
+/// `pbox` is static-pie (picobox-host's profile links it with
+/// +crt-static, Cargo.toml; running.md): no program interpreter, so a
+/// start loads no libraries, and position-independent.
+#[test]
+fn pbox_is_static_pie() {
+    const ET_DYN: u16 = 3;
+    const PT_INTERP: u32 = 3;
+    let elf = std::fs::read(pbox_exe()).unwrap();
+    let u16_at = |at: usize| u16::from_le_bytes(elf[at..at + 2].try_into().unwrap());
+    let u32_at = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(elf[at..at + 8].try_into().unwrap());
+    // ELF64's header: e_type, then the program headers' offset, size, and count.
+    assert_eq!(u16_at(0x10), ET_DYN, "pbox isn't position-independent");
+    let (headers, size, count) = (u64_at(0x20) as usize, u16_at(0x36), u16_at(0x38));
+    let header = |i: u16| headers + usize::from(i) * usize::from(size);
+    let kinds: Vec<u32> = (0..count).map(|i| u32_at(header(i))).collect();
+    assert!(!kinds.contains(&PT_INTERP), "pbox names an interpreter: not static");
+}
+
+/// `pbox`, which serves every VM, links none of `pbox-images`' code (TLS,
+/// HTTP, archives), seen by the crates' source paths in panic locations.
+#[test]
+fn pbox_links_no_image_commands() {
+    let has = |bin: &str, path: &str| {
+        let bytes = std::fs::read(bin).unwrap();
+        bytes.windows(path.len()).any(|w| w == path.as_bytes())
+    };
+    for path in ["/rustls-", "/ureq-", "/ring-", "/tar-", "/flate2-"] {
+        assert!(!has(pbox_exe(), path), "pbox has {path}");
+        assert!(has(&pbox_images(), path), "pbox-images lacks {path}");
+    }
+}
+
+/// An image command runs the `pbox-images` beside `pbox`; a run of an
+/// image not here runs its `local` first. The stand-in is written by a
+/// process of its own, so no fork of ours holds it open (ETXTBSY).
+#[test]
+fn image_commands_run_pbox_images() {
+    let dir = format!("{}/stand-in-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::hard_link(pbox_exe(), format!("{dir}/pbox")).unwrap();
+    let mut write = Command::new("sh");
+    write.args(["-c", "cat > \"$0\" && chmod +x \"$0\"", &format!("{dir}/pbox-images")]);
+    let mut write = write.stdin(Stdio::piped()).spawn().unwrap();
+    let stand_in = b"#!/bin/sh\necho \"$@\" >> \"$0.args\"\nexit 3\n";
+    write.stdin.take().unwrap().write_all(stand_in).unwrap();
+    assert!(write.wait().unwrap().success());
+    let missing = format!("localhost/pbox-test-missing-{}", std::process::id());
+    for args in [&["gc"][..], &["run", &missing, "true"]] {
+        let ran = Command::new(format!("{dir}/pbox")).args(args).output().unwrap();
+        assert_eq!(ran.status.code(), Some(3), "{args:?}");
+    }
+    let asked = std::fs::read_to_string(format!("{dir}/pbox-images.args")).unwrap();
+    assert_eq!(asked, format!("gc\nlocal {missing}\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
