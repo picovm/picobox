@@ -53,12 +53,12 @@ syscall_return:
 1:
     mov     rax, [rsp + 15*8]
     mov     [rip + iret_frame], rax
-    mov     qword ptr [rip + iret_frame + 8], 0x33      // user cs
+    mov     qword ptr [rip + iret_frame + 8], {user_cs}
     mov     rax, [rsp + 16*8]
     mov     [rip + iret_frame + 16], rax
     mov     rax, [rsp + 17*8]
     mov     [rip + iret_frame + 24], rax
-    mov     qword ptr [rip + iret_frame + 32], 0x2b     // user ss
+    mov     qword ptr [rip + iret_frame + 32], {user_ds}
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     pop     \r
     .endr
@@ -98,7 +98,9 @@ user_rsp:
     .quad   0
 iret_frame:
     .quad   0, 0, 0, 0, 0
-"#
+"#,
+    user_cs = const super::USER_CS,
+    user_ds = const super::USER_DS,
 );
 
 unsafe extern "C" {
@@ -194,7 +196,9 @@ impl TrapFrame {
     /// Enter `handler(sig, info, uc)` with the stack at `sp`, which holds the
     /// address to return to; DF clear, as the ABI wants at a call.
     pub fn enter_handler(&mut self, handler: u64, sp: u64, args: [u64; 3]) {
-        (self.rip, self.rsp, self.rax) = (canonical(handler), sp, 0);
+        self.rip = canonical(handler);
+        self.rsp = sp;
+        self.rax = 0;
         [self.rdi, self.rsi, self.rdx] = args;
         self.rflags &= !(1 << 10);
     }

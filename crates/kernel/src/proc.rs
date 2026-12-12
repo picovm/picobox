@@ -201,11 +201,9 @@ pub fn setreid(real: u64, effective: u64, gid: bool) -> Result<u64> {
     let ids = &cur().ids;
     let old = if gid { ids.gid } else { ids.uid };
     let (r, e) = (real as u32, effective as u32);
-    let saved = match r != u32::MAX || e != u32::MAX && e != old[0] {
-        true if e == u32::MAX => old[1] as u64,
-        true => effective,
-        false => u64::MAX,
-    };
+    let follows = r != u32::MAX || e != u32::MAX && e != old[0];
+    let new_effective = if e == u32::MAX { old[1] as u64 } else { effective };
+    let saved = if follows { new_effective } else { u64::MAX };
     setresid([real, effective, saved], gid)
 }
 
@@ -302,17 +300,17 @@ pub fn reschedule(frame: &mut TrapFrame) {
     for t in procs.list.iter_mut().filter(|t| t.timeout.is_some_and(|w| w <= time::now())) {
         time_out(t);
     }
-    let (n, cur, events) = (procs.list.len(), procs.current, procs.events);
+    let (n, cur, events_before) = (procs.list.len(), procs.current, procs.events);
     let me = &mut procs.list[cur];
     let yielded = core::mem::take(&mut me.yielded);
-    if me.runnable(events) && !yielded {
+    if me.runnable(events_before) && !yielded {
         me.syscalls += 1;
         if me.syscalls < SLICE {
             return;
         }
         me.syscalls = 0;
         let mut others = (1..n).map(|i| (cur + i) % n);
-        if let Some(i) = others.find(|&i| procs.list[i].runnable(events)) {
+        if let Some(i) = others.find(|&i| procs.list[i].runnable(events_before)) {
             switch(frame, i);
         }
         return;
@@ -324,18 +322,19 @@ pub fn reschedule(frame: &mut TrapFrame) {
         }
         // Woken (by a ready socket, say), or yielding with nothing new.
         let me = &procs.list[cur];
-        if me.runnable(procs.events) && !(yielded && procs.events == events) {
+        if me.runnable(procs.events) && !(yielded && procs.events == events_before) {
             break cur;
         }
-        let waiting = procs.list.iter().enumerate();
-        let waiting = waiting.filter(|(_, t)| !t.exited); // a killed process's
-        let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
-        // A yielding thread only looks: it may be waiting on no socket.
+        // Not a killed process's threads.
+        let live = procs.list.iter().enumerate().filter(|(_, t)| !t.exited);
+        let earliest = live.filter_map(|(i, t)| Some((t.timeout?, i))).min();
         let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
-        let (before, wait) = (procs.events, if yielded { Some(0) } else { left });
+        // A yielding thread only looks: it may be waiting on no socket.
+        let wait = if yielded { Some(0) } else { left };
+        let before_wait = procs.events;
         if let Some(passed) = net::wait(wait) {
             time::jump_to(time::now() + passed);
-            if procs.events != before {
+            if procs.events != before_wait {
                 continue; // a socket is ready
             }
         }
@@ -409,7 +408,7 @@ pub fn clone(
     tls: u64,
 ) -> Result<u64> {
     let flags = flags as u32;
-    let (thread, share_vm) = (flags & CLONE_THREAD != 0, flags & CLONE_VM != 0);
+    let thread = flags & CLONE_THREAD != 0;
     let procs = PROCS.get();
     let tid = procs.next_tid;
     procs.next_tid += 1;
@@ -424,27 +423,20 @@ pub fn clone(
         cpu.fs_base = tls;
     }
     let me = cur();
-    let files = match flags & CLONE_FILES != 0 {
-        true => me.files.clone().unwrap(),
-        false => fd::fork(),
+    let files = if flags & CLONE_FILES != 0 { me.files.clone().unwrap() } else { fd::fork() };
+    let mut t = if thread {
+        Thread::new(tid, me.pid, me.ppid, files, child, cpu)
+    } else {
+        Thread::new(tid, tid, me.pid, files, child, cpu)
     };
-    let mut t = match thread {
-        true => Thread::new(tid, me.pid, me.ppid, files, child, cpu),
-        false => Thread::new(tid, tid, me.pid, files, child, cpu),
-    };
-    t.mm = Some(match share_vm {
-        true => me.mm.clone().unwrap(),
-        false => mm::fork(),
-    });
+    t.mm = Some(if flags & CLONE_VM != 0 { me.mm.clone().unwrap() } else { mm::fork() });
     if flags & CLONE_CHILD_CLEARTID != 0 {
         t.clear_tid = ctid;
     }
     t.ids = me.ids.clone();
     t.sigmask = me.sigmask;
-    t.actions = match thread {
-        true => me.actions.clone(),
-        false => Rc::new(RefCell::new(*me.actions.borrow())),
-    };
+    t.actions =
+        if thread { me.actions.clone() } else { Rc::new(RefCell::new(*me.actions.borrow())) };
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
@@ -469,13 +461,7 @@ fn release_vfork_parent() {
 }
 
 pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
-    let strings = |ptr: u64| -> Result<Vec<Vec<u8>>> {
-        let at = |i: u64| u64::from_le_bytes(user_bytes(ptr + 8 * i, 8).try_into().unwrap());
-        let ptrs = (0..).map_while(|i| (ptr != 0).then(|| at(i)).filter(|&s| s != 0));
-        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        ptrs.map(|s| Ok(user_str(s, 32 * 4096, E2BIG)?.to_vec())).collect()
-    };
-    let (argv, envp) = (strings(argv)?, strings(envp)?);
+    let (argv, envp) = (user_strings(argv)?, user_strings(envp)?);
     let (entry, sp) = exec::exec(user_cstr(path)?, argv, envp, false)?;
     // The process's other threads end (it keeps its pid), letting go of
     // the old space, now that the new one is active.
@@ -492,13 +478,31 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     fd::close_on_exec();
     let t = cur();
     t.actions = signal::after_exec(&t.actions);
-    (t.handler_cpus, t.suspend_mask) = (Vec::new(), None);
+    t.handler_cpus = Vec::new();
+    t.suspend_mask = None;
     // The old program's alternate stack and tid word are gone with it.
-    (t.sigaltstack, t.clear_tid) = (AltStack::default(), 0);
+    t.sigaltstack = AltStack::default();
+    t.clear_tid = 0;
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
     Ok(0)
+}
+
+/// A NULL-terminated array of strings from the program (argv, envp), or
+/// none if NULL.
+fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
+    let mut strings = Vec::new();
+    while ptr != 0 {
+        let s = u64::from_le_bytes(user_bytes(ptr, 8).try_into().unwrap());
+        if s == 0 {
+            break;
+        }
+        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
+        strings.push(user_str(s, 32 * 4096, E2BIG)?.to_vec());
+        ptr += 8;
+    }
+    Ok(strings)
 }
 
 /// exit: the thread ends, and its process with its last thread. When pid 1
@@ -567,10 +571,12 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
         |t: &Thread| t.tid == t.pid && t.ppid == me && (pid as i32 <= 0 || t.pid == pid as u32);
     let found = procs.list.iter().position(|t| wanted(t) && t.zombie.is_some());
     let Some(i) = found else {
-        return match procs.list.iter().any(wanted) {
-            false => Err(ECHILD),
-            true if options as u32 & WNOHANG != 0 => Ok(0),
-            true => Err(BLOCK),
+        return if !procs.list.iter().any(wanted) {
+            Err(ECHILD)
+        } else if options as u32 & WNOHANG != 0 {
+            Ok(0)
+        } else {
+            Err(BLOCK)
         };
     };
     let child = procs.list.remove(i);

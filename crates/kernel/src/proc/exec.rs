@@ -6,8 +6,14 @@ use crate::{Result, file, frame, mm, user_bytes_mut};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
+use linux_raw_sys::elf_uapi::{ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD, PT_PHDR};
+use linux_raw_sys::elf_uapi::{elf64_hdr, elf64_phdr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+/// Scripts' interpreters that may be scripts in turn, as Linux's
+/// BINPRM_MAX_RECURSION.
+const MAX_INTERPRETERS: u32 = 4;
 
 /// Replace the current program with `path` (searched on PATH if asked
 /// and it has no slash) and return its entry point and stack pointer.
@@ -21,25 +27,29 @@ pub fn exec(
     let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
     // A script names its interpreter on a `#!` line: run that, with the
-    // script's path as an argument (as Linux, up to 4 deep).
-    let (node, found) = 'found: {
-        for _ in 0..5 {
-            let (node, found) = find_program(&path, &envp, search)?;
-            let Some(line) = bytes(&node).strip_prefix(b"#!") else {
-                break 'found (node, found);
-            };
-            let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
-            let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
-                Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
-                None => (line, None),
-            };
-            let mut new = vec![interp.to_vec()];
-            new.extend(arg.map(<[u8]>::to_vec));
-            new.push(found.clone());
-            new.extend(argv.into_iter().skip(1)); // argv may be empty
-            (argv, path, search) = (new, interp.to_vec(), false);
+    // script's path as an argument.
+    let mut depth = 0;
+    let (node, found) = loop {
+        let (node, found) = find_program(&path, &envp, search)?;
+        let Some(line) = bytes(&node).strip_prefix(b"#!") else {
+            break (node, found);
+        };
+        if depth == MAX_INTERPRETERS {
+            return Err(ELOOP);
         }
-        return Err(ELOOP);
+        depth += 1;
+        let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
+        let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
+            Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
+            None => (line, None),
+        };
+        let mut new = vec![interp.to_vec()];
+        new.extend(arg.map(<[u8]>::to_vec));
+        new.push(found.clone());
+        new.extend(argv.into_iter().skip(1)); // argv may be empty
+        argv = new;
+        path = interp.to_vec();
+        search = false;
     };
     let elf = bytes(&node);
     if !valid(elf) {
@@ -74,21 +84,21 @@ pub fn exec(
 /// a venv's python's RPATH is the real python's directory). A symlink in a
 /// directory on the way stays.
 fn exe_path(found: Vec<u8>) -> Vec<u8> {
-    let mut path = match found.starts_with(b"/") {
-        true => found,
-        false => [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat(),
+    let mut path = if found.starts_with(b"/") {
+        found
+    } else {
+        [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat()
     };
     for _ in 0..40 {
         let node = file::lookup(AT_FDCWD as u64, &path, false);
         let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else {
             break;
         };
-        path = match to.starts_with(b"/") {
-            true => to,
-            false => {
-                let dir = path.iter().rposition(|&b| b == b'/').unwrap();
-                [&path[..=dir], &to].concat()
-            }
+        path = if to.starts_with(b"/") {
+            to
+        } else {
+            let dir = path.iter().rposition(|&b| b == b'/').unwrap();
+            [&path[..=dir], &to].concat()
         };
     }
     path
@@ -108,9 +118,10 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
     let is_program = |path: &[u8]| {
         let node = file::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().mode;
-        match mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
-            true => Ok((node, path.to_vec())),
-            false => Err(EACCES),
+        if mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
+            Ok((node, path.to_vec()))
+        } else {
+            Err(EACCES)
         }
     };
     if !search || cmd.contains(&b'/') {
@@ -134,7 +145,7 @@ fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64
     let mut str_at = random - strings as u64;
     let auxv = [
         (AT_PHDR, elf.phdr),
-        (AT_PHENT, 56),
+        (AT_PHENT, size_of::<elf64_phdr>() as u64),
         (AT_PHNUM, elf.phnum),
         (AT_PAGESZ, 4096),
         (AT_BASE, interp),
@@ -188,27 +199,27 @@ struct Loaded {
 /// `dyn_base(span)`.
 fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let elf = bytes(node);
-    let u64_at = |o: usize| at(elf, o, 8);
-    let loads = || headers(elf).filter(|&ph| at(elf, ph, 4) == 1); // PT_LOAD
-    let page_range = |ph: usize| {
-        let start = u64_at(ph + 16);
-        (start & !(frame::PAGE - 1), (start + u64_at(ph + 40)).next_multiple_of(frame::PAGE))
+    let header = header(elf);
+    let loads = || program_headers(elf).filter(|ph| ph.p_type == PT_LOAD);
+    let page_range = |ph: elf64_phdr| {
+        let start = ph.p_vaddr;
+        (start & !(frame::PAGE - 1), (start + ph.p_memsz).next_multiple_of(frame::PAGE))
     };
     let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
     let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
-    let base = match at(elf, 16, 2) {
-        2 => 0,                      // ET_EXEC
-        3 => dyn_base(hi - lo) - lo, // ET_DYN
+    let base = match header.e_type as u32 {
+        ET_EXEC => 0,
+        ET_DYN => dyn_base(hi - lo) - lo,
         _ => panic!("not an executable"),
     };
     // Map each segment from the file, as Linux does: its pages load on
     // first touch, in place if they are whole image pages. Two segments
     // sharing a page are not supported.
     for ph in loads() {
-        let flags = at(elf, ph + 4, 4) as u32; // PF_X 1, PF_W 2, PF_R 4
-        let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
-        let addr = base + u64_at(ph + 16);
-        let (offset, filesz, memsz) = (u64_at(ph + 8), u64_at(ph + 32), u64_at(ph + 40));
+        let bit = |pf, prot| if ph.p_flags & pf != 0 { prot } else { 0 };
+        let prot = bit(PF_R, PROT_READ) | bit(PF_W, PROT_WRITE) | bit(PF_X, PROT_EXEC);
+        let addr = base + ph.p_vaddr;
+        let (offset, filesz, memsz) = (ph.p_offset, ph.p_filesz, ph.p_memsz);
         let start = addr & !(frame::PAGE - 1);
         let file_end = (addr + filesz).next_multiple_of(frame::PAGE);
         let end = (addr + memsz).next_multiple_of(frame::PAGE);
@@ -232,18 +243,18 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
     // segment that maps the file from offset 0 has them at e_phoff.
-    let phdr = match headers(elf).find(|&ph| at(elf, ph, 4) == 6) {
-        Some(ph) => u64_at(ph + 16),
+    let phdr = match program_headers(elf).find(|ph| ph.p_type == PT_PHDR) {
+        Some(ph) => ph.p_vaddr,
         None => {
-            let first = loads().find(|&ph| u64_at(ph + 8) == 0).expect("headers not loaded");
-            u64_at(first + 16) + u64_at(32)
+            let first = loads().find(|ph| ph.p_offset == 0).expect("headers not loaded");
+            first.p_vaddr + header.e_phoff
         }
     };
     Loaded {
         base,
-        entry: base + u64_at(24),
+        entry: base + header.e_entry,
         phdr: base + phdr,
-        phnum: at(elf, 56, 2),
+        phnum: header.e_phnum as u64,
         end: base + hi,
     }
 }
@@ -252,38 +263,45 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
 /// headers in the file, a segment to load, and its program headers found
 /// in memory (a broken file is ENOEXEC, not a kernel panic).
 fn valid(elf: &[u8]) -> bool {
-    if elf.len() < 64 || !elf.starts_with(b"\x7fELF\x02") || !matches!(at(elf, 16, 2), 2 | 3) {
+    if elf.len() < size_of::<elf64_hdr>() || !elf.starts_with(b"\x7fELF\x02") {
         return false;
     }
-    let (phoff, size, n) = (at(elf, 32, 8), at(elf, 54, 2), at(elf, 56, 2));
-    if size < 56 || phoff.checked_add(size * n).is_none_or(|end| end > elf.len() as u64) {
+    let h = header(elf);
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= elf.len() as u64);
+    let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
+    if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
+        || size < size_of::<elf64_phdr>() as u64
+        || !in_file(h.e_phoff.checked_add(size * n))
+    {
         return false;
     }
-    let ty = |ph| at(elf, ph, 4);
-    let off = |ph| at(elf, ph + 8, 8);
-    let inside =
-        |ph| off(ph).checked_add(at(elf, ph + 32, 8)).is_some_and(|e| e <= elf.len() as u64);
-    headers(elf).any(|ph| ty(ph) == 1) // PT_LOAD
-        && headers(elf).all(|ph| ty(ph) != 3 || inside(ph)) // PT_INTERP
-        && headers(elf).any(|ph| ty(ph) == 6 || ty(ph) == 1 && off(ph) == 0) // PT_PHDR
+    let segment_in_file = |ph: elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
+    let headers_mapped =
+        |ph: elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
+    program_headers(elf).any(|ph| ph.p_type == PT_LOAD)
+        && program_headers(elf).all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
+        && program_headers(elf).any(headers_mapped)
 }
 
 /// The path in PT_INTERP, if any.
 fn elf_interp(elf: &[u8]) -> Option<&[u8]> {
-    let ph = headers(elf).find(|&ph| at(elf, ph, 4) == 3)?; // PT_INTERP
-    let path = &elf[at(elf, ph + 8, 8) as usize..][..at(elf, ph + 32, 8) as usize];
+    let ph = program_headers(elf).find(|ph| ph.p_type == PT_INTERP)?;
+    let path = &elf[ph.p_offset as usize..][..ph.p_filesz as usize];
     Some(path.strip_suffix(b"\0").unwrap_or(path))
 }
 
-/// The little-endian number of `n` bytes at `o` in an ELF file.
-fn at(elf: &[u8], o: usize, n: usize) -> u64 {
-    let mut le = [0; 8];
-    le[..n].copy_from_slice(&elf[o..o + n]);
-    u64::from_le_bytes(le)
+fn header(elf: &[u8]) -> elf64_hdr {
+    read(elf, 0)
 }
 
-/// Where each program header is in an ELF file.
-fn headers(elf: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    let (phoff, size) = (at(elf, 32, 8) as usize, at(elf, 54, 2) as usize);
-    (0..at(elf, 56, 2) as usize).map(move |i| phoff + i * size)
+fn program_headers(elf: &[u8]) -> impl Iterator<Item = elf64_phdr> + '_ {
+    let h = header(elf);
+    let (phoff, size) = (h.e_phoff as usize, h.e_phentsize as usize);
+    (0..h.e_phnum as usize).map(move |i| read(elf, phoff + i * size))
+}
+
+/// The struct at `offset` in an ELF file: a header, all integers.
+fn read<T: Copy>(elf: &[u8], offset: usize) -> T {
+    let bytes = &elf[offset..][..size_of::<T>()];
+    unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
 }

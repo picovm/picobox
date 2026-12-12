@@ -98,7 +98,9 @@ impl Drop for Space {
 pub fn fork() -> SpaceRef {
     let cur = space();
     let mut new = Space::new();
-    (new.brk_start, new.brk, new.exe) = (cur.brk_start, cur.brk, cur.exe.clone());
+    new.brk_start = cur.brk_start;
+    new.brk = cur.brk;
+    new.exe = cur.exe.clone();
     new.vmas = cur.vmas.clone();
     for v in &cur.vmas {
         arch::fork(cur.pml4, new.pml4, v.start, v.end, v.shared, &mut frame::share);
@@ -188,16 +190,24 @@ fn unmap(start: u64, end: u64) {
 
 /// Free the frames of a shared mapping's file that no mapping maps now.
 fn uncache(v: &Vma) {
-    if let (true, Some((node, _))) = (v.shared, &v.file) {
-        let pages = &mut node.borrow_mut().pages;
-        pages.retain(|_, &mut f| frame::shared(f) || (frame::release(f), false).1);
+    if let Some((node, _)) = v.file.as_ref().filter(|_| v.shared) {
+        node.borrow_mut().pages.retain(|_, &mut f| {
+            if frame::shared(f) {
+                return true;
+            }
+            frame::release(f);
+            false
+        });
     }
 }
 
 /// Copy a shared file mapping's pages that were touched into the file, up to
 /// its end.
 fn write_back(pml4: u64, v: &Vma) {
-    let (true, Some((node, off))) = (v.shared && v.prot & PROT_WRITE != 0, &v.file) else {
+    if !v.shared || v.prot & PROT_WRITE == 0 {
+        return;
+    }
+    let Some((node, off)) = &v.file else {
         return;
     };
     let Kind::File(data) = &mut node.borrow_mut().kind else {
@@ -231,13 +241,14 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             return false;
         }
-        match v.shared {
-            true => arch::protect(space.pml4, page, v.prot),
-            false => _ = unshare(space.pml4, page, frame, v.prot),
+        if v.shared {
+            arch::protect(space.pml4, page, v.prot);
+        } else {
+            unshare(space.pml4, page, frame, v.prot);
         }
         return true;
     }
-    if let (true, Some((node, off))) = (v.shared, &v.file) {
+    if let Some((node, off)) = v.file.as_ref().filter(|_| v.shared) {
         let mut node = node.borrow_mut();
         let at = off + page - v.start;
         let frame = match node.pages.get(&at) {
@@ -470,10 +481,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// The protection for a mapped frame: one mapped more than once stays
 /// read-only, so a write copies it first, unless the mapping is shared.
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    match !v.shared && frame::shared(frame) {
-        true => v.prot & !PROT_WRITE,
-        false => v.prot,
-    }
+    if !v.shared && frame::shared(frame) { v.prot & !PROT_WRITE } else { v.prot }
 }
 
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.

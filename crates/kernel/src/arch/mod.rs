@@ -6,8 +6,10 @@ use core::arch::asm;
 
 const KERNEL_CS: u64 = 0x10;
 const KERNEL_DS: u64 = 0x18;
-/// sysret loads cs = this + 16 (0x33) and ss = this + 8 (0x2b), with RPL 3.
+/// sysret loads cs = this + 16 and ss = this + 8, with RPL 3.
 const USER32_CS: u64 = 0x23;
+pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
+pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 const TSS_SEL: u64 = 0x40;
 
 mod paging;
@@ -35,9 +37,15 @@ static mut GDT: [u64; 10] = [
 static mut TSS: [u32; 26] = [0; 26];
 static mut IDT: [u64; 64] = [0; 64];
 
-/// The operand of lgdt and lidt: the limit, then the base.
-fn table_pointer<T>(table: *const T) -> [u8; 16] {
-    ((table as u64 as u128) << 16 | (size_of::<T>() - 1) as u128).to_le_bytes()
+/// The operand of lgdt and lidt.
+#[repr(C, packed)]
+struct TablePointer {
+    limit: u16,
+    base: u64,
+}
+
+fn table_pointer<T>(table: *const T) -> TablePointer {
+    TablePointer { limit: (size_of::<T>() - 1) as u16, base: table as u64 }
 }
 
 pub fn init() {
@@ -47,11 +55,14 @@ pub fn init() {
         TSS[1] = stack as u32; // rsp0: where faults in user mode switch to
         TSS[2] = (stack >> 32) as u32;
         TSS[25] = 104 << 16; // I/O map base past the end: no I/O ports
+        // The TSS descriptor: limit, base bits 0-23, type (0x89: present,
+        // available 64-bit TSS), base bits 24-31; then base bits 32-63.
         GDT[8] = 103 | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
         GDT[9] = tss >> 32;
         for v in 0..32 {
             let h = exception_stubs as *const () as u64 + 16 * v as u64;
-            // Interrupt gate, present, DPL 0.
+            // A gate: handler bits 0-15, its cs, type (0x8e: present,
+            // interrupt gate, DPL 0), handler bits 16-31; then bits 32-63.
             IDT[2 * v] = h & 0xffff | KERNEL_CS << 16 | 0x8e << 40 | (h >> 16 & 0xffff) << 48;
             IDT[2 * v + 1] = h >> 32;
         }

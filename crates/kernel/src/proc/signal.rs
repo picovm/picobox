@@ -98,9 +98,16 @@ pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     Err(EINTR)
 }
 
-/// The size of Linux's x86-64 signal frame: the return address, a ucontext
-/// (flags, link, stack_t, the sigcontext's 32 words, the mask), a siginfo.
-const UCONTEXT: u64 = 8 + 8 + 24 + 32 * 8 + 8;
+/// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
+/// sigcontext (32 words: the registers, then cs and ss, err, trapno,
+/// oldmask, cr2, fpstate, reserved), the mask.
+const UC_STACK: usize = 2;
+const UC_MCONTEXT: usize = 5;
+const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
+const MC_OLDMASK: usize = UC_MCONTEXT + 21;
+const UC_SIGMASK: usize = UC_MCONTEXT + 32;
+const UCONTEXT: u64 = (UC_SIGMASK as u64 + 1) * 8;
+/// The signal frame: the return address, the ucontext, a siginfo.
 const FRAME: u64 = 8 + UCONTEXT + 128;
 
 /// On the way back to the program: if a signal waits that it doesn't
@@ -141,28 +148,32 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     let mut cpu = Cpu::default();
     cpu.save();
     t.handler_cpus.push(cpu);
-    let regs = frame.sigcontext();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = u64s(&t.sigaltstack.0);
     let (alt_sp, alt_size) = (alt[0], alt[2]);
-    let on_alt = (alt_sp..alt_sp + alt_size).contains(&regs[15]);
-    let top = match flags & SA_ONSTACK as u64 != 0 && alt[1] & SS_DISABLE as u64 == 0 {
-        true if !on_alt => alt_sp + alt_size,
-        _ => regs[15] - 128, // below the red zone
+    let on_alt = (alt_sp..alt_sp + alt_size).contains(&frame.rsp);
+    let use_alt = flags & SA_ONSTACK as u64 != 0 && alt[1] & SS_DISABLE as u64 == 0;
+    let top = if use_alt && !on_alt {
+        alt_sp + alt_size
+    } else {
+        frame.rsp - 128 // below the red zone
     };
     let sp = ((top - FRAME) & !15) - 8;
-    let (uc, info) = (sp + 8, sp + 8 + UCONTEXT);
+    let uc = sp + 8;
+    let info = uc + UCONTEXT;
     let mut words = [0u64; FRAME as usize / 8];
     words[0] = restorer;
-    words[1 + 2..][..3].copy_from_slice(&alt); // uc_stack: the stack_t
-    words[1 + 5..][..18].copy_from_slice(&regs); // after flags, link, stack_t
-    words[1 + 5 + 18] = 0x2b << 48 | 0x33; // cs, gs, fs, ss
-    words[1 + 5 + 21] = old_mask; // oldmask
-    words[1 + UCONTEXT as usize / 8 - 1] = old_mask; // uc_sigmask
-    let i = (info - sp) as usize / 8;
-    words[i] = sig as u64; // si_signo, si_errno
-    words[i + 1..][..3].copy_from_slice(&match sig {
+    let ucontext = &mut words[1..];
+    ucontext[UC_STACK..][..3].copy_from_slice(&alt);
+    ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
+    // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
+    ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
+    ucontext[MC_OLDMASK] = old_mask;
+    ucontext[UC_SIGMASK] = old_mask;
+    let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
+    siginfo[0] = sig as u64; // si_signo, si_errno
+    siginfo[1..4].copy_from_slice(&match sig {
         // si_code, then si_pid and si_uid, si_status: the exit code, or
         // the signal that killed it.
         SIGCHLD => match t.child.1 & 0x7f {
@@ -185,16 +196,15 @@ fn run(frame: &mut TrapFrame, sig: u32) {
 /// Back from a handler: the program's registers and mask as the frame
 /// holds them (a handler may change them), and its FPU state as it was.
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
-    let uc = frame.sigcontext()[15]; // the handler returned: sp is at uc
-    let words = u64s(user_bytes(uc, UCONTEXT as usize));
-    let regs: [u64; 18] = words[5..23].try_into().unwrap();
-    frame.set_sigcontext(regs);
+    let uc = frame.rsp; // the handler returned: sp is at uc
+    let ucontext = u64s(user_bytes(uc, UCONTEXT as usize));
+    frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = cur();
-    t.sigmask = words[words.len() - 1] & !UNBLOCKABLE;
+    t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     if let Some(cpu) = t.handler_cpus.pop() {
         cpu.restore();
     }
-    Ok(regs[13]) // rax, which the return from this syscall sets
+    Ok(frame.rax) // the syscall's return sets rax: to the frame's
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
@@ -244,9 +254,10 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
         return None;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
-    let i = match open(&list[procs.current]) {
-        true => procs.current,
-        false => list.iter().position(open).unwrap_or(first),
+    let i = if open(&list[procs.current]) {
+        procs.current
+    } else {
+        list.iter().position(open).unwrap_or(first)
     };
     let t = &mut list[i];
     t.pending |= bit(sig);

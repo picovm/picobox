@@ -68,10 +68,7 @@ fn pair(addr: u64) -> [u64; 2] {
 /// `absolute` the time `ns` on `clock` (the wall clock, or else time since
 /// boot).
 pub fn deadline(ns: u64, absolute: bool, clock: u32) -> u64 {
-    match absolute {
-        true => ns.saturating_sub(offset(clock)),
-        false => now() + ns,
-    }
+    if absolute { ns.saturating_sub(offset(clock)) } else { now() + ns }
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.

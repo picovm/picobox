@@ -133,8 +133,9 @@ const KEEP: usize = 8192;
 /// Give the host back the frames freed since the last time, but `KEEP`.
 pub fn give_back() {
     let free = FREE.get();
-    let to = free.len().saturating_sub(KEEP).max(*RELEASED.get());
-    let bytes: Vec<u8> = (free[*RELEASED.get()..to].iter()).flat_map(|f| f.to_le_bytes()).collect();
+    let released = *RELEASED.get();
+    let to = free.len().saturating_sub(KEEP).max(released);
+    let bytes: Vec<u8> = free[released..to].iter().flat_map(|f| f.to_le_bytes()).collect();
     if !bytes.is_empty() {
         crate::out(crate::RELEASE, &bytes);
     }

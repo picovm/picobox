@@ -76,20 +76,30 @@ macro_rules! log {
     }};
 }
 
+/// The boot information's fixed part (see worldline-abi); the strings
+/// follow it.
+#[repr(C, packed)]
+struct Boot {
+    _image_len: u64,
+    wall_ns: u64,
+    argc: u32,
+    envc: u32,
+    flags: u32,
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
-    let flags = unsafe { BOOT.add(24).cast::<u32>().read() };
-    time::init(unsafe { BOOT.add(8).cast::<u64>().read() });
+    let boot = unsafe { BOOT.cast::<Boot>().read_unaligned() };
+    time::init(boot.wall_ns);
     frame::init();
     fs::init();
-    proc::init(fd::init(flags & worldline_abi::BOOT_STDIN != 0));
+    proc::init(fd::init(boot.flags & worldline_abi::BOOT_STDIN != 0));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
-    let argc = unsafe { BOOT.add(16).cast::<u32>().read() } as usize;
-    let envc = unsafe { BOOT.add(20).cast::<u32>().read() } as usize;
+    let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     assert!(argc >= 1, "no boot command");
-    let mut next = BOOT.wrapping_add(28);
+    let mut next = BOOT.wrapping_add(size_of::<Boot>());
     let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
         .map(|_| {
             let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();

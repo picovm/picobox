@@ -509,10 +509,7 @@ pub fn setsockopt(fd: u64) -> Result<u64> {
 /// SO_TYPE is the type; any other option reads as 0 (SO_ERROR: no error,
 /// since connecting finishes at once).
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let ty = match pair_end(fd) {
-        true => SOCK_STREAM,
-        false => socket_of(fd)?.0.borrow().ty,
-    };
+    let ty = if pair_end(fd) { SOCK_STREAM } else { socket_of(fd)?.0.borrow().ty };
     let value = match (level as u32, name as u32) {
         (SOL_SOCKET, SO_TYPE) => ty,
         _ => 0,
