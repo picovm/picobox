@@ -112,7 +112,10 @@ fn load_elf(elf: &[u8]) -> u64 {
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
 
-    assert!(elf.starts_with(b"\x7fELF\x02"), "program is not a 64-bit ELF file");
+    assert!(
+        elf.starts_with(b"\x7fELF\x02"),
+        "program is not a 64-bit ELF file"
+    );
     let phoff = u64_at(32) as usize;
     let phentsize = u16_at(54) as usize;
     let phnum = u16_at(56) as usize;
@@ -127,7 +130,11 @@ fn load_elf(elf: &[u8]) -> u64 {
         let filesz = u64_at(ph + 32) as usize;
         let memsz = u64_at(ph + 40) as usize;
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
-        let data = if filesz == 0 { &elf[..0] } else { &elf[offset..offset + filesz] };
+        let data = if filesz == 0 {
+            &elf[..0]
+        } else {
+            &elf[offset..offset + filesz]
+        };
         unsafe {
             ptr::copy_nonoverlapping(data.as_ptr(), addr, filesz);
             ptr::write_bytes(addr.add(filesz), 0, memsz - filesz);
@@ -156,7 +163,7 @@ extern "C" fn handle_trap(frame: &mut TrapFrame) {
     frame.x[0] = match x[8] {
         64 => sys_write(x[1] as *const u8, x[2] as usize),
         93 | 94 => sys_exit(x[0]), // exit, exit_group
-        _ => -38i64 as u64,                // -ENOSYS
+        _ => -38i64 as u64,        // -ENOSYS
     };
 }
 
@@ -169,19 +176,29 @@ fn sys_write(buf: *const u8, len: usize) -> u64 {
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {
     unsafe { EXIT.write_volatile(code as u8) };
-    loop {}
+    unreachable_vm_stopped()
 }
 
 /// Every MMIO write is a VM exit, so send 8 bytes per write; the VMM
 /// prints however many bytes each write carries.
 fn console_write(bytes: &[u8]) {
-    let mut words = bytes.chunks_exact(8);
-    for word in &mut words {
-        let word = u64::from_le_bytes(word.try_into().unwrap());
-        unsafe { CONSOLE.cast::<u64>().write_volatile(word) };
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        unsafe {
+            CONSOLE
+                .cast::<u64>()
+                .write_volatile(u64::from_le_bytes(*word))
+        };
     }
-    for &b in words.remainder() {
+    for &b in rest {
         unsafe { CONSOLE.write_volatile(b) };
+    }
+}
+
+/// After a write to EXIT or PANIC the VMM stops the VM; this never runs.
+fn unreachable_vm_stopped() -> ! {
+    loop {
+        core::hint::spin_loop();
     }
 }
 
@@ -198,5 +215,5 @@ impl Write for Console {
 fn panic(info: &PanicInfo) -> ! {
     let _ = writeln!(Console, "\nkernel {info}");
     unsafe { PANIC.write_volatile(0) };
-    loop {}
+    unreachable_vm_stopped()
 }

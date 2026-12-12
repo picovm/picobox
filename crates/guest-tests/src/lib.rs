@@ -21,7 +21,9 @@ pub fn write(fd: u64, buf: &[u8]) -> u64 {
 
 pub fn exit(code: u64) -> ! {
     syscall3(SYS_EXIT, code, 0, 0);
-    loop {}
+    loop {
+        core::hint::spin_loop(); // exit does not return
+    }
 }
 
 /// `entry!(main)` makes `fn main() -> u64` the program's entry point; its

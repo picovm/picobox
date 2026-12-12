@@ -21,7 +21,10 @@ struct Outcome {
 fn run_in_vm(program: &str) -> Outcome {
     let mut output = Vec::new();
     let exit = worldline_vmm::run(&fs::read(program).unwrap(), &mut output).unwrap();
-    Outcome { output: String::from_utf8_lossy(&output).into(), exit }
+    Outcome {
+        output: String::from_utf8_lossy(&output).into(),
+        exit,
+    }
 }
 
 fn run_natively(program: &str) -> Outcome {
@@ -36,13 +39,21 @@ fn run_natively(program: &str) -> Outcome {
 /// Run in the VM twice; both runs must match exactly.
 fn run_deterministically(program: &str) -> Outcome {
     let first = run_in_vm(program);
-    assert_eq!(first, run_in_vm(program), "{program}: two runs in the VM differ");
+    assert_eq!(
+        first,
+        run_in_vm(program),
+        "{program}: two runs in the VM differ"
+    );
     first
 }
 
 /// The program must behave in the VM exactly as it does natively.
 fn assert_same_as_host(program: &str) {
-    assert_eq!(run_deterministically(program), run_natively(program), "{program}: VM vs. host");
+    assert_eq!(
+        run_deterministically(program),
+        run_natively(program),
+        "{program}: VM vs. host"
+    );
 }
 
 fn assert_kernel_panics(program: &str) {
