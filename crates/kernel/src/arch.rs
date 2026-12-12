@@ -32,10 +32,16 @@ pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 /// storage pointer.
 const MSR_FS_BASE: u32 = 0xc000_0100;
 
-/// rflags bits: IF lets interrupts in; DF makes string instructions run
-/// backwards.
+/// rflags bits: TF single-steps (a trap after each instruction); IF lets
+/// interrupts in; DF makes string instructions run backwards; IOPL is a
+/// program's I/O privilege; NT a 32-bit task switch's leftover; AC turns
+/// on alignment checks.
+const RFLAGS_TF: u64 = 1 << 8;
 const RFLAGS_IF: u64 = 1 << 9;
 const RFLAGS_DF: u64 = 1 << 10;
+const RFLAGS_IOPL: u64 = 3 << 12;
+const RFLAGS_NT: u64 = 1 << 14;
+const RFLAGS_AC: u64 = 1 << 18;
 
 /// The GDT, the table segment selectors index. Linux's layout: entries 2,
 /// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit);
@@ -57,6 +63,12 @@ static mut GDT: [u64; 10] = [
     0,
     0,
 ];
+/// The TSS's GDT entry, and its selector.
+const TSS_ENTRY: usize = 8;
+const TSS_SELECTOR: u64 = TSS_ENTRY as u64 * 8;
+/// The TSS descriptor's access byte: present, DPL 0, an available 64-bit
+/// TSS.
+const TSS_AVAILABLE: u64 = 0x89;
 /// The 64-bit TSS. Once a task-switching structure; now it holds only the
 /// stacks the CPU switches to: a fault or interrupt in user mode pushes
 /// its frame on rsp0, never on the program's stack (which may be bad).
@@ -81,10 +93,15 @@ static mut TSS: Tss = Tss {
     _reserved_2: 0,
     iomap_base: size_of::<Tss>() as u16,
 };
+/// The CPU's own exceptions, vectors 0-31: all there is to handle here.
+const EXCEPTIONS: usize = 32;
 /// The IDT: for each vector (an exception's or interrupt's number), the
-/// gate to its handler, 16 bytes in long mode, so two words each. The CPU's
-/// own exceptions are vectors 0-31, all there is to handle here.
-static mut IDT: [u64; 64] = [0; 64];
+/// gate to its handler, 16 bytes in long mode, so two words each.
+static mut IDT: [u64; 2 * EXCEPTIONS] = [0; 2 * EXCEPTIONS];
+/// A gate's access byte: present, DPL 0, an interrupt gate (which also
+/// clears IF on entry, though nothing interrupts the guest: no timer, no
+/// devices).
+const INTERRUPT_GATE: u64 = 0x8e;
 
 /// The operand of lgdt and lidt: the table's size less one, and where.
 #[repr(C, packed)]
@@ -103,64 +120,68 @@ pub fn init() {
     let tss = &raw mut TSS as u64;
     unsafe {
         TSS.rsp0 = stack;
-        // The TSS descriptor, two entries: limit, base bits 0-23, type 0x89
-        // (present, DPL 0, a 64-bit TSS not in use), base bits 24-31; then
-        // base bits 32-63. The fields are split where 32-bit x86 put them.
+        // The TSS descriptor, two entries: limit, base bits 0-23, its type,
+        // base bits 24-31; then base bits 32-63. The fields are split where
+        // 32-bit x86 put them.
         let limit = size_of::<Tss>() as u64 - 1;
-        GDT[8] = limit | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
-        GDT[9] = tss >> 32;
-        for v in 0..32 {
-            // Each exception's stub, 16 bytes apart (exception_stubs, below).
-            let h = exception_stubs as *const () as u64 + 16 * v as u64;
-            // A gate: handler bits 0-15, its cs, type 0x8e (present, DPL 0,
-            // an interrupt gate: it also clears IF on entry, though nothing
-            // interrupts the guest: no timer, no devices), handler bits
+        GDT[TSS_ENTRY] =
+            limit | (tss & 0xff_ffff) << 16 | TSS_AVAILABLE << 40 | (tss >> 24 & 0xff) << 56;
+        GDT[TSS_ENTRY + 1] = tss >> 32;
+        for v in 0..EXCEPTIONS {
+            // Each exception's stub (exception_stubs, below).
+            let h = exception_stubs as *const () as u64 + (STUB_SIZE * v) as u64;
+            // A gate: handler bits 0-15, its cs, its type, handler bits
             // 16-31; then bits 32-63. DPL 0: a program's `int n` faults.
-            IDT[2 * v] = h & 0xffff | KERNEL_CS << 16 | 0x8e << 40 | (h >> 16 & 0xffff) << 48;
+            IDT[2 * v] =
+                h & 0xffff | KERNEL_CS << 16 | INTERRUPT_GATE << 40 | (h >> 16 & 0xffff) << 48;
             IDT[2 * v + 1] = h >> 32;
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
-        // Load the tables and the TSS (by its selector: entry 8). The
-        // segment registers stay as the VMM set them (crates/vmm/src/arch.rs): they already
-        // hold what this GDT's entries say. A program starts with null data
-        // segments anyway: iret into user mode nulls the kernel's.
+        // Load the tables and the TSS. The segment registers stay as the
+        // VMM set them (crates/vmm/src/arch.rs): they already hold what this
+        // GDT's entries say. A program starts with null data segments
+        // anyway: iret into user mode nulls the kernel's.
         asm!(
             "lgdt [{gdt}]",
             "lidt [{idt}]",
             "ltr {tss:x}",
             gdt = in(reg) &gdt,
             idt = in(reg) &idt,
-            tss = in(reg) 0x40,
+            tss = in(reg) TSS_SELECTOR,
         );
 
-        // `syscall`: EFER (MSR 0xc000_0080) bit 0, SCE, turns it on; STAR's
-        // bits 32-47 the kernel's cs (ss is it + 8), bits 48-63 the base of
-        // the user selectors sysret sets; LSTAR where it enters; SFMASK the
-        // rflags bits it clears on entry.
+        // `syscall`: EFER's SCE turns it on; STAR's bits 32-47 the kernel's
+        // cs (ss is it + 8), bits 48-63 the base of the user selectors
+        // sysret sets; LSTAR where it enters; SFMASK the rflags bits it
+        // clears on entry.
         const MSR_EFER: u32 = 0xc000_0080;
-        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 << 0);
+        const EFER_SCE: u64 = 1 << 0;
+        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
         wrmsr(MSR_STAR, USER32_CS << 48 | KERNEL_CS << 32);
         wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
-        // What syscall clears in rflags, as in Linux: TF (bit 8, single-step:
-        // the kernel must not trap after each instruction), IF, DF (compiled
-        // code assumes string instructions run forwards), IOPL (bits 12-13,
-        // a program's I/O privilege), NT (bit 14, a 32-bit task switch's
-        // leftover), and AC (bit 18, alignment checks).
-        wrmsr(MSR_SFMASK, 1 << 8 | RFLAGS_IF | RFLAGS_DF | 3 << 12 | 1 << 14 | 1 << 18);
+        // What syscall clears in rflags, as in Linux: among them TF, as the
+        // kernel must not trap after each instruction, and DF, as compiled
+        // code assumes string instructions run forwards.
+        let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
+        wrmsr(MSR_SFMASK, mask);
 
-        // CR4: OSFXSR (bit 9) says the kernel saves SSE registers (else SSE
-        // instructions are invalid), OSXMMEXCPT (bit 10) that it takes SSE's
-        // float exceptions; OSXSAVE (bit 18) enables `xsave` and `xgetbv`,
-        // and with XCR0 below, AVX: the extended state the guest's CPU has,
-        // as Linux does (programs read XCR0 with xgetbv). TSD (bit 2) makes
+        // CR4: OSFXSR says the kernel saves SSE registers (else SSE
+        // instructions are invalid), OSXMMEXCPT that it takes SSE's float
+        // exceptions; OSXSAVE enables `xsave` and `xgetbv`, and with XCR0
+        // below, AVX: the extended state the guest's CPU has, as Linux does
+        // (programs read XCR0 with xgetbv). TSD (time stamp disable) makes
         // rdtsc in user mode fault, so that it reads virtual time
         // (`handle_exception`).
+        const CR4_TSD: u64 = 1 << 2;
+        const CR4_OSFXSR: u64 = 1 << 9;
+        const CR4_OSXMMEXCPT: u64 = 1 << 10;
+        const CR4_OSXSAVE: u64 = 1 << 18;
         asm!(
             "mov {t}, cr4",
             "or {t}, {bits}",
             "mov cr4, {t}",
             t = out(reg) _,
-            bits = in(reg) 1u64 << 9 | 1 << 10 | 1 << 18 | 1 << 2,
+            bits = in(reg) CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD,
         );
         // XCR0 (extended control register 0, set by `xsetbv`): which
         // register sets `xsave` saves and the CPU lets programs use.
@@ -213,10 +234,10 @@ static mut USER_RSP: u64 = 0;
 /// rsp0 and pushed the frame itself). One CPU and one kernel stack, so
 /// no swapgs (Linux's way of reaching per-CPU data): switch stacks
 /// through a fixed location, USER_RSP. Save all the program's registers
-/// as a Regs, which is all of a process's state (switching
-/// processes swaps it), laid out as an exception's, so that a syscall
-/// can leave by iret as an exception does: the CPU's frame (ss, rsp, rflags, cs, rip), a
-/// vector and error code (0 here), the registers.
+/// as a Regs, which is all of a process's state (switching processes
+/// swaps it), laid out as an exception's, so that a syscall can leave by
+/// iret as an exception does: the CPU's frame (ss, rsp, rflags, cs, rip),
+/// a vector and error code (0 here), the registers.
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
     naked_asm!(
@@ -272,21 +293,24 @@ extern "C" fn syscall_return() -> ! {
     )
 }
 
-/// One 16-byte stub per CPU exception (vector n at exception_stubs + 16n,
+/// Each exception stub's size: `exception_stubs` aligns each to it.
+const STUB_SIZE: usize = 16;
+
+/// One stub per CPU exception (vector n at exception_stubs + n * STUB_SIZE,
 /// which `init` puts in the IDT): push an error code if the CPU didn't,
 /// and the vector number, then go on to `exception_entry`. Only some
 /// exceptions come with an error code: double fault (8), the segment and
 /// protection faults (10-14: invalid TSS, segment not present, stack,
 /// general protection, page fault), alignment check (17), control
 /// protection (21), and AMD's 29 and 30; the stubs push a 0 for the rest,
-/// so every frame has the same layout. The first `.balign 16` aligns the
+/// so every frame has the same layout. The first `.balign` aligns the
 /// function's own section too, so stub 0 is at its start.
 #[unsafe(naked)]
 extern "C" fn exception_stubs() -> ! {
     naked_asm!(
         ".set n, 0",
-        ".rept 32",
-        ".balign 16",
+        ".rept {exceptions}",
+        ".balign {stub_size}",
         ".if n != 8 && (n < 10 || n > 14) && n != 17 && n != 21 && n != 29 && n != 30",
         "push 0",
         ".endif",
@@ -294,6 +318,8 @@ extern "C" fn exception_stubs() -> ! {
         "jmp {exception_entry}",
         ".set n, n + 1",
         ".endr",
+        exceptions = const EXCEPTIONS,
+        stub_size = const STUB_SIZE,
         exception_entry = sym exception_entry,
     )
 }
@@ -334,9 +360,9 @@ pub fn enter_user(regs: &Regs) -> ! {
 }
 
 /// The program's registers, saved by `syscall_entry` or
-/// `exception_entry`, in one layout (as Linux's pt_regs): with the FpuState, all of a
-/// thread's state. Linux syscall ABI: number in rax, arguments in rdi,
-/// rsi, rdx, r10, r8, r9, result in rax.
+/// `exception_entry`, in one layout (as Linux's pt_regs): with the
+/// FpuState, all of a thread's state. Linux syscall ABI: number in rax,
+/// arguments in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
 pub struct Regs {
@@ -457,15 +483,15 @@ const FIX_EFLAGS: u64 = 0x50dd5;
 const MXCSR: usize = 24;
 const XSTATE_BV: usize = 512;
 const XCOMP_BV: usize = 520;
+/// MXCSR's reset value: every float exception masked, round to nearest.
+const MXCSR_DEFAULT: u32 = 0x1f80;
 
 impl Default for FpuState {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
-        // MXCSR's reset value: every float exception masked, round to
-        // nearest.
-        xsave[MXCSR..][..4].copy_from_slice(&0x1f80u32.to_le_bytes());
+        xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
         FpuState { xsave, fs_base: 0 }
     }
 }
@@ -516,15 +542,18 @@ fn canonical(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
+const DIVIDE_ERROR: u64 = 0;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
+/// A page fault's error code: the page was present (a protection fault);
+/// the access was a write.
+const PF_PROT: u64 = 1 << 0;
+const PF_WRITE: u64 = 1 << 1;
 
 extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
-    // A page fault's error code: bit 0, the page was present (a protection
-    // fault); bit 1, the access was a write.
-    if regs.vector == PAGE_FAULT && crate::mm::page_fault(cr2, regs.error & 1 << 1 != 0) {
+    if regs.vector == PAGE_FAULT && crate::mm::page_fault(cr2, regs.error & PF_WRITE != 0) {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
@@ -555,9 +584,9 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // must not pass unnoticed.
     if regs.in_user_mode() {
         let fault = match regs.vector {
-            0 => Some((SIGFPE, FPE_INTDIV, regs.rip)), // divide error
+            DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if regs.error & 1 == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
+            PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
         };
