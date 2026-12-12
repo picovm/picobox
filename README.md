@@ -17,8 +17,7 @@ Picobox runs unmodified Linux container images by co-designing a guest kernel
 - **Branchable:** Fork a running environment copy-on-write in **2.3–3.4 ms**
   (**0.78 MB** per branch).
 - **Linux-compatible:** Runs unmodified Docker/OCI images, including Python,
-  Node, Go, Rust, SQLite, ffmpeg, Chrome, Firefox, VS Code, JupyterLab, and
-  LibreOffice.
+  Node, Go, Chrome, VS Code, and LibreOffice.
 
 Read the preprint: [PicoVMs: Deterministic, Branchable Agent Environments via Kernel–VMM Co-Design](https://arxiv.org/abs/2612.16603).
 
