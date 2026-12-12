@@ -127,8 +127,17 @@ pub fn wait_until(timeout: Option<u64>) -> Result<()> {
         return Ok(());
     }
     let deadline = first.or(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
-    t.run = Run::Blocked { since: None, deadline, restarts: false };
+    wait_as(Run::Blocked { since: None, deadline, restarts: false });
     Err(BLOCK)
+}
+
+/// The current thread waits as `run` says: every wait with a deadline
+/// starts here, so `reschedule` knows the soonest.
+fn wait_as(run: Run) {
+    let t = cur();
+    t.run = run;
+    let soonest = &mut TASKS.get().soonest;
+    *soonest = t.deadline().map_or(*soonest, |when| when.min(*soonest));
 }
 
 /// `t`'s deadline has passed.
@@ -163,8 +172,11 @@ pub fn reschedule(frame: &mut TrapFrame) {
     let tasks = TASKS.get();
     fire_timers();
     let now = time::monotonic();
-    for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
-        time_out(t);
+    if tasks.soonest <= now {
+        for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
+            time_out(t);
+        }
+        tasks.soonest = tasks.threads.iter().filter_map(Thread::deadline).min().unwrap_or(u64::MAX);
     }
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
@@ -309,7 +321,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline =
                 time::timeout(timeout)?.map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
-            cur().run = Run::Futex { futex: futex_at(addr, op), deadline };
+            wait_as(Run::Futex { futex: futex_at(addr, op), deadline });
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),
@@ -338,7 +350,7 @@ pub(super) fn futex_wake(futex: Futex, n: u64) -> u64 {
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
     let deadline = time::deadline(time::timespec(req)?, absolute, clock as u32);
-    cur().run = Run::Sleep { deadline };
+    wait_as(Run::Sleep { deadline });
     Err(BLOCK)
 }
 
@@ -351,6 +363,12 @@ fn timer() -> u64 {
 
 fn arm(value: u64) {
     process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+    alarms_changed();
+}
+
+/// A process's alarm was set or cleared: find the earliest again.
+pub(super) fn alarms_changed() {
+    TASKS.get().alarm = processes().filter_map(|p| p.alarm).min();
 }
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
@@ -390,11 +408,12 @@ fn fire_timers() {
         p.alarm = None;
         signal::send(p.pid, SIGALRM, None);
     }
+    alarms_changed();
 }
 
 /// When the next timer fires.
 fn next_timer() -> Option<u64> {
-    processes().filter_map(|p| p.alarm).min()
+    TASKS.get().alarm
 }
 
 /// Every thread runs under SCHED_NORMAL, at its only priority, 0, and

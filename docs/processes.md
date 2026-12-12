@@ -20,7 +20,9 @@ serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
 a thread or process exits, a socket becomes ready, a connection waits
 to be accepted, or a signal is sent. Waits with a timeout end when virtual time
-reaches it (a retried wait keeps its first deadline). When no thread can
+reaches it (a retried wait keeps its first deadline); the scheduler keeps
+the soonest deadline as each wait starts (`wait_as`), and looks at the
+threads only once it has passed, not after every syscall. When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
@@ -196,8 +198,9 @@ a timeout restart; a futex wait with one, a sleep, and a wait through
 again, otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
 time per process, firing once (an interval is logged as missing;
-`sched::fire_timers` sends SIGALRM; the scheduler jumps time to the
-next one when every thread waits), and `pause` waits for a signal
+`sched::fire_timers` sends SIGALRM; the earliest is kept, found again
+when one is set, fires, or its process exits; the scheduler jumps time
+to it when every thread waits), and `pause` waits for a signal
 (`rt_sigsuspend` with the mask it has); the timers of CPU time
 (`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being
 counted; `getitimer` and `timer_create` aren't there. A sleep a signal

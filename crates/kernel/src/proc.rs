@@ -129,6 +129,11 @@ struct Tasks {
     yielded: bool,
     /// Syscalls since the running thread was switched to (see `SLICE`).
     syscalls: u32,
+    /// No thread's wait ends before this (`wait_as`; u64::MAX: none waits),
+    /// so a syscall looks for one only once it has passed.
+    soonest: u64,
+    /// The earliest process's alarm (`alarms_changed`).
+    alarm: Option<u64>,
 }
 
 static TASKS: Global<Tasks> = Global::new(Tasks {
@@ -139,6 +144,8 @@ static TASKS: Global<Tasks> = Global::new(Tasks {
     events: 0,
     yielded: false,
     syscalls: 0,
+    soonest: u64::MAX,
+    alarm: None,
 });
 
 /// The first process, pid 1, is the one running at boot.
@@ -321,6 +328,7 @@ fn end_process(status: u32) -> Result<u64> {
         } as u64);
     }
     p.alarm = None;
+    alarms_changed();
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
     // Off this process's page tables before its space is freed.
     crate::paging::activate(kernook_abi::PAGE_TABLES);

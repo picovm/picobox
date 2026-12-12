@@ -7,7 +7,8 @@
 //! /proc/self/task/TID is there while that thread lives (Chrome's sandbox
 //! waits for a stopped thread's to go). Threads share the process's fds:
 //! one the thread opened, the main thread reads through; a fork's copy
-//! doesn't see one opened after it.
+//! doesn't see one opened after it. A sleeper wakes in its time while
+//! another thread runs on.
 
 #![no_std]
 #![no_main]
@@ -25,6 +26,13 @@ static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
 static mut GATE: u32 = 0;
 static mut DONE: u32 = 0;
+static mut SLEPT: u32 = 0;
+
+extern "C" fn sleeper() {
+    let one_ms = [0u64, 1_000_000];
+    guest::syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    unsafe { (&raw mut SLEPT).write_volatile(1) };
+}
 
 extern "C" fn waiter() {
     while unsafe { (&raw const GATE).read_volatile() } == 0 {
@@ -109,5 +117,19 @@ fn main() -> u64 {
     futex(&raw const GATE, FUTEX_WAKE, 1, 0);
     let ran = (0..100_000_000).any(|_| unsafe { (&raw const DONE).read_volatile() } == 1);
     println!("the woken thread ran while its waker computed: {ran}");
+
+    // A sleeper's time comes while this thread reads the clock (a syscall
+    // each here, which moves virtual time on): it wakes, though the threads
+    // never all wait.
+    guest::thread(&raw mut STACK, sleeper);
+    let clock = || {
+        let mut ts = [0u64; 2];
+        guest::syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
+        ts[0] * 1_000_000_000 + ts[1]
+    };
+    let start = clock();
+    let slept = || unsafe { (&raw const SLEPT).read_volatile() } == 1;
+    while !slept() && clock() - start < 100_000_000 {}
+    println!("a sleeper woke while another thread ran: {}", slept());
     0
 }
