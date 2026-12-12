@@ -92,6 +92,11 @@ fn environment() {
     assert_eq!(run(&env, "", &["echo", "next"]), out("next\n", 0));
     assert_ne!(run_with(&env, "/nosuch", &["cat"], &vec![b'x'; 200_000]), 0);
     assert_eq!(run(&env, "", &["echo", "next"]), out("next\n", 0));
+    // A builtin that ends the shell it runs in, with stdin it never read.
+    assert_eq!(run_with(&env, "", &["exit", "3"], &vec![b'x'; 200_000]), 127);
+    assert_eq!(run(&env, "", &["echo", "next"]), out("next\n", 0));
+    // Blanks at an argument's ends are its own.
+    assert_eq!(run(&env, "", &["printf", "[%s]", "  pad\t "]), out("[  pad\t ]", 0));
     assert_eq!(run(&env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
     assert_eq!(run(&env, "/tmp", &["sh", "-c", "pwd; cat f"]), out("/tmp\nkept\n", 0));
     let printf = ["printf", "%s|", "a\\b", "two\nlines"];

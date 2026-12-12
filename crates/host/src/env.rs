@@ -41,17 +41,21 @@ use std::process::{self, Command};
 /// the background with its output dropped, then each command in a
 /// subshell, its stdin the bytes that came with it (none: empty, with no
 /// process to feed it). POSIX sh (and `head -c`, which busybox and
-/// coreutils have), so it runs on any image.
+/// coreutils have), so it runs on any image. `IFS=` keeps a line's
+/// leading and trailing blanks. busybox's `head -c` reads past its count
+/// on a pipe: harmless here, since `Server::read` gives no byte past the
+/// command's. The command is `exec`'d in a subshell of its own, so a
+/// builtin (`exit`) can't skip the drain.
 const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
 unescape() { case $1 in *\\*) v=$(printf '%bx' "$1"); v=${v%x} ;; *) v=$1 ;; esac; }
-while read -r cwd && read -r n; do
+while IFS= read -r cwd && IFS= read -r n; do
   set --
-  while [ "$n" -gt 0 ]; do read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done
-  read -r len
+  while [ "$n" -gt 0 ]; do IFS= read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done
+  IFS= read -r len
   unescape "$cwd"
   if [ "$len" -gt 0 ]; then
     # All of stdin read, whatever the command takes: the next command follows.
-    head -c "$len" | (cd "${v:-.}" && "$@"; s=$?; cat > /dev/null; exit $s)
+    head -c "$len" | (cd "${v:-.}" && (exec "$@"); s=$?; cat > /dev/null; exit $s)
   else
     (if [ -n "$v" ]; then cd "$v" || exit; fi; exec "$@") </dev/null
   fi
