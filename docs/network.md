@@ -100,7 +100,7 @@ missing, so `getifaddrs` and `if_nameindex` fail, and glibc's
 resolves to its IPv6 addresses too, where a Docker container with no IPv6
 address gets IPv4 only). The programs that listed the interfaces, Postfix
 (mailman) and gloo (the torch parallelism tasks), are left out
-(`benchmark.md`).
+(the measurements).
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: flattening puts one in place of the
