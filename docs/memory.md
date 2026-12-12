@@ -46,10 +46,11 @@ and a page fault (but a shared file mapping's,
 which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. A debug build counts the heap's allocations
-(`frame::ALLOCS`): the trace's line for each syscall says how many it
-made, a page fault asserts it made none, and the syscalls tier's
-`hot_paths_allocate_nothing` runs a program doing each of them many
-times (`hot.rs`), failing on any allocation once warm.
+(`frame::ALLOCS`), and the trace's line for each syscall says how many
+were made since the previous line: the syscall's, and the page faults'
+before it. The syscalls tier's `hot_paths_allocate_nothing` runs a
+program doing each of them many times (`hot.rs`, which touches a fresh
+page before a round's syscalls), failing on any allocation once warm.
 
 The counts and the free list are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the

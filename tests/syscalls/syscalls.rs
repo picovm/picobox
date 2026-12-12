@@ -93,10 +93,10 @@ fn enosys() {
     }
 }
 
-/// The hot syscalls allocate nothing in the kernel, once warm: hot.rs's,
-/// between its two getppid calls, each with its debug build's count in the
-/// trace (none counted in release); its page faults check themselves
-/// (`mm::page_fault`).
+/// The hot syscalls and page faults allocate nothing in the kernel, once
+/// warm: hot.rs's, between its two getppid calls, each syscall's line in
+/// the trace with its debug build's count, the page faults before it
+/// included (none counted in release).
 #[test]
 fn hot_paths_allocate_nothing() {
     assert_same_as_host(&program("hot"));

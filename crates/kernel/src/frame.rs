@@ -119,8 +119,7 @@ impl KernelHeap {
 }
 
 /// The heap's allocations so far, counted in debug builds only (0 in
-/// release): hot paths make none (memory.md), as `handle_syscall`'s trace
-/// and `mm::page_fault` check.
+/// release): hot paths make none (memory.md), as the trace's lines show.
 pub static ALLOCS: Global<u64> = Global::new(0);
 
 unsafe impl GlobalAlloc for KernelHeap {

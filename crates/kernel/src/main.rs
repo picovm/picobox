@@ -134,7 +134,6 @@ extern "C" fn kmain() -> ! {
 /// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
-    let allocs = *frame::ALLOCS.get();
     proc::awaits().clear(); // a new try, which finds anew
     // A thread woken from a wait finishes the syscall it blocked in.
     let ret = match proc::woken() {
@@ -142,7 +141,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         None => syscall(frame),
     };
     if *vmm::TRACING.get() {
-        trace(frame, ret, *frame::ALLOCS.get() - allocs);
+        trace(frame, ret);
     }
     match ret {
         Err(BLOCK) => proc::block(frame),
@@ -158,12 +157,14 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
 /// thread, the number, the first three arguments, and the result (an errno
 /// negative; "wait" if it must wait, as each retry is a line of its own),
-/// and in debug builds the heap allocations it made. Read from the frame
+/// and in debug builds the heap allocations since the previous line: the
+/// syscall's, and those of the page faults before it. Read from the frame
 /// after the syscall, not saved before it (with the trace off, fork's
 /// guest instructions +2.7% saved, +2.4% this way): so execve's and
 /// rt_sigreturn's line shows the frame they loaded.
 #[cold]
-fn trace(frame: &TrapFrame, ret: Result<u64>, allocs: u64) {
+fn trace(frame: &TrapFrame, ret: Result<u64>) {
+    let allocs = *frame::ALLOCS.get() - *TRACED.get();
     let (nr, [a0, a1, a2, ..]) = (frame.rax, frame.args());
     let ret = match ret {
         Ok(v) => alloc::format!("{v:#x}"),
@@ -177,7 +178,11 @@ fn trace(frame: &TrapFrame, ret: Result<u64>, allocs: u64) {
     }
     line.push('\n');
     vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
+    *TRACED.get() = *frame::ALLOCS.get(); // the trace's own not counted
 }
+
+/// `frame::ALLOCS` at the end of the last traced syscall's line.
+static TRACED: Global<u64> = Global::new(0);
 
 /// The syscall `frame` asks for, by its number in rax.
 fn syscall(frame: &mut TrapFrame) -> Result<u64> {
