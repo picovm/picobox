@@ -43,11 +43,11 @@ Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 - It installs gcc, rustup and the pinned Rust toolchain; `./setup.sh
   --dev` also installs Kani and cargo-fuzz, for the proofs and the fuzzer,
   and python3-venv, for installing the binding.
-- On the host it makes `/dev/kvm` yours (a udev rule,
-  `/etc/udev/rules.d/60-picobox-kvm.rules`), and adds two sysctls
-  (`/etc/sysctl.d/60-picobox.conf`): `perf_event_paranoid` 1, for counting
-  the guest's instructions, and `ping_group_range` admitting your group,
-  for a guest's ping.
+- On the host, unless they already allow it, it makes `/dev/kvm` yours
+  (a udev rule, `/etc/udev/rules.d/60-picobox-kvm.rules`) and sets two
+  sysctls (`/etc/sysctl.d/60-picobox-<name>.conf`): `perf_event_paranoid`
+  1, for counting the guest's instructions, and `ping_group_range` to
+  your group, for a guest's ping.
 
 Images and live environments' records are kept in `~/.local/share/picobox`.
 
