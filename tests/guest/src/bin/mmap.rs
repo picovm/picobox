@@ -92,6 +92,9 @@ fn main() -> u64 {
     let ro = guest::syscall6(__NR_mmap, 0, 4096, PROT_READ as u64, flags as u64, u64::MAX, 0);
     let limit = guest::syscall4(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, 0, ro as u64);
     guest::println!("prlimit into read-only memory: EFAULT {}", ro > 0 && -limit == EFAULT as i64);
+    // So is the CPU mask asked for into NULL (numpy 1.16's OpenBLAS asks so).
+    let mask = guest::syscall3(__NR_sched_getaffinity, 0, 128, 0);
+    guest::println!("sched_getaffinity into NULL: {mask}");
 
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
