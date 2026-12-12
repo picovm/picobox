@@ -96,6 +96,19 @@ fn main() -> u64 {
     let at = AT_FDCWD as u64;
     let file = guest::syscall6(__NR_mmap, 0, 4096, PROT_READ as u64, MAP_PRIVATE as u64, fd, 0);
     guest::syscall3(__NR_unlinkat, at, c"data/m".as_ptr() as u64, 0);
+    // Mappings side by side, alike, are one (malloc maps each big block).
+    let lines = || {
+        let mut buf = [0u8; 16384];
+        let fd = guest::open(c"/proc/self/maps", O_RDONLY) as u64;
+        let n = guest::read(fd, &mut buf);
+        guest::close(fd);
+        buf[..n.max(0) as usize].iter().filter(|&&b| b == b'\n').count()
+    };
+    let before = lines();
+    for _ in 0..64 {
+        mmap(4096);
+    }
+    guest::println!("64 mappings alike, as at most 2 more: {}", lines() <= before + 2);
     let mut maps = [0u8; 8192];
     let fd = guest::open(c"/proc/self/maps", O_RDONLY);
     let n = guest::read(fd as u64, &mut maps).max(0) as usize;

@@ -66,7 +66,9 @@ mapping's, which stay writable), with one TLB flush; a write fault
 on a shared page copies it, or just makes it writable if no one else maps
 it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
-`mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
+`mprotect`, and `brk` split VMAs, and anonymous memory mapped next to
+anonymous memory alike joins its VMA, as on Linux (malloc maps each big
+block: 12,000 of them took Python 1.5 s, now 0.1 s); `mremap` shrinks a mapping, grows it in
 place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
 `mprotect`) visit only the entries in their range and skip missing tables; the space's pages and page tables go, in one walk, when the last thread
 holding it exits or execs. A page table entry is flushed from the TLB

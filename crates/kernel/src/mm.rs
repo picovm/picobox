@@ -139,8 +139,22 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
     let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
-    let v = Vma { start, end, prot, file, shared };
-    vmas.insert(i, v);
+    // Anonymous memory next to anonymous memory alike joins it, as on
+    // Linux: malloc maps each big block, and walks of the list (find_gap's
+    // on every mmap) grew with their count.
+    if file.is_none() {
+        let alike = |v: &Vma| v.file.is_none() && v.prot == prot;
+        let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
+        let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
+        match (below, above) {
+            (true, true) => vmas[i - 1].end = vmas.remove(i).end,
+            (true, false) => vmas[i - 1].end = end,
+            (false, true) => vmas[i].start = start,
+            (false, false) => vmas.insert(i, Vma { start, end, prot, file, shared }),
+        }
+        return;
+    }
+    vmas.insert(i, Vma { start, end, prot, file, shared });
 }
 
 /// Make `addr` a VMA boundary.
