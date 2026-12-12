@@ -159,6 +159,16 @@ pub fn vm_log(
     first
 }
 
+/// Run `cmd` on `image` once, with `--log=trace`'s line per syscall in the
+/// log: the outcome, and the log.
+pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
+    let mut host = Captured::default();
+    let mut vm = host::boot(image, &test_run(cmd, &[], "/", false), host::Log::Trace).unwrap();
+    let exit = vm.run(&mut host).unwrap();
+    let output = String::from_utf8_lossy(&host.output).into();
+    (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+}
+
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's log.
 pub fn run_on<H: Host>(

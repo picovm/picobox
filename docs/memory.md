@@ -39,6 +39,17 @@ are, else the next from the bottom. Mapped straight from physical memory,
 it could grow only into frames never handed out, and after a program of
 110 MiB ended in 128 MiB the kernel ran out with most of RAM free.
 
+Hot paths don't allocate: a syscall a program makes over and over (a
+read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
+`statx`, a futex wait), and a page fault (but a shared file mapping's,
+which may add the file's page to its map), take their memory from what
+is already there: tables sized at start, fixed buffers or the stack, or
+what they borrow in place. A debug build counts the heap's allocations
+(`frame::ALLOCS`): the trace's line for each syscall says how many it
+made, a page fault asserts it made none, and the syscalls tier's
+`hot_paths_allocate_nothing` runs a program doing each of them many
+times (`hot.rs`), failing on any allocation once warm.
+
 The counts and the free list are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the

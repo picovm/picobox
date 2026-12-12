@@ -118,8 +118,17 @@ impl KernelHeap {
     }
 }
 
+/// The heap's allocations so far, counted in debug builds only (0 in
+/// release): hot paths make none (memory.md), as `handle_syscall`'s trace
+/// and `mm::page_fault` check.
+pub static ALLOCS: Global<u64> = Global::new(0);
+
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(debug_assertions)]
+        {
+            *ALLOCS.get() += 1;
+        }
         let Some(class) = class(layout) else { return self.first_fit(layout) };
         let free = &mut self.free.get()[class];
         if !free.is_null() {

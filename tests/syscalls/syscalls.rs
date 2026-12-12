@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use host::{Exit, Mmap};
-use kernook_tests::{Content, Outcome, image_of, vm, vm_log};
+use kernook_tests::{Content, Outcome, image_of, vm, vm_log, vm_trace};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, os::unix};
@@ -91,6 +91,27 @@ fn enosys() {
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
+}
+
+/// The hot syscalls allocate nothing in the kernel, once warm: hot.rs's,
+/// between its two getppid calls, each with its debug build's count in the
+/// trace (none counted in release); its page faults check themselves
+/// (`mm::page_fault`).
+#[test]
+fn hot_paths_allocate_nothing() {
+    assert_same_as_host(&program("hot"));
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (out, log) = vm_trace(&image(&program("hot")), &["/prog"]);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let marker = |l: &&str| l.split(' ').nth(2) == Some("110"); // getppid
+    let syscalls = log.lines().filter(|l| l.contains(" = "));
+    let between: Vec<&str> =
+        syscalls.skip_while(|l| !marker(l)).skip(1).take_while(|l| !marker(l)).collect();
+    assert!(between.len() > 19 * 10, "{log}");
+    let allocating: Vec<&&str> = between.iter().filter(|l| !l.ends_with(" allocs 0")).collect();
+    assert!(allocating.is_empty(), "{allocating:#?}");
 }
 
 #[test]

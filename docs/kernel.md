@@ -88,7 +88,8 @@ even format their message. With `--log=trace` (the boot block's `trace`,
 in ns, the thread, the number, the first three arguments in hex, and the
 result (an errno negative, `wait` for a syscall that must wait, each
 retry a line of its own; execve's and rt_sigreturn's show the frame
-they loaded), in one SEND. The log isn't journaled, so a
+they loaded), and in a debug build the heap allocations it made
+(`allocs 0`: `memory.md`), in one SEND. The log isn't journaled, so a
 journal recorded without the trace replays with it.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall

@@ -207,6 +207,17 @@ pub fn futex_key(addr: u64) -> Option<u64> {
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
+    let allocs = *frame::ALLOCS.get();
+    let handled = fault(addr, write);
+    // Only a shared file mapping's may allocate: the file's new page, in
+    // its page map.
+    let shared =
+        || vma_at(&space().vmas, addr).and_then(|v| v.file.as_ref()).is_some_and(|f| f.shared);
+    debug_assert!(*frame::ALLOCS.get() == allocs || shared(), "a page fault allocated");
+    handled
+}
+
+fn fault(addr: u64, write: bool) -> bool {
     let space = space();
     let Some(v) = vma_at(&space.vmas, addr) else { return false };
     let page = addr & !(PAGE - 1);

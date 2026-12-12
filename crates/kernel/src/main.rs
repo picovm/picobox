@@ -134,13 +134,14 @@ extern "C" fn kmain() -> ! {
 /// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
+    let allocs = *frame::ALLOCS.get();
     // A thread woken from a wait finishes the syscall it blocked in.
     let ret = match proc::woken() {
         Some(ret) => ret,
         None => syscall(frame),
     };
     if *vmm::TRACING.get() {
-        trace(frame, ret);
+        trace(frame, ret, *frame::ALLOCS.get() - allocs);
     }
     match ret {
         Err(BLOCK) => proc::block(frame),
@@ -155,12 +156,13 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
 /// thread, the number, the first three arguments, and the result (an errno
-/// negative; "wait" if it must wait, as each retry is a line of its own).
-/// Read from the frame after the syscall, not saved before it (with the
-/// trace off, fork's guest instructions +2.7% saved, +2.4% this way): so
-/// execve's and rt_sigreturn's line shows the frame they loaded.
+/// negative; "wait" if it must wait, as each retry is a line of its own),
+/// and in debug builds the heap allocations it made. Read from the frame
+/// after the syscall, not saved before it (with the trace off, fork's
+/// guest instructions +2.7% saved, +2.4% this way): so execve's and
+/// rt_sigreturn's line shows the frame they loaded.
 #[cold]
-fn trace(frame: &TrapFrame, ret: Result<u64>) {
+fn trace(frame: &TrapFrame, ret: Result<u64>, allocs: u64) {
     let (nr, [a0, a1, a2, ..]) = (frame.rax, frame.args());
     let ret = match ret {
         Ok(v) => alloc::format!("{v:#x}"),
@@ -168,7 +170,11 @@ fn trace(frame: &TrapFrame, ret: Result<u64>) {
         Err(e) => alloc::format!("-{e}"),
     };
     let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
-    let line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}\n");
+    let mut line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}");
+    if cfg!(debug_assertions) {
+        line += &alloc::format!(" allocs {allocs}");
+    }
+    line.push('\n');
     vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
 }
 
