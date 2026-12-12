@@ -177,7 +177,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
-    if s.family == AF_NETLINK {
+    if let State::Netlink(_) = s.state {
         // Port id 0, the kernel's, which its answers carry too: its name
         // bound or not (`unbound_name`).
         return Ok(0);
