@@ -696,8 +696,9 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
 /// glibc, OpenSSL, numpy, and OpenBLAS choose by CPUID. A Haswell's user
 /// features, all of which Intel's Core since Haswell and AMD's since Zen 3
 /// have: x86-64-v3 (AVX2, FMA, BMI2), AES, PCLMULQDQ, ERMS, XSAVEOPT. Hosts
-/// are assumed that recent, unchecked: on an older one a program would
-/// fault on an instruction it was told exists. Not AVX-512 or ADX, which
+/// are assumed that recent: on an older one a program would fault on an
+/// instruction it was told exists; only the kernel's own are checked
+/// (picobox-host's `host_has_kernel_features`). Not AVX-512 or ADX, which
 /// hosts vary in having (Haswell lacks them); not RDRAND and RDSEED (KVM
 /// then makes them invalid instructions), the hypervisor bit, or KVM's
 /// paravirtual leaves (kvmclock reads host time): inputs the journal

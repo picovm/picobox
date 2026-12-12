@@ -32,6 +32,7 @@ opt-level = 1
 # One unit, as release: its 16 left the debug kernel 295 bytes of its room;
 # one, 442,528 bytes with it (-81 KB).
 codegen-units = 1
+rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # Our init, a file of our layer (32 KiB at most, `picobox_host::INIT_ROOM`):
 # optimized for size and stripped in a debug build too: unoptimized, with
@@ -49,9 +50,16 @@ strip = true
 panic = "abort"
 
 # One unit, as it is measured: with 16, unrelated edits moved the guest's
-# instruction counts by changing the layout.
+# instruction counts by changing the layout. The integer instructions of a
+# Haswell in the kernel's crate (debug's too), which the guest's pinned
+# CPUID has and pbox checks the host for (picobox-host's
+# `host_has_kernel_features`); no SSE or AVX, whose registers a syscall's
+# entry doesn't save. Guest instructions: fork -0.70%,
+# rm conda -0.31%, rm pycache -0.27%, walk -0.17%, the rest within 0.16%.
+# ERMS and ADX left out: no row moved, and LLVM emitted no adcx or adox.
 [profile.release.package.picobox-kernel]
 codegen-units = 1
+rustflags = ["-Ctarget-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe"]
 
 # pbox linked statically (static-pie): a start loads no libc or libgcc_s,
 # 0.27 ms of a 7 ms cold start (what it means for

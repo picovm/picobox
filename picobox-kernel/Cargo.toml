@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 # Its build settings live where Cargo takes them: its profile (opt-level 1
-# in dev builds, one codegen unit in release, the build-override's for the
-# rest) in the workspace's Cargo.toml, its target in picobox-host's
-# Cargo.toml (which depends on it as a binary), its rustflags in
-# .cargo/config.toml, and its link layout in build.rs.
+# in dev builds, one codegen unit, its target features, the build-override's
+# for the rest) in the workspace's Cargo.toml, its target in picobox-host's
+# Cargo.toml (which depends on it as a binary), the bare-metal target's
+# rustflags in .cargo/config.toml, and its link layout in build.rs.
 
 [dependencies]
 picobox-image.workspace = true

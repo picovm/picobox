@@ -154,7 +154,32 @@ pub fn boot(layers: &[ImageFile], run: &Run, console: bool) -> Result<Vm, Box<dy
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
+    host_has_kernel_features()?;
     Vm::new(&image(layers)?, run.ram, &boot)
+}
+
+/// The host's support of each feature the kernel is built to use
+/// (Cargo.toml's `target-feature`s, which the guest's pinned CPUID has
+/// too).
+fn kernel_features() -> [(&'static str, bool); 5] {
+    [
+        ("popcnt", is_x86_feature_detected!("popcnt")),
+        ("lzcnt", is_x86_feature_detected!("lzcnt")),
+        ("bmi1", is_x86_feature_detected!("bmi1")),
+        ("bmi2", is_x86_feature_detected!("bmi2")),
+        ("movbe", is_x86_feature_detected!("movbe")),
+    ]
+}
+
+/// A host without one of the kernel's features is refused, by name, before
+/// a VM boots or a checkpoint is restored: the kernel would fault at its
+/// first use of it, or, for lzcnt and tzcnt (bmi1), which an older CPU
+/// runs as bsr and bsf, compute wrongly.
+pub(crate) fn host_has_kernel_features() -> Result<(), String> {
+    match kernel_features().into_iter().find(|&(_, has)| !has) {
+        Some((name, _)) => Err(format!("the host CPU lacks {name}, which pbox's kernel uses")),
+        None => Ok(()),
+    }
 }
 
 /// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
@@ -298,6 +323,19 @@ pub fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host is checked for exactly the features the kernel is built
+    /// with (Cargo.toml's two kernel profiles), which this host has.
+    #[test]
+    fn the_host_check_names_the_kernels_features() {
+        let manifest = include_str!("../../Cargo.toml");
+        let kernel = |line: &&str| line.contains("-Ctarget-feature=+popcnt");
+        let built: Vec<&str> = manifest.lines().filter(kernel).collect();
+        let names = kernel_features().map(|(name, _)| format!("+{name}"));
+        let checked = format!("rustflags = [\"-Ctarget-feature={}\"]", names.join(","));
+        assert_eq!(built, [checked.as_str(); 2], "the dev and release kernel profiles");
+        host_has_kernel_features().unwrap();
+    }
 
     /// Each limit is the most it takes, and one past it is refused.
     #[test]

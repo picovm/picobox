@@ -413,8 +413,13 @@ alone (measured with Ubuntu 24.04's `/bin/true`),
 and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the direct map's, which the kernel's first GiB, the most RAM and the most image fit in). Hosts are assumed at least that recent, Intel's Core since Haswell
-or AMD's since Zen 3, which have all of it; nothing checks: on an older
-host a program would fault on an instruction the guest was told exists.
+or AMD's since Zen 3, which have all of it. The kernel's crate is
+built for them too, with POPCNT, LZCNT, BMI1, BMI2, and MOVBE (Cargo.toml's
+kernel profiles; integer instructions only: its code leaves the program's
+SSE and AVX registers alone, which a syscall's entry doesn't save), and
+pbox refuses a host without any of them, by name, before it boots a VM
+or restores a checkpoint (picobox-host's `host_has_kernel_features`). Nothing checks the rest: on an
+older host a program would fault on an instruction the guest was told exists.
 Left out: AVX-512, ADX, and the like, which current hosts vary in having
 (Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid
 instructions, SIGILL, but AMD's KVM can't trap RDRAND or RDSEED, so there they still work),

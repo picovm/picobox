@@ -457,7 +457,7 @@ torch-pipeline-parallelism passes, its torch-tensor-parallelism hangs on
 the wake's yield), emulators and VMs run inside the
 environment (qemu's TCG: Terminal-Bench 2's qemu-startup and
 qemu-alpine-ssh), and architectures and hosts other than x86-64 no
-older than Intel's Haswell or AMD's Zen 3 (no checks for older hosts). A
+older than Intel's Haswell or AMD's Zen 3 (pbox refuses a host without the kernel's own POPCNT, LZCNT, BMI1, BMI2, or MOVBE; the rest unchecked). A
 failure ends the process that caused it, but for two: RAM's limit is the
 VM's (out of memory in the kernel ends the run: a fault in kernel mode,
 as a syscall's copy, the kernel's own memory, as page tables made

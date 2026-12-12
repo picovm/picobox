@@ -89,6 +89,7 @@ pub fn read(
     image: &[crate::ImageFile],
     kept: bool,
 ) -> io::Result<Frozen> {
+    crate::host_has_kernel_features().map_err(io::Error::other)?;
     let ram = header.run.ram;
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
