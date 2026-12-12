@@ -173,7 +173,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
         __NR_ptrace => Err(missing!(EPERM, "ptrace {a0}")),
         __NR_rseq => Err(missing!(ENOSYS, "rseq")), // glibc copes
-        __NR_set_robust_list => Err(ENOSYS),        // glibc copes
+        __NR_set_robust_list => Err(missing!(ENOSYS, "set_robust_list")), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
         __NR_prlimit64 => process::prlimit64(a1, a2, a3),

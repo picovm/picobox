@@ -6,7 +6,7 @@
 //! other calls that aren't there (clone's and clone3's among them); a
 //! clone whose parent's tid is at a bad address makes the child anyway;
 //! mremap's MREMAP_DONTUNMAP, a socket's timeouts, and its SO_LINGER
-//! (twice) and SO_REUSEADDR; rseq.
+//! (twice) and SO_REUSEADDR; rseq and set_robust_list.
 //! Then 257 syscalls not there, each once.
 
 #![no_std]
@@ -109,8 +109,10 @@ fn main() -> u64 {
     // memory so): of a pid not there, so the host traces nothing.
     const PTRACE_PEEKDATA: u64 = 2;
     let _ = guest::syscall4(__NR_ptrace, PTRACE_PEEKDATA, 999_999, 0, 0);
-    // glibc's rseq registration, with no area (EINVAL natively).
+    // glibc's rseq registration, with no area (EINVAL natively), and its
+    // robust list's, with none (natively unregisters, 24 its head's size).
     let _ = guest::syscall4(__NR_rseq, 0, 0, 0, 0);
+    let _ = guest::syscall3(__NR_set_robust_list, 0, 24, 0);
     let shared = (CLONE_FILES | CLONE_SIGHAND) as u64;
     if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
         return 1;
