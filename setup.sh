@@ -3,7 +3,7 @@
 # with KVM and Linux 7.0, not 24.04's stock 6.8: docs/vmm.md); then
 # `cargo install --locked --path crates/host` installs it.
 # With --all, also the runtimes ./test.sh --all and the benchmark compare
-# against: podman and gVisor.
+# against: podman, docker, and gVisor.
 set -e
 cd "$(dirname "$0")"
 
@@ -21,6 +21,8 @@ apt_install $missing
 if [ "$1" = --all ]; then
 	missing=
 	command -v podman >/dev/null || missing="$missing podman"
+	command -v docker >/dev/null || missing="$missing docker.io"
+	command -v setfacl >/dev/null || missing="$missing acl"
 	# gVisor (runsc) from its apt suite for one release, so an upgrade never
 	# changes what the numbers are measured against. Its key needs curl.
 	gvisor=20261012
@@ -31,6 +33,11 @@ if [ "$1" = --all ]; then
 		missing="$missing runsc"
 	fi
 	apt_install $missing
+	# Docker's daemon (rootful), and its socket for us alone: an ACL takes
+	# effect at once, where the docker group needs a new login; it is
+	# root's power, as sudo already is. Until the daemon restarts.
+	sudo systemctl enable -q --now docker
+	sudo setfacl -m "u:$(id -un):rw" /var/run/docker.sock
 fi
 
 if ! command -v rustup >/dev/null; then
