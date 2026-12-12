@@ -231,6 +231,7 @@ host faulting pages in.
 | `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
 | `nook exec [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment: its output (stderr merged), then its exit code. |
 | `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
+| `nook branch <journal> --at <k>` | A new environment as a recorded one (`--record`) was after its k-th command: its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
 | `nook put <id> <path>`, `nook get <id> <path>` | Write stdin to a file in an environment, or print one; any bytes. |

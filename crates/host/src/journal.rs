@@ -1,7 +1,9 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
 //! what ran and when (see `Header`), then a record per read of
-//! stdin (`I`, then `T`: when it came) and per network answer (`N`); at
+//! stdin (`I`, then `T`: when it came) and per network answer (`N`), and
+//! in a live environment's a `C`, with no fields, where each wait for a
+//! command begins (a step: `Record::mark`, where a replay can stop); at
 //! the end come `E`, the exit (u16: the code, or `PANICKED` for a
 //! kernel panic), and a hash (u64) of all the run sent out: its output,
 //! errors, and network requests. The guest is deterministic, so the same image,
@@ -90,8 +92,20 @@ impl<H: Host, W: Write> Record<H, W> {
         self.out.write_all(&record)
     }
 
+    /// A journal's recording continued in `out`, after a replay of its
+    /// first records (`Replay::until`) that sent out `sent`: the header is
+    /// already there, and the hash goes on from where it was.
+    pub fn continued(host: H, out: W, sent: u64) -> Self {
+        Record { host, out, sent: Sent(sent) }
+    }
+
     pub fn host(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    /// A step: an environment begins to wait for its next command.
+    pub fn mark(&mut self) -> io::Result<()> {
+        self.out.write_all(b"C")
     }
 
     /// Record to `out` from now on (a forked copy's own journal).
@@ -192,6 +206,10 @@ pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
     sent: Sent,
+    /// The steps (`C` records) passed.
+    steps: usize,
+    /// Pause at this step, instead of going past it (`until`).
+    until: Option<usize>,
 }
 
 fn diverged(what: &str) -> io::Error {
@@ -200,7 +218,22 @@ fn diverged(what: &str) -> io::Error {
 
 impl<'a, H: Host> Replay<'a, H> {
     pub fn new(host: H, records: &'a [u8]) -> Self {
-        Replay { host, records, sent: Sent::new() }
+        Replay { host, records, sent: Sent::new(), steps: 0, until: None }
+    }
+
+    /// Pause the run at its `step`-th step (`Exit::Paused`), the journal
+    /// read up to and including it: then `rest` is what is left of it, and
+    /// `sent` the hash so far.
+    pub fn until(self, step: usize) -> Self {
+        Replay { until: Some(step), ..self }
+    }
+
+    pub fn rest(&self) -> &'a [u8] {
+        self.records
+    }
+
+    pub fn sent(&self) -> u64 {
+        self.sent.0
     }
 
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
@@ -256,6 +289,13 @@ impl<H: Host> Host for Replay<'_, H> {
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.records.first() == Some(&b'C') {
+            self.take(1)?;
+            self.steps += 1;
+            if self.until == Some(self.steps) {
+                return Err(io::ErrorKind::Interrupted.into()); // pause here
+            }
+        }
         let bytes = self.next(b'I', "the program read input")?;
         Self::answer(bytes, buf)
     }

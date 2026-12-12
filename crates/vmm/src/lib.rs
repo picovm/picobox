@@ -293,6 +293,7 @@ impl Vm {
                         (NET_SOCKET..=NET_WAIT, _) => {
                             let request = buf[..len].to_vec(); // the answer goes in buf
                             host.net(&mut self.net, &request, buf)?;
+                            self.net.answered(&request, buf);
                             continue;
                         }
                         _ => unreachable!("request op {op}"),

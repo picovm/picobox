@@ -45,6 +45,18 @@ impl Net {
         }
     }
 
+    /// After the host answered `request`: a socket made without us (a
+    /// replay answers from its journal) is numbered here too, and gone, so
+    /// that when the run goes on live (a branch of a recording) its new
+    /// sockets don't take the replayed ones' numbers, which answer as
+    /// reset.
+    pub(crate) fn answered(&mut self, request: &[u8], answer: &[u8]) {
+        let made = read_head::<Answer>(answer).result;
+        if read_head::<Request>(request).op == NET_SOCKET && made >= self.sockets.len() as i64 {
+            self.sockets.resize_with(made as usize + 1, || Socket::Gone);
+        }
+    }
+
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let now = crate::host_time();
@@ -197,7 +209,8 @@ mod tests {
     }
 
     /// In a forked copy, the parent's sockets answer as reset, and a wait
-    /// for them returns at once, so the program finds out.
+    /// for them returns at once, so the program finds out; a socket a
+    /// replay made answers so once the run goes on live.
     #[test]
     fn reset() {
         let mut net = Net::default();
@@ -212,5 +225,12 @@ mod tests {
         let (_, answer) = call(&mut net, &wait);
         let revents = u32::from_le_bytes(answer[ANSWER_HEAD..][..4].try_into().unwrap());
         assert_eq!(revents as i16, libc::POLLERR | libc::POLLHUP);
+        // So does one a replay made (`answered`, its number from the
+        // journal), and the next made here takes the number after it.
+        let mut made = [0u8; ANSWER_HEAD];
+        write_head(&mut made, Answer { result: 1, time: 0 });
+        net.answered(&[NET_SOCKET.to_le_bytes(), [0; 4]].concat(), &made);
+        assert_eq!(call(&mut net, &[NET_RECV, 1, 16, 0]).0, -libc::ECONNRESET as i64);
+        assert_eq!(call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0, 2);
     }
 }

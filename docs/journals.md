@@ -38,6 +38,29 @@ time and which socket is ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
+## Steps, and branching a recording
+
+A recorded live environment marks each step in its journal: a `C`
+record, with no fields, where each wait for a command begins (the
+server pauses there, `Server::read`, and `serve` writes it,
+`Record::mark`), so the first is the wait for the first command and
+the k+1-th the wait after the k-th. A replay passes them by.
+`nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
+starts a new environment as the recorded one was after its k-th
+command: its VM replays the journal (`Replay::until`), pauses at the
+k+1-th mark, and from there serves as any environment does, journaling
+to `<journal>.<id>`: the recording up to the mark, then its own records,
+its hash going on from the replay's (`Record::continued`), so it
+replays from the start and branches in turn. Replay waits for nothing
+recorded (a model's thinking, the network), so reaching step k costs
+only the compute of the first k commands. Sockets the run made before
+the mark are numbered as a live run would number them, gone
+(`Net::answered`): in the branch they answer `ECONNRESET`, as a branch's
+copy's do (`running.md`), and new ones take the next numbers. Nothing
+checks the replay against the recording before the mark: the hash is
+checked only at a journal's end, which a branch never reaches; a replay
+that asked for a different kind of input fails at once.
+
 ## Reading one (`trace.rs`)
 
 A journal is inputs and a hash, not readable on its own; `nook replay

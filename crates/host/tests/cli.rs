@@ -329,6 +329,46 @@ fn restore_journals() {
     }
 }
 
+/// A recorded environment branched at its k-th command (`nook branch
+/// <journal> --at <k>`): after the first of two, the branch has what that
+/// one left and goes on apart, and its journal replays the recording's
+/// first command and its own, and branches in turn; at 0, it is as it started; past the last
+/// command, there is no such step.
+#[test]
+fn branch_a_recording() {
+    let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "sh", "-c", "echo one > /f"]);
+    nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
+    nook(&["stop", id]);
+    let branch = nook(&["branch", &journal, "--at", "1"]);
+    let branch = branch.trim();
+    assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
+    assert_eq!(nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]), "one\nthree\n");
+    nook(&["stop", branch]);
+    let replay = nook_command().args(["replay", &format!("{journal}.{branch}")]).output().unwrap();
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+    let replayed = String::from_utf8(replay.stdout).unwrap();
+    assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
+    assert!(!replayed.contains("two"), "{replayed}");
+    // The branch's journal numbers its steps on from the recording's: its
+    // third command was its own second.
+    let again = nook(&["branch", &format!("{journal}.{branch}"), "--at", "3"]);
+    let again = again.trim();
+    assert_eq!(nook(&["exec", again, "cat", "/f"]), "one\nthree\n");
+    nook(&["stop", again]);
+
+    let start = nook(&["branch", &journal, "--at", "0"]);
+    let start = start.trim();
+    assert_eq!(nook(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
+    nook(&["stop", start]);
+    let past = nook_command().args(["branch", &journal, "--at", "3"]).output().unwrap();
+    assert!(!past.status.success());
+    let why = String::from_utf8_lossy(&past.stderr);
+    assert!(why.contains("no step 3"), "{why}");
+}
+
 /// Stdin arrives whole and in order, and ends, whether a program takes
 /// it a byte at a time (a shell's `read`, which must not take past the
 /// line) or in big reads (`cat`), across the kernel's reads of the

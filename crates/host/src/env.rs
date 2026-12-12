@@ -63,6 +63,13 @@ pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
     head.into_iter().chain(cmd.iter().cloned()).collect()
 }
 
+/// The nonce of an environment's guest command (`command`'s): in its
+/// script where the template has `NONCE`, up to the space after it.
+pub fn nonce(cmd: &[String]) -> &str {
+    let at = SERVER.find("NONCE").unwrap();
+    cmd[2][at..].split(' ').next().unwrap()
+}
+
 /// `cmd` under `env` setting `vars` (`K=V`), as `nook exec -e` runs it.
 pub fn argv(vars: &[&str], cmd: &[&str]) -> Vec<String> {
     let env = (!vars.is_empty()).then_some("env");
@@ -104,6 +111,11 @@ pub struct Server {
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
+    /// Steps are marked in the journal (it is recorded somewhere: `serve`).
+    marks: bool,
+    /// This wait for a command is marked; `stepping`, its mark is due.
+    marked: bool,
+    stepping: bool,
 }
 
 impl Server {
@@ -118,7 +130,17 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
+            marks: false,
+            marked: false,
+            stepping: false,
         }
+    }
+
+    /// Resuming in a wait its journal already marks (a branch of a
+    /// recording, `Replay::until`).
+    pub fn in_marked_wait(mut self) -> Self {
+        self.marked = true;
+        self
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -172,6 +194,12 @@ impl Host for Server {
     /// The server asks for its next command: wait for a client.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.request.is_empty() {
+            if self.marks && !self.marked {
+                // A step: `serve` marks it in the journal first.
+                self.marked = true;
+                self.stepping = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let (mut client, _) = self.listener.accept()?;
             let mut ask = Vec::new();
             client.read_to_end(&mut ask)?;
@@ -179,6 +207,7 @@ impl Host for Server {
                 Some((b'x', request)) => {
                     self.request = request.to_vec();
                     self.client = Some(client);
+                    self.marked = false; // the next wait is a step of its own
                 }
                 Some((b's', _)) => {
                     self.stopper = Some(client);
@@ -219,10 +248,17 @@ type Served = Record<Server, Box<dyn Write>>;
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    // A journal not written anywhere needs no steps.
+    host.host().marks = record.is_some();
     let exit = loop {
         let exit = vm.run(&mut host)?;
         if exit != Exit::Paused {
             break exit;
+        }
+        if host.host().stepping {
+            host.host().stepping = false;
+            host.mark()?;
+            continue;
         }
         let (ask, client) = host.host().paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };

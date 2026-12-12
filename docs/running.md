@@ -104,7 +104,9 @@ between commands, not inside a download.
 The journal (with `--record`) is copied as it stands to `<file>.<id>`,
 which the copy goes on writing (and a branch of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
-record at a time, so the copy has all of it.
+record at a time, so the copy has all of it. A recorded environment can also be branched
+after it is gone, from its journal at any step (`nook branch <journal>
+--at <k>`, `journals.md`).
 
 Costs (the benchmarks):
 the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory
