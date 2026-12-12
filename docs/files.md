@@ -583,7 +583,9 @@ into (`fs::name_it`, which gives every name, its dentry then 0, and `from_image`
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
-path is printed (`fs::path_of`) parent by parent, each inode's name in
+path is printed (`fs::path_of`) parent by parent, in a loop up them
+(the kernel's one stack has no guard page; getcwd of one past PATH_MAX
+is ENAMETOOLONG, as Linux's), each inode's name in
 its parent being the metadata's dentry it was first found by
 (the place's `dentry`, set as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has

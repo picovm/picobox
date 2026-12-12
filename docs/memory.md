@@ -85,6 +85,9 @@ an idle shell's heap (552 KB on a SWE-bench django image).
 When RAM is all used, by a program's page or the kernel's, the run ends,
 killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
 panic. The limit is the VM's: a harness that needs more raises `-m`.
+A shared mapping's page the file can't be given (RAM full, or a page
+too far past the file's end for its page map) is the process's SIGBUS,
+as Linux's past a file's end, not the run's end.
 Guest RAM is `MAP_NORESERVE`, so `-m` can exceed what the host backs,
 and if the host runs out first, its OOM killer ends a process chosen by
 the whole host's load (not the same every run, and maybe another
