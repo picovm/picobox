@@ -207,7 +207,9 @@ last process to let go of it frees it, off its page tables first
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see
 each other at once (mvnd's client and its daemon meet in a shared file;
-Go's linker writes its output so). Shared anonymous memory is such a
+Go's linker writes its output so); one of a file open only to read
+can't be made writable, at `mmap` or by `mprotect` (`EACCES`, the VMA's
+`may_write`). Shared anonymous memory is such a
 file too, one no directory holds (as Linux's shmem; `/dev/zero
 (deleted)` in `/proc/self/maps`), so a process and its forks share it
 (Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's, as every file's new

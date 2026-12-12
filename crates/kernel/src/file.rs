@@ -568,13 +568,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     Ok(written)
 }
 
-/// The file behind `fd`, for mmap.
-pub fn mappable(fd: u64) -> Result<InodeRef> {
+/// The file behind `fd`, for mmap, and whether `fd` may write it.
+pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
     let f = fd::get(fd)?;
     let f = f.borrow();
     let inode = f.inode().ok_or(ENODEV)?;
     match (&inode.borrow().kind, f.flags & O_ACCMODE) {
-        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(inode.clone()),
+        (Kind::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
         (Kind::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }

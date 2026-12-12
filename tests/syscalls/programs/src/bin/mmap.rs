@@ -308,6 +308,29 @@ fn main() -> u64 {
     let mut back = [0u64; 3];
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("written back: {back:?}");
+    // A file open only to read maps shared, but not writable, at mmap or
+    // by mprotect after (EACCES), where a write would change the file; a
+    // private mapping of it is writable.
+    let path = c"data/read-only".as_ptr() as u64;
+    let flags = (O_WRONLY | O_CREAT) as u64;
+    let made = guest::syscall4(__NR_openat, AT_FDCWD as u64, path, flags, 0o644) as u64;
+    guest::write(made, &[0; 4096]);
+    guest::close(made);
+    let ro = guest::open(c"data/read-only", O_RDONLY) as u64;
+    let map =
+        |prot: u64, flags: u32| guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, ro, 0);
+    let eacces = |r: i64| -r == EACCES as i64;
+    let writable = map(shared, MAP_SHARED);
+    let read = map(PROT_READ as u64, MAP_SHARED);
+    let made_writable = guest::syscall3(__NR_mprotect, read as u64, 4096, shared);
+    let private = map(shared, MAP_PRIVATE);
+    guest::println!(
+        "open to read, shared and writable: EACCES {}, made so: EACCES {}; private: {}",
+        eacces(writable),
+        eacces(made_writable),
+        private > 0
+    );
+    guest::close(ro);
 
     // Shared anonymous memory is shared across fork, pages touched before
     // it and after (Python's mmap.mmap(-1, n), then os.fork), and
