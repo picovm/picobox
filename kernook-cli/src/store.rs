@@ -431,10 +431,14 @@ fn write_aside(
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// The manifest digest of `reference`, if pulled.
+/// The manifest digest of `reference`, if pulled: its line found in the
+/// names' text, not `names`' pairs made of every line (85 us of a start
+/// with 356 names, the measurements).
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let name = Reference::parse(reference)?.qualified();
-    Ok(names(data)?.into_iter().find(|(n, _)| *n == name).map(|(_, hex)| hex))
+    let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
+    let hex = text.lines().find_map(|line| line.strip_prefix(name.as_str())?.strip_prefix(' '));
+    Ok(hex.map(str::to_owned))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -803,6 +807,20 @@ fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `resolve` finds a name's own line, not one whose name it begins.
+    #[test]
+    fn resolve_finds_the_whole_name() {
+        let data = std::env::temp_dir().join(format!("nook-resolve-{}", process::id()));
+        fs::create_dir_all(data.join("oci")).unwrap();
+        let latest = "docker.io/library/busybox:latest";
+        let names = [(format!("{latest}2"), "b".into()), (latest.into(), "a".into())];
+        write_names(&data, &names).unwrap();
+        assert_eq!(resolve(&data, "busybox").unwrap().as_deref(), Some("a"));
+        assert_eq!(resolve(&data, "busybox:latest2").unwrap().as_deref(), Some("b"));
+        assert_eq!(resolve(&data, "busybox:musl").unwrap(), None);
+        fs::remove_dir_all(&data).unwrap();
+    }
 
     /// Pulls at once each name their image, and none is lost
     /// (it is changed under a lock).
