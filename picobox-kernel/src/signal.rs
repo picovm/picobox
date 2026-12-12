@@ -447,7 +447,7 @@ pub fn deliver(regs: &mut Regs) {
     // next one runs, and its own signal is looked at here, not in a nested
     // call inside `kill_current`, which could run the stack out
     // (killmany.rs). After a signal that does nothing, the same thread's
-    // next signal is looked at (sigscan.rs).
+    // next signal is looked at (sigunblock.rs).
     loop {
         let t = current();
         // `after_syscall` resets a finished syscall's waits; a thread just

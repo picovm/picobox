@@ -15,7 +15,7 @@ counter that advances 10 µs (`time::CHARGE`) as each syscall is done
 is charged once, as it is done, however many times the kernel ran it
 again meanwhile, so a program's clock doesn't depend on how it was
 woken. A program's work so takes time by its own calls, the same on
-every replay: a loop of syscalls (a zero-timeout `select`, as `spin.rs`
+every replay: a loop of syscalls (a zero-timeout `select`, as `spinsleeper.rs`
 does) lets a sleeper beside it wake, and work raced against a timer can
 lose, as on Linux. Work between syscalls (pure compute) still takes
 no time (below). A `sched_yield` with no other

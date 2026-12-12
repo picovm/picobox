@@ -1,1 +1,3 @@
 exit 38
+MSG_WAITALL: 2
+MAP_32BIT: mapped true

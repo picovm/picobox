@@ -947,7 +947,7 @@ fn without_name(w: WalkEnd) -> Result<WalkEnd<'static>> {
 /// aside ("" for "/"). A dot name (".", "..", "") is never made or
 /// moved: the walk ends there with `found` set and `spot` EINVAL, so
 /// `vacant_spot` gives EEXIST (create, link) and `rename`/`remove` stop at
-/// `spot` before the name is used (dirs.rs's `dots`).
+/// `spot` before the name is used (layerdirs.rs's `dots`).
 fn last_name(path: &[u8]) -> &[u8] {
     path.rsplit(|&b| b == b'/').find(|name| !name.is_empty()).unwrap_or_default()
 }

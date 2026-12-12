@@ -123,7 +123,7 @@ beside its `Run`, the slice's start, and the signal and alarm check
 | Reason | When | Then |
 |---|---|---|
 | Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle_until_event`) for the host channels others await, that time passing |
-| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so without this a poller spinning for another's write would run out its slice each handoff (LMbench's `benchmp` child, polling its pipe for its parent's bytes; `handoff.rs`). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
+| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so without this a poller spinning for another's write would run out its slice each handoff (LMbench's `benchmp` child, polling its pipe for its parent's bytes; `pollhandoff.rs`). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`pollhandoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
 | Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::futex_wake`; every other wake leaves the waker running) | as Yield, the woken first: without it, a waker that computes on without syscalls would keep them waiting (node's optimizing compiler's thread would never get to run) |
 | Block | it can't go on: waiting, or exited | the next that can, or `idle_until_event` until one can |
 | Slice | 10 ms of virtual time (`SLICE`: 1,000 syscalls, or emulated rdtscs and rdtscps, at 10 µs each: `after_rdtsc`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
@@ -166,7 +166,7 @@ its length is the one that count had.
 A thread that computes without syscalls keeps the CPU, the others
 waiting until it makes one (a Python thread spinning while its GIL's
 waiter sleeps on a timed futex: pytest's capture test): nothing stops a
-program between its calls (`spinner.rs`), so a timer in the guest never
+program between its calls (`slice.rs`), so a timer in the guest never
 fires around such a loop either.
 
 `fork` creates a process with a copy of the memory; `vfork` and
@@ -355,7 +355,7 @@ ignored, logged as missing. A signal the process ignores
 is dropped when sent, but not one it blocks, whose handler may change
 before it is unblocked; unblocked, it is dropped and the next one
 waiting is taken at once, in the same mask, as Linux's `get_signal`
-goes on (`sigscan.rs`); a wait's mask (`rt_sigsuspend`'s) goes back
+goes on (`sigunblock.rs`); a wait's mask (`rt_sigsuspend`'s) goes back
 only once none is left. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
 sends SIGPIPE to the writer ([files.md](files.md)).

@@ -32,14 +32,14 @@ const FIXTURE: &[(&str, Content)] = &[
     ("data/sub/inner.txt", Content::File(b"inner\n", 0o600)),
     ("data/hello.txt", Content::File(b"hello world\n", 0o644)),
     ("data/link", Content::Symlink("hello.txt")),
-    // dirs.rs's: a directory of names to remove, add, and rename over.
+    // layerdirs.rs's: a directory of names to remove, add, and rename over.
     ("lower/sub/inner", Content::File(b"sub/inner\n", 0o644)),
     ("lower/abcdefgh1", Content::File(b"abcdefgh1\n", 0o644)),
     ("lower/b", Content::File(b"b\n", 0o644)),
     ("lower/d", Content::File(b"d\n", 0o644)),
     ("lower/f", Content::File(b"f\n", 0o644)),
     ("lower/link", Content::Symlink("b")),
-    // dirs.rs's: a directory to move away from its parent, with one under it.
+    // layerdirs.rs's: a directory to move away from its parent, with one under it.
     ("moving/dir/sub/f", Content::File(b"f\n", 0o644)),
     // copyup.rs's: 64 pages and some.
     ("data/big", Content::File(&[b'x'; 64 * 4096 + 100], 0o644)),
@@ -194,6 +194,8 @@ fn enosys() {
     // without (SO_REUSEADDR, 2), not at all.
     assert_eq!(log.matches("missing setsockopt(1, 13)\n").count(), 1, "{log}");
     assert!(!log.contains("missing setsockopt(1, 2)\n"), "{log}");
+    assert!(log.contains("missing recv's flags 0x140"), "{log}");
+    assert!(log.contains("missing mmap's MAP_32BIT"), "{log}");
     // Past the 256 the kernel remembers, each is logged still.
     for nr in 1000..1257 {
         assert!(log.contains(&format!("missing syscall {nr}\n")), "syscall {nr}: {log}");
@@ -253,12 +255,12 @@ fn elfbounds() {
     assert_same_as_host(&program("elfbounds"));
 }
 
-/// reaped.rs's children of a parent ignoring SIGCHLD are reaped as on the
+/// autoreap.rs's children of a parent ignoring SIGCHLD are reaped as on the
 /// host, and the stop signals it sends, ignored, are logged.
 #[test]
 fn reaped() {
-    assert_same_as_host(&program("reaped"));
-    let (_, log) = vm_console(image(&program("reaped")), &["/prog"], &[], "/", None);
+    assert_same_as_host(&program("autoreap"));
+    let (_, log) = vm_console(image(&program("autoreap")), &["/prog"], &[], "/", None);
     for sig in [19, 20, 21, 22] {
         let line = format!("missing signal {sig}'s stop (ignored)");
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
@@ -323,7 +325,7 @@ fn a_trace_changes_nothing() {
 /// `handle_syscall`, its rip named by symbol, and the stack's top word.
 #[test]
 fn a_report_names_where_the_kernel_is() {
-    let image = image(&program("hot"));
+    let image = image(&program("syscallregs"));
     let mut vm = picobox_host::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
     picobox_host::trace::probe(&vm, &[picobox_host::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
@@ -371,11 +373,11 @@ fn a_trace_follows_thread_switches() {
     assert!(rising && times[0] < times[times.len() - 1], "{times:?}");
 }
 
-/// A wait past its deadline ends once and isn't tried again: timedout.rs's
+/// A wait past its deadline ends once and isn't tried again: timeoutonce.rs's
 /// poll (0 ready) and futex wait (ETIMEDOUT).
 #[test]
 fn a_timed_out_wait_ends_once() {
-    let Some(lines) = marked("timedout") else { return };
+    let Some(lines) = marked("timeoutonce") else { return };
     // A line: position, time, tid, name, three arguments, "=", the result.
     let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
     let others = fields.filter(|f| f[2] != "0");
@@ -386,17 +388,17 @@ fn a_timed_out_wait_ends_once() {
 }
 
 /// Threads with one deadline wake in slot order, the same in replay, and a
-/// deadline gone with its wait wakes nothing: deadlines.rs's four sleepers
+/// deadline gone with its wait wakes nothing: deadlineorder.rs's four sleepers
 /// and its poller's second poll. In the VM only: the order is the run's.
 #[test]
 fn deadlines_wake_in_order_and_once() {
-    let out = run_in_vm(&program("deadlines"));
+    let out = run_in_vm(&program("deadlineorder"));
     let expected = "woke 0123, polls [1, 0]\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
     if !cfg!(debug_assertions) || !has_pmu() {
         return;
     }
-    let (_, trace) = vm_trace(image(&program("deadlines")), &["/prog"]);
+    let (_, trace) = vm_trace(image(&program("deadlineorder")), &["/prog"]);
     // A line: position, time, tid, name, three arguments, "=", the result.
     let tries = |name: &str| -> Vec<String> {
         let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
@@ -409,12 +411,12 @@ fn deadlines_wake_in_order_and_once() {
     assert_eq!(sleeps, [["0x0"; 4], ["wait"; 4]].concat(), "{trace}");
 }
 
-/// A wait is woken by its own event and no other: unrelated.rs's epoll_wait
+/// A wait is woken by its own event and no other: ownevent.rs's epoll_wait
 /// and accept are each tried again only when connected to, not at a
 /// child's or thread's exit or another process's signal.
 #[test]
 fn a_wait_wakes_for_its_own_event() {
-    let Some(lines) = marked("unrelated") else { return };
+    let Some(lines) = marked("ownevent") else { return };
     let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
     let waiters = fields.filter(|f| ["1", "2"].contains(&f[2]));
     let tries: Vec<String> = waiters.map(|f| format!("{} {} {}", f[2], f[3], f[8])).collect();
@@ -440,21 +442,21 @@ fn an_alarm_fires_when_due() {
 
 /// A yield with nothing else to run lets 1 ms of virtual time pass, not
 /// up to the next deadline (stress-ng yields under a long alarm):
-/// yields.rs yields about 2,000 times under a 2 s alarm.
+/// loneyield.rs yields about 2,000 times under a 2 s alarm.
 #[test]
 fn a_lone_yield_lets_a_millisecond_pass() {
-    let out = run_in_vm(&program("yields"));
+    let out = run_in_vm(&program("loneyield"));
     let yields: u64 = out.output.trim().parse().unwrap();
     assert!((1_900..=2_100).contains(&yields), "{yields} yields before the alarm");
 }
 
 /// A zero-timeout poll that finds nothing lets a queued thread run
-/// (LMbench's benchmp polls so): handoff.rs's child polls with select until
+/// (LMbench's benchmp polls so): pollhandoff.rs's child polls with select until
 /// its parent writes, a poll or so. Alone, a poller doesn't yield, which
 /// would wait 1 ms a poll: 100 polls take about 1 ms, not 100.
 #[test]
 fn a_zero_timeout_poll_lets_others_run() {
-    let out = run_in_vm(&program("handoff"));
+    let out = run_in_vm(&program("pollhandoff"));
     let (lone_us, most) = out.output.trim().split_once('\n').unwrap();
     let lone_us: u64 = lone_us.parse().unwrap();
     let most: u64 = most.parse().unwrap();
@@ -463,11 +465,11 @@ fn a_zero_timeout_poll_lets_others_run() {
 }
 
 /// A change wakes the threads waiting on what changed, not every blocked
-/// one: in wakes.rs, a pipe write or close wakes one of four readers, and
+/// one: in pipewake.rs, a pipe write or close wakes one of four readers, and
 /// the sleeper tries only twice, to sleep and at its time.
 #[test]
 fn a_change_wakes_its_waiters() {
-    let Some(lines) = marked("wakes") else { return };
+    let Some(lines) = marked("pipewake") else { return };
     let tries = |name: &str| {
         let others = lines.iter().filter(|l| l.split(' ').nth(2) != Some("0"));
         others.filter(|l| l.split(' ').nth(3) == Some(name)).count()
@@ -493,7 +495,7 @@ fn a_try_over_forgets_its_waits() {
 /// with EINTR move no clock of their own.
 #[test]
 fn a_wakes_retry_moves_no_clock() {
-    let out = run_in_vm(&program("futexclock"));
+    let out = run_in_vm(&program("chargeonce"));
     assert_eq!(
         (out.output.as_str(), out.exit),
         (
@@ -513,12 +515,12 @@ fn a_futex_wait_ended_by_eagain_is_over() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// A thread slot is reused only once nothing refers to it: slots.rs's
+/// A thread slot is reused only once nothing refers to it: slotreuse.rs's
 /// waiters ended while parked leave the futex's list, and one ended while
 /// queued isn't reused while queued. In the VM only: the order is the run's.
 #[test]
 fn a_freed_slot_is_nobody_elses() {
-    let out = run_in_vm(&program("slots"));
+    let out = run_in_vm(&program("slotreuse"));
     let expected = "a waiter ended by exit_group: woke 1, (early, late) (1, 0)\n\
         a waiter ended by SIGKILL: woke 1, (early, late) (1, 0)\n\
         after a queued thread's exec: turns Ok(\"abab\")\n";
@@ -690,21 +692,15 @@ fn undefined_instruction_ends_the_program() {
     assert_eq!(run_in_vm(&program("udf")).exit, Exit::Code(132));
 }
 
-/// A timing loop on rdtsc beside a thread lets it run: an emulated rdtsc
-/// counts toward the slice as a syscall does (tscspin.rs).
+/// A loop with no syscall keeps the vCPU until its tries run out, and
+/// only then does another thread get a turn: scheduling is cooperative.
+/// A timing loop on rdtsc lets it run: an emulated rdtsc counts toward
+/// the slice as a syscall does (slice.rs).
 #[test]
-fn a_timing_loop_on_rdtsc_lets_others_run() {
-    let out = run_in_vm(&program("tscspin"));
-    let expected = "the thread ran while the timing loop read: true\n";
-    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// A spinner with no syscall keeps the vCPU until its tries run out, and
-/// only then does the other thread get a turn: scheduling is cooperative.
-#[test]
-fn a_spinner_keeps_the_vcpu() {
-    let out = run_in_vm(&program("spinner"));
-    let expected = "the thread ran while the spinner spun: false\n";
+fn a_slice_counts_syscalls_and_rdtsc_only() {
+    let out = run_in_vm(&program("slice"));
+    let expected = "the thread ran while a loop spun: false\n\
+        the thread ran while a loop read the TSC: true\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
@@ -713,7 +709,7 @@ fn a_spinner_keeps_the_vcpu() {
 /// then pid 1 (exit 137, as killed).
 #[test]
 fn every_thread_stuck_ends_the_run() {
-    let out = run_in_vm(&program("stuck"));
+    let out = run_in_vm(&program("allblocked"));
     assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
 }
 
@@ -729,16 +725,16 @@ fn an_alarm_past_never_is_no_deadline() {
 /// ends it (exit 139, as killed by SIGSEGV).
 #[test]
 fn pid_1_spared_but_a_fault() {
-    let out = run_in_vm(&program("init"));
+    let out = run_in_vm(&program("pid1signals"));
     let expected = "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
 }
 
-/// An orphan's end wakes pid 1, its new parent: orphans.rs's wait4 for any
+/// An orphan's end wakes pid 1, its new parent: pid1orphan.rs's wait4 for any
 /// child returns it.
 #[test]
 fn pid_1_reaps_an_orphan_at_once() {
-    let out = run_in_vm(&program("orphans"));
+    let out = run_in_vm(&program("pid1orphan"));
     let expected = "reaped an orphan: true, its exit code 3\nA killed by 9\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
@@ -793,22 +789,12 @@ fn a_walk_to_a_file_in_use_is_eloop() {
 }
 
 /// At most 40 symlinks in a path: against fixed text, not the host's
-/// (see symlinks.rs).
+/// (see symlinkmax.rs).
 #[test]
 fn forty_symlinks_open_and_forty_one_are_eloop() {
-    let out = run_in_vm(&program("symlinks"));
+    let out = run_in_vm(&program("symlinkmax"));
     let expected = "40 symlinks: opens\n41 symlinks: ELOOP\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-}
-
-/// unflagged.rs against the host, each flag it passes that the kernel
-/// ignores logged as missing.
-#[test]
-fn ignored_flags_are_logged() {
-    assert_same_as_host(&program("unflagged"));
-    let (_, log) = vm_console(image(&program("unflagged")), &["/prog"], &[], "/", None);
-    assert!(log.contains("missing recv's flags 0x140"), "{log}");
-    assert!(log.contains("missing mmap's MAP_32BIT"), "{log}");
 }
 
 /// nofile.rs against the host; then, given an argument, a select past
@@ -865,10 +851,10 @@ fn a_pipe_write_past_a_mib_is_short() {
 }
 
 /// rdtsc and rdtscp read the monotonic clock, rising in varying steps (so
-/// not compared with the host), rdtscp on CPU 0: see timer.rs.
+/// not compared with the host), rdtscp on CPU 0: see rdtsc.rs.
 #[test]
 fn timer() {
-    let out = run_in_vm(&program("timer"));
+    let out = run_in_vm(&program("rdtsc"));
     let expected = "advances: true\nsteps vary: true\n\
         rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n\
         rdtscp leaves the carry flag: true\nthe monotonic clock: true\n";
@@ -905,7 +891,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy hot sender scmmax killmany childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap sigscan futexshared ptyintr splicepart vforksig futexrestart);
+same_as_host!(limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart);
 
 /// inotify.rs, against fixed text: watches are refused as if out of them
 /// (ENOSPC, logged), so callers fall back to polling.
@@ -1053,11 +1039,11 @@ fn manychannels() {
     assert_eq!((out.output.as_str(), out.exit), (expected.as_str(), Exit::Code(0)));
 }
 
-/// dirs.rs runs in the VM as natively, but for its listings' order: the
+/// layerdirs.rs runs in the VM as natively, but for its listings' order: the
 /// VM's is by name.
 #[test]
 fn dirs() {
-    let (vm, host) = (run_in_vm(&program("dirs")), expected(&program("dirs")));
+    let (vm, host) = (run_in_vm(&program("layerdirs")), expected(&program("layerdirs")));
     assert_eq!(vm.output.lines().collect::<Vec<_>>(), by_name(&vm.output), "in name order");
     assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host.output), host.exit), "VM vs. host");
 }
@@ -1093,7 +1079,7 @@ fn a_copy_to_ram_that_fails_keeps_the_image() {
 /// our layer's /dev hides it (`import::ours`).
 #[test]
 fn boots_with_its_own_dev_shm() {
-    let bytes = fs::read(program("regs")).unwrap();
+    let bytes = fs::read(program("syscallregs")).unwrap();
     let files = [
         ("prog", Content::File(&bytes, 0o755)),
         ("dev/shm", Content::Symlink("/tmp")),
