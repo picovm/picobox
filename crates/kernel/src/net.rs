@@ -15,7 +15,8 @@
 //! jumps as usual.
 
 use crate::file::{FileRef, open_file};
-use crate::fs::{self, Kind, Pipe, Stream};
+use crate::fs::pipe::{Pipe, Stream};
+use crate::fs::{self, Kind};
 use crate::{BLOCK, Global, Result, call, fd, user_bytes, user_bytes_mut};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -452,7 +453,7 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64
 }
 
 /// A receive: how many bytes, the sender's address, and what was passed.
-fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>, fs::Passed)> {
+fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>, fs::pipe::Passed)> {
     match peer {
         Peer::Inet(s, nonblock) => {
             let (n, from) = recv(s, out, *nonblock)?;

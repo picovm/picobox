@@ -64,7 +64,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     };
     let node = match &mut node.borrow_mut().kind {
         Kind::SelfMaps => fs::new_node(S_IFREG | 0o444, Kind::File(Data::Owned(crate::mm::maps()))),
-        Kind::Fifo(pipe) => fs::new_node(S_IFIFO | 0o600, fs::open_fifo(pipe, flags & O_ACCMODE)),
+        Kind::Fifo(pipe) => {
+            fs::new_node(S_IFIFO | 0o600, fs::pipe::open_fifo(pipe, flags & O_ACCMODE))
+        }
         _ => node.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -522,7 +524,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     let (ty, kind) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Kind::Fifo(fs::Pipe::fifo())),
+        S_IFIFO => (S_IFIFO, Kind::Fifo(fs::pipe::Pipe::fifo())),
         0 | S_IFREG => (S_IFREG, Kind::File(Data::Owned(Vec::new()))),
         _ => return Err(EPERM),
     };
@@ -532,7 +534,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
-    let pipe = fs::Pipe::new();
+    let pipe = fs::pipe::Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     install_pair(S_IFIFO | 0o600, ends, flags as u32, fds)
 }
@@ -546,20 +548,20 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
         return Err(EOPNOTSUPP);
     }
     let packets = ty & 0xf == SOCK_SEQPACKET;
-    let (a, b) = (fs::Pipe::socket(packets), fs::Pipe::socket(packets));
+    let (a, b) = (fs::pipe::Pipe::socket(packets), fs::pipe::Pipe::socket(packets));
     let ends = [(Some(a.clone()), Some(b.clone()), O_RDWR), (Some(b), Some(a), O_RDWR)];
     // SOCK_CLOEXEC and SOCK_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
     install_pair(S_IFSOCK | 0o777, ends, ty, sv)
 }
 
-type End = (Option<fs::PipeRef>, Option<fs::PipeRef>, u32);
+type End = (Option<fs::pipe::PipeRef>, Option<fs::pipe::PipeRef>, u32);
 
 /// Give each end an fd, and write the two to `out`.
 fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> {
     let cloexec = flags & O_CLOEXEC != 0;
     let nonblock = flags & O_NONBLOCK;
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let node = fs::new_node(mode, Kind::Pipe(fs::Stream { rx, tx }));
+        let node = fs::new_node(mode, Kind::Pipe(fs::pipe::Stream { rx, tx }));
         let fd = install(open_file(node, access | nonblock), 0, cloexec)?;
         user_bytes_mut(out + 4 * i as u64, 4).copy_from_slice(&(fd as u32).to_le_bytes());
     }

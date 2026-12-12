@@ -6,7 +6,7 @@ copying a file only when it is written. No overlay, no host files, and
 since it is guest memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`)
+## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -26,7 +26,7 @@ boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
 devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
-The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
+The tree is `fs.rs`; pipes and socketpairs `fs/pipe.rs`; open files and their syscalls are `fs/file.rs`, and each
 process's file table (fds, at most 1024, else `EMFILE`; working
 directory; umask; shared under `CLONE_FILES` until
 exec, copied by `fork`) `fs/fd.rs`. Open files are shared by
@@ -48,13 +48,13 @@ take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
 writes the rest. A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is
 a node holding a pipe, whose opening gives one of its ends
-(`fs::open_fifo`). Opening doesn't wait for the other end as Linux's
+(`pipe::open_fifo`). Opening doesn't wait for the other end as Linux's
 does, but until a writer has opened a read waits rather than ending,
 and until a reader has a write goes in rather than failing. A new pipe
 starts once both ends have opened and all have closed, as on Linux, and
 not before: a writer done before the reader opens (`echo hi > p & cat
 p`) leaves what it wrote, then the end, as Linux's waiting open would.
-`mknod` makes nothing else but empty files. A pipe holds 64 KiB, as Linux's (`fs::CAPACITY`): a
+`mknod` makes nothing else but empty files. A pipe (`fs/pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits; unbounded, a writer running
 ahead of its reader filled memory, and `yes | head` never let `head` run
@@ -72,7 +72,7 @@ without them). `ioctl` says nothing is a terminal. A
 `socketpair` (Unix, stream or seqpacket) is two pipes, one each way: an
 end (a `Stream`) reads one buffer and writes the other, where a pipe's
 read end has only the first and its write end only the second. A
-socketpair's pipe also keeps each write as a message (`fs::Pipe::socket`):
+socketpair's pipe also keeps each write as a message (`pipe::Pipe::socket`):
 its length, the files it passed (`SCM_RIGHTS`, from `sendmsg`'s control
 messages), and the sender's pid, uid, and gid. `recvmsg` gives a
 message's files with its first byte, each a new fd, as control messages,
