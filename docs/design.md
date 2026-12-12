@@ -182,15 +182,17 @@ interception.
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
-  sockets. The guest has no preemption, so it takes an input only
-  at a kernel entry: where input arrives is a journaled response at a
-  call, exact on replay with no count of work. The guest is a function of
+  sockets. By default nothing preempts the guest, so it takes an input
+  only at a kernel entry: where input arrives is a journaled response at
+  a call, exact on replay with no count of work. A run that asks for
+  `--preempt` adds one more input, a stop the host chose, journaled by
+  the guest's branch count and registers and found again on replay. The guest is a function of
   the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
 run; one that spins without syscalls runs until it stops, unless the
-run asked for `--preempt`, live only for now: `processes.md`).
+run asked for `--preempt`: `processes.md`).
 
 ### Nothing in flight: every response is a quiescent point
 
@@ -211,6 +213,28 @@ a replay can stop, or a branch start, after any response; a live
 environment stops after a read of stdin that found nothing yet
 (-EAGAIN). The price is that the guest can't be told anything between
 calls: input waits for its next kernel entry.
+
+### Answers, published state, and the host's policy
+
+What crosses between guest and host takes one of three ways, and which
+way decides whether a journal holds it:
+
+| Way | Direction | What | In the journal |
+|---|---|---|---|
+| A hypercall | the guest asks, the host answers | output, stdin, the network, waits, exit | the answers: they are the inputs |
+| The published region | the guest writes, the host reads when it likes | the guest's clock, each 2 MiB page's free frames | never: the guest doesn't read it back |
+| A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot, preempting | only what the guest can observe |
+
+So the guest owns its state and publishes it, and the host owns policy:
+when to release memory (after 10 s with the guest waiting, and at once
+in a branch's pause), when to stop a spinning thread, when to keep a
+snapshot. A release and a fork leave nothing the guest can see (a frame
+is zeroed before reuse), so they leave nothing in the journal; a
+preemption the kernel acts on changes what the guest runs next, so it
+is journaled. The host reads published state as it reads any request:
+as the guest wrote it, bounded before it names memory. A new mechanism
+picks its way by these questions: is it an input, a fact the guest
+keeps, or a host action; and if a host action, can the guest observe it?
 
 ### Time: virtual inside, real only through the network
 
