@@ -13,7 +13,7 @@ jobs:
           key: oci-${{ hashFiles('crates/wl/tests/containers.json') }}
           restore-keys: oci-
       # The tests in release, a step per suite, each run even if one before
-      # failed. check.sh also checks formatting, lints, and debug builds.
+      # failed. test.sh also checks formatting, lints, debug builds, and podman.
       - name: programs
         if: ${{ !cancelled() }}
         run: cargo test --release --test programs
