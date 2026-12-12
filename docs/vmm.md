@@ -177,7 +177,10 @@ Left out: AVX-512, ADX, and the like, which current hosts vary in having
 instructions, but AMD's KVM can't trap RDRAND, so there it still works),
 which are inputs a journal couldn't record; the hypervisor bit and KVM's
 paravirtual leaves (kvmclock reads host time); a brand string, which
-nothing has needed. Hiding a feature doesn't disable it, but for
+nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:
+not enumerated, so programs calibrate). Past the highest leaf KVM
+answers as Intel's CPUs do, with the highest's bytes, so leaf 0 names
+0x16, a leaf the table hasn't, and every leaf past the table's is zero. Hiding a feature doesn't disable it, but for
 AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
 without asking CPUID still runs where the host has them, and faults
 where it doesn't. The table is fixed per build, as the kernel
@@ -185,7 +188,8 @@ is, so a journal doesn't carry it. The kernel enables the extended state
 the table has (`CR4.OSXSAVE`; kernook-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/syscalls/syscalls.rs`
-checks every leaf a program sees (all glibc chooses by), and
+checks every leaf a program sees (all glibc chooses by) and those past
+the highest, and
 `tests/features/fork.rs` that a fork's copy (a new vCPU) sees them too.
 
 On an AMD host the Intel vendor string has a cost, not a difference: KVM
