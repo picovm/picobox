@@ -13,6 +13,7 @@
 #![no_main]
 
 use core::arch::{asm, global_asm, naked_asm};
+use core::mem::MaybeUninit;
 use kernook_init::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -29,10 +30,12 @@ const MOST_STRINGS: usize = ROOM / 9;
 /// runs until its exec, or fork's (measured both).
 const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
-/// What init keeps, mapped at its start: the boot's frame (its
-/// environment every command's), an EXEC's counts and strings, a chunk of
-/// its stdin on the way to the pipe, the pointer arrays an exec takes, and
-/// a stack for a child until its exec.
+/// What init keeps, in its .bss (zeroed by the loader, beside its code:
+/// an mmap of it took two page tables more, each walked and freed at
+/// RUN's exec): the boot's frame (its environment every command's),
+/// an EXEC's counts and strings, a chunk of its stdin on the way to the
+/// pipe, the pointer arrays an exec takes, and a stack for a child until
+/// its exec.
 struct Memory {
     boot: [u8; ROOM],
     frame: [u8; COUNTS + ROOM],
@@ -81,12 +84,10 @@ extern "C" fn _start() -> ! {
 }
 
 extern "C" fn main() -> ! {
-    let size = size_of::<Memory>();
-    let prot = (PROT_READ | PROT_WRITE) as usize;
-    let flags = (MAP_PRIVATE | MAP_ANONYMOUS) as usize;
-    let at = syscall(__NR_mmap, [0, size, prot, flags, !0, 0]);
-    // SAFETY: a fresh mapping of a Memory's size, zeroed: integers alone.
-    let memory = unsafe { &mut *(at as *mut Memory) };
+    static mut MEMORY: MaybeUninit<Memory> = MaybeUninit::zeroed();
+    // SAFETY: zeroed integers alone (a Memory), and main's only reference
+    // to it.
+    let memory = unsafe { &mut *(&raw mut MEMORY).cast::<Memory>() };
     let mut head = [0u8; HEAD];
     read_exact(&mut head);
     let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
