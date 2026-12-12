@@ -1056,11 +1056,11 @@ mod tests {
         // to it alone needs `TREE`'s bump, not `CHANGESET`'s.
         let tree = [
             include_str!("../../kernook-image/src/lib.rs"),
-            include_str!("../../kernook-image/src/meta.rs"),
+            include_str!("../../kernook-image/src/tree.rs"),
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "26388486f244d4f1"));
-        assert_eq!((TREE, digest(&tree).as_str()), (31, "e541ddeca268a4f5"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "865c7f9efa1adaca"));
+        assert_eq!((TREE, digest(&tree).as_str()), (31, "389fda8d2abd456f"));
     }
 }

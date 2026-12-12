@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_image::meta::{Dentry, Dinode, Meta, Perm, Stat, key};
+use kernook_image::tree::{Dentry, Dinode, Perm, Stat, Tree, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -115,7 +115,7 @@ pub struct Dir {
 struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, each with its key (`meta::key`), ordered as
+    /// The names it added, each with its key (`tree::key`), ordered as
     /// the metadata's dentries are: an image name here is gone from the
     /// image's, and names another inode.
     added: BTreeMap<(u64, Box<[u8]>), InodeRef>,
@@ -211,7 +211,7 @@ impl Dir {
         image: &'static [Dentry],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
-        let meta: &'static Meta = &FS.get().lower;
+        let meta: &'static Tree = &FS.get().lower;
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
         let skip = match after.map(|name| meta.search(image, name)) {
@@ -268,7 +268,7 @@ pub enum Pages {
 /// The tree, from the boot block (`init`).
 struct Fs {
     /// The image's metadata, where the boot block says.
-    lower: Meta<'static>,
+    lower: Tree<'static>,
     /// Made of the rest, so set after it.
     root: Late<InodeRef>,
     next_ino: u64,
@@ -292,11 +292,11 @@ static FS: Late<Fs> = Late::new();
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
 
 /// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
-pub fn init(lower: Meta<'static>, inodes: &'static mut [Slot]) {
+pub fn init(lower: Tree<'static>, inodes: &'static mut [Slot]) {
     // The next number: the metadata's inodes' are their places (`from_lower`).
     let next_ino = lower.dinodes.len() as u64;
     FS.set(Fs { lower, root: Late::new(), next_ino, perms: lower.perms.to_vec(), inodes });
-    FS.get().root.set(from_lower(kernook_image::meta::ROOT, Name::Root));
+    FS.get().root.set(from_lower(kernook_image::tree::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> InodeRef {
@@ -503,7 +503,7 @@ impl Inode {
                 return None;
             }
             let copy = |index| {
-                let frame = frame::alloc_to_overwrite(frame::Pool::Files);
+                let frame = frame::alloc_to_overwrite(frame::Pool::Kept);
                 frame::bytes(frame).copy_from_slice(frame::bytes(image_page(first, index)));
                 frame
             };
@@ -558,7 +558,7 @@ impl Inode {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = frame::alloc(frame::Pool::Files);
+            frames[index] = frame::alloc(frame::Pool::Kept);
         }
         Some(frames[index])
     }
@@ -811,7 +811,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
         }
         Found::Lower { .. } => return None,
     };
-    let meta: &'static Meta = &FS.get().lower;
+    let meta: &'static Tree = &FS.get().lower;
     let at = match children.get(*hint as usize).filter(|e| meta.order(e, key, name).is_eq()) {
         Some(_) => Ok(*hint as usize),
         None => meta.search(children, name),

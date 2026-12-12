@@ -118,7 +118,7 @@ pub struct Perm {
 const _: () = assert!(size_of::<Dentry>() == 16 && size_of::<Dinode>() == 32);
 
 #[derive(Clone, Copy)]
-pub struct Meta<'a> {
+pub struct Tree<'a> {
     pub dentries: &'a [Dentry],
     pub dinodes: &'a [Dinode],
     pub perms: &'a [Perm],
@@ -144,27 +144,27 @@ impl Dinode {
     }
 }
 
-impl Meta<'static> {
+impl Tree<'static> {
     /// The metadata at `at`.
     ///
     /// # Safety
     /// Metadata is at `at`, from a page boundary, and stays there.
-    pub unsafe fn at(at: *const u8) -> Meta<'static> {
+    pub unsafe fn at(at: *const u8) -> Tree<'static> {
         let len = unsafe { &*at.cast::<Header>() }.len();
-        Meta::new(unsafe { slice::from_raw_parts(at, len) })
+        Tree::new(unsafe { slice::from_raw_parts(at, len) })
     }
 }
 
-impl<'a> Meta<'a> {
+impl<'a> Tree<'a> {
     /// The metadata that `bytes` start with (from a page boundary).
-    pub fn new(bytes: &'a [u8]) -> Meta<'a> {
+    pub fn new(bytes: &'a [u8]) -> Tree<'a> {
         let mut rest = bytes;
         let h = &table::<Header>(&mut rest, 1)[0];
         let dentries = table(&mut rest, h.dentries);
         let dinodes = table(&mut rest, h.dinodes);
         let perms = table(&mut rest, h.perms);
         let names = table(&mut rest, h.names);
-        Meta { dentries, dinodes, perms, names, len: h.len() }
+        Tree { dentries, dinodes, perms, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -295,8 +295,8 @@ impl<'a> Tables<'a> {
 
     /// Them, read as a mapped tree is (a layer's, for `merge`: never
     /// mapped, so no length).
-    pub fn meta(&self) -> Meta<'_> {
-        Meta {
+    pub fn meta(&self) -> Tree<'_> {
+        Tree {
             dentries: &self.dentries,
             dinodes: &self.dinodes,
             perms: &self.perms,

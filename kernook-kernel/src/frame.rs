@@ -32,9 +32,9 @@ pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 pub enum Pool {
     /// A program's pages and its page tables, which go with them: the top.
     Programs,
-    /// Files' pages, and the heap's (which it never frees): the bottom.
-    Files,
-    Heap,
+    /// What outlives a program: files' pages, the heap's (which it never
+    /// frees), and the kernel's page tables: the bottom.
+    Kept,
 }
 
 /// The two ends, each frame's list.
@@ -64,9 +64,10 @@ struct Frames {
 static FRAMES: Late<Frames> = Late::new();
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
-/// The frames handed out but the heap's so far, counted in debug builds only (0 in
-/// release), for the trace: a truncate of a file from the image copies only
-/// what it keeps (files.md).
+/// The frames handed out so far, counted in debug builds only (0 in
+/// release), for the host's syscall trace (`kernook-cli/src/profile.rs`),
+/// whose lines the copyup test counts: a truncate of a file from the
+/// image copies only what it keeps (files.md).
 pub static FRAMES_TAKEN: Global<u64> = Global::new(0);
 
 /// Freed frames, each end's reused last freed first: two stacks in one
@@ -172,7 +173,7 @@ pub fn alloc_to_overwrite(pool: Pool) -> u64 {
 /// A frame from `pool`'s end: one freed there, else one never handed
 /// out, else (the ends met) one freed at the other end.
 fn take(pool: Pool, zero: bool) -> u64 {
-    if cfg!(debug_assertions) && pool != Pool::Heap {
+    if cfg!(debug_assertions) {
         *FRAMES_TAKEN.get() += 1;
     }
     let end = if pool == Pool::Programs { TOP } else { BOTTOM };
@@ -343,7 +344,7 @@ impl KernelHeap {
 
 /// A frame for the heap, which needn't be zeroed.
 fn heap_frame() -> u64 {
-    take(Pool::Heap, false)
+    take(Pool::Kept, false)
 }
 
 /// Map [addr, addr + len) of the heap, each page to a heap frame.

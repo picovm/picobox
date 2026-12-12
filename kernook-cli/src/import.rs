@@ -185,7 +185,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 #[cfg(test)]
 mod tests {
     use kernook_abi::{HUGE_PAGE_SIZE, UTS_RELEASE, UTS_VERSION};
-    use kernook_image::meta::{Dentry, Dinode, Meta, ROOT, Tables, key};
+    use kernook_image::tree::{Dentry, Dinode, ROOT, Tables, Tree, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -198,7 +198,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `dir`'s child `name` in `meta`, which must be there.
-    fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
+    fn child<'a>(meta: &Tree<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
         let children = meta.children(dir);
         &children[meta.search(children, name).unwrap()]
     }
@@ -326,15 +326,15 @@ mod tests {
     }
 
     impl View {
-        fn meta(&self) -> Meta<'_> {
-            Meta::new(&self.1)
+        fn meta(&self) -> Tree<'_> {
+            Tree::new(&self.1)
         }
 
-        fn layers(&self) -> Vec<Meta<'_>> {
+        fn layers(&self) -> Vec<Tree<'_>> {
             self.2.iter().map(Tables::meta).collect()
         }
 
-        fn layer(&self, i: usize) -> Meta<'_> {
+        fn layer(&self, i: usize) -> Tree<'_> {
             self.2[i].meta()
         }
 

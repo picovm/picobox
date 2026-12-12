@@ -46,7 +46,7 @@ it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
 Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Stat`
-(`meta::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
+(`tree::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
 and in memory), an image inode's copied from its dinode when it is made, a new inode's set then: its mode and ids (`perm`, a place in the
 table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
@@ -148,7 +148,7 @@ they are mapped; and, made on the first change, what the program changed
 the names it added, to their inodes; an image name there is one removed
 and named again, to another inode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
-number (`meta::key`), and the map compares those first, as the metadata
+number (`tree::key`), and the map compares those first, as the metadata
 compares its dentries, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
@@ -185,7 +185,7 @@ the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::Lookup.hints`, its dinode and the position; with no
-hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`meta::key`,
+hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`tree::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
 the dentry's dinode to its inode in the table, if one lives (made there
 by the call that wants it, if not; an image symlink's target borrowed

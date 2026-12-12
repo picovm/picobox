@@ -3,7 +3,7 @@
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
 use cli::{Exit, Layer};
-use kernook_image::meta::{Meta, ROOT, Tables};
+use kernook_image::tree::{ROOT, Tables, Tree};
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
 
@@ -117,10 +117,10 @@ fn a_name_s_key_is_its_first_eight_bytes() {
         let mut padded = [0; 8];
         let n = len.min(8);
         padded[..n].copy_from_slice(&name[..n]);
-        let key = kernook_image::meta::key(&name[..len]);
+        let key = kernook_image::tree::key(&name[..len]);
         assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
     }
-    assert!(kernook_image::meta::key(b"a") < kernook_image::meta::key(b"a\x01"));
+    assert!(kernook_image::tree::key(b"a") < kernook_image::tree::key(b"a\x01"));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn busybox_files() {
     let (_tree, layers) = busybox().split_last().unwrap();
     let changesets = changesets(layers);
     let trees: Vec<Tables> = changesets.iter().map(layer).collect();
-    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
+    let layers: Vec<Tree> = trees.iter().map(Tables::meta).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -158,7 +158,7 @@ fn busybox_files() {
 #[test]
 fn inode_numbers_are_meta_inodes() {
     let (meta, _) = busybox().split_last().unwrap();
-    let meta = Meta::new(meta);
+    let meta = Tree::new(meta);
     let at = |dir, name: &str| {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]

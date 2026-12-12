@@ -5,7 +5,7 @@
 //! files' data in place in the blocks, each VM in its own copy (the host's
 //! files are never written). The tree and the blocks' layout are the
 //! contract between the two, so writers and readers live here together:
-//! one reader, of a tree (`meta::Meta`), the kernel's, which reads a
+//! one reader, of a tree (`tree::Tree`), the kernel's, which reads a
 //! layer's tree too (`layer`, made from its changeset); the writers, of a
 //! layer (`Builder`) and of an image's tree (`write_tree`, by `merge`), on
 //! the host's side alone (`std`).
@@ -29,7 +29,7 @@
 //! (kernook-cli/src/store.rs), and only this build writes and reads them.
 //!
 //! A layer's tree (`layer`, made from its changeset, in memory, for `merge`)
-//! is an image's (meta.rs), but for what only layers have: a file's `off`
+//! is an image's (tree.rs), but for what only layers have: a file's `off`
 //! is its first page in the blocks; a whiteout (an inode of no type, mode
 //! 0) hides its name in older layers; a directory's mode says whether it
 //! hides what older layers have under it (`OPAQUE`), and whether the layer
@@ -48,7 +48,7 @@
 #[cfg(feature = "std")]
 extern crate std;
 
-pub mod meta;
+pub mod tree;
 
 #[cfg(feature = "std")]
 mod builder;

@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use kernook_abi::*;
-use kernook_image::meta::{Perm, Stat};
+use kernook_image::tree::{Perm, Stat};
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;

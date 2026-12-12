@@ -3,7 +3,7 @@
 //! layer's changeset made a layer's tree (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
-use crate::meta::{Dinode, Meta, Perm, ROOT, Stat, Tables, fits};
+use crate::tree::{Dinode, Perm, ROOT, Stat, Tables, Tree, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use kernook_abi::HUGE_PAGE_SIZE;
 use std::collections::{BTreeMap, HashMap};
@@ -30,12 +30,12 @@ pub struct Merged {
     closed: bool,
 }
 
-fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
+fn inode<'a>(layers: &[Tree<'a>], (layer, ino): At) -> &'a Dinode {
     &layers[layer].dinodes[ino as usize]
 }
 
 /// The mode of inode `at`, flags and all.
-fn mode(layers: &[Meta], at: At) -> u32 {
+fn mode(layers: &[Tree], at: At) -> u32 {
     layers[at.0].perm(inode(layers, at)).mode
 }
 
@@ -84,7 +84,7 @@ impl Merged {
 
 /// The root of `layers` (oldest first): what shows of it, its inode
 /// (`ROOT`) in each layer, newest first.
-pub fn root(layers: &[Meta]) -> Merged {
+pub fn root(layers: &[Tree]) -> Merged {
     let mut found =
         (0..layers.len()).rev().map(|layer| ((layer, ROOT), mode(layers, (layer, ROOT))));
     let (at, mode) = found.next().unwrap();
@@ -102,7 +102,7 @@ pub fn root(layers: &[Meta]) -> Merged {
 /// it in the layers below, and a directory's entries are those of every
 /// layer down to one that hides what is below it. `each` gets them in
 /// order of name.
-pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
+pub fn merge<'a>(layers: &[Tree<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
     let dentries = |(layer, dir): At| {
         let meta = layers[layer];
         let dentries = meta.children(&meta.dinodes[dir as usize]).iter();
@@ -221,7 +221,7 @@ pub fn write_tree(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
         at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
     let trees: Vec<Tables> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
-    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
+    let layers: Vec<Tree> = trees.iter().map(Tables::meta).collect();
     // Each name and what shows of it; each directory's children.
     let mut tree: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
     let mut children = Vec::new();

@@ -32,7 +32,7 @@ pull it again. Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
 which converts every layer again from its blob; and `TREE`, what the
 merge writes, a bump of which only merges the changesets again, reading
-no blob: the kernel's format (`meta.rs`) is the tree's alone, so a change
+no blob: the kernel's format (`tree.rs`) is the tree's alone, so a change
 to its records costs a merge, under half a second an image, not a
 conversion. Our layers are kept in a directory per `CHANGESET`,
 `layers/<c>/` (blocks `<hex>`, changeset `<hex>.json`), and the trees,
@@ -147,9 +147,9 @@ metadata, so a layer adding to /tmp leaves it 1777. A hard link to
 an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
-`kernook-image/src/meta.rs` describes, which the kernel reads where it
+`kernook-image/src/tree.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: directory entries (dentries, `meta::Dentry`) apart
+no field decoded: directory entries (dentries, `tree::Dentry`) apart
 from inodes, a dentry 16 bytes (a page holds 256,
 2026-11-14), its name's first eight bytes as a number (`key`), then
 one word of the name's place in the names (24 bits: no image's names
@@ -183,7 +183,7 @@ the tree after them, so a layer's place is the sum of the files before it, each
 rounded up to 2 MiB); and a name's inode number is its inode's place
 (a hard link's two names one inode), inode 0 an empty record that
 nothing names, as 0 is no inode (glibc's readdir skips it), and the root
-inode 1 (`meta::ROOT`), in a layer's tree as in an image's. The layers are merged at
+inode 1 (`tree::ROOT`), in a layer's tree as in an image's. The layers are merged at
 import, once, so the kernel reads one tree however many layers an image
 has: its layers add nothing to git's or
 startup's cost (the measurements), and its inode numbers are small and

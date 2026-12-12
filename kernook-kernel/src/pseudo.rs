@@ -4,7 +4,7 @@
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
 use crate::{Late, Result, fd, mm, process};
-use kernook_image::meta::Meta;
+use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -70,12 +70,12 @@ static PROC: Late<[u64; 2]> = Late::new();
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
 /// inode's is its place there): boot makes nothing for /proc.
-pub fn init_proc(meta: &Meta) {
+pub fn init_proc(meta: &Tree) {
     let child = |dir: u32, name: &[u8]| {
         let children = meta.children(&meta.dinodes[dir as usize]);
         children[meta.search(children, name).unwrap()].ino()
     };
-    let proc = child(kernook_image::meta::ROOT, b"proc");
+    let proc = child(kernook_image::tree::ROOT, b"proc");
     PROC.set([proc as u64, child(proc, b"self") as u64]);
 }
 

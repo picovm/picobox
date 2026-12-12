@@ -165,7 +165,7 @@ extern "C" fn kmain() -> ! {
     let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
     let (boot, strings) = read_boot(block);
     time::init(boot.boot_time_ns, boot.seed);
-    let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
+    let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let frames = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);

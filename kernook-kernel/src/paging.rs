@@ -143,7 +143,7 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     use crate::frame::Pool;
     // The kernel's tables (the heap's large blocks') live as long as the heap.
-    let pool = if pml4 == BOOT_PAGE_TABLES.0 { Pool::Heap } else { Pool::Programs };
+    let pool = if pml4 == BOOT_PAGE_TABLES.0 { Pool::Kept } else { Pool::Programs };
     let mut t = pml4;
     for level in (1..=TOP).rev() {
         let e = &mut table(t)[index(addr, level)];

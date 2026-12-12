@@ -121,7 +121,7 @@ impl std::ops::Deref for Layer {
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
 /// them: each one's fd and length, and the metadata's inode count.
 pub fn image(layers: &[Layer]) -> Image {
-    let meta = unsafe { kernook_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
+    let meta = unsafe { kernook_image::tree::Tree::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
     Image { files, dinodes: meta.dinodes.len() as u64 }
 }
