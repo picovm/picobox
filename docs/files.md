@@ -247,6 +247,85 @@ Decided, not yet built: the order the user approved (2026-11-11), each
 step an experiment kept only if lines and the instruction count agree. The task list
 says which is next; the measurements are kept elsewhere.
 
+**The shape they head toward: an upper layer over the lower one** (the
+user and the design review, 2026-11-11). Every inode is its lower part
+plus an upper delta, whatever its kind. The lower part is what the
+index's `Inode` names by `off` and `size` (a file's extent, a
+directory's range of entries, a symlink's target), empty for an inode
+the run made; the delta is a file's pages written (over its extent, with
+the truncation floor), a directory's changed names, a symlink's new
+target. The lower layer keeps two invariants the kernel's speed rests on:
+
+- **L1. A lower file is one extent** (`off` and a length): page i is
+  arithmetic, no lookup.
+- **L2. A lower page is a mapping page** (each file from a page
+  boundary): mmap maps it in place, and reading it copies nothing.
+
+The upper layer is nodes, and five invariants are its design:
+
+- **I1. The lower layer is never written:** the guest copies a page on
+  its first write (left for later), then the image's slot is read-only, so all a
+  run changed is in the deltas, none of it hidden in the host's copies.
+- **I2. Changed is computed, never stored:** a lower-backed node is
+  clean if its `Inode` equals the index's (40 bytes compared) and its
+  delta is empty; no flag for a dozen mutators to set, and a chmod back
+  to the same mode is clean. Evaluated only to enumerate or evict.
+- **I3. The upper layer is found by walking directory nodes from the
+  root:** resolving a path makes a node for every directory on the way
+  (only the last component may be node-less, (3) below), so a directory
+  with no node has nothing changed beneath it, and the walk costs what
+  the run touched, with no list of changed nodes and no table by inode.
+- **I4. Clean file and symlink nodes are a cache,** droppable when only
+  `NODES` holds them; directory nodes stay (a child holds its parent
+  weakly, and I3 walks them).
+- **I5. An inode's identity is its node, names are only entries:** a
+  hard link is two entries naming one node, a rename moves an entry.
+
+A directory's delta becomes one ordered map from a name to a node or a
+whiteout, asked before its lower range, in place of today's `gone` bits
+and `added` map: exactly a layer's directory. Whiteout names borrow from
+the index (mapped for the VM's life). An opaque directory stores
+nothing: rmdir then mkdir leaves an entry naming a new inode whose lower
+range is empty. What is shared between the layers is the `Inode` record
+(whole, since stage 2) and the meaning of a directory and of a file's
+data, not the containers: the lower one is packed and sorted, read in
+place; the upper takes inserts, removals, and renames. A layer written
+from the upper (`nook commit`, (5)) derives what it needs at the walk:
+two entries to one node are a hard link (the builder already keeps
+node to inode), and an entry naming a lower-backed node elsewhere (a
+lower file renamed or linked) is copied up. The costly case, written
+down and not solved: a lower directory renamed is O(1) in memory, and
+a commit then writes its whole subtree. A checkpoint needs none of it:
+it is memory, and after I1 RAM's frames alone.
+
+Considered and not taken (so not proposed again without a new reason):
+
+- **An `Upper` struct mirroring the lower** (a slab of upper inodes, a
+  table from lower inode to slot, entries keyed by directory and name):
+  the inode-number indirection that lost in step 2, and lifetimes by
+  hand. A node held by the entries naming it is the lookup.
+- **Upper layers flushed per step, as an LSM tree** (a step's changes
+  one small layer in the lower format, a stack compacted now and then):
+  the kernel would gain the builder and merge (about 450 host lines),
+  every lookup searches the stack, inodes need references across layers
+  for links and renames, and open or mapped files keep mutable nodes
+  anyway. A branch is a fork and a replay reaches any step without it;
+  a step's changes, if asked for, are a step stamp on changed nodes.
+- **One extent map over lower blocks and upper frames:** nothing beats
+  L1's one compare and add for an unchanged file, and `Data` already is
+  that map in two levels (an extent, then a sparse map of upper pages).
+- **Content-addressed blocks shared across images:** not wanted (the
+  user, 2026-11-11). A VM maps a few contiguous host files; layers are
+  OCI's unit of sharing, shared already.
+- **Small files packed into shared pages:** breaks L2 (an mmap of one
+  needs a copy) for about 6% of an image's bytes. Reopened only if most
+  of a start's page faults are first touches of small files; then files
+  ordered by directory within a layer, which keeps L1 and L2.
+- **A directory's parent and an inode's entry position in the index**
+  (`Inode._pad` is free): with directory nodes kept (I4), `..` is the
+  node's parent and the entry position is the node's; the index would
+  need it only for (3b).
+
 - **Done as experiments, not adopted:** step 2, directories naming
   inode numbers (a parent an inode number, every named node in a table
   sized at boot, ENOSPC when full, as tmpfs), and the node embedding the
@@ -261,10 +340,12 @@ says which is next; the measurements are kept elsewhere.
 - **(3), stat without a node:** stat, lstat, statx, access, and
   readlink of an unchanged image name make no node: a lookup yields an
   `&Inode` from the index or a node, and only calls that change or hold
-  a file make one. A node existing is the changed bit (the design
+  a file make one. For reading metadata, a node existing means the file
+  was opened or changed, and its `Inode` is then the truth (the design
   review, 2026-11-11, over the user's proposal of a node's metadata
   copied only on its first change, an `Option`): every change already
-  makes one, and the whole `Inode` is copied when it is made. `resolve`'s
+  makes one, and the whole `Inode` is copied when it is made. For
+  enumerating and evicting, a node may exist and be clean (I2 above). `resolve`'s
   result is designed once for (3) and (4), e.g. `Found { Image(u32),
   Node, Proc }`, only the last component node-less. A walk with `lstat`
   over django's image holds 8.8 MiB of nodes today.
@@ -312,7 +393,8 @@ says which is next; the measurements are kept elsewhere.
   access mode, so FIFOs need a kind of their own; a bound Unix socket
   found by a global table.
 - **(5), the guest's changes as a layer** in the layer format (`nook
-  commit`), only when a workload (RL templates) asks. Then, with counts
+  commit`): the walk (I3) fed to the existing builder, only when a
+  workload (RL templates) asks. Then, with counts
   in hand, nodes without `Rc` (links and opens counted by hand).
 - **Inodes split as kernels split them** (xv6's dinode and inode;
   Linux's ext4_inode, struct inode, dentry, and file): runtime fields
