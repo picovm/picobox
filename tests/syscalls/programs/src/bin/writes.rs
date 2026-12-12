@@ -265,6 +265,23 @@ fn main() -> u64 {
     guest::write(fd, b"x");
     guest::close(fd);
     show(c"data/sub/inner.txt");
+    // truncate(2), by path: a file of the image's, one made, through a
+    // symlink to it too; a directory's EISDIR, a missing one's ENOENT
+    // (stress-ng's hdd).
+    let truncate =
+        |path: &core::ffi::CStr, len| -syscall3(__NR_truncate, path.as_ptr() as u64, len, 0);
+    println!("truncate an image file: {}", truncate(c"data/sub/inner.txt", 3));
+    show(c"data/sub/inner.txt");
+    symlink(c"b.txt", c"data/w/lb");
+    println!("truncate through a symlink: {}", truncate(c"data/w/lb", 2));
+    show(c"data/w/b.txt");
+    at(__NR_unlinkat, c"data/w/lb", 0);
+    let (dir, none) = (truncate(c"data/w", 0), truncate(c"data/w/none", 0));
+    println!(
+        "truncate: a directory EISDIR {}, missing ENOENT {}",
+        dir == EISDIR as i64,
+        none == ENOENT as i64
+    );
 
     // Relative paths after chdir.
     println!("chdir: {}", syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0));

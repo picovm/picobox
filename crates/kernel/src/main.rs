@@ -167,6 +167,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_pwrite64 => file::pwrite64(a0, a1, a2, a3),
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),
+        __NR_truncate => file::truncate(a0, a1),
         __NR_getdents64 => file::getdents64(a0, a1, a2),
         // sendfile(out, in, offset, count)
         __NR_sendfile => file::splice(a1, a2, a0, 0, a3),

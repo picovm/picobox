@@ -25,7 +25,8 @@ see memory.md). Its frames are a `Vec` by page index, 0 for a page it
 has none of: 8 bytes of kernel heap a page up to the highest one
 written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
 192), and a hole far into a file costs its pages' slots: a write whose slots wouldn't fit in free RAM is ENOSPC (a known difference from Linux). The first change is a write (`write`, `pwrite`,
-`writev`, a `splice` or `sendfile` into it), a truncate, which copies
+`writev`, a `splice` or `sendfile` into it), a truncate (`ftruncate`, or
+`truncate` by path, a symlink followed: stress-ng's hdd), which copies
 only the pages it keeps (none for a shell's `> file`), or a write fault
 in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
 129 MiB of databases `O_RDWR` and only reads them. A file's data is then

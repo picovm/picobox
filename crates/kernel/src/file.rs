@@ -459,6 +459,17 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// truncate(2): `ftruncate` of the file a path names, a symlink followed.
+pub fn truncate(path: u64, len: u64) -> Result<u64> {
+    let inode = fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
+    let mut inode = inode.borrow_mut();
+    match inode.kind {
+        Kind::File(_) => inode.truncate(len).map(|_| 0),
+        Kind::Dir(_) => Err(EISDIR),
+        _ => Err(EINVAL),
+    }
+}
+
 /// Positions 0 and 1 are "." and "..", then the entries in order.
 const DOTS: u64 = 2;
 /// Where a getdents64 record's name starts, after its fixed fields.
