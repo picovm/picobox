@@ -9,6 +9,7 @@ pub mod fd;
 pub mod file;
 pub mod pipe;
 pub mod poll;
+pub mod proc;
 
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
@@ -20,6 +21,7 @@ use core::cell::{RefCell, RefMut};
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use proc::SelfFile;
 use worldline_image::{Entry, Image};
 
 pub type NodeRef = Rc<RefCell<Node>>;
@@ -56,17 +58,8 @@ pub enum Kind {
     Pipe(pipe::Stream),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::net::SocketRef),
-    /// /proc/self/exe: a symlink to the running program's file.
-    SelfExe,
-    /// /proc/self/maps: opened, a file made then from the address space.
-    SelfMaps,
-    /// /proc/self/fd: each name N is fd N's file (bash's <(...) hands a
-    /// pipe on as /dev/fd/N, a link here).
-    SelfFd,
-    /// /proc/self/task: its link count, 2 and one per thread, which Chrome's
-    /// sandbox reads to check a process is single-threaded, and each live
-    /// thread's directory, empty, which it waits on to go.
-    SelfTask,
+    /// A file of /proc/self, made for the process using it.
+    Proc(SelfFile),
     /// eventfd: a counter, which a read takes whole.
     EventFd(u64),
     Epoll(crate::poll::Epoll),
@@ -240,37 +233,14 @@ pub fn init() {
     ] {
         let _ = insert(&dev_dir, name, S_IFCHR | 0o666, Kind::Dev(dev));
     }
-    let proc = mkdir_p(b"/proc", 0o555);
-    let me = mkdir_p(b"/proc/self", 0o555);
-    insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
-    insert(&me, b"maps", S_IFREG | 0o444, Kind::SelfMaps).unwrap();
-    insert(&me, b"fd", S_IFDIR | 0o500, Kind::SelfFd).unwrap();
-    insert(&me, b"task", S_IFDIR | 0o555, Kind::SelfTask).unwrap();
-    let mut cpuinfo = Data::default();
-    // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
-    // chromium launcher won't start.
-    cpuinfo.write(0, b"processor\t: 0\nflags\t\t: pni\n\n").unwrap();
-    insert(&proc, b"cpuinfo", S_IFREG | 0o444, Kind::File(cpuinfo)).unwrap();
-    // As uname says; LibreOffice's launcher takes /proc for not mounted
-    // without it.
-    let mut version = Data::default();
-    version.write(0, b"Linux version 6.8.0 #1 SMP\n").unwrap();
-    insert(&proc, b"version", S_IFREG | 0o444, Kind::File(version)).unwrap();
-    for (name, to) in [
-        (&b"fd"[..], &b"/proc/self/fd"[..]),
-        (b"stdin", b"/proc/self/fd/0"),
-        (b"stdout", b"/proc/self/fd/1"),
-        (b"stderr", b"/proc/self/fd/2"),
-    ] {
-        let _ = insert(&dev_dir, name, S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
-    }
+    proc::init();
 }
 
 /// Where a symlink points.
 pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     match &node.borrow().kind {
         Kind::Symlink(t) => Some(t.clone()),
-        Kind::SelfExe => Some(crate::mm::exe()),
+        Kind::Proc(file) => proc::link_target(*file),
         _ => None,
     }
 }
@@ -332,7 +302,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
 }
 
 pub fn is_dir(node: &NodeRef) -> bool {
-    matches!(node.borrow().kind, Kind::Dir { .. } | Kind::SelfFd | Kind::SelfTask)
+    matches!(node.borrow().kind, Kind::Dir { .. }) || proc::is_dir(node)
 }
 
 /// A directory's entries, read from the image on first use.
@@ -393,18 +363,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b"." => cur,
             b".." if Rc::ptr_eq(&cur, &crate::fd::root()) => cur,
             b".." => parent(&cur),
-            _ if matches!(cur.borrow().kind, Kind::SelfFd) => {
-                let fd = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
-                let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-                file.borrow().node.clone()
-            }
-            // A live thread's directory, empty: Chrome's sandbox waits for a
-            // stopped thread's to go.
-            _ if matches!(cur.borrow().kind, Kind::SelfTask) => {
-                let tid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
-                tid.filter(|&tid| crate::proc::is_thread(tid)).ok_or(ENOENT)?;
-                new_node(S_IFDIR | 0o555, empty_dir())
-            }
+            _ if proc::is_dir(&cur) => proc::lookup(&cur, name)?,
             _ => {
                 let next = entries(&cur)?.get(name).cloned().ok_or(ENOENT)?;
                 // A last component that is a symlink is itself the answer,
@@ -590,7 +549,7 @@ pub fn stat(node: &NodeRef) -> stat {
             // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
             st.st_nlink = 2 + subdirs(node) as u64;
         }
-        Kind::SelfTask => st.st_nlink = 2 + crate::proc::threads() as u64,
+        Kind::Proc(SelfFile::Task) => st.st_nlink = proc::task_nlink(),
         _ => {}
     }
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's

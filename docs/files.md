@@ -6,7 +6,7 @@ disk, where files are written in place. No overlay, no host files, and
 since it is the VM's memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
+## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/proc.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -132,7 +132,8 @@ on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc/self/exe` is a symlink to the running program's file, by the path
+`/proc`'s files are made by the kernel (`fs/proc.rs`), not read from
+the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's
 directory). The path is resolved before the old program is gone, so an
@@ -146,14 +147,14 @@ or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
 the file; `/proc/self/fd`, read as a directory, lists the fds open as it
-is read, each a link (`fd::links`; Chromium's crash reporter lists it,
+is read, each a link (`proc::fd_entries`; Chromium's crash reporter lists it,
 and logged an error). `/proc/self/task` is a directory with a link
-count, 2 and one per thread of the process (`proc::threads`), as
+count, 2 and one per thread of the process (`proc::task_nlink`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
-(`proc::is_thread`; Chrome's sandbox waits for a stopped thread's to
+(`proc::lookup`; Chrome's sandbox waits for a stopped thread's to
 go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
-SSE3's, `pni` (`fs.rs`; Debian's chromium launcher won't start
+SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it). `/proc/self/maps`, opened, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and

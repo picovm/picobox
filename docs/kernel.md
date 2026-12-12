@@ -23,6 +23,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
+| `fs/proc.rs` | `/proc`'s files, made by the kernel: `/proc/self`'s, `cpuinfo`, `version` | `files.md` |
 | `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State` | `network.md` |
 | `net/addr.rs` | socket addresses: parsing them, and writing them back | `network.md` |
 | `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |

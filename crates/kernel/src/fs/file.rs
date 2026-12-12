@@ -2,6 +2,7 @@
 //! directories. The fd table is in fd.rs, pipes in pipe.rs.
 
 use crate::fd::{self, files, install};
+use crate::fs::proc::{self, SelfFile};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
 use crate::{Result, host, user, would_block};
@@ -66,11 +67,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Err(e) => return Err(e),
     };
     let node = match &mut node.borrow_mut().kind {
-        Kind::SelfMaps => {
-            let mut maps = Data::default();
-            maps.write(0, &crate::mm::maps())?;
-            fs::new_node(S_IFREG | 0o444, Kind::File(maps))
-        }
+        Kind::Proc(SelfFile::Maps) => proc::open_maps()?,
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, fs::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -80,7 +77,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let dir = fs::is_dir(&node);
     let mut n = node.borrow_mut();
     match &mut n.kind {
-        Kind::Symlink(_) | Kind::SelfExe => return Err(ELOOP),
+        Kind::Symlink(_) | Kind::Proc(SelfFile::Exe) => return Err(ELOOP),
         Kind::Dir { .. } if writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
@@ -285,8 +282,8 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // (this one among them, so before it is borrowed for writing).
     let links;
     let dir_entries;
-    let entries = if matches!(dir.borrow().kind, Kind::SelfFd) {
-        links = fd::links();
+    let entries = if matches!(dir.borrow().kind, Kind::Proc(SelfFile::Fd)) {
+        links = proc::fd_entries();
         &links
     } else {
         dir_entries = fs::entries(&dir)?;
@@ -334,31 +331,12 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     Ok(used as u64)
 }
 
-/// What /proc/self/fd/N links to: its file's path, or Linux's
-/// "kind:[inode]" for a nameless file.
-pub fn fd_link(node: &NodeRef) -> Vec<u8> {
-    let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &fs::root());
-    let n = node.borrow();
-    match n.kind {
-        _ if named => fs::path_of(node),
-        Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
-        Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
-        _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
-    }
-}
-
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = user::path(path)?;
     let node = lookup(dirfd, name, false)?;
-    // /proc/self/fd/N: the fd's path, or Linux's "kind:[inode]" for a
-    // nameless file. Only a path through an fd directory takes the second
-    // lookup.
-    let through_fd = || name.windows(3).any(|w| w == b"fd/");
     let target = match fs::link_target(&node) {
         Some(target) => target,
-        None if through_fd() && matches!(parent_of(dirfd, path)?.0.borrow().kind, Kind::SelfFd) => {
-            fd_link(&node)
-        }
+        None if proc::in_fd_dir(dirfd, name)? => proc::fd_link(&node),
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);
