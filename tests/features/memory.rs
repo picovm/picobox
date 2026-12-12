@@ -65,6 +65,98 @@ print(a - free())";
     assert!(kib < 1024, "the kernel kept {kib} KiB for 3,000 ended children");
 }
 
+/// A tree's directories and files are freed with it, though each holds its
+/// parent and a directory its added names: a tree of 1,500
+/// directories two deep with a file in each, made and removed; 1,000 files
+/// and directories renamed from one directory to another, then removed;
+/// and a walk of the image's /usr, whose directories nothing holds after.
+/// After a first round, three more leave the free memory (sysinfo's) where
+/// it was: a cycle of parent and child, or a directory kept unchanged,
+/// grew it every round. Prints the KiB lost, then what the first round took.
+#[test]
+fn a_tree_is_freed_with_its_parents() {
+    let script = "import os, shutil
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+def tree():
+    for i in range(750):
+        os.makedirs(f'/tmp/t/a{i}/b')
+        open(f'/tmp/t/a{i}/b/f', 'w').close()
+    shutil.rmtree('/tmp/t')
+def moved():
+    os.mkdir('/tmp/x'); os.mkdir('/tmp/y')
+    for i in range(500):
+        open(f'/tmp/x/f{i}', 'w').close()
+        os.rename(f'/tmp/x/f{i}', f'/tmp/y/f{i}')
+        os.mkdir(f'/tmp/x/d{i}')
+        os.rename(f'/tmp/x/d{i}', f'/tmp/y/d{i}')
+    shutil.rmtree('/tmp/x'); shutil.rmtree('/tmp/y')
+def walk():
+    for _ in os.walk('/usr'):
+        pass
+z = free()
+tree(); moved(); walk()
+a = free()
+for _ in range(3):
+    tree(); moved(); walk()
+print(a - free(), z - a)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert!(kib[1] > 256, "the first round took {} KiB: the measure sees nothing", kib[1]);
+    assert!(kib[0] < kib[1] / 4, "memory fell {} KiB in three rounds", kib[0]);
+}
+
+/// A name can't be made in a removed directory (ENOENT, as Linux's): a
+/// file made in a removed cwd would hold the directory as its parent, and
+/// the directory it among its names, and neither would ever be freed.
+/// After 200 rounds of a directory made, entered, and removed, and a file
+/// asked for in it, 2,000 more leave the free memory (sysinfo's) where it
+/// was. Prints how many of the 2,000 files were refused, then the KiB lost.
+#[test]
+fn a_removed_directory_takes_no_names() {
+    let script = "import os
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+def rounds(n):
+    refused = 0
+    for i in range(n):
+        os.mkdir('/tmp/r')
+        os.chdir('/tmp/r')
+        os.rmdir('/tmp/r')
+        try:
+            open('f', 'w').close()
+        except FileNotFoundError:
+            refused += 1
+        os.chdir('/')
+    return refused
+rounds(200)
+a = free()
+print(rounds(2000), a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let words: Vec<i64> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert_eq!(words[0], 2000, "files made in a removed directory");
+    assert!(words[1] < 64, "{} KiB lost in 2,000 rounds", words[1]);
+}
+
+/// An image directory changed, then held by nothing, keeps its change:
+/// a name removed from it is still gone after a walk of /usr/share has
+/// made and freed hundreds of directories since (more than the 16 last
+/// made that are held a while), as it is kept at its first change (an earlier
+/// A3; without, its inode was freed and made again as the image has it,
+/// and a debug build's check of what a freed inode loses panics).
+#[test]
+fn a_changed_directory_is_kept() {
+    let script = "import os
+d = '/usr/local/lib/python3.15/json'
+n = sorted(os.listdir(d))[0]
+os.remove(os.path.join(d, n))
+for _ in os.walk('/usr/share'):
+    pass
+print(n in os.listdir(d))";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!(out.output, "False\n");
+}
+
 /// A process's pages and page tables are freed when it ends, wherever in
 /// the program's half they are: 200 children, each writing a page at the
 /// bottom of it (entry 0 of every upper table), on each side of a leaf

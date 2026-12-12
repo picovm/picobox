@@ -631,5 +631,27 @@ fn main() -> u64 {
     let x_ok =
         |path: &core::ffi::CStr| guest::syscall3(__NR_access, path.as_ptr() as u64, X_OK as u64, 0);
     println!("X_OK: hello.txt {}, sub {}", x_ok(c"data/hello.txt"), x_ok(c"data/sub"));
+    // Image directories nothing holds: a cwd two deep, its path's end from
+    // the record's parents (the host's path starts elsewhere), and its
+    // parent's after ".."; a rename within one and between two.
+    let mut cwd = [0u8; 4096];
+    let mut cwd_ends = |path: &core::ffi::CStr, end: &[u8]| {
+        guest::syscall3(__NR_chdir, path.as_ptr() as u64, 0, 0);
+        let n = guest::syscall3(__NR_getcwd, cwd.as_mut_ptr() as u64, cwd.len() as u64, 0);
+        cwd[..(n.max(1) - 1) as usize].ends_with(end)
+    };
+    let deep = cwd_ends(c"lower/sub", b"/lower/sub");
+    let up = cwd_ends(c"..", b"/lower");
+    guest::syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
+    println!("cwd lower/sub: {deep}, then ..: {up}");
+    let rename = |from: &core::ffi::CStr, to: &core::ffi::CStr| {
+        let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);
+        guest::syscall4(__NR_renameat, AT_FDCWD as u64, from, AT_FDCWD as u64, to)
+    };
+    let within = rename(c"lower/b", c"lower/b2");
+    let between = rename(c"lower/f", c"lower/sub/f");
+    let there = |path: &core::ffi::CStr| guest::stat(path, 0).is_ok();
+    let (b2, f) = (there(c"lower/b2") && !there(c"lower/b"), there(c"lower/sub/f"));
+    println!("rename within {within} ({b2}), between {between} ({f})");
     0
 }

@@ -72,7 +72,7 @@ fn path(n: u32) -> Vec<u8> {
 /// last end may close as its process exits, its root going.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
     let pts = fs::mkdir_p(b"dev/pts", 0o755);
-    fs::walk(pts, alloc::format!("{n}").as_bytes(), false, &mut 0, last)
+    fs::walk(fs::Found::Inode(pts), alloc::format!("{n}").as_bytes(), false, &mut 0, last)
 }
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its

@@ -547,8 +547,8 @@ pub fn maps() -> Vec<u8> {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
-            // Shared anonymous memory's file has no parent, and Linux names
-            // it so (as is, here, a file whose directory is gone).
+            // Shared anonymous memory's file has no parent (it was never
+            // named), and Linux names it so.
             Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.inode), &f.inode) => {
                 (f.offset, f.inode.borrow().ino, b"/dev/zero (deleted)".to_vec())
             }

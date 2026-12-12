@@ -66,7 +66,15 @@ wants a directory), and hands where it ended to the call: the directory,
 the last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
 if anything (`fs::Found`): an inode, or an image file none holds, by its
-dinode, its inode made only for a call that wants one. A lookup takes the
+dinode, its inode made only for a call that wants one. The walk passes
+through directories the same way: a directory none holds is
+searched from its record, as the image has it, and nothing is made for
+it; its inode is made by a call that wants the directory (an open or a
+chdir of it, through `Walk::inode`; a name made or removed in it,
+through `Walk::dir`), its parent's from its record, as one none holds
+was never moved. No name is made in a removed directory (`ENOENT`, as
+Linux's: rmdir counts its names 0), as a name there, holding it as its
+parent while it held the name, would never be freed. A lookup takes the
 inode (`fs::path_at`); stat, statx, access, and readlink of a path take
 what it names (`fs::found_at`) and read an unheld image file's record in
 place (`fs::record`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
@@ -113,19 +121,28 @@ live file of the tree is found from its number (nothing asks yet). A slot holds 
 (a call that took its inode and let go: `path_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
 clearing the slot, and the next lookup makes it again from its dinode.
-A directory, and a file at its first change from the image, is held by
+A directory none holds is freed so too, unless it has changed. A
+file at its first change from the image, and a directory at its (a name
+added or removed, its time: `touch` goes through `change`), is held by
 its slot too (`Inode::keep`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_up` for its
 data and `fs::change` for its record (mode, ids, time, count of names),
 and in a debug build an inode freed unkept that differs from the image's
-(its record, or pages copied up) panics, so a path that forgot is caught. A lookup tries the added names, then
-binary-searches the metadata's children (the last position found first,
-`hint`), comparing each dentry's first eight name bytes (`meta::key`,
+(its record, pages copied up, or a directory's changed names) panics, so
+a path that forgot is caught. The last 16 image directories made are held
+a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
+twice, closing the first fd before the second, and each was made twice
+(rm conda about +4%). An inode holds its parent (`Inode::parent`, strong),
+so a directory freed is never a parent gone. A lookup tries the added names, then
+binary-searches the metadata's children (the last position found first:
+a held directory's `hint`, and one none holds the slot of its dinode's
+place modulo 256 in `fs::HINTS`, its dinode and the position; with no
+hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`meta::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
 the dentry's dinode to its inode in the table, if one lives (made there
-by the call that wants it, if not: a name on the way is made at once; an
-image symlink's target borrowed from the metadata, not copied, and one
-on the way read from its record, its inode not made). A directory
+by the call that wants it, if not; an image symlink's target borrowed
+from the metadata, not copied, and one on the way read from its record,
+its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map, giving inode and type from the metadata's
 dentry for an image name (reading no dinode, making no inode), and goes on
@@ -487,8 +504,7 @@ Three kinds of state, by where they live:
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
-held, and may exist as a cache (made by a lookup and kept) or as a
-directory on a resolved path. Its parent field is exact for a directory (its one parent: `..`,
+held, and may exist as a cache (one of the last 16 directories made). Its parent field is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
 into (`fs::name_it`, which gives every name, and `from_image`),
@@ -500,9 +516,10 @@ its parent being the metadata's dentry it was first found by
 (`Inode::dentry`, set once, as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
-renamed): so an image file's path, /proc/self/maps' commonest, costs no
-walk (Chrome's libraries' 593-name directory had made it half the kernel's
-instructions at Chrome's start: see the measurements). Keeping a name in each open file instead (Linux's
+renamed, or an image directory made as another's ancestor, which has no
+dentry: a known gap): so an image file's own name, /proc/self/maps'
+commonest, costs no walk (Chrome's libraries' 593-name directory had made
+it half the kernel's instructions at Chrome's start: see the measurements). Keeping a name in each open file instead (Linux's
 `f_path`) was considered and not taken: copied at open, it goes stale on
 a rename, so a file moved while open (log rotation) would read as
 deleted.

@@ -77,7 +77,7 @@ fn exe_path(found: Vec<u8>) -> Result<Vec<u8>> {
     let link = fs::link_target(&fs::path_at(AT_FDCWD as u64, &found, false)?);
     let (dir, name) = match link {
         Some(_) => fs::walk_at(AT_FDCWD as u64, &found, true, |w| {
-            Ok((fs::path_of(&w.dir), w.name.to_vec()))
+            Ok((fs::path_of(&w.dir()), w.name.to_vec()))
         })?,
         None if found.starts_with(b"/") => return Ok(found),
         None => (fs::path_of(&crate::fd::cwd()), found),

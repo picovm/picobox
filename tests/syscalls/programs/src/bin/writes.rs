@@ -295,5 +295,24 @@ fn main() -> u64 {
     syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
     println!("rmdir: {}", at(__NR_unlinkat, c"w", AT_REMOVEDIR as u64));
     println!("gone: {}", -guest::open(c"w", O_RDONLY));
+
+    // A removed directory, as cwd: its link count 0, and no name made in
+    // it (a file, a directory, a link, a rename into it), each ENOENT.
+    at(__NR_mkdirat, c"gone", 0o755);
+    let fd = new(c"kept", O_CREAT | O_WRONLY);
+    guest::close(fd);
+    syscall3(__NR_chdir, c"gone".as_ptr() as u64, 0, 0);
+    at(__NR_unlinkat, c"../gone", AT_REMOVEDIR as u64);
+    let nlink = guest::stat(c".", 0).map(|st| st.st_nlink);
+    let made = -guest::open(c"f", O_CREAT | O_WRONLY);
+    let dir = -at(__NR_mkdirat, c"d", 0o755);
+    let (kept, f) = (c"../kept".as_ptr() as u64, c"f".as_ptr() as u64);
+    let linked = -guest::syscall6(__NR_linkat, AT_FDCWD as u64, kept, AT_FDCWD as u64, f, 0, 0);
+    let moved = -guest::syscall6(__NR_renameat, AT_FDCWD as u64, kept, AT_FDCWD as u64, f, 0, 0);
+    println!(
+        "removed cwd: nlink {nlink:?}, create {made}, mkdir {dir}, link {linked}, rename {moved}"
+    );
+    syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
+    at(__NR_unlinkat, c"kept", 0);
     0
 }
