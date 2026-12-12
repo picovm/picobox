@@ -13,9 +13,8 @@
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it: a cache,
 //!                        rebuilt when it changes
-//! layers/base.<i>.<v>    the kernel's layer over every image (`import::base`),
-//!                        kept under `META` too, as only metadata reads it
-//! layers/etc.<v>         the layer every image gets on top (`import::etc`)
+//! layers/ours.<i>.<v>    our layer over every image (`import::ours`), kept
+//!                        under `META` too, as only metadata reads its records
 //! layers/<hex>.meta.<v>.<i>   the metadata of the image of manifest <hex>:
 //!                        its layers merged (`kernook_image::write_meta`),
 //!                        as metadata version <i> (`META`) writes it
@@ -488,9 +487,9 @@ const LAYER: u32 = 10;
 
 /// What `write_meta` writes: bump it when that changes, since metadata
 /// files are kept under it (and `LAYER`, as they are made of the layers).
-const META: u32 = 16;
+const META: u32 = 17;
 
-/// Our layer of the layer blob `hex` (or `base`, or `etc`).
+/// Our layer of the layer blob `hex` (or `ours.<i>`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.{LAYER}"))
 }
@@ -501,14 +500,13 @@ fn meta_path(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them: its layers, oldest first, then the kernel's (`import::base`) and
-/// the one every image gets on top (`import::etc`), then its metadata
-/// (last, as the VMM lays them out in the guest); each made unless already
-/// there.
+/// them: its layers, oldest first, then ours (`import::ours`), then its
+/// metadata (last, as the VMM lays them out in the guest); each made unless
+/// already there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the layers' directory.
-    let base = base(data)?;
+    let ours = ours(data)?;
     let mut files = Vec::new();
     for descriptor in manifest["layers"].as_array().unwrap() {
         let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
@@ -518,8 +516,7 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
         }
         files.push(Mmap::layer(&path)?);
     }
-    files.push(base);
-    files.push(ours(data, "etc", import::etc)?);
+    files.push(ours);
     let meta = meta_path(data, hex);
     if !meta.exists() {
         write_aside(&meta, |f| Ok(kernook_image::write_meta(&files, BufWriter::new(f))?))?;
@@ -528,24 +525,14 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     Ok(files)
 }
 
-/// The kernel's layer over every image (`import::base`), mapped: what it
-/// holds is the kernel's, so it changes with `META`, and no image's layer
-/// is converted again for it.
-pub fn base(data: &Path) -> Result<Mmap, Box<dyn Error>> {
-    ours(data, &format!("base.{META}"), import::base)
-}
-
-/// Our layer `name`, the same for every image, mapped: written by `write`
-/// unless already there.
-fn ours(
-    data: &Path,
-    name: &str,
-    write: fn(&mut File) -> io::Result<()>,
-) -> Result<Mmap, Box<dyn Error>> {
+/// Our layer over every image (`import::ours`), mapped, written unless
+/// already there: its records are the kernel's, so it changes with
+/// `META`, and no image's layer is converted again for it.
+pub fn ours(data: &Path) -> Result<Mmap, Box<dyn Error>> {
     fs::create_dir_all(data.join("layers"))?;
-    let path = converted(data, name);
+    let path = converted(data, &format!("ours.{META}"));
     if !path.exists() {
-        write_aside(&path, |f| Ok(write(f)?))?;
+        write_aside(&path, |f| Ok(import::ours(f)?))?;
     }
     Ok(Mmap::layer(&path)?)
 }
@@ -802,13 +789,13 @@ mod tests {
             include_str!("../../image/src/meta.rs"),
             include_str!("import.rs"),
         ];
-        // import.rs too: the kernel's layer is kept under META (`base`).
+        // import.rs too: our layer is kept under META (`ours`).
         let meta = [
             include_str!("../../image/src/meta.rs"),
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "f120110b0fc7fa18"));
-        assert_eq!((META, digest(&meta).as_str()), (16, "ff7fb15bf063f1c0"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "65cea22895baf9b0"));
+        assert_eq!((META, digest(&meta).as_str()), (17, "6374b474f806b20e"));
     }
 }

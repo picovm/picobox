@@ -117,8 +117,8 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-/proc's own files are in the metadata, from the kernel's layer over every
-image's (`import::base`, `images.md`), its /dev and /proc opaque, so an
+/proc's own files are in the metadata, from our layer over every
+image's (`import::ours`, `images.md`), its /dev and /proc opaque, so an
 image's own names there are hidden, as docker's mounts hide them: boot
 names nothing. A device is an inode of type `S_IFCHR`, its number in
 `off` (stat's `st_rdev`), which `from_image` makes the kernel's device

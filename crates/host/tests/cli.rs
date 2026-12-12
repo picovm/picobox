@@ -735,11 +735,9 @@ fn remove_an_image() {
         let files = std::fs::read_dir(store.join(dir)).unwrap();
         files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect()
     };
-    // The layers every image gets, beneath and on top, stay: no image
-    // names them.
+    // Our layer, which every image gets, stays: no image names it.
     let ours = left("layers");
-    let every = |f: &String| f.starts_with("base.") || f.starts_with("etc.");
-    assert!(ours.iter().all(every), "our layers are left: {ours:?}");
+    assert!(ours.iter().all(|f| f.starts_with("ours.")), "our layers are left: {ours:?}");
     assert_eq!(left("oci/blobs/sha256"), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/rmi", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["rmi", "localhost/rmi"]).status.success(), "no such image, removed");

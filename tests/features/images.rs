@@ -24,10 +24,9 @@ fn busybox() -> &'static [Mmap] {
 fn layers_in_the_kernel() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    // The kernel's, its one layer, and /etc's (not its metadata): ours go
-    // between the last two.
+    // Its one layer and ours (not its metadata): the test's go between.
     let mut files = image.into_iter();
-    let [base, busybox, etc] = [(); 3].map(|_| files.next().unwrap());
+    let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let l1 = layer_of(
         "kernel-1",
         &[
@@ -72,7 +71,7 @@ fn layers_in_the_kernel() {
             ("m/d/c", File(b"c", 0o644)),
         ],
     );
-    let layers = [base, busybox, l1, l2, l3, etc];
+    let layers = [busybox, l1, l2, l3, ours];
     let layers = with_meta("kernel", layers.into());
     // Queries that look names up in /m before it is listed, and again after.
     let queries = "stat -c '%h %a %n' /m /m/t /m/d; \
@@ -219,7 +218,7 @@ fn directories_list_by_name() {
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 
-/// The kernel's files, from its layer over the image's: /dev's devices and
+/// The kernel's files, from our layer over the image's: /dev's devices and
 /// links and /dev/shm, an image's own name there hidden (here /dev/zero,
 /// still the device); /proc's, its text files made as they are
 /// opened (no size, as Linux's); their directories' link counts, each
@@ -231,9 +230,9 @@ fn boot_files() {
     use kernook_tests::{Content::*, layer_of};
     let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
-    let [busybox, base, etc] = [(); 3].map(|_| files.next().unwrap());
+    let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
-    let layers = with_meta("boot-dev", vec![busybox, dev, base, etc]);
+    let layers = with_meta("boot-dev", vec![busybox, dev, ours]);
     let script = "ls /dev /proc /proc/self; stat -c %F /dev/zero; cat /proc/version /proc/cpuinfo; \
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";

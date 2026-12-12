@@ -1,6 +1,6 @@
 //! Our image format: an image's layers, each converted once on the host
 //! (`nook pull`) from a layer of a container image (and ours, on top of
-//! every image's: the host's `import::base` and `import::etc`),
+//! every image's: the host's `import::ours`),
 //! then the image's metadata, which merges them. The guest kernel reads the metadata alone, and
 //! the files' data in place in the layers, each VM in its own copy (the
 //! host's files are never written). The format is the contract between the
@@ -67,8 +67,7 @@ pub const S_IFLNK: u32 = 0o120000;
 pub const S_IFCHR: u32 = 0o020000;
 
 /// The devices the kernel answers, by their numbers (Linux's, `st_rdev`),
-/// which the kernel's layer over every image names (the host's
-/// `import::base`).
+/// which our layer over every image names (the host's `import::ours`).
 pub const DEV_NULL: u32 = 0x103;
 pub const DEV_ZERO: u32 = 0x105;
 pub const DEV_RANDOM: u32 = 0x108;

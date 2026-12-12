@@ -158,7 +158,7 @@ the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
 (LMbench's lat_udp; logged as missing). Our layer on top
-of every image (`import::etc`) puts an `/etc/hosts` naming localhost in
+of every image (`import::ours`) puts an `/etc/hosts` naming localhost in
 place of the image's, as Docker does in every container, so `localhost` resolves.
 
 Unix stream sockets work the same way, by path: `bind` makes a socket

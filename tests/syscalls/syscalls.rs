@@ -380,7 +380,7 @@ fn copyup() {
 }
 
 /// An image with its own /dev/shm, an absolute symlink, boots and runs:
-/// the kernel's layer's /dev hides it (`import::base`).
+/// our layer's /dev hides it (`import::ours`).
 #[test]
 fn boots_with_its_own_dev_shm() {
     let bytes = fs::read(program("regs")).unwrap();

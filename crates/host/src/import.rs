@@ -73,27 +73,11 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
                 tree.insert(&path, node.ok_or_else(missing)?.clone());
                 continue;
             }
-            _ => continue, // devices and FIFOs: the kernel's layer has /dev's
+            _ => continue, // devices and FIFOs: our layer has /dev's
         };
         let node =
             Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime, flags: 0 };
         tree.insert(&path, node);
-    }
-    tree.finish()?;
-    Ok(())
-}
-
-/// Write `out` the layer every image gets on top: docker's /etc/hosts and
-/// /etc/resolv.conf, as docker writes them into every container, whatever
-/// the image has (ubuntu's are empty, busybox has neither): localhost
-/// resolves (loopback is the guest's), and names go to docker's fallback
-/// resolvers, Google's, which are public, so the VMM's policy needs no
-/// exception for them.
-pub fn etc(out: &mut File) -> io::Result<()> {
-    let mut tree = Builder::new(BufWriter::new(out))?;
-    for (path, data) in ETC {
-        let kind = tree.file(data)?;
-        tree.insert(path, Node::new(kind, 0o644));
     }
     tree.finish()?;
     Ok(())
@@ -115,14 +99,19 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
     ("dev/stderr", b"/proc/self/fd/2"),
 ];
 
-/// Write `out` the kernel's layer, which every image gets over its own:
-/// /dev's devices the kernel answers (`DEVICES`), /dev/shm (where glibc
-/// keeps POSIX semaphores: Python's multiprocessing), the links into
-/// /proc/self/fd, and /proc's files (`kernook_image::PROC`; /proc/<pid>
-/// the kernel makes as each is looked up). /dev and /proc are opaque,
-/// as docker mounts its own over an image's: what an image has there is
-/// never seen.
-pub fn base(out: &mut File) -> io::Result<()> {
+/// Write `out` our layer, which every image gets over its own. The
+/// kernel's /dev and /proc: /dev's devices the kernel answers
+/// (`DEVICES`), /dev/shm (where glibc keeps POSIX semaphores: Python's
+/// multiprocessing), the links into /proc/self/fd, and /proc's files
+/// (`kernook_image::PROC`; /proc/<pid> the kernel makes as each is looked
+/// up), both opaque, as docker mounts its own over an image's: what an
+/// image has there is never seen. And docker's /etc/hosts and
+/// /etc/resolv.conf (`ETC`), as docker writes them into every container,
+/// whatever the image has (ubuntu's are empty, busybox has neither):
+/// localhost resolves (loopback is the guest's), and names go to docker's
+/// fallback resolvers, Google's, which are public, so the VMM's policy
+/// needs no exception for them.
+pub fn ours(out: &mut File) -> io::Result<()> {
     let mut tree = Builder::new(BufWriter::new(out))?;
     let opaque = Node { flags: OPAQUE, ..Node::dir(0o755) };
     tree.insert("dev", opaque.clone());
@@ -137,6 +126,10 @@ pub fn base(out: &mut File) -> io::Result<()> {
     tree.insert("proc/self", Node::dir(0o555));
     for (number, (path, ty, mode)) in (PROC_FILES..).zip(PROC) {
         tree.insert(path, Node::new(Kind::Kernel(ty, number), mode));
+    }
+    for (path, data) in ETC {
+        let kind = tree.file(data)?;
+        tree.insert(path, Node::new(kind, 0o644));
     }
     tree.finish()?;
     Ok(())

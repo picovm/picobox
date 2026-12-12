@@ -11,8 +11,8 @@ use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-// The devices: /dev's files, which the kernel's layer over every image
-// names (`import::base`).
+// The devices: /dev's files, which our layer over every image names
+// (`import::ours`).
 
 #[derive(Clone, Copy)]
 pub enum Dev {
@@ -34,8 +34,8 @@ impl Dev {
         out.len()
     }
 
-    /// The device of number `number`, one of the kernel's layer's
-    /// (`import::base`; an image's own devices aren't imported).
+    /// The device of number `number`, one of our layer's
+    /// (`import::ours`; an image's own devices aren't imported).
     pub fn numbered(number: u32) -> Dev {
         match number {
             DEV_NULL => Dev::Null,
@@ -47,7 +47,7 @@ impl Dev {
 }
 
 // /proc's files, which the kernel makes rather than the image holds,
-// named by the kernel's layer, each answering when it is used: those of
+// named by our layer, each answering when it is used: those of
 // /proc/self for the running process, and /proc's fixed ones; and each
 // process's directory, /proc/<pid>, made as it is looked up or listed, its
 // files as they are looked up, so a fork or exit pays nothing and none
@@ -76,7 +76,7 @@ pub enum ProcFile {
 }
 
 impl ProcFile {
-    /// The file of number `number`, one of the kernel's layer's: its place
+    /// The file of number `number`, one of our layer's: its place
     /// in `kernook_image::PROC`, by its path there.
     pub fn numbered(number: u32) -> ProcFile {
         match kernook_image::PROC[(number - PROC_FILES) as usize].0 {
@@ -100,7 +100,7 @@ impl ProcFile {
 /// A task's name's room in Linux, its NUL included (comm).
 const TASK_COMM_LEN: usize = 16;
 
-/// The inode numbers of /proc and /proc/self, the kernel's layer's
+/// The inode numbers of /proc and /proc/self, our layer's
 /// (compared, as a getdents or a missed name asks).
 static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 
