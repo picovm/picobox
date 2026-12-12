@@ -37,6 +37,31 @@ print(a - free(), z - a)";
     assert!(kib[0] < kib[1] / 4, "the heap grew {} KiB in three rounds", kib[0]);
 }
 
+/// One file page mapped 70,000 times (more than a u16 counts), then
+/// 4,999 of them unmapped: the page stays the file's, and a file written
+/// next gets frames of its own. With 16-bit counts this one wrapped,
+/// reached zero while mapped, and was freed and reused.
+#[test]
+fn a_page_mapped_many_times_stays() {
+    let script = "import ctypes, os
+libc = ctypes.CDLL(None)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+fd = os.open('/tmp/p', os.O_RDWR | os.O_CREAT)
+os.write(fd, b'k' * 4096)
+base = 1 << 44
+PROT_RW, MAP_SHARED_FIXED = 3, 0x11
+for i in range(70000):
+    ctypes.string_at(libc.mmap(base + i * 8192, 4096, PROT_RW, MAP_SHARED_FIXED, fd, 0), 1)
+for i in range(1, 5000):
+    libc.munmap(base + i * 8192, 4096)
+open('/tmp/q', 'wb').write(b'x' * (16 << 20))
+print(ctypes.string_at(base, 1))";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!(out.output, "b'k'\n");
+}
+
 /// A step fills 256 MiB and exits; the next maps 256 MiB, made of the
 /// frames it freed (given back lazily, so the host may still hold the
 /// old data), and finds no trace of it.

@@ -45,15 +45,15 @@ static FREE: Global<Pool> = Global::new(Pool::new());
 /// frame (shared anonymous memory's) counts one more. At HEAP_START, not
 /// on the heap, which counts the frames it takes; never used, they read as
 /// zero, as the host gave them.
-static REFS: Global<&mut [u16]> = Global::new(&mut []);
-const _: () = assert!(size_of::<u64>() + size_of::<u16>() == FRAME_LIST_BYTES as usize);
+static REFS: Global<&mut [u32]> = Global::new(&mut []);
+const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// The disk's first frame after the image.
 static DISK_START: Global<u64> = Global::new(0);
 static DISK_FREE: Global<Pool> = Global::new(Pool::new());
 /// As RAM's counts, for the disk's frames from DISK_START up; a file's
 /// frame counts one more, the file's own (`fs::Data`).
-static DISK_REFS: Global<Vec<u16>> = Global::new(Vec::new());
+static DISK_REFS: Global<Vec<u32>> = Global::new(Vec::new());
 
 /// Freed frames, reused last freed first.
 struct Pool {
@@ -94,7 +94,7 @@ impl Pool {
 }
 
 /// `frame`'s count, in REFS or DISK_REFS; None for the image's pages.
-fn refs(frame: u64) -> Option<&'static mut u16> {
+fn refs(frame: u64) -> Option<&'static mut u32> {
     let (refs, index) = match frame.checked_sub(*DISK_START.get()) {
         Some(on_disk) => (&mut DISK_REFS.get()[..], on_disk / PAGE),
         None => (&mut REFS.get()[..], RAM.get().checked_sub(frame + PAGE)? / PAGE),
@@ -198,7 +198,7 @@ pub fn init(ram: u64, image_len: u64) {
     // freed frames. A Vec over memory the allocator never gave, with room
     // for every frame, so it never grows (which would free it to the
     // heap). The host backs only the pages that fill.
-    let list = HEAP_START + (frames * size_of::<u16>()).next_multiple_of(size_of::<u64>()) as u64;
+    let list = HEAP_START + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
     *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
     *DISK_START.get() = DISK + image_len.next_multiple_of(PAGE);

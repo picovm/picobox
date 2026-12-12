@@ -12,7 +12,7 @@ run gets the same addresses.
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. Two ends use
-4 KiB pages instead: below `small_pages` (9 MiB with 2 GiB), where the
+4 KiB pages instead: below `small_pages` (10 MiB with 2 GiB), where the
 kernel, the frame lists, and the start of the heap touch little, and the
 top 2 MiB, where programs' frames start (an idle shell's few hundred KB
 would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
@@ -43,7 +43,7 @@ The counts and the free list are outside the heap, since the heap counts
 the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). They have room for
-all of RAM (`FRAME_LIST_BYTES`, 10 bytes a frame, which `small_pages`
+all of RAM (`FRAME_LIST_BYTES`, 12 bytes a frame, which `small_pages`
 counts on; the host backs only what they fill), so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
 frees GBs at once.
@@ -54,7 +54,8 @@ panic. The limit is the VM's: a harness that needs more raises `-m`.
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count, since
-fork shares them.
+fork shares them: 32 bits, as one page mapped 65,536 times wrapped a
+16-bit one, which then freed it while mapped.
 
 ## The disk
 

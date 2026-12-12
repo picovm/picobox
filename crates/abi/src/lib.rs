@@ -78,8 +78,8 @@ pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// heap's frames, after the kernel and the boot block.
 pub const HEAP_START: u64 = 2 << 20;
 /// The kernel's frame lists' bytes for each frame of RAM: a frame's count
-/// (u16), and a free frame's address (u64).
-pub const FRAME_LIST_BYTES: u64 = 10;
+/// (u32), and a free frame's address (u64).
+pub const FRAME_LIST_BYTES: u64 = 12;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
 /// ones: the kernel, its frame lists, and the heap's next 2 MiB touch
