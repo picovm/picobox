@@ -15,12 +15,11 @@
 //! jumps as usual.
 
 pub mod msg;
-mod route;
 
 use crate::file::{FileRef, open_file};
 use crate::fs::pipe::{Pipe, Stream};
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Global, Result, fd, host, user, would_block};
+use crate::{Global, Result, fd, host, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -29,19 +28,16 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK,
-    SHUT_RD, SHUT_WR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET,
-    SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_WR,
+    SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
 };
-use linux_raw_sys::netlink::{NETLINK_ROUTE, sockaddr_nl};
 use worldline_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
     NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD,
 };
 
 pub struct Socket {
-    /// SOCK_STREAM, SOCK_DGRAM, SOCK_SEQPACKET (a socketpair's), or
-    /// SOCK_RAW (netlink's).
+    /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
     ty: u32,
     family: u32,
     /// The VMM's socket, with the network.
@@ -114,9 +110,7 @@ pub fn socket(domain: u64, ty: u64, protocol: u64) -> Result<u64> {
                 Err(e) => return Err(e),
             }
         }
-        // The guest kernel's own, answered in the guest.
-        (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => None,
-        // Unix datagrams, raw IP, other netlink protocols, other families.
+        // Unix datagrams, raw IP, netlink, other families.
         _ => {
             let e = match family {
                 AF_UNIX => EOPNOTSUPP,
@@ -127,14 +121,7 @@ pub fn socket(domain: u64, ty: u64, protocol: u64) -> Result<u64> {
             return Err(e);
         }
     };
-    let mut socket = Socket::new(ty, family, host);
-    if family == AF_NETLINK {
-        // The answers wait for receives in a pipe, a message each.
-        let answers = Pipe::socket(true);
-        socket.stream = Some(Stream { rx: Some(answers.clone()), tx: Some(answers) });
-        socket.peer = Some(any(AF_NETLINK));
-    }
-    let socket = Rc::new(RefCell::new(socket));
+    let socket = Rc::new(RefCell::new(Socket::new(ty, family, host)));
     let sockets = SOCKETS.get();
     sockets.retain(|s| s.strong_count() > 0);
     sockets.push(Rc::downgrade(&socket));
@@ -150,7 +137,7 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
 }
 
 /// A sockaddr's port, and whether it is the guest's own address: a
-/// loopback address, eth0's, or any address.
+/// loopback address, or any address.
 fn parse(addr: &[u8]) -> Result<(u16, bool)> {
     let family = u16::from_le_bytes(*addr.first_chunk().ok_or(EINVAL)?);
     let ip = match (family as u32, addr.len()) {
@@ -160,17 +147,12 @@ fn parse(addr: &[u8]) -> Result<(u16, bool)> {
     }
     .to_canonical();
     let port = u16::from_be_bytes([addr[2], addr[3]]);
-    let own = ip.is_loopback() || ip.is_unspecified() || ip == IpAddr::from(route::ETH0);
-    Ok((port, own))
+    Ok((port, ip.is_loopback() || ip.is_unspecified()))
 }
 
 /// Bind `socket` (whose fields are `s`) to `addr`, one of the guest's own;
 /// port 0 picks a free one, from Linux's ephemeral range.
 fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    if s.family == AF_NETLINK {
-        // Port 0 (any) for every socket, as `route::answer` says.
-        return Ok(());
-    }
     if s.family == AF_UNIX {
         // A socket file at the path, which connects find the socket by.
         let (dir, name) = fs::resolve_parent(&fd::cwd(), unix_path(addr)?)?;
@@ -217,7 +199,6 @@ fn any(family: u32) -> Vec<u8> {
     let mut addr = match family {
         AF_UNIX => alloc::vec![0; 2],
         AF_INET => alloc::vec![0; 16],
-        AF_NETLINK => alloc::vec![0; size_of::<sockaddr_nl>()],
         _ => alloc::vec![0; 28],
     };
     addr[..2].copy_from_slice(&(family as u16).to_le_bytes());
@@ -466,13 +447,6 @@ fn send(
     nonblock: bool,
 ) -> Result<u64> {
     let mut s = socket.borrow_mut();
-    if s.family == AF_NETLINK {
-        let answer = route::answer(bytes)?;
-        // Answers no one read fill the pipe: Linux drops the next.
-        let sent = s.stream.as_ref().unwrap().send(&answer, Vec::new(), false);
-        sent.map_err(|e| if e == BLOCK { ENOBUFS } else { e })?;
-        return Ok(bytes.len() as u64);
-    }
     if let Some(stream) = &s.stream {
         return stream.send(bytes, files, nonblock).map(|n| n as u64);
     }
