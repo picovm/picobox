@@ -62,15 +62,21 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     };
     let env = strings(&config["Env"]);
     let cwd = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
-    // None if missing, not RFC 3339, or past 2554.
-    let created = blob["created"].as_str().and_then(unix_ns);
+    let created = created(&blob);
     Ok(Config {
         entrypoint: strings(&config["Entrypoint"]),
         cmd: strings(&config["Cmd"]),
         env,
         cwd: cwd.into(),
-        created: created.unwrap_or(0).max(EARLIEST),
+        created,
     })
+}
+
+/// When the image of config `blob` was made, as `Config::created` has it.
+pub(crate) fn created(blob: &Value) -> u64 {
+    // None if missing, not RFC 3339, or past 2554.
+    let created = blob["created"].as_str().and_then(unix_ns);
+    created.unwrap_or(0).max(EARLIEST)
 }
 
 /// An RFC 3339 time in UTC (`2026-08-15T06:00:59.266462882Z`, as image

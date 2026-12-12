@@ -656,6 +656,86 @@ fn a_dockerfile_builds_and_replays() {
     fs::remove_dir_all(kept).unwrap();
 }
 
+/// `pbox build`'s step cache: two Dockerfiles sharing FROM, a COPY and a
+/// first RUN build the shared RUN once, to the same layers; a changed ARG,
+/// or a changed file a COPY before it copies, runs it again; and with its
+/// layer gone from the store, a cached RUN's layer is made again from its
+/// journal, the image the same.
+#[test]
+fn builds_share_their_steps() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-cache-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("hello"), "hi\n").unwrap();
+    // The shared RUN's output is this test's alone, so its layer is too.
+    let prefix = format!(
+        "FROM {}\nARG X=1\nCOPY hello /h\nRUN echo shared-$X-{} > /s\n",
+        reference("busybox"),
+        std::process::id()
+    );
+    fs::write(dir.join("A"), format!("{prefix}RUN echo a > /a\n")).unwrap();
+    fs::write(dir.join("B"), format!("{prefix}RUN echo b > /b\n")).unwrap();
+    let data = picobox::store::data_dir();
+    let mut built = Vec::new();
+    // `pbox build` of `args`: its image's layers, and how many RUNs were cached.
+    let mut build = |args: &[&str]| {
+        let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"))
+            .args(["build"])
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "pbox build {args:?}: {err}");
+        let hex = String::from_utf8(ran.stdout)
+            .unwrap()
+            .trim()
+            .strip_prefix("sha256:")
+            .unwrap()
+            .to_owned();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(picobox::oci::blob(&data, &hex)).unwrap()).unwrap();
+        let layers: Vec<String> = manifest["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["digest"].as_str().unwrap()[7..].to_owned())
+            .collect();
+        built.push(hex);
+        (layers, err.matches("pbox build: cached").count(), err)
+    };
+    let (a, cached, _) = build(&["-f", dir.join("A").to_str().unwrap()]);
+    assert_eq!(cached, 0);
+    let b_file = dir.join("B");
+    let b_args = ["-f", b_file.to_str().unwrap()];
+    let (b, cached, _) = build(&b_args);
+    assert_eq!(cached, 1, "the shared RUN");
+    let shared = a.len() - 1;
+    assert_eq!(a[..shared], b[..shared], "the shared steps' layers");
+    let (_, cached, _) = build(&["--build-arg", "X=2", b_args[0], b_args[1]]);
+    assert_eq!(cached, 0, "a changed ARG");
+    fs::write(dir.join("hello"), "changed\n").unwrap();
+    let (_, cached, _) = build(&b_args);
+    assert_eq!(cached, 0, "a changed file copied before it");
+    fs::write(dir.join("hello"), "hi\n").unwrap();
+    // The shared RUN's layer gone (this test's alone), then built again.
+    let gone = &a[shared - 1];
+    let converted = picobox::store::converted(&data, gone);
+    for file in [picobox::oci::blob(&data, gone), picobox::store::changeset(&converted), converted]
+    {
+        fs::remove_file(file).unwrap();
+    }
+    let (again, cached, err) = build(&b_args);
+    assert_eq!(cached, 2, "{err}");
+    assert!(err.contains("made again from its journal"), "{err}");
+    assert_eq!(again, b, "the image made again");
+    drop(owned);
+    for hex in built {
+        let _ = fs::remove_dir_all(data.join("builds").join(hex));
+    }
+}
+
 /// `pbox`'s output, once it has succeeded.
 fn pbox(args: &[&str]) -> String {
     let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(args).output().unwrap();
@@ -680,7 +760,11 @@ impl Drop for Owned {
                 eprintln!("{id}: not stopped");
             }
         }
-        if let Err(e) = picobox::oci::forget(&picobox::store::data_dir(), &self.image) {
+        let forgotten = match self.image.as_str() {
+            "" => Ok(()), // named none
+            image => picobox::oci::forget(&picobox::store::data_dir(), image),
+        };
+        if let Err(e) = forgotten {
             eprintln!("{}: not forgotten: {e}", self.image);
         }
         remove(&self.dir);

@@ -226,17 +226,23 @@ fn join(path: &str, name: &str) -> String {
 /// Write to `out` a layer of the host's file or directory `path` (followed,
 /// if a symlink) as `name` (`pbox build`'s COPY), a directory as what is in
 /// it, not itself (its place keeps the image's directory, or is made 0755).
-/// Entries are root's, of their file's mode and mtime, by name, so the
-/// same files make the same layer; symlinks under a directory stay
+/// Entries are root's, of their file's mode, their time `mtime` (ns), by
+/// name: the same names, modes and contents make the same layer, however
+/// new the host's copies (a checkout's), as docker's cache keys COPY; symlinks under a directory stay
 /// symlinks; sockets, fifos and devices are left out.
-pub(crate) fn host_files(path: &Path, name: &str, out: impl Write) -> Result<(), Box<dyn Error>> {
+pub(crate) fn host_files(
+    path: &Path,
+    name: &str,
+    mtime: i64,
+    out: impl Write,
+) -> Result<(), Box<dyn Error>> {
     let mut tar = tar::Builder::new(out);
     // A worklist, as `layer`'s: each host path, its metadata, its name, and
     // whether it is `path` itself.
     let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
     while let Some((path, meta, name, top)) = todo.pop() {
         let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
-        let mut header = header(&perm, meta.mtime() * 1_000_000_000);
+        let mut header = header(&perm, mtime);
         if meta.is_dir() {
             if !top {
                 header.set_entry_type(tar::EntryType::Directory);
@@ -409,12 +415,20 @@ impl Manifest {
     /// Stored, its config and then its manifest, each by its digest, and
     /// converted, its metadata made, as a pull's are: its manifest's hex.
     pub fn store(&mut self, data: &Path) -> Result<String, Box<dyn Error>> {
-        let (config_hex, config_size) = stored(data, &self.config)?;
-        self.manifest["config"]["digest"] = format!("sha256:{config_hex}").into();
-        self.manifest["config"]["size"] = config_size.into();
-        let (hex, _) = stored(data, &self.manifest)?;
+        stored(data, &self.config)?;
+        let hex = self.hex()?;
+        stored(data, &self.manifest)?;
         store::layers(data, &hex)?;
         Ok(hex)
+    }
+
+    /// Its manifest's hex, as `store` would store it, nothing stored: its
+    /// config's digest and size set in the manifest.
+    pub fn hex(&mut self) -> Result<String, Box<dyn Error>> {
+        let config = serde_json::to_vec(&self.config)?;
+        self.manifest["config"]["digest"] = format!("sha256:{}", super::sha256(&config)).into();
+        self.manifest["config"]["size"] = config.len().into();
+        Ok(super::sha256(&serde_json::to_vec(&self.manifest)?))
     }
 }
 
@@ -428,12 +442,10 @@ pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(),
     edit_names(data, |names| name(names, reference, hex))
 }
 
-/// `value` stored as a blob, by its digest: its hex and size.
-fn stored(data: &Path, value: &Value) -> Result<(String, usize), Box<dyn Error>> {
+/// `value` stored as a blob, by its digest.
+fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     let bytes = serde_json::to_vec(value)?;
-    let hex = super::sha256(&bytes);
-    write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
-    Ok((hex, bytes.len()))
+    write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
 }
 
 /// The hex of the sha256 of what `r` reads.

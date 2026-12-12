@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -215,7 +215,10 @@ impl Building<'_> {
     /// `vars` (the ARGs and the config's ENV), as the config's USER by the
     /// image's `runuser` (which sets HOME and the rest from /etc/passwd);
     /// what it changed the next layer. Its journal is `<line>.journal` in
-    /// the record.
+    /// the record. A step cached (the same image so far, command and
+    /// variables: `builds/cache/<key>`, as docker's layer cache) runs
+    /// nothing: its layer and journal are the earlier build's, the layer
+    /// made again from the journal (`replay_run`) if it has left the store.
     fn run(
         &mut self,
         line: usize,
@@ -231,12 +234,53 @@ impl Building<'_> {
         if !["", "root", "0"].contains(&user) {
             argv.splice(0..0, ["runuser", "-u", user, "--"].map(String::from));
         }
-        let vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        vars.sort(); // the same environment, in the same order, every build
+        let key = oci::sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
+        let cached = self.data.join("builds/cache").join(&key);
+        let name = format!("{line}.journal");
+        let journal = self.record.join(&name);
+        let (at, layer) = match fs::read_to_string(&cached) {
+            Ok(entry) => {
+                fs::hard_link(cached.with_extension("journal"), &journal)?;
+                let fields: Vec<&str> = entry.split(' ').collect();
+                let [at, hex, size] = fields[..] else { return Err("a cache entry".into()) };
+                let layer = if oci::here(self.data, hex) {
+                    eprintln!("pbox build: cached, sha256:{hex}");
+                    (hex.to_owned(), size.parse()?)
+                } else {
+                    eprintln!("pbox build: cached, its layer made again from its journal");
+                    self.stored()?; // the image the journal ran on
+                    replay_run(self.data, &journal, at.parse()?, hex)?
+                };
+                (at.parse()?, layer)
+            }
+            Err(_) => {
+                let (at, layer) = self.live(&argv, &vars, &journal)?;
+                fs::create_dir_all(cached.parent().unwrap())?;
+                // Another build's at once may have made it: the same journal's.
+                let _ = fs::hard_link(&journal, cached.with_extension("journal"));
+                let entry = format!("{at} {} {}", layer.0, layer.1);
+                store::write_aside(&cached, |f| Ok(f.write_all(entry.as_bytes())?))?;
+                (at, layer)
+            }
+        };
+        self.runs.push(format!("{at} {} {name}\n", layer.0));
+        self.image.push(layer)
+    }
+
+    /// `argv` run live in a new environment of the image so far, with
+    /// `vars`, journaled to `journal`: the journal index after it, and its
+    /// layer.
+    fn live(
+        &mut self,
+        argv: &[String],
+        vars: &[String],
+        journal: &Path,
+    ) -> Result<(u64, (String, u64)), Box<dyn Error>> {
         let (hex, layers) = self.stored()?;
         // Its own command: none needed, the RUN is an exec.
         let run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
-        let name = format!("{line}.journal");
-        let journal = self.record.join(&name);
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         let opts = env::Options { journal: Some(journal), ..Default::default() };
         one_thread()?;
@@ -246,7 +290,7 @@ impl Building<'_> {
         let made = (|| -> Result<_, Box<dyn Error>> {
             let out = &mut io::stderr(); // stdout is the image's digest
             let err = &mut io::stderr();
-            let (code, at) = env.exec("", &argv, &vars, false, Box::new(io::empty()), out, err)?;
+            let (code, at) = env.exec("", argv, vars, false, Box::new(io::empty()), out, err)?;
             if code != 0 {
                 return Err(format!("exit code {code}").into());
             }
@@ -254,10 +298,9 @@ impl Building<'_> {
             Ok((at, layer))
         })();
         let stopped = env.stop();
-        let (at, layer) = made?;
+        let made = made?;
         stopped?;
-        self.runs.push(format!("{at} {} {name}\n", layer.0));
-        self.image.push(layer)
+        Ok(made)
     }
 
     /// COPY `<src> <dest>`, from the context into a layer the host makes
@@ -284,7 +327,8 @@ impl Building<'_> {
         // A symlink copied by its own name, not its target's.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let target = if into { join(&at, &name) } else { at };
-        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, out))?;
+        let mtime = oci::created(&self.image.config) as i64;
+        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, mtime, out))?;
         self.image.push(layer)
     }
 
@@ -308,25 +352,38 @@ pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
     for run in runs.lines() {
         let fields: Vec<&str> = run.split(' ').collect();
         let [at, layer, name] = fields[..] else { return Err(format!("runs: {run:?}").into()) };
-        let journal = record.join(name);
-        let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-        let (header, _) = journal::parse(&journal::read(journal.as_ref())?)?;
-        one_thread()?;
-        let env = env::replay(data, journal, at.parse()?, None)?;
-        let made = env.changed(|dump, listing| oci::changes(data, &header.image, dump, listing));
-        let stopped = env.stop();
-        // The replay's own journal, a branch of the build's.
-        let _ = fs::remove_file(format!("{journal}.{}", env.name()));
-        let (again, _) = made?;
-        stopped?;
-        if again != layer {
-            return Err(
-                format!("{name}: replayed, its layer is {again}, the build's {layer}").into()
-            );
-        }
+        replay_run(data, &record.join(name), at.parse()?, layer)?;
         eprintln!("pbox build: {name}: the same layer, sha256:{layer}");
     }
     Ok(())
+}
+
+/// The layer of the RUN `journal` recorded, made again: an environment
+/// replayed to journal index `at`, the end of its command (`env::replay`),
+/// its changes dumped; an error unless it is `layer`, the build's. Its
+/// image (the journal's) must be in the store.
+fn replay_run(
+    data: &Path,
+    journal: &Path,
+    at: usize,
+    layer: &str,
+) -> Result<(String, u64), Box<dyn Error>> {
+    let (header, _) = journal::parse(&journal::read(journal)?)?;
+    let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
+    one_thread()?;
+    let env = env::replay(data, journal, at, None)?;
+    let made = env.changed(|dump, listing| oci::changes(data, &header.image, dump, listing));
+    let stopped = env.stop();
+    // The replay's own journal, a branch of the build's.
+    let _ = fs::remove_file(format!("{journal}.{}", env.name()));
+    let again = made?;
+    stopped?;
+    if again.0 != layer {
+        return Err(
+            format!("{journal}: replayed, its layer is {}, the build's {layer}", again.0).into()
+        );
+    }
+    Ok(again)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` and
