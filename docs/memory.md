@@ -160,9 +160,9 @@ mode (a syscall's copy, a `read` into fresh memory, which can't be
 abandoned half done; a signal's frame), the kernel's own memory (the
 heap, pipe buffers too; page tables made outside a fault: fork's and
 exec's top tables, and `entry_cursor`'s for fork's shared pages and
-mremap), and pid 1's fault, whose end is the run's anyway (the console
-says so; ended as another process is, the run would end with 137 and no
-reason). The limit is the VM's: a
+mremap). Every kill at a page fault is logged on the console (`--console`:
+"out of memory: pid N killed"), so pid 1's, ended as any process is, says why the run ended
+with 137. The limit is the VM's: a
 harness that needs more raises `-m`.
 A shared mapping's page the file can't be given (RAM full, or a page
 too far past the file's end for its page map) is the process's SIGBUS,

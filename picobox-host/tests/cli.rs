@@ -1519,9 +1519,8 @@ fn the_heaps_end_ends_the_run() {
 }
 
 /// Pid 1 (`pbox run`'s program, exec'd in init's place) out of memory at
-/// its own page fault ends the run, killed (137), and the console says
-/// why: ended as another process is, its end would be the run's, with no
-/// reason given.
+/// its own page fault is killed as any process is, its end the run's
+/// (137), and the console says why.
 #[test]
 fn pid_1_out_of_memory_says_why() {
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
@@ -1529,7 +1528,7 @@ fn pid_1_out_of_memory_says_why() {
     let out = pbox_command().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{stderr}");
-    assert!(stderr.contains("out of memory: the run ends, killed"), "{stderr}");
+    assert!(stderr.contains("out of memory: pid 1 killed"), "{stderr}");
 }
 
 /// A snapshot keeps an environment's state, memory and files: a branch of

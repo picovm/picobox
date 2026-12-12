@@ -425,12 +425,13 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     let write = regs.error & PF_WRITE != 0;
     let paged = (regs.vector == PAGE_FAULT).then(|| mm::page_fault(cr2, write));
     // RAM can't hold the page: in a syscall, which can't be abandoned half
-    // done, or for pid 1, whose end is the run's, the run ends as before.
+    // done, the run ends; else the process is killed below (pid 1's end is
+    // the run's), the log saying why.
     if paged == Some(Err(SIGKILL)) {
-        let pid_1 = process::process().pid == 1;
-        if !regs.in_user_mode() || pid_1 {
+        if !regs.in_user_mode() {
             frame::out_of_memory();
         }
+        log!("out of memory: pid {} killed", process::process().pid);
     }
     let absorbed = matches!(paged, Some(Err(_))) && user::absorb(cr2);
     if paged == Some(Ok(())) || absorbed {
