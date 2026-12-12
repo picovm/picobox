@@ -333,6 +333,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getrlimit => proc::prlimit64(a0, a1),
         __NR_getrusage => proc::getrusage(a1),
         __NR_prctl => proc::prctl(a0, a1),
+        __NR_capget => proc::capget(a0, a1),
         __NR_capset => Ok(0),
 
         // User and group ids: proc.rs

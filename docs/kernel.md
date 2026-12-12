@@ -129,6 +129,8 @@ or else:
   `sched_getscheduler`): `uname`, `prlimit64` (and `getrlimit`),
   `sysinfo` with the RAM and what is free, `getrusage` with nothing
   counted, `prctl`'s settings accepted (EINVAL for an option not there),
+  `capget` a container's root's set, Docker's but `CAP_NET_RAW` (libcap's,
+  iputils' `ping`),
   `sched_getparam` priority 0, `sched_getaffinity` one CPU, `getcpu` CPU
   0, node 0 (without it the JVM calls the vsyscall page, which isn't
   mapped), `statfs` a tmpfs's;

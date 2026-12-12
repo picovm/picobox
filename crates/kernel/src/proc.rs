@@ -579,6 +579,25 @@ pub fn getrusage(usage: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
+/// (a raw socket is missing), effective and permitted.
+const CAPABILITIES: u32 = 0xa80405fb;
+
+/// capget: libcap's (iputils' ping asks before its ping socket), version
+/// 3's, two words a set; another version is EINVAL, the header then saying
+/// version 3 (with no data, 0: libcap asks the version so). Every process
+/// has the same.
+pub fn capget(header: u64, data: u64) -> Result<u64> {
+    let version: u32 = mm::read_struct(header)?;
+    if version != _LINUX_CAPABILITY_VERSION_3 {
+        mm::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
+        return if data == 0 { Ok(0) } else { Err(EINVAL) };
+    }
+    // Effective, permitted, inheritable: the low words, then the high.
+    mm::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
+    Ok(0)
+}
+
 /// A thread's name's size, its NUL included (Linux's).
 const TASK_COMM_LEN: usize = 16;
 
@@ -587,7 +606,8 @@ const TASK_COMM_LEN: usize = 16;
 /// root; what isn't here is EINVAL, as for an option Linux lacks.
 pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
-        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NAME | PR_SET_NO_NEW_PRIVS => Ok(0),
+        PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NAME | PR_SET_NO_NEW_PRIVS
+        | PR_SET_KEEPCAPS => Ok(0),
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
             // A thread's name isn't kept: the program file's.

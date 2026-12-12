@@ -84,12 +84,11 @@ fn main() -> u64 {
     let (file, name) = (c"/no-such-file".as_ptr() as u64, c"user.x".as_ptr() as u64);
     let _ = guest::syscall3(__NR_removexattr, file, name, 0);
     // Calls kept out: the legacy eventfd (glibc and musl call eventfd2),
-    // capget, and CLONE_FILES for a new
+    // and CLONE_FILES for a new
     // process (with CLONE_SIGHAND but no CLONE_VM, which Linux fails too,
     // so the host makes no child); root's groups aren't kept (the host,
     // not root, gets EPERM).
     let _ = guest::syscall3(__NR_eventfd, 0, 0, 0);
-    let _ = guest::syscall3(__NR_capget, 0, 0, 0);
     let _ = guest::syscall3(__NR_setgroups, 0, 0, 0);
     // Tracing another process (Wine's server reads and writes a child's
     // memory so): of a pid not there, so the host traces nothing.

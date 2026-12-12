@@ -406,10 +406,32 @@ fn main() -> u64 {
     const PR_SET_NAME: u64 = 15;
     let named = guest::syscall3(__NR_prctl, PR_SET_NAME, c"worker".as_ptr() as u64, 0);
     let deathsig = guest::syscall3(__NR_prctl, PR_SET_PDEATHSIG, SIGTERM as u64, 0);
+    // iputils' ping keeps its capabilities across a setuid.
+    const PR_SET_KEEPCAPS: u64 = 8;
+    let keepcaps = guest::syscall3(__NR_prctl, PR_SET_KEEPCAPS, 1, 0);
     println!(
-        "copy_file_range {copied}: {:?}; fchmodat2 {chmod}: {mode:o}; prctl {named} {deathsig}",
+        "copy_file_range {copied}: {:?}; fchmodat2 {chmod}: {mode:o}; prctl {named} {deathsig} {keepcaps}",
         core::str::from_utf8(&buf[..got.max(0) as usize]),
         mode = mode.unwrap_or(0)
+    );
+    // capget, libcap's (iputils' ping): version 3's sets, and for another
+    // version EINVAL, the header then naming version 3. No CAP_NET_RAW
+    // (bit 13) in the effective set: here a raw socket is missing, and
+    // natively this user has none.
+    const CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    let mut header = [CAPABILITY_VERSION_3, 0];
+    let mut sets = [0u32; 6];
+    let got = guest::syscall3(__NR_capget, header.as_mut_ptr() as u64, sets.as_mut_ptr() as u64, 0);
+    let net_raw = sets[0] & 1 << 13 != 0;
+    header[0] = 1;
+    let old = guest::syscall3(__NR_capget, header.as_mut_ptr() as u64, sets.as_mut_ptr() as u64, 0);
+    let told = header[0];
+    // With no data, the version asked: 0, the header saying version 3.
+    header[0] = 1;
+    let asked = guest::syscall3(__NR_capget, header.as_mut_ptr() as u64, 0, 0);
+    println!(
+        "capget {got} net_raw {net_raw}; an old version {old} {told:#x}; asked {asked} {:#x}",
+        header[0]
     );
     // /dev/null seeks to 0, as Linux's does (Python's open(os.devnull,
     // "r+b") checks it can seek: dill, so HuggingFace's datasets, failed).
