@@ -2,8 +2,8 @@
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
 //! as the file stream (`picobox_init::Head`), for a RUN's layer
 //! (`Env::changes_then_stop`) and copies out (`Env::download`,
-//! `Env::download_bytes`); `load <dir>` reads one on stdin, for copies in
-//! (`Env::upload`, `Env::upload_bytes`). Each is
+//! `Env::read`); `load <dir>` reads one on stdin, for copies in
+//! (`Env::upload`, `Env::write`). Each is
 //! init's own binary, so an image without a shell or tar takes them; what
 //! goes in is a command's stdin, so the journal keeps it.
 
@@ -99,7 +99,7 @@ impl Env {
     /// `data` as the file `path` in the environment, replacing what is
     /// there (a symlink too, not followed), root's, 0644, its mtime now:
     /// `upload` of bytes, no host file.
-    pub fn upload_bytes(&self, path: &str, data: &[u8]) -> Result<(), Box<dyn Error>> {
+    pub fn write(&self, path: &str, data: &[u8]) -> Result<(), Box<dyn Error>> {
         let (dir, name) = dir_and_name(path);
         if name.is_empty() {
             return Err(format!("{path}: names no file").into());
@@ -113,7 +113,7 @@ impl Env {
     /// The bytes of the environment's file `path` (`dump <path>`), a
     /// symlink followed as `open` follows it: `download` to memory. Not a
     /// file, or past `MAX_SYMLINKS` symlinks, an error.
-    pub fn download_bytes(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut path = path.to_owned();
         for _ in 0..=MAX_SYMLINKS {
             let (mut out, mut err) = (Vec::new(), Vec::new());

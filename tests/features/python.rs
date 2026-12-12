@@ -317,11 +317,11 @@ with picobox.start(made) as env:
     # processes would not tell).
     pids = env.exec(["/busybox", "ls", "/proc"]).stdout.split()
     assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
-    env.upload(b"in", "/in")
-    assert env.download("/in") == b"in"
+    env.write("/in", b"in")
+    assert env.read("/in") == b"in"
     try:  # / has no entry of its own; its first, a file here, is not it
-        env.download("/")
-        raise AssertionError("downloaded / as bytes")
+        env.read("/")
+        raise AssertionError("read /")
     except picobox.Error as e:
         assert "not a file" in str(e), e
 print("ok")
@@ -342,8 +342,7 @@ print("ok")
 /// cat or tar: a tree uploaded (modes, mtimes, symlinks, root-owned as
 /// docker cp makes them, a fifo skipped and named in the error), a file
 /// uploaded, and the tree downloaded whole; bytes written and read back
-/// (`upload` of bytes, `download` without `local`, a symlink followed; a
-/// str always a path); errors are `picobox.Error`.
+/// (`write`, `read`, a symlink followed); errors are `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -382,25 +381,18 @@ with picobox.run(image) as env:
     except picobox.Error as e:
         assert "/pbox-init: /up/a: errno 20" in str(e), e
     data = bytes(range(256)) * 3
-    env.upload(bytearray(b"longer than what replaces it"), "/w/bytes")
-    env.upload(data, "/w/bytes")  # in a directory made, a file there replaced
-    assert env.download("/w/bytes") == data
-    env.upload(memoryview(b"view"), "/w/view")
-    assert env.download("/w/view") == b"view"
-    assert env.download("/up/deep") == b"x"  # a symlink followed
-    try:  # a str is a host path, never data
-        env.upload("no such host path", "/w/str")
-        raise AssertionError("a str uploaded as data")
-    except picobox.Error as e:
-        assert "No such file" in str(e), e
+    env.write("/w/bytes", b"longer than what replaces it")
+    env.write("/w/bytes", data)  # in a directory made, a file there replaced
+    assert env.read("/w/bytes") == data
+    assert env.read("/up/deep") == b"x"  # a symlink followed
     for path, why in [("/up", "not a file"), ("/", "not a file"), ("/nosuch", "errno 2")]:
         try:
-            env.download(path)
-            raise AssertionError(f"downloaded {path} as bytes")
+            env.read(path)
+            raise AssertionError(f"read {path}")
         except picobox.Error as e:
             assert why in str(e), e
     try:
-        env.upload(b"", "/w/")
+        env.write("/w/", b"")
         raise AssertionError("wrote a directory")
     except picobox.Error as e:
         assert "names no file" in str(e), e
