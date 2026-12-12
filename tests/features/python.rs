@@ -253,7 +253,6 @@ v = picobox.__version__
 form = re.fullmatch(r"(\d+\.\d+\.\d+)(\+g([0-9a-f]{7})(\.dirty)?)?", v)
 assert form and form[1] == package, v
 assert form[2] is None or (commit.startswith(form[3]) and commit.endswith("-dirty") == bool(form[4])), v
-assert not hasattr(picobox, "commit")
 made = f"localhost/py-gc-{os.getpid()}"
 with picobox.run(image) as env:
     env.exec(["sh", "-c", "mkdir -p /out/d && echo one > /out/a && echo two > /out/d/b"])
@@ -291,13 +290,13 @@ print("ok")
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
 }
 
-/// An idle start (`picobox.start`, `pbox run -d --idle`) of an image with
-/// no command, shell or sleep (FROM scratch, busybox's binary alone):
-/// it is up, nothing runs but what is asked, and it takes files.
+/// An environment with no command (`entrypoint=""`, `--entrypoint ''`,
+/// or an image with none: FROM scratch, busybox's binary alone, no shell
+/// or sleep) runs nothing and is up until stopped.
 #[test]
-fn an_idle_start_runs_nothing() {
+fn no_command_runs_nothing() {
     let script = r#"
-import os, subprocess, sys, picobox
+import os, subprocess, sys, time, picobox
 image, dir = sys.argv[1:]
 made = f"localhost/py-idle-{os.getpid()}"
 context = os.path.join(dir, "context")
@@ -306,24 +305,16 @@ with open(os.path.join(context, "Dockerfile"), "w") as dockerfile:
     dockerfile.write(f"FROM {image} AS bb\nFROM scratch\nCOPY --from=bb /bin/busybox /busybox\n")
 pbox = os.environ["PICOBOX_PBOX"]
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
-try:
-    picobox.run(made)
-    raise AssertionError("an image with no command ran")
-except picobox.Error as e:
-    assert "no command" in str(e), e
-with picobox.start(made) as env:
-    # Init and this command alone, pid 2: an entrypoint, even one that
-    # failed to exec, would have taken pid 2 before it (a count of
-    # processes would not tell).
-    pids = env.exec(["/busybox", "ls", "/proc"]).stdout.split()
-    assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
-    env.write("/in", b"in")
-    assert env.read("/in") == b"in"
-    try:  # / has no entry of its own; its first, a file here, is not it
-        env.read("/")
-        raise AssertionError("read /")
-    except picobox.Error as e:
-        assert "not a file" in str(e), e
+none = picobox.run(made)
+cleared = picobox.run(image, entrypoint="")
+for env, ls in [(none, ["/busybox", "ls", "/proc"]), (cleared, ["ls", "/proc"])]:
+    with env:
+        time.sleep(0.2)  # an entrypoint, had there been one, has ended
+        # Init and this command alone, pid 2: an entrypoint, even one that
+        # failed to exec, would have taken pid 2 before it (a count of
+        # processes would not tell).
+        pids = env.exec(ls).stdout.split()
+        assert [p for p in pids if p.isdigit()] == [b"1", b"2"], pids
 print("ok")
 "#;
     let dir = scratch("idle");

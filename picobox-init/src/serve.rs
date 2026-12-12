@@ -59,7 +59,6 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     let cwd = c"".as_ptr().cast();
     let user = &memory.entry_user;
     let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null), user };
-    // None for an idle start (`pbox run -d --idle`).
     if memory.argv[0] != 0 {
         spawn(&entry, &mut memory.stack);
     }

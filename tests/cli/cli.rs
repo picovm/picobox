@@ -598,22 +598,15 @@ fn a_stop_waits_for_no_entrypoint() {
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
-/// `--idle` starts an environment running nothing: refused for a run
-/// (no `-d`) and beside a command (args or `--entrypoint`).
+/// A run (no `-d`) needs a command: `--entrypoint ''` with no args is
+/// none, refused (an environment's is not: tests/features/python.rs).
 #[test]
-fn idle_runs_no_command() {
-    let busybox = reference("busybox");
-    let runs = [
-        pbox_command().args(["run", "--idle", &busybox]).output().unwrap(),
-        detached(&["--idle", &busybox, "true"]).output().unwrap(),
-        detached(&["--idle", "--entrypoint", "true", &busybox]).output().unwrap(),
-    ];
-    for run in runs {
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(!run.status.success() && stderr.contains("--idle"), "{stderr}");
-    }
+fn a_run_needs_a_command() {
+    let run = pbox_command().args(["run", "--entrypoint", "", &reference("busybox")]).output();
+    let run = run.unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("no command") && run.status.code() == Some(2), "{stderr}");
 }
-
 /// A command whose client hung up is cancelled (its process group
 /// killed), and the environment goes on with nothing of it left.
 #[test]

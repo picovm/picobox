@@ -26,9 +26,10 @@ pub const EARLIEST: u64 = 1_767_225_600_000_000_000;
 impl Config {
     /// The command to run, as `docker run [--entrypoint E] IMAGE [ARGS]`
     /// decides it: the entrypoint, then the arguments or else the image's
-    /// command (which an `--entrypoint` drops).
+    /// command (which an `--entrypoint` drops; `--entrypoint ''` is none).
     pub fn argv(&self, args: &[&str], entrypoint: Option<&str>) -> Vec<String> {
         let mut argv = match entrypoint {
+            Some("") => Vec::new(),
             Some(e) => vec![e.to_owned()],
             None => self.entrypoint.clone(),
         };

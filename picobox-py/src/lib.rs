@@ -105,8 +105,7 @@ fn version() -> String {
         Some(hex) => (hex, ".dirty"),
         None => (commit, ""),
     };
-    let short = hex.get(..7).unwrap_or(hex);
-    format!("{package}+g{short}{dirty}")
+    format!("{package}+g{}{dirty}", &hex[..7])
 }
 
 /// Forget `image` and remove the files no image left needs (`pbox gc
@@ -230,7 +229,7 @@ impl Env {
         written.map_err(Error::new_err)
     }
 
-    /// The bytesof the environment's file `path`, a symlink followed.
+    /// The bytes of the environment's file `path`, a symlink followed.
     fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
         let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
         Ok(PyBytes::new(py, &read.map_err(Error::new_err)?))
@@ -356,14 +355,14 @@ impl Snapshot {
     }
 }
 
-/// A new environment of `image` running its command (or `args`), as
-/// `pbox run -d` with those flags makes one (`memory` in bytes, or a size
-/// as `-m` takes it: `8g`; `publish` an address as `--publish` takes it,
-/// False for none, and by default a free one); it stays up when the
-/// command ends, and ends with this process unless `detach`. Not up within
-/// `timeout` seconds, its `pbox` is killed and `Timeout` raised, saying
-/// what its threads were doing (not with `detach`, whose `pbox` forks the
-/// server, which a kill would miss).
+/// A new environment of `image` (its command, or `args`; none for an
+/// `entrypoint` of "" and no `args`), as `pbox run -d`
+/// with those flags makes one (`memory` in bytes, or a size as `-m` takes
+/// it: `8g`; `publish` an address as `--publish` takes it, False for
+/// none, and by default a free one); it ends with this process unless
+/// `detach`. Not up within `timeout` seconds, its `pbox` is killed and
+/// `Timeout` raised, saying what its threads were doing (not with
+/// `detach`, whose `pbox` forks the server, which a kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, publish=None, journal=None,
@@ -383,46 +382,9 @@ fn run(
     detach: bool,
     timeout: Option<f64>,
 ) -> PyResult<Env> {
-    let mut flags = flags(memory, publish, journal, name, console)?;
-    if let Some(entrypoint) = entrypoint {
-        flags.extend(["--entrypoint".into(), entrypoint]);
+    if detach && timeout.is_some() {
+        return Err(PyValueError::new_err("timeout: not with detach"));
     }
-    let rest = [flags, vec![image], args].concat();
-    started(py, rest, detach, timeout)
-}
-
-/// A new environment of `image` running no command, up until it is
-/// stopped (`pbox run -d --idle`); `run`'s keywords.
-#[pyfunction]
-#[pyo3(signature = (
-    image, *, memory=None, publish=None, journal=None, name=None, console=false,
-    detach=false, timeout=None,
-))]
-#[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
-fn start(
-    py: Python<'_>,
-    image: String,
-    memory: Option<Bound<'_, PyAny>>,
-    publish: Option<Bound<'_, PyAny>>,
-    journal: Option<PathBuf>,
-    name: Option<String>,
-    console: bool,
-    detach: bool,
-    timeout: Option<f64>,
-) -> PyResult<Env> {
-    let flags = flags(memory, publish, journal, name, console)?;
-    let rest = [vec!["--idle".into()], flags, vec![image]].concat();
-    started(py, rest, detach, timeout)
-}
-
-/// `pbox run`'s flags for `run`'s and `start`'s keywords of the same names.
-fn flags(
-    memory: Option<Bound<'_, PyAny>>,
-    publish: Option<Bound<'_, PyAny>>,
-    journal: Option<PathBuf>,
-    name: Option<String>,
-    console: bool,
-) -> PyResult<Vec<String>> {
     let memory = memory.map(|size| size.str()).transpose()?;
     let memory = memory.map(|size| size.to_string());
     let mut flags: Vec<String> = Vec::new();
@@ -439,6 +401,7 @@ fn flags(
         ("--publish", addr),
         ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
         ("--name", name),
+        ("--entrypoint", entrypoint),
     ];
     for (flag, value) in options {
         if let Some(value) = value {
@@ -448,7 +411,8 @@ fn flags(
     if console {
         flags.push("--console".into());
     }
-    Ok(flags)
+    let rest = [flags, vec![image], args].concat();
+    started(py, rest, detach, limit(timeout)?)
 }
 
 /// A snapshot of the checkpoint at `path` (`Env.checkpoint`), as `pbox
@@ -484,13 +448,14 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
 
 /// The environment `pbox run -d <rest>` starts, with `--end-with` this
 /// process unless `detach`: then `pbox` serves it itself, this process's
-/// child to its end, which it ends with. Past `timeout` seconds, the
-/// `pbox` is killed and the error is `Timeout`.
-fn started(py: Python<'_>, rest: Vec<String>, detach: bool, timeout: Option<f64>) -> PyResult<Env> {
-    if detach && timeout.is_some() {
-        return Err(PyValueError::new_err("timeout: not with detach"));
-    }
-    let limit = limit(timeout)?;
+/// child to its end, which it ends with. Past `limit`, the `pbox` is
+/// killed and the error is `Timeout`.
+fn started(
+    py: Python<'_>,
+    rest: Vec<String>,
+    detach: bool,
+    limit: Option<Duration>,
+) -> PyResult<Env> {
     let ends_with =
         if detach { vec![] } else { vec!["--end-with".into(), process::id().to_string()] };
     let pbox = pbox(py)?;
@@ -611,9 +576,7 @@ fn ended(e: io::Error) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{
-        Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run, start,
-    };
+    use super::{Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run};
 
     use pyo3::prelude::*;
 

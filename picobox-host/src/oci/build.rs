@@ -439,9 +439,7 @@ impl Building<'_> {
             ..Default::default()
         };
         let stored = self.stored()?;
-        let Some((layers, header)) = env::plan(self.data, stored, &[], &opts)? else {
-            unreachable!("an entrypoint is a command")
-        };
+        let (layers, header) = env::plan(self.data, stored, &[], &opts)?;
         let hex = header.image.clone();
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
