@@ -873,6 +873,7 @@ fn snapshot_and_branch() {
     let data = cli::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
+    let mut stopping = Stopping(vec![env.id().to_owned()]);
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
@@ -882,6 +883,7 @@ fn snapshot_and_branch() {
     };
     run(&env, "echo kept > /f");
     let snapshot = env.snapshot().unwrap();
+    stopping.0.push(snapshot.id().to_owned());
     // Only an environment runs commands: a snapshot's id is none.
     let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
@@ -893,11 +895,13 @@ fn snapshot_and_branch() {
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.id().to_owned();
     let copy = snapshot.branch().unwrap();
+    stopping.0.push(copy.id().to_owned());
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
     // `nook branch` of an environment prints the copy's id.
     let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
+    stopping.0.push(cli.id().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
 
@@ -1470,6 +1474,58 @@ fn a_pinned_load_is_of_its_digest() {
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
     assert_eq!(cli::store::resolve(&store, &own).unwrap(), Some(hex));
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A server killed (SIGKILL, as an `--end-with` server's end is) can't
+/// remove its control socket: `nook gc` would sweep it (here only
+/// listed: `--dry-run`, the store being the user's), and the next request
+/// removes it, saying there is no such environment, and leaves nothing of
+/// it in run/.
+#[test]
+fn a_killed_servers_socket_is_removed() {
+    let name = format!("killed-{}", std::process::id());
+    let ours = ["run", "-d", "--name", &name];
+    nook(&[&ours[..], &[&pinned("busybox")]].concat());
+    // The server, the one process whose command line this is (the `nook
+    // run -d` that forked it has exited).
+    let mut servers = std::fs::read_dir("/proc").unwrap().flatten().filter(|proc| {
+        let cmdline = std::fs::read(proc.path().join("cmdline")).unwrap_or_default();
+        let argv: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        argv.windows(ours.len()).any(|w| w.iter().zip(ours).all(|(a, b)| *a == b.as_bytes()))
+    });
+    let pid = servers.next().expect("its server").file_name().into_string().unwrap();
+    assert!(servers.next().is_none(), "one server");
+    Command::new("kill").args(["-KILL", &pid]).status().unwrap();
+    // Gone, or a zombie: its files closed.
+    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let run = cli::store::data_dir().join("run");
+    let socket = run.join(format!("{name}.sock"));
+    assert!(socket.exists(), "the killed server removed its socket after all");
+    let listed = nook(&["gc", "--dry-run"]);
+    assert!(listed.contains(&*socket.to_string_lossy()), "gc doesn't sweep it: {listed}");
+    let exec = nook_command().args(["exec", &name, "true"]).output().unwrap();
+    let why = String::from_utf8_lossy(&exec.stderr);
+    assert!(!exec.status.success() && why.contains("no such environment"), "{why}");
+    let left = std::fs::read_dir(&run).unwrap().flatten();
+    let left: Vec<_> =
+        left.filter(|e| e.file_name().to_string_lossy().starts_with(&name)).collect();
+    assert!(left.is_empty(), "left in run/: {left:?}");
+}
+
+/// The environments and snapshots a test started, stopped when it ends, by
+/// a panic too (a failed `snapshot_and_branch` once left two running);
+/// one the test stopped itself is gone, its stop here failing unseen.
+struct Stopping(Vec<String>);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            let _ = nook_command().args(["stop", id]).output();
+        }
+    }
 }
 
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.

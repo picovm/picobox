@@ -1,0 +1,398 @@
+//! kernook's Python binding: `kernook.Env` and `kernook.Snapshot`
+//! over `cli::env`, the client `nook` itself is (docs/running.md,
+//! "Python"). A start spawns `nook` (a fork inside a Python process of
+//! many threads could deadlock its child on a lock another thread held)
+//! and attaches to the new environment's control socket; everything else
+//! is a request on that socket, in this process.
+
+use cli::env;
+use pyo3::create_exception;
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::path::PathBuf;
+use std::process::{self, Child, Command, Stdio};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+create_exception!(
+    kernook,
+    Error,
+    PyRuntimeError,
+    "An environment that ended, a start that failed, or a journal that diverged."
+);
+create_exception!(
+    kernook,
+    Timeout,
+    Error,
+    "A command past its timeout, which ended its environment."
+);
+
+/// Linux's MAX_ARG_STRLEN: an argument with its NUL, at most, in an execve.
+const MAX_ARG_STRLEN: usize = 128 << 10;
+
+/// Linux's E2BIG, an argument too long.
+const E2BIG: i32 = 7;
+
+/// A live environment: commands, copies, and its end.
+#[pyclass(frozen, module = "kernook")]
+struct Env {
+    env: env::Env,
+    /// The `nook` serving it, if this process started it attached
+    /// (`run`'s `detach=False`): waited for once it is stopped.
+    server: Mutex<Option<Child>>,
+}
+
+/// A stopped copy of an environment: it starts environments in its state.
+#[pyclass(frozen, module = "kernook")]
+struct Snapshot {
+    snapshot: env::Snapshot,
+}
+
+/// A command's output, errors, exit code, and the journal position after
+/// it (`nook branch <journal> --at` and `replay`'s `at`).
+#[pyclass(frozen, get_all, name = "Result", module = "kernook")]
+struct Ran {
+    stdout: Py<PyBytes>,
+    stderr: Py<PyBytes>,
+    exit_code: i32,
+    position: u64,
+}
+
+#[pymethods]
+impl Env {
+    /// The live environment `id`, started elsewhere (`nook run -d`).
+    #[staticmethod]
+    fn open(id: &str) -> PyResult<Env> {
+        Ok(Env::of(env::Env::open(&cli::store::data_dir(), id).map_err(ended)?))
+    }
+
+    #[getter]
+    fn id(&self) -> &str {
+        self.env.id()
+    }
+
+    /// Run `argv` (in `cwd`, or the image's directory; with `env`'s
+    /// variables added), `stdin` its input, as `nook exec` does. Past
+    /// `timeout` seconds the environment is stopped (nothing ends a
+    /// command alone), and `Timeout` raised.
+    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None))]
+    fn exec(
+        &self,
+        py: Python<'_>,
+        argv: Vec<String>,
+        cwd: Option<String>,
+        env: Option<BTreeMap<String, String>>,
+        stdin: Vec<u8>,
+        timeout: Option<f64>,
+    ) -> PyResult<Ran> {
+        let cwd = cwd.unwrap_or_default();
+        let argv = with_env(argv, env.unwrap_or_default());
+        // As the host's execve of `nook exec` refused it.
+        if argv.iter().chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
+            return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
+        }
+        let within = timeout.map(Duration::try_from_secs_f64).transpose();
+        let within = within.map_err(|e| PyValueError::new_err(format!("timeout: {e}")))?;
+        let env = self.env.clone();
+        let ran = py.detach(|| match within {
+            None => exec(&env, &cwd, &argv, &stdin),
+            Some(limit) => exec_within(env, cwd, argv, stdin, limit),
+        });
+        let (code, position, out, err) = match ran {
+            Ok(ran) => ran,
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                py.detach(|| self.reap());
+                let why = format!("Command timed out after {} seconds", timeout.unwrap());
+                return Err(Timeout::new_err(why));
+            }
+            Err(e) => return Err(ended(e)),
+        };
+        Ok(Ran {
+            stdout: PyBytes::new(py, &out).unbind(),
+            stderr: PyBytes::new(py, &err).unbind(),
+            // Its low byte, as `nook exec`'s exit leaves it.
+            exit_code: code & 0xFF,
+            position,
+        })
+    }
+
+    /// A new environment in this one's state, live; one this process
+    /// started (not detached) ends it as it ends.
+    fn branch(&self, py: Python<'_>) -> PyResult<Env> {
+        Ok(Env::of(py.detach(|| self.env.branch()).map_err(ended)?))
+    }
+
+    /// A snapshot of this environment's state, which starts copies of it.
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
+        let snapshot = py.detach(|| self.env.snapshot()).map_err(ended)?;
+        Ok(Snapshot { snapshot })
+    }
+
+    /// The environment's checkpoint, to the new file `path`, which
+    /// `restore` starts from (a recorded environment's).
+    fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        let written = py.detach(|| match self.env.checkpoint_to(&path) {
+            Ok(()) => Ok(()),
+            Err(e) => match e.downcast::<io::Error>() {
+                Ok(e) => Err(*e),
+                Err(e) => Err(io::Error::other(e.to_string())),
+            },
+        });
+        written.map_err(ended)
+    }
+
+    /// End the environment, its command with it.
+    fn stop(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.env.stop()).map_err(ended)?;
+        py.detach(|| self.reap());
+        Ok(())
+    }
+
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    /// The environment stopped, if it is still there (a timeout ended it).
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        _kind: Py<PyAny>,
+        _value: Py<PyAny>,
+        _traceback: Py<PyAny>,
+    ) -> PyResult<bool> {
+        match py.detach(|| self.env.stop()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(ended(e)),
+            _ => py.detach(|| self.reap()),
+        }
+        Ok(false)
+    }
+}
+
+impl Env {
+    /// One this process didn't start (`nook` serving it).
+    fn of(env: env::Env) -> Env {
+        Env { env, server: Mutex::new(None) }
+    }
+
+    /// Wait for the `nook` this process started, if any, once it has ended.
+    fn reap(&self) {
+        let server = self.server.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(mut server) = server {
+            let _ = server.wait();
+        }
+    }
+}
+
+#[pymethods]
+impl Snapshot {
+    #[getter]
+    fn id(&self) -> &str {
+        self.snapshot.id()
+    }
+
+    /// A new environment in the snapshot's state.
+    fn start(&self, py: Python<'_>) -> PyResult<Env> {
+        Ok(Env::of(py.detach(|| self.snapshot.branch()).map_err(ended)?))
+    }
+
+    /// End the snapshot, freeing its memory (and, one of an environment this
+    /// process started, ending what it started).
+    fn drop(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.snapshot.stop()).map_err(ended)
+    }
+}
+
+/// A new environment of `image` (its command, or `args`), as `nook run -d`
+/// with those flags makes one; it ends with this process unless `detach`.
+#[pyfunction]
+#[pyo3(signature = (
+    image, args=Vec::new(), *, memory=None, addr=None, seed=None, record=None,
+    cwd=None, name=None, entrypoint=None, log=false, detach=false,
+))]
+#[allow(clippy::too_many_arguments)] // Python's keywords, `nook run`'s flags
+fn run(
+    py: Python<'_>,
+    image: String,
+    args: Vec<String>,
+    memory: Option<u64>,
+    addr: Option<String>,
+    seed: Option<u32>,
+    record: Option<PathBuf>,
+    cwd: Option<String>,
+    name: Option<String>,
+    entrypoint: Option<String>,
+    log: bool,
+    detach: bool,
+) -> PyResult<Env> {
+    let mut flags: Vec<String> = Vec::new();
+    let options = [
+        ("-m", memory.map(|bytes| bytes.to_string())),
+        ("--addr", addr),
+        ("--seed", seed.map(|seed| seed.to_string())),
+        ("--record", record.map(|path| path.to_string_lossy().into_owned())),
+        ("-w", cwd),
+        ("--name", name),
+        ("--entrypoint", entrypoint),
+    ];
+    for (flag, value) in options {
+        if let Some(value) = value {
+            flags.extend([flag.into(), value]);
+        }
+    }
+    if log {
+        flags.push("--log".into());
+    }
+    started(py, &["run", "-d"], [flags, vec![image], args].concat(), detach)
+}
+
+/// A new environment from the checkpoint at `path` (`Env.checkpoint`), as
+/// `nook branch <file>`; it ends with this process unless `detach`.
+#[pyfunction]
+#[pyo3(signature = (path, *, detach=false))]
+fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
+    started(py, &["branch"], vec![path.to_string_lossy().into_owned()], detach)
+}
+
+/// The recorded environment of `journal` as it was at position `at` (a
+/// command's `position`), as `nook branch <journal> --at`; it ends with
+/// this process unless `detach`.
+#[pyfunction]
+#[pyo3(signature = (journal, at, *, detach=false))]
+fn replay(py: Python<'_>, journal: PathBuf, at: u64, detach: bool) -> PyResult<Env> {
+    let journal = journal.to_string_lossy().into_owned();
+    started(py, &["branch"], vec![journal, "--at".into(), at.to_string()], detach)
+}
+
+/// The environment `nook <subcommand> <rest>` starts (`run -d` or
+/// `branch`), with `--end-with` this process unless `detach`: then `nook`
+/// serves it itself, this process's child to its end, which it ends with.
+fn started(py: Python<'_>, subcommand: &[&str], rest: Vec<String>, detach: bool) -> PyResult<Env> {
+    let ends_with =
+        if detach { vec![] } else { vec!["--end-with".into(), process::id().to_string()] };
+    let nook = nook(py)?;
+    py.detach(|| {
+        let mut command = Command::new(&nook);
+        command.args(subcommand).args(ends_with).args(rest);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut server = spawn(command)?;
+        // To its end: the id once the environment is up (the server's
+        // stdout then /dev/null), or nothing.
+        let mut id = String::new();
+        server.stdout.take().unwrap().read_to_string(&mut id)?;
+        if id.trim().is_empty() {
+            let mut why = String::new();
+            server.stderr.take().unwrap().read_to_string(&mut why)?;
+            server.wait()?;
+            return Err(Error::new_err(why.trim().to_owned()));
+        }
+        let env = env::Env::open(&cli::store::data_dir(), id.trim()).map_err(ended)?;
+        if detach {
+            server.wait()?; // `nook run -d` exits once the environment is up
+            return Ok(Env::of(env));
+        }
+        Ok(Env { env, server: Mutex::new(Some(server)) })
+    })
+}
+
+/// `command` spawned by one thread that never ends: the kernel ends a
+/// server started with `--end-with` when the thread that spawned it ends
+/// (PR_SET_PDEATHSIG follows the parent thread), and Python's calls come
+/// on threads that do (asyncio's pool). A new one in a forked process,
+/// which has only the thread that forked.
+fn spawn(command: Command) -> io::Result<Child> {
+    type Spawner = Sender<(Command, Sender<io::Result<Child>>)>;
+    static SPAWNER: Mutex<Option<(u32, Spawner)>> = Mutex::new(None);
+    let mut spawner = SPAWNER.lock().unwrap_or_else(PoisonError::into_inner);
+    let ours = matches!(&*spawner, Some((pid, _)) if *pid == process::id());
+    if !ours {
+        let (to, from) = mpsc::channel::<(Command, Sender<io::Result<Child>>)>();
+        thread::spawn(move || {
+            for (mut command, answer) in from {
+                let _ = answer.send(command.spawn());
+            }
+        });
+        *spawner = Some((process::id(), to));
+    }
+    let (answer, spawned) = mpsc::channel();
+    spawner.as_ref().unwrap().1.send((command, answer)).unwrap();
+    drop(spawner);
+    spawned.recv().unwrap()
+}
+
+/// The `nook` to spawn: `KERNOOK_NOOK`, else the one beside this module
+/// (a wheel's), else the PATH's.
+fn nook(py: Python<'_>) -> PyResult<PathBuf> {
+    if let Some(nook) = std::env::var_os("KERNOOK_NOOK") {
+        return Ok(nook.into());
+    }
+    let module: PathBuf = py.import("kernook")?.getattr("__file__")?.extract()?;
+    let beside = module.with_file_name("nook");
+    Ok(if beside.exists() { beside } else { "nook".into() })
+}
+
+/// `argv` under `env` setting `vars`, if any, as `nook exec -e` runs it.
+fn with_env(argv: Vec<String>, vars: BTreeMap<String, String>) -> Vec<String> {
+    if vars.is_empty() {
+        return argv;
+    }
+    let vars = vars.into_iter().map(|(key, value)| format!("{key}={value}"));
+    ["env".to_owned()].into_iter().chain(vars).chain(argv).collect()
+}
+
+/// A command's exit code, journal position, output, and errors.
+type Exec = (i32, u64, Vec<u8>, Vec<u8>);
+
+/// Run a command in `env` (`Env::exec`).
+fn exec(env: &env::Env, cwd: &str, argv: &[String], stdin: &[u8]) -> io::Result<Exec> {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (code, position) = env.exec(cwd, argv, stdin, &mut out, &mut err)?;
+    Ok((code, position, out, err))
+}
+
+/// `exec`, on a thread of its own, for at most `limit`: past it the
+/// environment is stopped (`nook stop` kills one too busy to answer),
+/// which ends the command, and the error is `TimedOut`.
+fn exec_within(
+    env: env::Env,
+    cwd: String,
+    argv: Vec<String>,
+    stdin: Vec<u8>,
+    limit: Duration,
+) -> io::Result<Exec> {
+    let (done, ran) = mpsc::channel();
+    let command = {
+        let env = env.clone();
+        thread::spawn(move || done.send(exec(&env, &cwd, &argv, &stdin)))
+    };
+    let Ok(ran) = ran.recv_timeout(limit) else {
+        let _ = env.stop();
+        let _ = command.join(); // the command ends with its environment
+        return Err(io::ErrorKind::TimedOut.into());
+    };
+    ran
+}
+
+/// An error of the control socket or its server: `Error` for an
+/// environment not there or ended (gone mid-command: the answer cut short,
+/// or the socket reset), else the OSError it is, with its errno.
+fn ended(e: io::Error) -> PyErr {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, NotFound, Other, UnexpectedEof};
+    match (e.kind(), e.raw_os_error()) {
+        (NotFound | Other | UnexpectedEof | BrokenPipe | ConnectionReset, _) => {
+            Error::new_err(e.to_string())
+        }
+        (_, Some(errno)) => PyOSError::new_err((errno, e.to_string())),
+        _ => e.into(),
+    }
+}
+
+#[pymodule]
+mod kernook {
+    #[pymodule_export]
+    use super::{Env, Error, Ran, Snapshot, Timeout, replay, restore, run};
+}

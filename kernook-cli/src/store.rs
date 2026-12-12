@@ -728,6 +728,19 @@ pub fn gc(
             sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
         }
     }
+    // Environments' and snapshots' control sockets no server listens on
+    // (one killed, as `--end-with`'s are, can't remove its own).
+    if images.is_empty()
+        && let Some(entries) = if_there(fs::read_dir(data.join("run")))?
+    {
+        for entry in entries {
+            let path = entry?.path();
+            let kind = path.extension().and_then(|kind| kind.to_str());
+            if matches!(kind, Some("sock" | "snap")) && crate::env::stale(&path) {
+                gone.push((path, 0));
+            }
+        }
+    }
     if dry_run {
         return Ok(gone);
     }

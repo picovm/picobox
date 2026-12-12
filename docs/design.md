@@ -342,7 +342,7 @@ that address too.
 | `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook-cli/src/{store,import}.rs` |
 | `journals.md` | record and replay | `kernook-cli/src/journal.rs` |
 | `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report, call chains once | `kernook-cli/src/profile.rs`, `kernook-cli/src/symbols.rs` |
-| `running.md` | `nook run`, live environments, branches, snapshots, checkpoints, seeing a GUI program | `kernook-cli` |
+| `running.md` | `nook run`, live environments, branches, snapshots, checkpoints, the Python binding, seeing a GUI program | `kernook-cli`, `kernook-py` |
 | `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |

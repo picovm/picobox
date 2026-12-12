@@ -1,0 +1,226 @@
+//! The Python binding against live environments: each call, with
+//! the cases the cross-client test had (stdin, escaped arguments, a
+//! directory, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
+//! positions rising, a replay at a position), and an environment's end
+//! with the Python process that started it.
+
+use kernook_tests::reference;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// A marker whose code the server can't parse (its -1, 255 as `nook
+/// exec`'s exit leaves it): the nonce read from the server's script,
+/// nothing after it. The real marker after it ends the next command.
+const UNPARSED: &str = r#"n=$(for f in /proc/[0-9]*/cmdline; do tr '\0' '\n' < "$f"; done 2>/dev/null |
+  sed -n 's/^  echo "\([0-9a-f]*\)""\([0-9a-f]*\) \$?"$/\1\2/p' | head -n 1)
+echo "$n not-a-code""#;
+
+#[test]
+fn each_call_on_a_live_environment() {
+    let script = r#"
+import errno, os, sys, kernook
+image, dir, unparsed = sys.argv[1:]
+journal = os.path.join(dir, "journal")
+env = kernook.run(image, record=journal)
+at = []
+def ran(argv, **kw):
+    r = env.exec(argv, **kw)
+    at.append(r.position)
+    return r
+r = ran(["cat"], stdin=b"in\nput")
+assert (r.stdout, r.stderr, r.exit_code) == (b"in\nput", b"", 0), r
+ran(["touch", "/made"])
+assert ran(["pwd"], cwd="/bin").stdout == b"/bin\n"
+r = ran(["printf", "[%s]", "a\\b", "c\nd", ""])
+assert r.stdout == b"[a\\b][c\nd][]", r.stdout
+r = ran(["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2; exit 3"])
+assert (r.stdout, r.stderr, r.exit_code) == (b"1\n3\n", b"2\n4\n", 3)
+r = ran(["sh", "-c", "head -c 1500000 /dev/zero | tr '\\0' a; echo done >&2"])
+assert (r.stdout, r.stderr) == (b"a" * 1500000, b"done\n")
+assert ran(["sh", "-c", 'echo "$A $B"'], env={"A": "1", "B": "two"}).stdout == b"1 two\n"
+try:
+    env.exec(["echo", "x" * (128 << 10)])
+    raise AssertionError("an argument of 128 KiB ran")
+except OSError as e:
+    assert e.errno == errno.E2BIG, e
+assert at == sorted(set(at)), at
+
+copy = env.branch()
+assert copy.exec(["test", "-f", "/made"]).exit_code == 0
+copy.stop()
+snapshot = env.snapshot()
+env.exec(["rm", "/made"])
+started = snapshot.start()
+assert started.exec(["test", "-f", "/made"]).exit_code == 0
+started.stop()
+snapshot.drop()
+checkpoint = os.path.join(dir, "checkpoint")
+env.checkpoint(checkpoint)
+with kernook.restore(checkpoint) as restored:
+    assert restored.exec(["test", "-f", "/made"]).exit_code == 1
+assert env.exec(["sh", "-c", unparsed]).exit_code == 255
+env.stop()
+
+# Back to the end of `cat` (before /made) and of `touch`.
+for position, made in [(at[0], 1), (at[1], 0)]:
+    with kernook.replay(journal, at=position) as back:
+        assert back.exec(["test", "-f", "/made"]).exit_code == made, position
+
+with kernook.run(image) as env:
+    try:
+        env.exec(["sh", "-c", "while :; do :; done"], timeout=1)
+        raise AssertionError("no timeout")
+    except kernook.Timeout:
+        pass
+    try:
+        env.exec(["true"])
+        raise AssertionError("ran after its timeout")
+    except kernook.Error as e:
+        assert "no such environment" in str(e), e
+
+detached = kernook.run(image, detach=True)
+same = kernook.Env.open(detached.id)
+assert same.exec(["true"]).exit_code == 0
+same.stop()
+
+# Started by a thread that ends (asyncio's pool's do): it runs on, as
+# its starter, this process, does.
+import threading
+started = []
+starter = threading.Thread(target=lambda: started.append(kernook.run(image)))
+starter.start()
+starter.join()
+with started[0] as env:
+    assert env.exec(["true"]).exit_code == 0
+
+# An attached environment's copies end with it, a snapshot's with it.
+env = kernook.run(image)
+copy, snapshot = env.branch(), env.snapshot()
+env.stop()
+for gone in [lambda: copy.exec(["true"]), snapshot.start]:
+    try:
+        gone()
+        raise AssertionError("a copy outlived its environment")
+    except kernook.Error:
+        pass
+print("ok")
+"#;
+    let dir = scratch("calls");
+    let mut python = python();
+    python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(UNPARSED);
+    let ran = python.output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
+/// A Python process that started an environment (and, once, a branch of
+/// it) and is killed leaves no `nook` running: its server, and the
+/// server's copies, end with it. Their sockets, which a killed server
+/// can't remove, go at the next request (`nook exec`'s "no such
+/// environment").
+#[test]
+fn an_environment_ends_with_its_starter() {
+    let script = r#"
+import os, sys, time, kernook
+env = kernook.run(sys.argv[1])
+ids = [env.id] + ([env.branch().id] if sys.argv[2] == "branch" else [])
+print(os.getpid(), *ids, flush=True)
+time.sleep(600)
+"#;
+    for copies in ["none", "none", "branch"] {
+        let mut python = python();
+        python.args(["-c", script, &reference("busybox"), copies]).stdout(Stdio::piped());
+        let mut starter = python.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(starter.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let [pid, ids @ ..] = &line.split_whitespace().collect::<Vec<_>>()[..] else {
+            panic!("{line}")
+        };
+        assert_eq!(ids.len(), if copies == "branch" { 2 } else { 1 }, "{line}");
+        let started = Killing(servers(&["--end-with", pid]));
+        assert_eq!(started.0.len(), ids.len(), "{:?}", started.0);
+        starter.kill().unwrap(); // SIGKILL
+        starter.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = started.0.iter().find(|server| running(server)) {
+            assert!(Instant::now() < deadline, "{left} left running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let run = cli::store::data_dir().join("run");
+        for id in ids {
+            let mut exec = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
+            let said = exec.args(["exec", id, "true"]).output().unwrap();
+            let why = String::from_utf8_lossy(&said.stderr);
+            assert!(why.contains("no such environment"), "{id}: {why}");
+            assert!(!run.join(format!("{id}.sock")).exists(), "{id}'s socket is left");
+        }
+    }
+}
+
+/// Servers the test started, killed if still running when it ends (by a
+/// failure: a server that outlived its starter).
+struct Killing(Vec<String>);
+
+impl Drop for Killing {
+    fn drop(&mut self) {
+        for pid in self.0.iter().filter(|pid| running(pid)) {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+    }
+}
+
+/// The processes whose command lines hold `args` in a row (a started
+/// server's, which its copies, forks of it, keep).
+fn servers(args: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for proc in fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(cmdline) = fs::read(proc.path().join("cmdline")) else { continue };
+        let argv: Vec<String> =
+            cmdline.split(|&b| b == 0).map(|a| String::from_utf8_lossy(a).into()).collect();
+        if argv.windows(args.len()).any(|w| w == args) {
+            found.push(proc.file_name().to_string_lossy().into_owned());
+        }
+    }
+    found
+}
+
+/// Whether process `pid` runs (exists, and isn't a zombie: one has closed
+/// its files).
+fn running(pid: &str) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let state = stat.rsplit_once(") ").map(|(_, rest)| &rest[..1]);
+    state != Some("Z")
+}
+
+/// Host Python (uv's 3.12, the oldest the tests run; the module is abi3,
+/// from 3.9) with the built module importable and this tree's `nook`.
+fn python() -> Command {
+    let found = Command::new("uv").args(["python", "find", "3.12"]).output().unwrap();
+    assert!(found.status.success(), "no Python 3.12 (uv python install 3.12)");
+    let interpreter = String::from_utf8(found.stdout).unwrap().trim().to_owned();
+    // Built as libkernook.so; Python imports it as kernook.so (copied
+    // once: the tests run at once).
+    static MODULE: OnceLock<PathBuf> = OnceLock::new();
+    let module = MODULE.get_or_init(|| {
+        let module = scratch("module");
+        fs::copy(env!("CARGO_CDYLIB_FILE_KERNOOK_PY_kernook"), module.join("kernook.so")).unwrap();
+        module
+    });
+    let mut python = Command::new(interpreter);
+    python.env("PYTHONPATH", module).env("KERNOOK_NOOK", env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
+    python
+}
+
+/// An empty directory for `name`, this run's.
+fn scratch(name: &str) -> PathBuf {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let dir = tmp.join(format!("kernook-py-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}

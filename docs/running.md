@@ -4,7 +4,8 @@
 harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands.
 
-`nook` is linked statically (`.cargo/config.toml`) and loads no
+`nook` is linked statically (Cargo.toml's kernook-cli profile: the
+Python binding, a shared library, can't be) and loads no
 libraries as it starts; only its name lookup (`nook pull`'s registry)
 loads the host's NSS modules, which must be of the glibc it was built
 with. So `nook` runs where it was built (`cargo install` on the host);
@@ -41,7 +42,14 @@ Agent harnesses start a container and run many commands in it, as
 forks a process that boots the VM, listens on its control socket,
 `run/<id>.sock` in the data directory (below, "The control socket"),
 and serves the environment (`cli::env::serve`); `nook` prints the id
-once the VM is up. The child lets go of the terminal at
+once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
+Python binding's start, below) it doesn't fork: the `nook` its starter
+`<pid>` spawned serves the environment itself, its parent's child to
+the end, and the kernel kills it once the starter ends
+(`PR_SET_PDEATHSIG`, set before a check that the starter is still its
+parent); its branches and snapshots, forks of the server, set the same
+on it, so they end with it (`nook branch <journal> --at` and `nook
+branch <file>` take the flag too). The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -143,7 +151,12 @@ at once (`StopReply::Taken`), and `nook stop` then waits, however long (a journa
 end slow to write), for `StopReply::Stopped`, sent once its journal is whole and
 its control socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
-without it (its journal unwritable) fails the stop. The VM's teardown
+without it (its journal unwritable) fails the stop. A server killed
+(SIGKILL, as an `--end-with` server's end, or the OOM killer) can't
+remove its control socket: the next request on it, refused, removes it
+and fails as one for an id that isn't there ("no such environment"),
+and a bare `nook gc` sweeps those (`images.md`); its log stays, the
+evidence of what killed it. The VM's teardown
 (KVM's, 15-20 ms) comes after the answer, as `nook run` exits before
 it: for those milliseconds the stopped VM's memory is still the host's
 (no other VM's: each is its own process's). Ending just the command would need the host to
@@ -369,6 +382,59 @@ of it in `<journal>.<id>` beside it,
 so it replays from boot (`journals.md`).
 
 Costs: the measurements ("Checkpoints").
+
+## Python (`kernook-py`)
+
+`kernook` is a Python module over `cli::env` (PyO3, the stable
+ABI, one build for every Python from 3.9), so a Python harness drives
+environments with the client `nook` is, no protocol of its own:
+
+- `kernook.run(image, args=[], *, memory=, addr=, seed=, record=, cwd=,
+  name=, entrypoint=, log=, detach=False) -> Env`, `nook run -d`'s
+  flags; `kernook.restore(path)` (`nook branch <file>`) and
+  `kernook.replay(journal, at=position)` (`nook branch <journal>
+  --at`), each with `detach=` too;
+- `Env.open(id)`, `.id`; `.exec(argv, cwd=None, env=None, stdin=b"",
+  timeout=None)` returns a `Result` (`stdout`, `stderr`, bytes;
+  `exit_code`, the low byte as `nook exec` exits with it; `position`,
+  `--at`'s); `.branch() -> Env`, `.snapshot() -> Snapshot`,
+  `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
+  it; `Snapshot.start() -> Env`, `.drop()`, `.id`. `exec` with `env`
+  runs the command under `env K=V...`, as `nook exec -e`; an argument
+  (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `nook exec`'s
+  execve refuses it; past `timeout` seconds the environment is stopped
+  (nothing ends a command alone) and `kernook.Timeout` raised.
+- Errors: `kernook.Error` (a `RuntimeError`) for a start that failed
+  (`nook`'s error), an environment not there or ended ("no such
+  environment", "the command ended unfinished"), and `kernook.Timeout`
+  (an `Error`); `OSError`, with its errno, for the rest of the socket's
+  and files' errors.
+
+A start spawns `nook` (`nook run -d`, `nook branch`), never a fork: a
+fork inside a Python process of many threads could deadlock its child
+on a lock another thread held. The `nook` is `KERNOOK_NOOK`'s, else
+one beside the module, else the PATH's. Unless `detach=True`, the start
+passes `--end-with` this process (above), so a Python process's
+environments, and their branches and snapshots, end when it does, a
+crash inside `with kernook.run(...)` too; a detached one lives on, as
+`nook run -d`'s does, until it is stopped. A copy of an attached
+environment ends with what it was copied from, too: stopping one ends
+its live branches and its snapshots, and a snapshot's `drop` the
+environments started from it, so a step back (branch the snapshot, then
+stop the old one) takes `detach=True` (a known gap). The kernel signals a server
+when the thread that spawned it ends, not the process, so every start
+is spawned by one thread of the module's that never ends (asyncio's
+pool threads do); the binding waits for an attached server once it is
+stopped. Everything else is a request on the control socket, in the
+calling thread, with the GIL released: a warm `exec` of `true` is
+the measurements'.
+
+Built for Python with `uv tool run maturin build --release -m
+kernook-py/Cargo.toml` (a wheel in target/wheels; `uv pip install` it
+into the harness's environment); `tests/features/python.rs` (the
+features tier) builds the module as an artifact of the test and runs
+each call against live environments, and a killed Python process's
+end of its environments.
 
 ## Files in and out
 

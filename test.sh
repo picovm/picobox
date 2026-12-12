@@ -11,7 +11,7 @@
 #   commands  base images' commands (tests/commands/commands.json)
 #   apps      applications (tests/apps/apps.json)
 #   features  nook's own: images' files and layers, live environments, forks,
-#             memory, the network, and the `nook` command
+#             memory, the network, the `nook` command, and the Python binding
 # The lints and (for unit and syscalls) the debug build run as jobs beside
 # the release build; then the tests, as jobs (a binary each, unit's
 # together), all at once in two waves: the rest, then those whose cases
@@ -123,7 +123,7 @@ for t in commands apps; do
 	fi
 done
 if on features; then
-	for t in images environment fork memory; do
+	for t in images environment fork memory python; do
 		job $t cargo test --release --test $t
 	done
 fi

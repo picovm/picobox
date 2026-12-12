@@ -219,7 +219,10 @@ their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
 stays). Older versions' directories, and `meta/` (the older trees),
 go whole only with a bare `nook gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
-2026-11-14), and neither Harbor's environment nor `--evict` runs one. A
+2026-11-14), and neither Harbor's environment nor `--evict` runs one;
+a bare `nook gc` also removes the control sockets in `run/` no server
+listens on any more (a server killed by SIGKILL, as `--end-with`'s are,
+can't remove its own; `running.md`). A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
 image forgotten meanwhile); the sweep takes the lock of each file it

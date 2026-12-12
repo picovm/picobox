@@ -15,11 +15,10 @@ target-applies-to-host = true
 [host]
 rustflags = ["-Zthreads=8"]
 
-# nook and the other host binaries linked statically (static-pie): a
-# start loads no libc or libgcc_s, 0.27 ms of a 7 ms cold start
-# (measured; what it means for name lookup: running.md).
+# Host code: the parallel front end too. Static linking is per package
+# (Cargo.toml's profiles): the Python binding, a shared library, can't be.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-Ctarget-feature=+crt-static", "-Zthreads=8"]
+rustflags = ["-Zthreads=8"]
 
 # The kernel and the test programs run where they are linked, with nothing
 # to apply relocations, so their code needn't be position-independent (the
@@ -29,3 +28,9 @@ rustflags = ["-Ctarget-feature=+crt-static", "-Zthreads=8"]
 # kernel edit's rebuild about +1 s (measured).
 [target.x86_64-unknown-none]
 rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes", "-Zthreads=8"]
+
+# The Python binding (kernook-py) as an extension module: Python's own
+# symbols come from the interpreter that loads it, not libpython linked
+# in (PyO3's build reads this; maturin sets it too).
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"

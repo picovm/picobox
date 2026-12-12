@@ -55,6 +55,10 @@ name = "network"
 path = "features/network.rs"
 
 [[test]]
+name = "python"
+path = "features/python.rs"
+
+[[test]]
 name = "docs"
 path = "repo/docs.rs"
 
@@ -64,7 +68,8 @@ path = "repo/size.rs"
 
 [dependencies]
 serde_json = "1.0.154"
-kernook-cli = { path = "../kernook-cli" }
+# The library, and `nook` (the Python binding's test spawns it).
+kernook-cli = { path = "../kernook-cli", artifact = "bin:nook", lib = true }
 kernook-abi.workspace = true
 kernook-image = { workspace = true, features = ["std"] }
 libc = "0.2"
@@ -74,4 +79,6 @@ kernook-syscall-programs = { path = "syscalls/programs", artifact = "bin", targe
 
 [dev-dependencies]
 tar = { version = "0.4.46", default-features = false }
+# The Python binding, built as the module features/python.rs imports.
+kernook-py = { path = "../kernook-py", artifact = "cdylib" }
 
