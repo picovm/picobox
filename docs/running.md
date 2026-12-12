@@ -951,9 +951,9 @@ resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
 24 MB in a two-minute session (E2, 2026-11-17, a recording discarded
 for it). A measured session first points the guest's DNS at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
-/etc/resolv.conf` before start.sh), and sets Firefox's proxy to
-127.0.0.1 with DNS prefetch off, as E2's guest.sh did (on the old
-host, in /mnt/pmem/kernook-build/e2-desktop-2026-11-17/, gone).
+/etc/resolv.conf` before start.sh), and gives Firefox a profile
+with its background services off, as a benchmark script
+does.
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (desktop-ubuntu's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`;
