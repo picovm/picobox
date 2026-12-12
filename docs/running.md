@@ -8,32 +8,16 @@ inside (its server and init, the API socket, branch, snapshot,
 checkpoint, restore, and replay to an index) is in
 [environments.md](environments.md).
 
-`pbox` is two binaries of one build (picobox-host's; `cargo install
---path picobox-host` installs both, side by side). `pbox` itself
-(`src/bin/pbox.rs`) runs, drives
-and reads environments: run, exec, branch, snapshot, checkpoint,
-restore, replay, stop, ps, journal; it serves every VM.
-`pbox-images` beside it (`pbox-images.rs`) has the commands of images:
-pull, load, build, gc, image, and cp (`args.rs` the usage and the
-parsing both share). `pbox` execs it in its own
-place for those, with their arguments, and `pbox run` runs `pbox-images
-local` for an image not here whole (`store::local`: not named here, or
-with a layer not converted), then goes on: as `store::image`, it pulls
-an image not named here, else converts the layers whose blobs a load
-or a build left, pulling nothing. So starting an image that is already here
-takes one exec. And the process a guest talks to links no TLS, HTTP,
-archive, or build code, so its code is about half the size of one
-binary holding both. The tests' `pbox` is the artifact
-dependency's, which cargo keeps apart from `pbox-images`: both are
-hard-linked into one directory (`picobox_tests::pbox`).
-
-Both are linked statically (Cargo.toml's picobox-host profile: the
-Python binding, a shared library, can't be) and load no
-libraries as they start; only `pbox-images`' name lookup (a pull's
-registry, a run's of an image not here too)
-loads the host's NSS modules, which must be of the glibc it was built
-with. So `pbox` runs where it was built (`cargo install` on the host);
-on another host its name lookup needs a matching glibc.
+`pbox` is two binaries of one build (`cargo install --path picobox-host`
+installs both, side by side): `pbox` runs, drives and reads
+environments and serves every VM; `pbox-images` beside it has the
+commands of images (pull, load, build, gc, image, and cp), which `pbox`
+execs in its own place, as `pbox run` does for an image not here whole.
+So the process a guest talks to links no TLS, HTTP, archive, or build
+code. Both are linked statically and load no libraries, but
+`pbox-images`' name lookup (a pull's registry) loads the host's NSS
+modules, which must be of the glibc it was built with: on another host
+its name lookup needs a matching glibc.
 
 ## Running an image
 
@@ -41,28 +25,55 @@ on another host its name lookup needs a matching glibc.
 the data directory by `oci::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
-the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
-not in it), the
+the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; the image's files are
+not in it, the files a run writes are), the
 environment (the image's, each `-e K=V` setting K; init adds Docker's
-defaults: below), and the working directory, which the boot block
+defaults: [environments.md](environments.md#init)), and the working directory, which the boot block
 passes to the kernel (created if missing). Destroying a VM takes
-milliseconds (KVM waits for RCU grace periods), so `pbox run` exits
-first: a child inherits the VM and tears it down once every thread of
-`pbox` is gone (a pidfd of it; on Linux 6.x a pidfd of a process is
-readable once its whole thread group has exited, and KVM's huge-page
-recovery thread is in that group: were the child gone before it,
-`pbox`'s exit would wait out the teardown). The child runs at
-`SCHED_IDLE` on any core its cgroup allows, not only `pbox`'s, whatever
-`taskset` or `numactl` pinned `pbox` to, so a loop of runs pinned to
-one core doesn't pile the children up there.
-The child shares `pbox`'s memory (`CLONE_VM`, so no copy of guest
-RAM's page tables), and `pbox` closes its stdio before making
-it, so a harness reading the output until it closes doesn't wait out
+milliseconds, so `pbox run` exits first, a child tearing the VM down
+after, so a harness reading the output until it closes doesn't wait out
 the teardown.
 
 The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them ([images.md](images.md)).
+
+## Commands in an environment (`pbox exec`)
+
+`pbox run -d` starts an environment and prints its name; `pbox exec
+<name> <command>...` runs a command in it, its output and errors apart,
+and exits with the command's exit code (how it works:
+[environments.md](environments.md)). Its flags are docker's:
+
+- `-w <dir>`: the directory it runs in.
+- `-e K=V`: runs the command under `env`, adding the variable.
+- `-u <user>` (`--user`): runs it as that user, docker's syntax (`name`
+  or `uid`, then `:group` or `:gid`), found in the image's /etc/passwd;
+  one not found ends the command with 1 and docker's words.
+- `-i`: sends `pbox exec`'s own stdin as it reads it; without, the
+  command's stdin is empty.
+- `-t`: runs it on a terminal of 24x80, whatever the local terminal's
+  size (no workload resizes one), with TERM `xterm` unless the
+  environment or an `-e` sets one (the client's TERM is never passed, as
+  an image's terminfo may lack it). `-it` types on it from the local
+  tty, put in raw mode (each key sent as it is typed, the guest's
+  terminal echoing and making ^C a SIGINT) and restored on the way out,
+  an error's, a panic's, and a SIGTERM's or SIGHUP's too (a SIGKILL's
+  leaves it raw); with stdin no tty it fails as docker's, "the input
+  device is not a TTY", exit 1. Keystrokes are input, journaled as any,
+  so a terminal's session replays.
+- `--index <file>`: writes the journal index after the command to the
+  file (a decimal and a newline; nothing if pbox fails), not to the
+  command's output or errors, which stay docker's; `pbox replay
+  <journal> --at` that index is the environment as the command left it.
+  The index counts the run's responses, so the same command from two
+  clients may get different ones, each right for its journal.
+- `--stat[=json]`: the guest's instructions meanwhile (below).
+
+A command that can't start ends with Docker's codes: 2 for a directory
+missing, 127 for a program not found, 126 for one that can't run. An
+exec whose server went away mid-command fails, "the command ended
+unfinished".
 
 ## A run's counts (`--stat`, `picobox-host/src/counts.rs`)
 
@@ -118,6 +129,37 @@ instructions and branches from just before the EXEC is handed to the guest to on
 the host has taken the EXITED: everything the guest runs meanwhile, its
 kernel's own instructions too (init, the entrypoint, any background
 process), not the command's alone, and not the host's.
+
+## A line per syscall (`--trace`)
+
+`pbox run --trace` and `pbox replay --trace` print a line per syscall on
+stderr, read from outside the guest: the VMM stops the guest at the
+kernel's syscall entry and where it returns, and the host reads the line
+from guest memory (`picobox-host/src/trace.rs`). So the kernel runs and
+allocates the same traced or not: a journal recorded without it replays
+the same with it. A line:
+
+    <index> <time> <thread> <name> <arg0> <arg1> <arg2> = <result> ins <n>
+
+- **index**: the journal's events before the syscall's entry. A syscall
+  that asks the host for something (a read of stdin, a socket's) gets
+  the journal's response at that index first, so a line joins its
+  journal (`pbox journal -v` prints each response at its index), and
+  `pbox replay <journal> --at <index>` stops just before that response.
+- **time**: virtual, in ns ([time.md](time.md)).
+- **thread**: the kernel's slot (its tid less one, until a slot is
+  reused).
+- **name**: x86-64's; a number with none prints as itself.
+- **arguments**: the first three, in hex.
+- **result**: in hex, an errno negative in decimal, or `wait` where the
+  syscall must wait: each retry is a line of its own.
+- **ins**: the guest's instructions from the entry to the line: the
+  kernel's work for the call; for a line written at a switch, up to the
+  switch.
+
+A syscall that never returns (`exit_group`) has no line, and one that
+blocks is printed at the switch to another thread. `pbox run -d` refuses
+`--trace`: replay the environment's journal with it instead.
 
 ## Python (`picobox-py`)
 
@@ -219,32 +261,9 @@ out is output, not kept. The command reads its stdin straight from the
 VM's, in large pieces; a small file in, by `write`, takes a fraction of
 what `sh -c 'cat > "$1"'` does.
 
-Both speak the file stream (`picobox_init::Head`, which init and the host
-share), our own format, as nothing but our code reads it: an entry is a
-head of 33 bytes (its kind, a byte: `f` a file, `d` a directory, `l` a
-symlink, `h` a hard link, `o` a device or fifo, its path alone; its mode's
-permission bits, uid and gid, u32s; its mtime in seconds, a u64, one
-before 1970 as 1970; its path's length, a u32; its data's, a u64; all
-little-endian), its path (no leading `/`), then its data: a file's
-bytes, a symlink's target, a hard link's first name (an earlier entry's
-path); a directory's or an `o`'s none. A head of zeros (kind 0) ends it
-(`dump_writes_the_stream`).
-
-`dump [--changed] <path>` writes the entries under the path, parents
-first, named by their paths without the leading `/` (`dump /d` gives
-`d`, `d/a`, ...; `/` itself is no entry): without `--changed`,
-everything; with it, only what lacks statx's NODUMP, what the run made or
-changed ([files.md](files.md)). Files, directories, symlinks, devices and fifos (their
-paths alone: no reader copies one, and a RUN's layer, as a pulled
-one's, has none), and an inode's later names as hard links to its first (by inode, in the
-walk's order); sockets, xattrs and holes are left out (a hole is zeros).
-/proc, /dev and /sys, the kernel's, are skipped. With `--changed`, each
-changed directory's names go to stderr, for the host's deletions and
-renames: its path from `/`, then a record an entry, `<inode> <d or -> <name>` (`d` for NODUMP, the image's
-unchanged; the inode in decimal), every name in it (the root's proc,
-dev and sys too); each record NUL-ended (a name may hold a newline),
-and nothing else written there; a deleted name is in no record
-(`dump_changed_writes_the_changes`). The output goes in 64 KiB writes.
+Both speak a stream of entries, each a head (`picobox_init::Head`), its
+path, then its data, a head of zeros its end: our own format, as nothing
+but our code reads it.
 
 `load <dir>` makes the directory and its missing parents (as `mkdir
 -p`), then each entry under it: a file or a symlink replaces what is at
@@ -342,17 +361,8 @@ refused). In order:
   docker's, a cached step isn't run again when what it downloads has
   changed upstream (`--no-cache` runs every RUN, its entries kept).
   The cache is each build of pbox's own, `builds/cache/<b>/`, `<b>` its
-  kernel's and init's digests (`store::step_cache`), as they replay its
-  journals: another build's entry is never read (an older journal format
-  panicked a replay), so a new kernel or init runs each step again, and a
-  bare `pbox gc` removes other builds' caches. The key covers the kernel
-  and init, not the host's journal format: a change to that format makes
-  the step cache's journals unreadable ("not a journal", or a panic, when
-  a cached RUN's layer is remade), so delete `builds/cache` with it, in every
-  store a build of pbox with the old format wrote to: the user's data
-  directory, the tests' store (`picobox-test-store` beside its real path,
-  which `tests/data.sh` shares across every tree on the host), and any
-  tree's own `PBOX_DATA`.
+  kernel's and init's digests, so a new kernel or init runs each step
+  again, and a bare `pbox gc` removes other builds' caches.
   `<b>/<key>/` holds
   `entry`, the journal index after the command and the layer's digest
   and size, and `journal`, written aside
@@ -456,48 +466,24 @@ option).
 Otherwise an environment's servers are on the host's loopback, where every
 local user of the host reaches them (below): on a shared machine, start
 environments with `--no-publish`, a harness reaching its guest through exec.
-A Wine image is such a program, Notepad++ under Wine, run with
-`pbox run -d --publish`. Its command starts Xvfb, waits until it takes
-connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
-then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
-0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
-loopback at the environment's address, where any local user can reach
-it: x11vnc's `-localhost` keeps it to the guest's loopback, but that
-listen is the host's too, so its 5900 is reached there beside noVNC's
-6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
-(`pbox exec -i`); x11vnc starts once it is there. A guest's randomness
-is one stream from a fixed state ([time.md](time.md)), so a secret made inside a guest
-(a key, a token, a password) is predictable to whoever knows the image
-and the run's inputs: secrets a guest needs come in from the host. What comes in
+The Wine image (Notepad++ under Wine) and the Linux desktops (Xfce 4.18
+with Firefox ESR, and an Ubuntu 24.04 desktop with Mozilla's Firefox)
+each run with `pbox run -d`, the desktops with `-m 4g`. As any local user reaches a guest's
+listeners, the VNC server takes a password, which the host writes into
+the guest's `/root/vnc-password` (`pbox exec -i`) before the server
+starts: a guest's randomness is one stream from a fixed state
+([time.md](time.md)), so a secret made inside a guest (a key, a token, a
+password) is predictable to whoever knows the image and the run's
+inputs, and secrets a guest needs come in from the host. What comes in
 is input, kept in the journal, so `pbox` creates journals and
-checkpoints for their owner alone (0600, whatever the umask).
-The window manager is for Wine: without one, winex11 waits up to 2 s
-for a WM_STATE change only a window manager sends.
-A Linux desktop image runs the same way: Xfce 4.18 (its
-session, xfwm4, the panel, xfdesktop, on a D-Bus session bus) and
-Firefox ESR opening a local page, then a site, run with `-m 4g` and
-otherwise started as the Wine image is (each with an address of its own),
-but for its display: TigerVNC's Xvnc, the X server and VNC server in one,
-on :0 and port 5900, with no noVNC or websockify in the guest (a browser
-sees it through noVNC and websockify run on the host); the password goes
-in before it starts, as Xvnc takes it then. xfwm4 runs without its
-compositor: one coming up after Firefox's window has Firefox reset its
-renderer, after which the window stays black or empty. An Ubuntu 24.04
-desktop image runs the same start script,
-its `$BROWSER` Mozilla's Firefox and no `$SITE`.
-Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
-without: Xvnc's and Xfce's Xft/DPI, so text and widgets grow on a small
-screen), and `-e VNC_PASSWORD=none`, which starts Xvnc with no
-password (`-SecurityTypes None`) instead of waiting for one; but every guest listener
-is on the host's loopback, and a shared host has several local
-users, so a desktop without a password is open to every one of them.
-The desktops' Firefox reaches the internet as it starts, unless told
-not to: its background services (telemetry, updates, safe browsing)
-resolve names at the image's resolver (8.8.8.8) and fetch over TLS,
-tens of MB, which a recording keeps. A recorded session first points the guest's DNS at its own
+checkpoints for their owner alone (0600, whatever the umask). The
+desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
+without), and `-e VNC_PASSWORD=none`, which starts Xvnc with no
+password, open to every local user. Their Firefox reaches the internet
+as it starts (telemetry, updates, safe browsing: tens of MB, which a
+recording keeps), unless the guest's DNS is first pointed at its own
 loopback, where nothing answers (`echo nameserver 127.0.0.1 >
-/etc/resolv.conf` before start.sh), and gives Firefox a profile
-with its background services off.
+/etc/resolv.conf`).
 A screenshot is taken in the guest and copied out:
 `pbox exec <name> sh -c 'xwd -root -display :0 | xwdtopnm | pnmtopng > /tmp/shot.png'`
 (the image's netpbm), then `pbox exec <name> cat /tmp/shot.png > shot.png`.

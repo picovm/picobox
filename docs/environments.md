@@ -8,205 +8,51 @@ run images and environments is in [running.md](running.md).
 
 ## Live environments (`picobox-host/src/env/`)
 
-In seven files: `env/mod.rs` (the module comment, what the others
-export, and the helpers they share: `name_of`, `doing_of`, `is_readable`,
-`private_file`), `protocol.rs` (the API socket's bytes, below), `server.rs`
-(the server, and the branches, snapshots, and checkpoints it forks),
-`start.rs` (starting one: booted, replayed, or restored), `client.rs`
-(`Env` and `Snapshot`), `list.rs` (the records, and `pbox ps`), and
-`transfer.rs` (an environment's files out and in by init's tools: a RUN's layer,
-`Env::upload`, `Env::download`).
-
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `pbox` takes the same arguments
 (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`). `pbox run -d`
-(`picobox_host::env::start`, of the run `picobox_host::env::plan` makes, as `pbox run`'s)
-forks a process that boots the VM, listens on its API socket,
-`run/<name>.sock` in the data directory (below, "The API socket"),
-and serves the environment (`picobox_host::env::serve`), a grandchild whose
-parent ends and is reaped at once, so a starter that lives on (`pbox build`,
-whose RUNs are each an environment) keeps no zombie of it; `pbox` prints the name
-once the VM is up. With `--end-with <pid>` (`Owner::Pid`: the
-Python binding's start, below) it doesn't fork: the `pbox` its starter
-`<pid>` spawned serves the environment itself, its parent's child to
-the end, and the kernel kills it once the starter ends
-(`PR_SET_PDEATHSIG`, set before a check that the starter is still its
-parent), mid-command too. The starter is the environment's owner: the
-server holds a pidfd of it, which its branches and snapshots, forks of
-the server, inherit, and each one's idle wait polls it beside the
-API socket (an epoll of the two is its `stdin_fd`), ending as a stop
-does once the owner has ended; so a copy outlives what it was copied
-from, and ends with the owner, a copy busy with a command once that
-command ends. A build's RUN's environment, forked as `pbox run -d`'s,
-has the build as its owner the same way, so a
-build killed or interrupted mid-RUN, whose process group the server's
-is not, leaves no VM behind: the build is also the RUN's client, so
-its end kills the RUN's command too, and the server, idle, ends. `pbox replay <journal> --at` and `pbox restore
-<file>` make a snapshot (Restore and Replay to an index, below), which
-forks; with `--end-with <pid>` its process holds a pidfd of `<pid>` as
-an owner, as a copy's, so it and its branches end once that process
-does; without, it lives until it is stopped. The child lets go of the terminal at
-once, since harnesses read `docker run -d`'s output until it closes: its
-stdio /dev/null, in a process group of its own (a Ctrl-C or a hangup to
-its starter's group misses it; not a session, which with Linux's
-scheduler autogroups would cost host memory for each host CPU; so the
-servers one session starts share its CPU share),
-and before booting closes every other fd it inherited (those without
-close-on-exec: a caller's flock'd lock would stay held as long as the
-environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
-a line per syscall from outside the guest, is for `pbox run` and `pbox
-replay`, and refused with `-d`, as `--stat` is: replay a daemon's journal with `--trace` instead;
-[debugging.md](debugging.md)). Each guest socket
-is two host fds (the socket and its epoll) in that process, so `pbox`
-raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker
-and Go do: under systemd's default soft limit of 1024 a guest ran out
-at about 500 sockets. A client the server can't accept (out of fds at
-the hard limit) waits while the guest runs on, not ending the
-environment.
+forks a process that boots the VM and serves the environment on its API
+socket, `run/<name>.sock` in the data directory (below), and prints the
+name once the VM is up. That process lets go of the terminal at once,
+since harnesses read `docker run -d`'s output until it closes: its stdio
+/dev/null, in a process group of its own (a Ctrl-C to its starter's
+group misses it), and every other fd it inherited closed (a caller's
+flock'd lock would stay held as long as the environment lived). With
+`--end-with <pid>` (the Python binding's start) that process is the
+environment's owner: the environment, and every branch and snapshot of
+it, ends once the owner does, mid-command too; so a copy outlives what
+it was copied from, and ends with the owner. A build's RUN has the build
+as its owner, so a build killed mid-RUN leaves no VM behind. `pbox
+replay <journal> --at` and `pbox restore <file>` take `--end-with` too;
+without it, a snapshot lives until it is stopped. With `--console`, the
+kernel's console goes to `run/<name>.console`; `--trace` and `--stat`
+are refused with `-d` (replay its journal with them instead:
+[running.md](running.md#a-line-per-syscall---trace)). Each guest socket
+is two host fds, so `pbox` raises its soft `RLIMIT_NOFILE` to the hard
+limit, as docker and Go do.
 
-Picobox's init serves the commands (`picobox-init`: `main.rs` its
-start, `serve.rs` the background's loop, `spawn.rs` a command's
-process and the default variables, `sys.rs` its syscalls, `dump.rs` and
-`load.rs` its tool modes, [running.md](running.md)'s "Files in and out"): a small static
-program of ours (`picobox_host::INIT`, built for the bare-metal target as
-the kernel is), a file of the init layer over every image, `/pbox-init`
-([images.md](images.md); an image's own is hidden), which the kernel boots as pid
-1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
-new parent, which it reaps). Every boot pays for init, about 30k guest
-instructions; its memory
-is in its .bss, and what a foreground entrypoint touches starts in the
-page tables of its code, since that entrypoint's exec walks and frees
-each page table init made, about 1.1k instructions a table. Its fds
-are the VM's channels from boot, as sockets: 0
-CONTROL (channel 0), close-on-exec, and 1 and 2 stdout and stderr;
-/proc/<pid>/fd is the caller's alone, so no other process can reach
-CONTROL. CONTROL carries **the exec protocol** (the third of
-[design.md](design.md)'s three interfaces) both ways, the host's messages in and
-init's out (a type byte, a u32 length, the payload;
-`picobox-init/src/lib.rs`). The host's first, the boot block's, is the
-entrypoint's `EXEC`: its flags (`BACKGROUND` for `pbox run -d`,
-`Run::serve`; none for `pbox run`), then the run's own command, its
-environment (the image's Config Env with `-e`'s), its directory and its
-user (the image's USER: `name` or `uid`, then `:group` or `:gid`, as
-docker's `--user`; empty, root). Init finds the user as runc does
-(`user.rs`): a name, or a uid, in /etc/passwd (its uid, gid and home;
-one read, to the last whole line), else a number is that uid in group
-0 with home `/`; a group by name or gid in /etc/group, else a number;
-one not found fails the start with docker's words (`unable to find user
-nosuch: no matching entries in passwd file`) and 125, as `docker run`.
-A command takes its user's gid, then its uid, just before its exec
-(its primary group alone: a known difference from Linux); serving, init itself stays
-root. Init adds, after the environment's variables, Docker's defaults for
-any it lacks (one there, even empty, is set): `PATH` (`DEFAULT_PATH`),
-`HOME` (its user's home, as runc's) and `HOSTNAME` (uname's nodename,
-`picobox`, as /etc/hosts gives it; Docker's is the container's
-hostname), so every later command has them too. Init makes the
-directory if missing; then, in the foreground, it execs the program in
-its own place, pid 1 as under docker, the rest of CONTROL its stdin (no
-messages: the bytes as they come), opened again read-only through
-/proc/self/fd/0, so a write to fd 0 fails with EBADF, as to a pipe's
-read end; in the background, it starts the
-environment's own command as its child, found down PATH, its stdio
-/dev/null (its output dropped, as `docker run -d` keeps it out of
-`exec`'s), and serves, the environment living on whatever that command
-does, until it is stopped. Serving, init reads an `EXEC` message for
-each command: its flags (none, or `TERMINAL`: below), argv's and the variables' counts, then
-the directory and the user (each empty: the environment's; a user
-named is found as the entrypoint's, one not found the command's end
-with 1 and docker's words, as `docker exec`'s, and its HOME is that
-user's unless the image's variables or the command's set one), the
-arguments and the variables to add (`pbox exec -e`'s, the binding's `env`), each
-NUL-ended, the message's length their bound: no
-escaping, as no shell parses it (a NUL in an argument is EINVAL at the
-client, as execve can't pass one). No command waits for the image's.
-Each command is a vfork'd child (`SPAWN`; a fork costs more instructions)
-in a session and process group of its own (setsid), its fds 1 and 2 init's, the stdout and
-stderr channels, its output and errors apart, as `docker exec` keeps
-them (a harness that wants them merged merges them, on its side, as
-mini-swe-agent does, or in the command). Its stdin is a pipe of its own, which init fills from `STDIN`
-messages as the command reads, an empty one its end, so a job an
-earlier command left holding its stdin reads its end, never a later
-command's. Init says each STDIN taken (an empty STDIN of its own, on
-CONTROL, once the pipe has it all), and the server gives the next only
-then, so a command that reads slowly holds back its client while init
-still reads CONTROL: a hung-up client's SIGKILL never waits behind
-stdin the command doesn't take (without the ack the server queued it
-behind more stdin, the wedge `a_hung_up_client_kills_a_command_that_reads_nothing`
-catches). A command with `TERMINAL` (`pbox exec -t`) runs on a pseudo-terminal init
-opens (/dev/ptmx, at the kernel's 24x80, never resized), /dev/pts/N its stdin, stdout and stderr
-and its controlling terminal (TIOCSCTTY, its group the foreground one: a
-typed ^C is its SIGINT); its STDIN messages are what is typed, written
-to the master (through a dup of it, which an empty STDIN closes, the
-terminal staying), and what the master shows goes out on fd 1, its
-stdout; at its end init reads all the master still holds, until it
-is empty (EAGAIN: a job may hold the terminal still) or ended (EIO), before
-the EXITED: its reads never wait, so no job refills it meanwhile. It runs in the directory asked for, with the environment's
-variables (Docker's: no PWD or OLDPWD of ours; busybox sh's SHLVL is
-its own), found down PATH as execvp finds it. One that can't start ends
-with Docker's codes, unsaid: 2 for a directory missing, 127 for a
-program not found (or no command), 126 for one that can't run (a file
-with no `#!` that is no program too: no /bin/sh retry, as runc's; and
-E2BIG's, a command of more strings, or longer ones, than an exec takes,
-and a message whose counts promise more strings than it holds, each
-failing alone). When it ends (128 + the signal for one killed, as a
-shell reports it), init sends an `EXITED` message with its code on
-CONTROL (a SEND on it), out of band: no output can forge it, as a
-marker in the output could be (the sh command server's nonce was
-readable in /proc/1/cmdline). A `SIGNAL` message's signal goes to the
-command's process group. A command whose client hangs up (a harness's
-timeout, a killed `pbox exec`) is killed: the server, watching the
-client while the command runs, gives init a `SIGNAL` of SIGKILL; the
-environment goes on. At CONTROL's end (a stop) init exits at once, which ends the VM, as
-`docker kill` does, not `docker stop`: nothing in the environment
-survives a stop, and the host's server completes the journal, so no
-program's cleanup has anything to save; and the second of grace it once
-gave the image's command after a SIGTERM made a stop wait whenever that
-command ignored it (one spinning on syscalls, its virtual clock never
-reaching the deadline, kept the stop waiting for good). What would
-bring the grace back is keeping a stopped environment's files, such as
-an image made at the stop. The client side is `picobox_host::env`'s: an `Env`
-(`Env::open`, `<name>.sock`) runs commands (`exec`), copies (`branch`, an
-`Env`; `snapshot`, a `Snapshot`, below), and stops, a request on the API
-socket each, and checkpoints (through a snapshot of it); a `Snapshot`
+The client side is `picobox_host::env`'s: an `Env` (`Env::open`,
+`<name>.sock`) runs commands (`exec`), copies (`branch`, an `Env`;
+`snapshot`, a `Snapshot`, below), and stops, a request on the API socket
+each, and checkpoints (through a snapshot of it); a `Snapshot`
 (`Snapshot::open`, `<name>.snap`) branches, checkpoints, and stops.
 `pbox exec`, `pbox branch`, and the others are they, from the command
-line (`pbox branch <name>`, `pbox checkpoint <name> <checkpoint>`, and `pbox
-stop <name>` take either kind's name); a snapshot is no `Env`, so `pbox
-exec` of its name says no such environment. `exec` sends a
-command and its stdin (below, "The API socket"; the length tells a
-request whole from one its client was killed while writing, which the
-server drops, not taking the next client's bytes as its rest; a client
-whose read fails is dropped too), and gets its output and errors in chunks, each tagged with its stream, in the
-order the command wrote them (deterministic, as all the guest does: so
-a client merging the two gets their true interleaving), then its exit
-code (`pbox exec`'s own) and the journal index after the command:
-the responses the VM had been given when init sent the exit
-(`Server::at`, counted by `HostIo::responded` at each; a copy's goes on
-from its original's, and a replayed start's from the replay's), so
-`pbox replay <journal> --at` that index is a snapshot of the
-environment as the command left it ([journals.md](journals.md)). `pbox exec --index <file>` writes
-it to the file (a decimal and a newline; nothing if pbox fails), not to
-the command's output or errors, which stay docker's; `pbox exec -i` sends its own stdin as it reads it, `pbox exec -e` runs the command under
-`env`, and `pbox exec -u <user>` (`--user`, the binding's `user`) runs it as
-that user, docker's syntax. `pbox exec -t` runs it on a terminal (above) of 24x80, whatever the
-local terminal's size (no workload resizes one), with TERM `xterm` unless the
-environment or an `-e` sets one, as docker's (init adds it; the client's
-TERM is never passed, as an image's terminfo may lack it); `-it` types
-on it from the local tty, put in raw mode (each key sent as it is typed,
-the guest's terminal echoing and making ^C a SIGINT) and restored on the
-way out, an error's, a panic's, and a SIGTERM's or SIGHUP's too (a handler
-restores it, then raises the signal again, as ssh's; a SIGKILL's leaves
-it raw), and
-fails as docker's, "the input device is not a TTY", exit 1, with stdin
-no tty. Keystrokes are
-STDIN messages, journaled as any input, so a terminal's session
-replays. A request on the API socket is a step of well under a
-millisecond (`true`); a `pbox exec` process adds pbox's own exec to
-main, so a harness that keeps one connection, as the
-Python binding (below) does, saves that each step over one that
-runs `pbox exec` per step. So a command is the VM's stdin
-and its output the VM's output: `--journal` journals an environment like
-any run, and `pbox replay` replays it with no server at all.
+line (`pbox branch <name>`, `pbox checkpoint <name> <checkpoint>`, and
+`pbox stop <name>` take either kind's name); a snapshot is no `Env`, so
+`pbox exec` of its name says no such environment. `exec` sends a command
+and its stdin, and gets its output and errors in chunks, each tagged
+with its stream, in the order the command wrote them (deterministic, as
+all the guest does: so a client merging the two gets their true
+interleaving), then its exit code (`pbox exec`'s own) and the journal
+index after the command, so `pbox replay <journal> --at` that index is a
+snapshot of the environment as the command left it
+([journals.md](journals.md)). `pbox exec`'s flags are
+[running.md](running.md#commands-in-an-environment-pbox-exec)'s. A
+harness that keeps one connection, as the Python binding does, saves
+`pbox`'s own exec each step over one that runs `pbox exec` per step. So
+a command is the VM's stdin and its output the VM's output: `--journal`
+journals an environment like any run, and `pbox replay` replays it with
+no server at all.
 
 The environment lives until `pbox stop`, whatever its own command does, as
 E2B's and Modal's sandboxes do: under docker a container ends with its
@@ -232,11 +78,10 @@ busy job runs beside the wait). A job that makes no syscalls holds out
 the next command, a branch, a snapshot, a checkpoint, and a stop's
 request, until `pbox stop` kills it. What a background job
 writes to the console between commands goes to the next command's output. A command a
-client gave up on (a harness's timeout) is cancelled (above); one whose
+client gave up on (a harness's timeout) is cancelled (init, below); one whose
 client waits and that never ends (a server,
 a loop) would hold the environment, so `pbox stop` gives an environment ten
-seconds to take its request (`TAKEN_WITHIN`: a second was missed by
-healthy servers at load 23-38, their journals cut short) and then kills its process (the socket's
+seconds to take its request (`TAKEN_WITHIN`) and then kills its process (the socket's
 owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
 process that took its pid; the serving process binds it, not the `pbox run
 -d` that exits once it is up): a harness that times out a step can
@@ -263,6 +108,71 @@ it: for those milliseconds the stopped VM's memory is still the host's
 whole, not that the process has exited: a caller that needs that waits on
 its pid.
 
+## init
+
+Picobox's init serves the commands (`picobox-init`): a small static
+program of ours, a file of the init layer over every image, `/pbox-init`
+([images.md](images.md); an image's own is hidden), which the kernel
+boots as pid 1 with no arguments (an orphan's new parent, which it
+reaps). Its fds are the VM's channels from boot, as sockets: 0 CONTROL,
+close-on-exec, and 1 and 2 stdout and stderr. CONTROL carries **the exec
+protocol** (the third of [design.md](design.md)'s three interfaces) both
+ways, the host's messages in and init's out (a type byte, a u32 length,
+the payload; `picobox-init/src/lib.rs`).
+
+The host's first message is the entrypoint's `EXEC`: its flags
+(`BACKGROUND` for `pbox run -d`), the command, its environment (the
+image's Config Env with `-e`'s), its directory and its user (the image's
+USER, as docker's `--user`; empty, root). Init finds the user as runc
+does, in /etc/passwd and /etc/group, a number not found there taken as
+it is; a name not found fails the start with docker's words (`unable to find
+user nosuch: no matching entries in passwd file`) and 125, as
+`docker run`. A command takes its user's gid (its primary group alone)
+and uid just before its exec; init itself stays root. Init adds Docker's
+defaults for any variable the environment lacks: `PATH`, `HOME` (its
+user's home) and `HOSTNAME` (`picobox`). In the foreground, init execs
+the program in its own place, pid 1 as under docker, the rest of CONTROL
+its stdin (read-only: a write to fd 0 fails with EBADF, as to a pipe's
+read end). In the background, it starts the environment's own command
+as its child, its stdio /dev/null (its output dropped, as `docker run
+-d` keeps it out of `exec`'s), and serves, the environment living on
+whatever that command does, until it is stopped.
+
+Serving, init reads an `EXEC` message for each command: its flags (none,
+or `TERMINAL`), its arguments, its directory and user (each empty: the
+environment's), and the variables to add, each NUL-ended, the message's
+length their bound: no escaping, as no shell parses it (a NUL in an
+argument is EINVAL at the client, as execve can't pass one). No command
+waits for the image's. Each command is a vfork'd child in a session and
+process group of its own, its fds 1 and 2 the stdout and stderr
+channels, its output and errors apart, as `docker exec` keeps them. Its
+stdin is a pipe of its own, which init fills from `STDIN` messages as
+the command reads, an empty one its end, so a job an earlier command
+left holding its stdin reads its end, never a later command's. Init
+acknowledges each STDIN once the pipe has it all, and the server sends
+the next only then, so a command that reads slowly holds back its client
+while init still reads CONTROL, and a hung-up client's SIGKILL never
+waits behind stdin. A command with `TERMINAL` runs on a pseudo-terminal
+init opens, 24x80 and never resized, its controlling terminal (a typed
+^C is its SIGINT); its STDIN messages are what is typed, and what the
+terminal shows goes out on stdout.
+
+A command runs in the directory asked for, with the environment's
+variables, found down PATH as execvp finds it. One that can't start ends
+with Docker's codes: 2 for a directory missing, 127 for a program not
+found, 126 for one that can't run (no /bin/sh retry for a file without
+`#!`, as runc's; and E2BIG's). When it ends (128 + the signal for one
+killed, as a shell reports it), init sends an `EXITED` message with its
+code on CONTROL, out of band: no output can forge it, as a marker in the
+output could be. A `SIGNAL` message's signal goes to the command's
+process group. A command whose client hangs up (a harness's timeout, a
+killed `pbox exec`) is killed: the server, watching the client while the
+command runs, gives init a `SIGNAL` of SIGKILL; the environment goes on.
+At CONTROL's end (a stop) init exits at once, which ends the VM, as
+`docker kill` does, not `docker stop`: nothing in the environment
+survives a stop, and the host's server completes the journal, so no
+program's cleanup has anything to save.
+
 ## The API socket (`run/<name>.sock`)
 
 Every client reaches a live environment's server over its API
@@ -273,7 +183,7 @@ What it speaks is **the VM API**, the second of the three interfaces
 exec protocol**, is the server's to init on CONTROL (above), and the
 first, the hypercalls, [vmm.md](vmm.md)'s.
 The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
-branch`, and the others; the Python binding's, below). The VM API on it takes init's message
+branch`, and the others; the Python binding's). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
 a request's type a `request` byte, a reply's a `reply` byte (both in
 `env/protocol.rs`). A connection carries one request, its first
@@ -285,43 +195,15 @@ message, then reads the reply until the server closes:
 | branch | `b`, how many branches (u32) | each branch's name, a line each, once all have answered (a branch's socket `<name>.sock`); fewer if a fork or a branch failed |
 | snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c`, the checkpoint's name (a file name) | `t` and the path of the file once the snapshot's child has made it, `<journal>.<name>.checkpoint` beside the journal (its owner's alone); then `w` once it has written the checkpoint (`checkpoint.rs`) into it; else `e` and why: refused (unrecorded, the name taken, or no file name) or failed (the client removes the file `t` named whenever no `w` comes) |
-| stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
+| stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: above), then `s` once the journal is whole and the socket gone |
 
 A request whose next bytes take past 10 s to come (`ASK_WITHIN`, each
 read's wait: a client stopped between its connect and its message) is
 let go with no reply, on a live environment's socket, whose VM waits
 with its server meanwhile, and on a snapshot's alike.
 
-A snapshot's socket takes `b`, `c`, and `s` alone. An exec's messages go to
-init as they are (`Server::take_from_client`): the `EXEC` first, then each
-of the rest once it has come whole (a STDIN once init has taken the one
-before, above), so the client streams its stdin
-(`pbox exec -i` sends it as it reads it, a thread of its own writing
-while the replies come) and no exec's stdin is held whole; an exec with
-no input (`Env::exec`'s none: `pbox exec` without `-i`, the binding's
-with no stdin) sends the empty STDIN with its EXEC, and makes no
-thread, a large part of a short exec's cost. A message
-past `MOST_STDIN` ends the command as a hangup does. Nor is it kept after: a
-command whose messages, from the client or to the guest, grew a buffer
-past `MOST_STDIN` (a large stdin, or a large EXEC) ends with both
-buffers let go and glibc's free heap trimmed (`malloc_trim`), so an
-upload leaves the server no bigger. A smaller command's buffers
-stay, as a trim each time would slow the next exec. The server watches
-the client while its command runs (`watch`, in the one epoll it keeps
-for every command's client, `command_wait`, so an exec opens no fd): for
-more while the client writes and init has taken its last STDIN, else
-for its hangup alone; it accepts no other client meanwhile. A request cut short (its client
-killed while writing it) is dropped, and one the server doesn't know
-closes with no reply. The exit code is the command's, as init's
-`EXITED` brought it, and `pbox exec` exits with its low byte, as the
-Python binding returns it. The index counts the events the VM
-had been given when init sent the exit (`Server::at`), what `pbox
-replay <journal> --at` takes (above): a count of that run's responses,
-not the same for one command sent by two clients (how the request's
-bytes reach the guest, in how many POLLs and reads, can differ), but in
-each client's journal where its command left the environment. An exec
-reply that ends before its `x` is a server gone mid-command (`pbox
-exec`: "the command ended unfinished").
+A snapshot's socket takes `b`, `c`, and `s` alone; a request the
+server doesn't know closes with no reply.
 
 Beside each socket is its server's record, `run/<name>.json`, which no
 request asks for: written once by the server, before it binds the
@@ -428,18 +310,9 @@ other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
-The journal (with `--journal`) isn't copied: the copy journals to
-`<file>.<name>`, a branch of the original's ([journals.md](journals.md)), whose
-header points at `<file>` and at how far it had come at the stop (the
-`Recorder`'s length then, which the forked copy holds), then only the
-copy's own responses (and a branch of the copy points at the copy's), so
-each branch's journal, read through its parents, replays from the start;
-a journal is written an event at a time, so its parent has all of what
-it points at. The copy writes that header once its socket is bound
-(`own`), so a copy that fails before it serves leaves no journal. A
-request that fails before the fork (the VM's state unread, no fork)
-fails to its caller alone: the original drops its connection unanswered
-and goes on serving.
+With `--journal`, the copy journals to `<file>.<name>`, a branch of the
+original's journal at the stop, so it replays from the start
+([journals.md](journals.md)).
 
 `Env::branches` (and a snapshot's `Snapshot::branches`, `.branches(n)`
 in Python) makes n copies at one pause: `serve` saves the
@@ -495,25 +368,11 @@ stays for the next:
 - **stop** (`Snapshot::stop`, `pbox stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
-A copy made from a snapshot is the environment of a branch in all else:
-host connections reset (`ECONNRESET`), and a journal of its own (with
-`--journal`). A snapshot has none: it keeps the environment's journal's
-(a restore's, the checkpoint's journal's; a replay's, the one replayed)
-name and its length at the snapshot (in its forked `Recorder`), and each
-copy's journal is a branch of it there (as a branch's is, `own`), in
-`<file>.<name>`; so a branch of a snapshot replays from the start, without
-the commands the environment ran after the snapshot, and the snapshot
-costs the same whatever the journal's size. The environment only appends
-to the file, stopped or killed (a step past its timeout)
-included, and nothing records over a journal
-([journals.md](journals.md)), so what the copies point at stays as long as the file
-does. The processes that serve
-environments and snapshots ignore `SIGCHLD`, so the copies they fork,
-ended, leave nothing behind. Each forked child first lets go of its parent's socket
-path (`disown`), so that if it fails before it has its own, it doesn't
-remove the parent's on its way out. With `--console`, each copy (of an
-environment or a snapshot) writes its kernel's console to its own
-`run/<name>.console`; a snapshot runs nothing, so it logs nothing.
+A copy made from a snapshot is a branch in all else: host connections
+reset (`ECONNRESET`), and its journal (with `--journal`) a branch of the
+environment's at the snapshot ([journals.md](journals.md)), so it
+replays from the start without the commands the environment ran after,
+and the snapshot costs the same whatever the journal's size.
 
 Costs: a snapshot of a 4 GiB environment takes milliseconds and about
 120 kB of its own when taken, then what the environment rewrites after
@@ -537,18 +396,9 @@ these explicit commands make one. Files only, and always pointing at a
 journal (no pipe through stdin and stdout, and no checkpoint of an
 unrecorded environment); an
 unrecorded environment's, or its snapshot's, is refused, leaving no file.
-Written in one pass. The format is
-`checkpoint.rs`'s module comment: a branch's journal header, pointing
-at the environment's journal so far (its file name, as a branch's
-journal names its parent, and its end), then the run's as a journal
-from boot holds it (`Header`: the image's digest, the command, and the
-rest, RAM's size among them), a branch's environment's too, as a
-restore reads no journal; its index in that journal (the events the VM had been given, as `pbox exec
---index` counts them), the vCPU's state (`picobox_vmm::Cpu`, KVM's
-structs as they are), then the count of extents of guest memory, their
-table (address and page count each), and from the file's next 4 KiB
-on the extents' bytes, each at a page's offset, so a restore may map
-them (Restore, below).
+Written in one pass; the format is `checkpoint.rs`'s module comment.
+A truncated checkpoint fails its read; one cut short under a live
+restore ends that VM's process (SIGBUS) at the first touch past its end.
 The journal isn't in it: a checkpoint of
 a recorded environment needs its journal beside it, there or on
 another machine, since its branches' journals point at it (their
@@ -567,57 +417,28 @@ written into or cut, as a restore kept for branching maps its pages
 child answers `t` and its path, writes the checkpoint into it, answers
 `w`, and exits (`write_checkpoint`), so
 the bytes go once, from the snapshot's memory to the file; and an
-environment checkpointed goes on after the millisecond or so its snapshot takes,
-having dropped its free memory before the fork, as for any snapshot
-([memory.md](memory.md)).
-The child finds the pages with `PAGEMAP_SCAN` (Linux
-6.7) over its own copy of the guest's writable memory (its first GiB, the
-kernel's, and RAM), before it writes anything: pages
-present or swapped out, not the shared zero page nor a file's (the
-kernel's slot's pages never written, still its file's, mapped again on a
-restore), but every page a restore mapped from its checkpoint, touched
-or not (`Memory.mapped`: one not touched is in no page table), and not all zeros (RAM
-is in 2 MiB host pages, mostly zeros at first); not the image's, which
-the guest never writes ([files.md](files.md)'s I1). The extents' count and table
-go before them, and a restore checks the file holds them all, so a
-file cut short fails its read (`checkpoint::read`). A
-checkpoint without its `w` (refused, the writer failed, saying why, or
+environment checkpointed goes on after the millisecond or so its snapshot takes.
+A checkpoint without its `w` (refused, the writer failed, saying why, or
 it was killed) fails `pbox checkpoint`, and leaves no file: the client
 removes the one its `t` named.
-`checkpoint::pages` reads one's pages back without a VM, each with its
-guest address (so successive checkpoints can be diffed by them).
 
 Costs: a checkpoint is about the size of the memory the guest has
-written (busybox's under 1 MB, python holding 256 MiB 274 MB) and takes
-milliseconds to about a tenth of a second to write; a mapped restore
-takes milliseconds.
+written and takes milliseconds to about a tenth of a second to write; a
+mapped restore takes milliseconds.
 
 ## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` makes a snapshot of a checkpoint, its image
-already pulled, and prints its name. The rule for a checkpoint's
-pages (`checkpoint::read`'s `kept`): a state kept for branching is
-mapped, so its branches share it; a state that becomes one environment
-is read, so it owns its 2 MiB pages. `pbox restore` (and `pbox replay
---at`) keeps a snapshot, so it maps the file's extents copy-on-write
-(`MAP_PRIVATE`, `Memory::map_file`) over a fresh VM's memory and reads
-nothing: a page loads from the page cache when first touched, and every
-restore of one file shares its clean pages there, written ones copied
-4 KiB at a time. `pbox branch <checkpoint>` (and `pbox branch <journal>
---at`), whose snapshot ends with the call, reads them into RAM's 2 MiB pages instead, which its writes keep whole,
-no other holder sharing them ([memory.md](memory.md)). Only the host touches checkpoints, and never
-one written (Checkpoint, above); one cut short under a live restore
-anyway ends that VM's process (SIGBUS) at the first touch past its end,
-the restore's alone. Its free memory given back is the mapped pages
-dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
-alone), a frame then reading the file's bytes again, which the kernel
-allows of a freed frame (it zeroes one it reuses: [memory.md](memory.md)). A
-`picobox_vmm::VmState`, which a forked process holds as `pbox snapshot`'s
-does (`resume`), reading no journal, only checking it is there, beside
-the checkpoint by the file name it holds:
-the checkpoint holds its
-index and its journal's end, all a branch's journal needs (so the
-snapshot, however long it is held, holds no copy of the journal).
+already pulled, and prints its name. A state kept for branching is
+mapped, so its branches share it: `pbox restore` (and `pbox replay
+--at`) maps the file copy-on-write and reads nothing, so every restore
+of one file shares its clean pages in the host's page cache. A state
+that becomes one environment is read: `pbox branch <checkpoint>` (and
+`pbox branch <journal> --at`), whose snapshot ends with the call, reads
+the pages into the branch's own memory ([memory.md](memory.md)). The
+restore reads no journal, only checks it is there, beside the checkpoint
+by the file name it holds: the checkpoint holds its index and its
+journal's end, all a branch's journal needs.
 Each branch of it resumes as a
 branch's copy does: host connections reset, the kernel's console as it
 was (no `--console`: the kernel read its flag at boot); and records on
@@ -628,14 +449,8 @@ without, it lives until it is stopped.
 
 ## Replay to an index (`picobox_host::env::replay`, `pbox replay <journal> --at <index>`)
 
-A recorded environment is had again at any event of its journal, even
-once it is gone: `pbox replay <journal> --at <index>` replays the events
-up to the index, from the nearest checkpoint beside the journal at or
-before it, and keeps the VM there as a snapshot (`resume`, as Restore's:
-at a checkpoint's own index it is that restore, the journal not read),
-printing its name; each branch of it records on in `<journal>.<name>`
-([journals.md](journals.md), "Indexes, and replaying to one"). The index counts events; a harness takes the one
-after a command from `pbox exec --index` (above), and `pbox journal
-<journal>` lists each command and download with its index, to pick one.
-Without `--at`, `pbox replay` runs the journal offline instead
-([journals.md](journals.md)). `--end-with`, as for Restore.
+`pbox replay <journal> --at <index>` has a recorded environment again at
+any event of its journal, even once it is gone, as a snapshot, and
+prints its name ([journals.md](journals.md), "Indexes, and replaying to
+one"). A harness takes the index after a command from `pbox exec
+--index`. `--end-with`, as for Restore.
