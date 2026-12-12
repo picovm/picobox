@@ -7,15 +7,14 @@ boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `kernook-host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Call`, `parse`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
 boundary's interface is the one `host` sees. Responding to the guest's calls
-live, stdin and the network, is the host's (`kernook-host/src/respond`),
+live, stdin and the network, is the host's (`kernook-host/src/respond.rs`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
 | `kernook-vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `guest_memory`), and the `State` a branch or snapshot copies |
 | `kernook-vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `kernook-host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy) |
-| `kernook-host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
+| `kernook-host/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Response`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
@@ -85,7 +84,7 @@ docker). The VMM can also stop the guest where it is about to run an address
 debugging; `run` returns `Ran::Probe` and goes on from there with the
 instruction run once, so a probe's exit adds no guest instruction). With a
 probe armed KVM sends every debug exception to the VMM, a program's own trap
-flag's too, which it injects back into the guest. `host/src/trace.rs`'s
+flag's too, which it injects back into the guest. `host/src/profile.rs`'s
 syscall trace is two or three of them (`running.md`). The guest numbers the connections it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
@@ -165,7 +164,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
 `cargo fuzz run calls` in kernook-vmm) that makes bytes all a guest hands the
 VMM and a live host but the exit's kind, with no KVM (`kernook-host/tests/fuzz`,
-and the host's `src/respond` included by path, since the fuzz cannot
+and the host's `src/respond.rs` included by path, since the fuzz cannot
 depend on the host crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,

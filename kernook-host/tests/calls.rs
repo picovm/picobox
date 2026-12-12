@@ -354,10 +354,11 @@ fn at_most_64_listeners() {
     host.net.listen_at = Some(std::net::Ipv4Addr::new(127, 0, 9, 11));
     let mut listen =
         |channel| call(&mut host, DIAL, channel, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0;
-    assert!((4..68).all(|channel| listen(channel) == 0));
-    assert_eq!(listen(68), -libc::EMFILE as i64);
-    assert_eq!(call(&mut host, HANGUP, 4, 0, HANGUP_CLOSE, &[]).0, 0);
-    assert_eq!(call(&mut host, DIAL, 68, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0, 0);
+    let past = FIRST_DIALED + respond::MAX_LISTENERS as u32;
+    assert!((FIRST_DIALED..past).all(|channel| listen(channel) == 0));
+    assert_eq!(listen(past), -libc::EMFILE as i64);
+    assert_eq!(call(&mut host, HANGUP, FIRST_DIALED, 0, HANGUP_CLOSE, &[]).0, 0);
+    assert_eq!(call(&mut host, DIAL, past, 0, DIAL_LISTEN, &sockaddr_of("127.0.0.1:0")).0, 0);
 }
 
 /// A connection the peer accepted, wrote to, and reset before the guest

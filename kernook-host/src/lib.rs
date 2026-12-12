@@ -11,18 +11,16 @@ pub mod journal;
 pub mod profile;
 pub mod respond;
 pub mod store;
-pub mod trace;
 
 use kernook_abi::*;
 pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, State, Then, Vm, parse};
-use profile::Profile;
+use profile::{Profile, Trace};
 pub use respond::{Live, Net, Source};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use trace::Trace;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `nook` always runs the kernel it was built with.
@@ -121,16 +119,6 @@ pub fn image(layers: &[Layer]) -> Image {
     Image { files, dinodes: meta.dinodes.len() as u64 }
 }
 
-/// The word of guest `memory` (`Vm::guest_memory`) at the kernel address
-/// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
-/// None where it isn't all in it: a taken-over kernel's registers can hold
-/// any address.
-pub fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
-    let offset = usize::try_from(addr.checked_sub(KERNEL_VIRT)?).ok()?;
-    let word = memory.get(offset..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*word))
-}
-
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
 /// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
 /// `fg`, SIGSTOP and SIGCONT) is run on from.
@@ -154,27 +142,6 @@ pub fn run_with(
             Ran::Signal if let Some(profile) = &mut profile => profile.sample(vm)?,
             Ran::Signal => {}
             ran => return Ok(ran),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A kernel address's word is in memory or None, whatever the
-    /// address, however it wraps.
-    #[test]
-    fn a_kernel_word_stays_in_memory() {
-        let memory: Vec<u8> = (0..64).collect();
-        let at = |offset: u64| KERNEL_VIRT.wrapping_add(offset);
-        let word = |from: usize| u64::from_le_bytes(memory[from..][..8].try_into().unwrap());
-        assert_eq!(kernel_word(&memory, at(0)), Some(word(0)));
-        assert_eq!(kernel_word(&memory, at(56)), Some(word(56)));
-        let outside = [at(57), at(64), at(1 << 40), 0, KERNEL_VIRT - 1, u64::MAX];
-        let wrapping = [at(u64::MAX - 3), at(u64::MAX)];
-        for addr in outside.into_iter().chain(wrapping) {
-            assert_eq!(kernel_word(&memory, addr), None, "{addr:#x}");
         }
     }
 }

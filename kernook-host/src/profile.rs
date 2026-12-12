@@ -3,13 +3,163 @@
 //! `Vm::run` (`Ran::Signal`), and we sample the guest there (`sample`),
 //! then run on. The counter lasts as long as the process: a run's ends
 //! with it.
+//!
+//! A line per syscall, traced from outside the guest (`nook run --trace`,
+//! `nook replay --trace`): the VMM stops the guest where the kernel
+//! dispatches a syscall (`handle_syscall`, its frame of registers in rdi)
+//! and where it returns (the address on the stack at entry), and reads
+//! what the line says from guest memory. The kernel runs unmodified and
+//! no instruction is added: a traced run is the run, its journal the same.
+//! The addresses are the kernel's symbols, found when it is built
+//! (build.rs).
 
 use crate::Vm;
 use kernook_abi::*;
+use std::error::Error;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::ptr;
+
+/// The word of guest `memory` (`Vm::guest_memory`) at the kernel address
+/// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
+/// None where it isn't all in it: a taken-over kernel's registers can hold
+/// any address.
+pub fn kernel_word(memory: &[u8], addr: u64) -> Option<u64> {
+    let offset = usize::try_from(addr.checked_sub(KERNEL_VIRT)?).ok()?;
+    let word = memory.get(offset..)?.first_chunk()?;
+    Some(u64::from_le_bytes(*word))
+}
+
+/// An address build.rs put in the environment, a decimal number.
+const fn address(text: &str) -> u64 {
+    match u64::from_str_radix(text, 10) {
+        Ok(address) => address,
+        Err(_) => panic!("not an address"),
+    }
+}
+
+const HANDLE_SYSCALL: u64 = address(env!("KERNOOK_HANDLE_SYSCALL"));
+const MONOTONIC_NS: u64 = address(env!("KERNOOK_MONOTONIC_NS"));
+/// The kernel's `TASKS`, whose first word is the running thread's slot.
+const TASKS: u64 = address(env!("KERNOOK_TASKS"));
+/// Where the kernel switches threads, `reschedule`.
+const RESCHEDULE: u64 = address(env!("KERNOOK_RESCHEDULE"));
+/// The kernel's debug counters (frames taken, heap allocations): only
+/// there in a debug build.
+const COUNTERS: Option<(u64, u64)> =
+    match (option_env!("KERNOOK_FRAMES_TAKEN"), option_env!("KERNOOK_HEAP_ALLOCS")) {
+        (Some(frames), Some(allocs)) => Some((address(frames), address(allocs))),
+        _ => None,
+    };
+
+/// The words of the kernel's `Regs` (arch.rs), which handle_syscall gets,
+/// by their places: those a line shows.
+const RAX: u64 = 0;
+const RDX: u64 = 3;
+const RSI: u64 = 4;
+const RDI: u64 = 5;
+const RIP: u64 = 17;
+
+/// A trace under way (`host::run_with`'s): a line to `out` for each syscall:
+/// virtual time (ns), the thread (its slot in the kernel's table: its tid
+/// less one until a slot is reused), the number, the first three
+/// arguments, and the result (an errno negative; "wait" if it must wait, as
+/// each retry is a line of its own), and in a debug build the frames taken
+/// so far and the heap allocations since the previous line.
+///
+/// A line is written where the syscall is over and its thread goes on
+/// (`handle_syscall`'s return), or, if the kernel switches threads first,
+/// where it does (`reschedule`, given the frame of the thread that leaves):
+/// the result is in that frame either way. What the registers point at
+/// outside the kernel's memory costs its line, nothing else.
+///
+/// It holds the syscall entered and not yet written, and the heap's count
+/// at the last line.
+pub struct Trace<'a> {
+    pending: Option<Entry>,
+    allocs_before: u64,
+    out: &'a mut dyn Write,
+}
+
+impl<'a> Trace<'a> {
+    /// Trace `vm` from now on, to `out`: its probe armed at the syscall's entry.
+    pub fn start(vm: &mut Vm, out: &'a mut dyn Write) -> io::Result<Self> {
+        vm.probe(&[HANDLE_SYSCALL])?;
+        Ok(Trace { pending: None, allocs_before: 0, out })
+    }
+
+    /// `vm` stopped at the probe `at` (`Ran::Probe`): a syscall's entry,
+    /// its return, or a switch, where its line is written.
+    pub fn hit(&mut self, vm: &mut Vm, at: u64) -> Result<(), Box<dyn Error>> {
+        let regs = vm.regs()?;
+        if at == HANDLE_SYSCALL {
+            self.pending = entry(vm, regs.rdi);
+            match word(vm, regs.rsp).filter(|_| self.pending.is_some()) {
+                Some(returns) => vm.probe(&[HANDLE_SYSCALL, returns, RESCHEDULE])?,
+                None => vm.probe(&[HANDLE_SYSCALL])?,
+            }
+            return Ok(());
+        }
+        // The return, or a switch: the frame is rsp's once handle_syscall has
+        // returned, and reschedule's argument at a switch.
+        let frame = if at == RESCHEDULE { regs.rdi } else { regs.rsp };
+        vm.probe(&[HANDLE_SYSCALL])?;
+        let Some(entry) = self.pending.take() else { return Ok(()) };
+        if let Some(line) = line(vm, &entry, frame, &mut self.allocs_before) {
+            writeln!(self.out, "{line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A syscall in flight: its thread, where its instruction was, and what it asked.
+struct Entry {
+    thread: u64,
+    rip: u64,
+    nr: u64,
+    args: [u64; 3],
+}
+
+/// The kernel's word at `at` in `vm`, if there is one (`kernel_word`): a
+/// taken-over kernel could have the registers say anything.
+fn word(vm: &Vm, at: u64) -> Option<u64> {
+    kernel_word(vm.guest_memory(), at)
+}
+
+/// The word `i` of the `Regs` frame at `frame`.
+fn reg(vm: &Vm, frame: u64, i: u64) -> Option<u64> {
+    word(vm, frame.wrapping_add(8 * i))
+}
+
+/// The syscall the frame at `frame`, `handle_syscall`'s, asks for.
+fn entry(vm: &Vm, frame: u64) -> Option<Entry> {
+    let reg = |i| reg(vm, frame, i);
+    let args = [reg(RDI)?, reg(RSI)?, reg(RDX)?];
+    Some(Entry { thread: word(vm, TASKS)?, rip: reg(RIP)?, nr: reg(RAX)?, args })
+}
+
+/// `entry`'s line, its result in the frame at `frame`; `allocs_before` is the
+/// heap allocations at the last line.
+fn line(vm: &Vm, entry: &Entry, frame: u64, allocs_before: &mut u64) -> Option<String> {
+    let Entry { thread, rip, nr, args: [a0, a1, a2] } = *entry;
+    let result = reg(vm, frame, RAX)? as i64;
+    let result = match result {
+        // A syscall that waits is retried: its rip is put back to its syscall.
+        _ if reg(vm, frame, RIP)? == rip.wrapping_sub(2) => "wait".to_string(),
+        -4095..=-1 => result.to_string(),
+        _ => format!("{result:#x}"),
+    };
+    let time = word(vm, MONOTONIC_NS)?;
+    let mut line = format!("{time} {thread} {nr} {a0:#x} {a1:#x} {a2:#x} = {result}");
+    if let Some((frames, allocs)) = COUNTERS {
+        let allocs = word(vm, allocs)?;
+        let frames = word(vm, frames)?;
+        line += &format!(" frames {frames} allocs {}", allocs.wrapping_sub(*allocs_before));
+        *allocs_before = allocs;
+    }
+    Some(line)
+}
 
 /// A run being profiled.
 pub struct Profile {
@@ -42,7 +192,7 @@ impl Profile {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
         let regs = vm.regs()?;
-        let word = |at| crate::kernel_word(vm.guest_memory(), at);
+        let word = |at| kernel_word(vm.guest_memory(), at);
         self.samples.push(walk(word, regs.rip, regs.rsp, regs.rbp));
         Ok(())
     }
@@ -177,6 +327,22 @@ fn signal(counter: File, tid: i32) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kernel address's word is in memory or None, whatever the
+    /// address, however it wraps.
+    #[test]
+    fn a_kernel_word_stays_in_memory() {
+        let memory: Vec<u8> = (0..64).collect();
+        let at = |offset: u64| KERNEL_VIRT.wrapping_add(offset);
+        let word = |from: usize| u64::from_le_bytes(memory[from..][..8].try_into().unwrap());
+        assert_eq!(kernel_word(&memory, at(0)), Some(word(0)));
+        assert_eq!(kernel_word(&memory, at(56)), Some(word(56)));
+        let outside = [at(57), at(64), at(1 << 40), 0, KERNEL_VIRT - 1, u64::MAX];
+        let wrapping = [at(u64::MAX - 3), at(u64::MAX)];
+        for addr in outside.into_iter().chain(wrapping) {
+            assert_eq!(kernel_word(&memory, addr), None, "{addr:#x}");
+        }
+    }
 
     /// Over wild registers (a taken-over kernel's: any rip, rsp, and rbp),
     /// a walk ends where a word can't be read (`kernel_word`'s None)

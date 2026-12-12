@@ -1,3 +1,9 @@
+//! Responding to a guest's calls live, the VMM's other half: what comes in
+//! from outside, stdin (a `Source`'s) and the network (`Net`, the VM's
+//! host sockets), with the host's time. A journal records these responses
+//! by wrapping a `Live` host, and a replay gives them in its place.
+//! by path (kernook-vmm/fuzz).
+//!
 //! The network, at the socket level: the guest's dialed channels are host
 //! sockets here, which we use on its behalf (the calls: see kernook-abi).
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
@@ -10,12 +16,115 @@
 //! container.
 
 use kernook_abi::*;
-use kernook_vmm::Call;
+use kernook_vmm::{Call, Host, Then};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The host's time, in ns since 1970: what responses that bring something
+/// from outside carry (stdin's RECV's by `Source::now`), and what
+/// a live environment's or a run's clock catches up to when input comes
+/// (see the kernel's time.rs).
+pub fn host_time() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// Where a live host's output goes and its stdin comes from, and when.
+pub trait Source {
+    /// What the guest sends out on `channel` (`Host::output`).
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
+    /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
+    /// of it: 0 at its end (at once for a run with none). A source with an
+    /// `stdin_fd` responds at once, `WouldBlock` for nothing yet, which the
+    /// guest then awaits in a WAIT; one without blocks (the VM waits).
+    /// `None` is nothing yet too, and the VM stops once that response is given
+    /// (`Ran::Paused`).
+    fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
+        Ok(Some(0))
+    }
+    /// What a WAIT awaiting STDIN polls: an fd readable once `stdin` would
+    /// not be `WouldBlock` (-1 for a source whose `stdin` never is).
+    fn stdin_fd(&self) -> i32 {
+        -1
+    }
+    /// When the input just read came, in ns since 1970, or 0 for no real
+    /// time: the guest's wall clock catches up to it (a live environment's
+    /// clock moves on between commands, as real time does).
+    fn now(&mut self) -> io::Result<u64> {
+        Ok(host_time())
+    }
+}
+
+/// A live host: `source`'s output and stdin, `net`, the VM's sockets
+/// (none in a new one: in a branch's or a restored VM, a call on a channel
+/// dialed before is ECONNRESET), and `give_back`, how long a WAIT idles
+/// before the host cuts it short for the guest's free memory (None:
+/// never; docs/memory.md).
+pub struct Live<S> {
+    pub source: S,
+    pub net: Net,
+    pub give_back: Option<Duration>,
+}
+
+/// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
+/// cost an idle VM one.
+pub const KEEP: u32 = 8192;
+
+impl<S> Live<S> {
+    /// Giving back after 10 s idle, the least the design allows: a model's turn
+    /// is seconds (Crab's median 3.34 s), so the next command finds its
+    /// pages whole (giving back splits the host's 2 MiB pages: a 300 MiB
+    /// toucher after 3 s idle took 275 ms, 147 with none), and memory still
+    /// goes back soonest (the same 34 MB held after).
+    pub fn new(source: S) -> Self {
+        Live { source, net: Net::default(), give_back: Some(Duration::from_secs(10)) }
+    }
+}
+
+impl<S: Source> Host for Live<S> {
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.source.output(channel, bytes)
+    }
+
+    /// A RECV of stdin, read by `stdin` (which may stop the VM), with the
+    /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
+    /// STDIN, cut short to `give_back` once at least `KEEP` frames were
+    /// freed: if nothing came by then, the guest gives back.
+    fn respond(&mut self, mut call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
+        if let Call::Wait { timeout, freed, .. } = &mut call
+            && let Some(idle) = self.give_back.map(|idle| idle.as_nanos() as u64)
+            && *freed >= KEEP
+            && *timeout > idle
+        {
+            *timeout = idle;
+        }
+        let Call::Stdin(most) = call else {
+            return Ok((self.net.respond(call, response, self.source.stdin_fd()), Then::Run));
+        };
+        // Read into a buffer of ours, then copied: a pipe's read straight
+        // into guest memory took 9% longer than the copy (the measurements).
+        let mut bytes = [0; MAX_RECV];
+        let mut none_yet = || {
+            write_response(response, -libc::EAGAIN as i64, 0);
+            RESPONSE_HEAD
+        };
+        let n = match self.source.stdin(&mut bytes[..most]) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok((none_yet(), Then::Stop)),
+            // A source with nothing to poll (`stdin_fd`) has no "none yet" else.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.source.stdin_fd() >= 0 => {
+                return Ok((none_yet(), Then::Run));
+            }
+            Err(e) => return Err(e),
+        };
+        response[RESPONSE_HEAD..][..n].copy_from_slice(&bytes[..n]);
+        write_response(response, n as i64, self.source.now()?);
+        Ok((RESPONSE_HEAD + n, Then::Run))
+    }
+}
 
 /// A guest's host sockets, by the channel the guest dialed. They reach
 /// wherever the host's do.
@@ -40,7 +149,7 @@ struct Dialed {
 
 /// The most host listeners a VM holds: a guest's listen past them is
 /// EMFILE, so it can't take the host's ports without end.
-const MAX_LISTENERS: usize = 64;
+pub const MAX_LISTENERS: usize = 64;
 
 /// A dialed channel's socket: a stream's; a datagram one's, whose RECVs
 /// bring the sender; or a listener's, whose RECVs accept.
@@ -49,40 +158,6 @@ enum Kind {
     Stream,
     Datagram,
     Listener,
-}
-
-/// A syscall's return value, or its error as a response's result.
-fn os(ret: i32) -> Result<i32, i64> {
-    if ret < 0 { Err(check(ret as isize)) } else { Ok(ret) }
-}
-
-/// A syscall's return value as a response's result: a count, or -errno.
-fn check(ret: isize) -> i64 {
-    if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
-}
-
-/// Connect `fd` to the sockaddr `at`, or ask again how its connect goes:
-/// Linux's answer, as the program's own repeated connect would get it.
-fn connect(fd: i32, at: &[u8]) -> i64 {
-    check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
-}
-
-/// Linux's TCP state of a socket closed (include/net/tcp_states.h).
-const TCP_CLOSE: u8 = 7;
-
-/// How `fd`'s connect goes, asked again: the repeated connect's answer,
-/// but for a connection reset since the peer acknowledged its SYN
-/// (TCP_INFO: closed, and bytes acked; a refused one has none), which is
-/// done, its bytes and the reset left for the reads, as a program asking
-/// when it was done would have found it; a connect() again disconnects a
-/// reset socket, dropping what came.
-fn connect_again(fd: i32, at: &[u8]) -> i64 {
-    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
-    let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
-    let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
-    let got = unsafe { libc::getsockopt(fd, level, name, out, &mut len) };
-    let reset = got == 0 && info.tcpi_state == TCP_CLOSE && info.tcpi_bytes_acked > 0;
-    if reset { 0 } else { connect(fd, at) }
 }
 
 impl Net {
@@ -197,7 +272,7 @@ impl Net {
             _ => unreachable!("a call `Vm::run` responds to itself"),
         };
         let outside = wait || recv_ && result >= 0;
-        write_response(response, result, if outside { super::host_time() } else { 0 });
+        write_response(response, result, if outside { host_time() } else { 0 });
         RESPONSE_HEAD + extra
     }
 
@@ -276,6 +351,40 @@ impl Net {
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * 4)
     }
+}
+
+/// A syscall's return value, or its error as a response's result.
+fn os(ret: i32) -> Result<i32, i64> {
+    if ret < 0 { Err(check(ret as isize)) } else { Ok(ret) }
+}
+
+/// A syscall's return value as a response's result: a count, or -errno.
+fn check(ret: isize) -> i64 {
+    if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
+}
+
+/// Connect `fd` to the sockaddr `at`, or ask again how its connect goes:
+/// Linux's answer, as the program's own repeated connect would get it.
+fn connect(fd: i32, at: &[u8]) -> i64 {
+    check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
+}
+
+/// Linux's TCP state of a socket closed (include/net/tcp_states.h).
+const TCP_CLOSE: u8 = 7;
+
+/// How `fd`'s connect goes, asked again: the repeated connect's answer,
+/// but for a connection reset since the peer acknowledged its SYN
+/// (TCP_INFO: closed, and bytes acked; a refused one has none), which is
+/// done, its bytes and the reset left for the reads, as a program asking
+/// when it was done would have found it; a connect() again disconnects a
+/// reset socket, dropping what came.
+fn connect_again(fd: i32, at: &[u8]) -> i64 {
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
+    let (level, name, out) = (libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut info).cast());
+    let got = unsafe { libc::getsockopt(fd, level, name, out, &mut len) };
+    let reset = got == 0 && info.tcpi_state == TCP_CLOSE && info.tcpi_bytes_acked > 0;
+    if reset { 0 } else { connect(fd, at) }
 }
 
 /// Bytes to a stream's peer, or a datagram to the sockaddr before them (its

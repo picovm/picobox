@@ -42,7 +42,7 @@ fn main() {
         }
     }
     std::fs::write(elf.with_extension("bin"), flat).unwrap();
-    // Where the kernel's trace probes (src/trace.rs): the addresses of
+    // Where the kernel's trace probes (src/profile.rs): the addresses of
     // symbols, found by their whole v0-mangled name, `_RNv`, the path's
     // tags and the crate's hash (letters and digits), then the path in the
     // kernel crate; a static's may have a `.0` after.
