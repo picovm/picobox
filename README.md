@@ -58,12 +58,14 @@ and process list; [`docs/programs.md`](docs/programs.md) has the Wine entry.
 ![Notepad++ under Wine on Kernook](docs/images/wine-notepad.png)
 
 To use it yourself: on the dev machine, build the image
-(a Wine image), load it, and start it
+(a Wine image), load it (the layout under
+`~`: `nook load` moves its blobs into the store, on the same filesystem),
+and start it
 
 ```sh
 docker build -t localhost/kernook/wine-gui wine-gui
-mkdir /tmp/wine-gui && docker save localhost/kernook/wine-gui | tar -x -C /tmp/wine-gui
-nook load /tmp/wine-gui localhost/kernook/wine-gui
+mkdir ~/wine-gui && docker save --platform linux/amd64 localhost/kernook/wine-gui | tar -x -C ~/wine-gui
+nook load ~/wine-gui localhost/kernook/wine-gui && rm -r ~/wine-gui
 nook run -d localhost/kernook/wine-gui     # prints its id; nook stop <id> ends it
 ```
 

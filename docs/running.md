@@ -323,4 +323,6 @@ connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost`, websockify on 0.0.0.0:6080, and
 Notepad++. The window manager is for Wine: without one, winex11 waits up
 to 2 s for a WM_STATE change only a window manager sends, so typing
-lagged by seconds; with openbox a key is drawn in about 50 ms.
+lagged by seconds; with openbox a key reaches the window in about 25
+ms (2026-11-14). x11vnc's 5900 is on the host's 127.0.0.1 too, as
+every listen is.
