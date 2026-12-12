@@ -17,7 +17,11 @@ it is touched, so the layout keeps a run's memory together. Two ends use
 kernel, the frame lists, the inode table, and the start of the heap touch little, and the
 top 2 MiB, where programs' frames start (an idle shell's few hundred KB
 would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
-programs 10-20% faster, for about 15 MiB more host memory per VM.
+programs 10-20% faster, for about 15 MiB more host memory per VM. The
+guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
+the VMM (KVM maps a host page whole only where guest and host addresses
+agree within it), so guest memory's mapping is whole 2 MiB pages long,
+which Linux places so (`Mmap::memory`).
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
 boot block, and `HYPERCALL_BUF`. The kernel gets 512 KiB, which the host checks

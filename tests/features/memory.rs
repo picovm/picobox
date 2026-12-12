@@ -516,6 +516,16 @@ fn kernel_pages_are_global() {
     assert!(!pages.is_empty() && pages.iter().all(|e| e & GLOBAL != 0));
 }
 
+/// Guest RAM starts on a 2 MiB boundary in the host, so KVM can map its
+/// 2 MiB host pages as such: unaligned, a pip install of setuptools took
+/// 20,454 EPT faults where it takes 6,397, and a program touching 300 MiB
+/// ran 35% longer.
+#[test]
+fn ram_is_aligned_for_2_mib_pages() {
+    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
+    assert_eq!(vm.memory().start % (2 << 20), 0);
+}
+
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
 /// back, in bytes: its own pages (anonymous: not the image's pages in the
 /// page cache, shared, but its copies of those it wrote), less what was

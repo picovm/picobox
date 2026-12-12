@@ -151,7 +151,10 @@ impl Mmap {
         let len = ram + image.iter().map(|f| f.len).sum::<usize>();
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let m = Self::new(len, prot, flags, -1)?;
+        // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
+        // boundary: KVM maps a 2 MiB host page as one only where guest and
+        // host addresses agree within it.
+        let m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
         let meta = unsafe { kernook_image::meta::Meta::at(image.last().unwrap().ptr) };
         let low = kernook_abi::small_pages_end(len as u64, meta.inodes.len() as u64) as usize;
         let high = ram - SMALL_TOP;
