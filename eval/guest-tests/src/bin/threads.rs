@@ -1,10 +1,13 @@
 //! Threads: one shares the memory and writes to it, then exits; the main
 //! thread waits for it the way pthread_join does (a futex on the tid that
 //! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out.
+//! A thread woken by FUTEX_WAKE runs while its waker computes on (V8 hands
+//! its optimizing compiler's work to a thread so).
 
 #![no_std]
 #![no_main]
 
+use core::ptr::null_mut;
 use guest::errno::*;
 use guest::linux::*;
 use guest::println;
@@ -14,6 +17,16 @@ guest::entry!(main);
 static mut SHARED: u64 = 0;
 static mut TID: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
+static mut STACK2: [u64; 2048] = [0; 2048];
+static mut GATE: u32 = 0;
+static mut DONE: u32 = 0;
+
+extern "C" fn waiter() {
+    while unsafe { (&raw const GATE).read_volatile() } == 0 {
+        futex(&raw const GATE, FUTEX_WAIT, 0, 0);
+    }
+    unsafe { (&raw mut DONE).write_volatile(1) };
+}
 
 extern "C" fn child() {
     unsafe { SHARED = 42 };
@@ -43,5 +56,16 @@ fn main() -> u64 {
     let one_second = [1u64, 0];
     let ret = futex(&word, FUTEX_WAIT, 0, one_second.as_ptr() as u64);
     println!("timed out: {}", -ret == ETIMEDOUT as i64);
+
+    // Wake a waiting thread, then compute without a syscall: it runs.
+    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+    let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
+    unsafe { guest::spawn(flags as u64, top, null_mut(), null_mut(), waiter) };
+    let ten_ms = [0u64, 10_000_000];
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
+    unsafe { (&raw mut GATE).write_volatile(1) };
+    futex(&raw const GATE, FUTEX_WAKE, 1, 0);
+    let ran = (0..100_000_000).any(|_| unsafe { (&raw const DONE).read_volatile() } == 1);
+    println!("the woken thread ran while its waker computed: {ran}");
     0
 }

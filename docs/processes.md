@@ -44,7 +44,11 @@ of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
 state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
-a thread in another address space loads its page tables.
+a thread in another address space loads its page tables. A thread that
+wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
+does: without it, a waker that computes on without syscalls kept them
+waiting, and node ran twice the instructions, its optimizing compiler's
+thread never getting to run.
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's

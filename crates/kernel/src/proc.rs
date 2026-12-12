@@ -599,7 +599,13 @@ fn futex_wake(addr: u64, n: u64) -> u64 {
     let pid = cur().pid;
     let waiting = PROCS.get().list.iter_mut();
     let waiting = waiting.filter(|t| t.pid == pid && t.wait == Some(Wait::Futex(addr)));
-    waiting.take(n as usize).map(|t| wake(t, Ok(0))).count() as u64
+    let woken = waiting.take(n as usize).map(|t| wake(t, Ok(0))).count() as u64;
+    // The woken go first, as Linux's wakeup preemption has them: a waker
+    // that computes on without a syscall would keep them waiting (V8 hands
+    // its optimizing compiler's work to a thread, and node ran its
+    // interpreter twice as long).
+    cur().yielded |= woken > 0;
+    woken
 }
 
 /// Sleeping waits until its time comes; other threads run meanwhile, and
