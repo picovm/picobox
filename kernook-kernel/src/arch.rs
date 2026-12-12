@@ -612,7 +612,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
                 0
             };
             if len > 0 {
-                let ns = crate::sched::tsc();
+                let ns = crate::time::tsc();
                 (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
                 regs.rip += len as u64;
                 return;

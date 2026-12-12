@@ -23,7 +23,7 @@
 use crate::file::as_inode;
 use crate::frame::{self, PAGE};
 use crate::pseudo::{self, ProcNode};
-use crate::sched::SEC;
+use crate::time::SEC;
 use crate::{Global, Late, Result, fd, user};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -488,7 +488,7 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_index(perm);
-    let mtime = crate::sched::realtime_ns();
+    let mtime = crate::time::realtime_ns();
     let stat = Stat { perm, nlink, mtime, size };
     Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))
 }
@@ -561,7 +561,7 @@ impl Inode {
             }
         }
         self.stat.size = len;
-        self.stat.mtime = crate::sched::realtime_ns();
+        self.stat.mtime = crate::time::realtime_ns();
         Ok(())
     }
 
@@ -660,7 +660,7 @@ pub fn write(inode: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     }
     let stat = &mut inode.borrow_mut().stat;
     stat.size = stat.size.max(off + done as u64);
-    stat.mtime = crate::sched::realtime_ns();
+    stat.mtime = crate::time::realtime_ns();
     Ok(done)
 }
 
@@ -864,7 +864,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     inode.borrow_mut().name = Name::In { dir: dir.clone(), dentry: Cell::new(0) };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
-    n.stat.mtime = crate::sched::realtime_ns();
+    n.stat.mtime = crate::time::realtime_ns();
     if is_dir(&inode) {
         n.stat.nlink += 1;
     }
@@ -886,7 +886,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
 /// `is_dir`: its time now.
 fn unname(dir: &InodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     let mut n = change(dir); // as name_it's
-    n.stat.mtime = crate::sched::realtime_ns();
+    n.stat.mtime = crate::time::realtime_ns();
     if is_dir {
         n.stat.nlink -= 1;
     }
@@ -1398,7 +1398,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let mut n = change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.stat.mtime = crate::sched::realtime_ns(),
+        UTIME_NOW => n.stat.mtime = crate::time::realtime_ns(),
         _ => n.stat.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
     Ok(0)
@@ -1409,12 +1409,12 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
     let inode = inode_at(AT_FDCWD as u64, user::path(path)?, true)?;
     let mtime = match times {
-        0 => crate::sched::realtime_ns(),
+        0 => crate::time::realtime_ns(),
         // The second timeval: modification. Past the address space's top
         // it wraps, to 0 too, which is no address here, not "no times".
         _ => {
             let second = times.wrapping_add(size_of::<timeval>() as u64);
-            crate::sched::timeval(second)?.ok_or(EFAULT)? as i64
+            crate::time::timeval(second)?.ok_or(EFAULT)? as i64
         }
     };
     change(&inode).stat.mtime = mtime;

@@ -337,7 +337,7 @@ that address too.
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
-| `time.md` | virtual time; real time from the network | `sched.rs`'s clocks |
+| `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `kernook/src/respond.rs` |
 | `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook/src/{store,import}.rs` |
 | `journals.md` | record and replay | `kernook/src/journal.rs` |

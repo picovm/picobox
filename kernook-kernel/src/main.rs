@@ -69,6 +69,7 @@ mod sched;
 mod serve;
 mod signal;
 mod socket;
+mod time;
 mod user;
 
 use alloc::collections::VecDeque;
@@ -159,7 +160,7 @@ pub fn would_block(nonblock: bool) -> u32 {
 extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, strings) = read_boot(hypercall::boot_block());
-    sched::init_clock(boot.boot_time_ns);
+    time::init_clock(boot.boot_time_ns);
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
@@ -222,11 +223,11 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
     const CWD: u64 = AT_FDCWD as u64;
     // x86-64's older calls sit beside the ones that replaced them.
     match nr {
-        // The machine and time: sched.rs's clocks, and pseudo.rs's answers about the system
-        __NR_clock_gettime => sched::clock_gettime(a0, a1),
-        __NR_gettimeofday => sched::gettimeofday(a0),
-        __NR_time => sched::time(a0),
-        __NR_clock_getres => sched::clock_getres(a1),
+        // The machine and time: time.rs's clocks, and pseudo.rs's answers about the system
+        __NR_clock_gettime => time::clock_gettime(a0, a1),
+        __NR_gettimeofday => time::gettimeofday(a0),
+        __NR_time => time::time(a0),
+        __NR_clock_getres => time::clock_getres(a1),
         __NR_getrandom => pseudo::getrandom(a0, a1, a2),
         __NR_uname => pseudo::uname(a0),
         __NR_sysinfo => pseudo::sysinfo(a0),
@@ -415,24 +416,22 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getcwd => fd::getcwd(a0, a1),
         __NR_pipe2 => pipe::pipe2(a0, a1),
         __NR_pipe => pipe::pipe2(a0, 0),
-        __NR_ppoll => poll::unmasked(poll::poll(a0, a1, sched::timeout(a2)?, a3)),
-        __NR_poll => poll::poll(a0, a1, sched::timeout_ms(a2), 0),
+        __NR_ppoll => poll::unmasked(poll::poll(a0, a1, time::timeout(a2)?, a3)),
+        __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2), 0),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
             let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5)? };
-            poll::unmasked(poll::select(a0, [a1, a2, a3], sched::timeout(a4)?, set))
+            poll::unmasked(poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set))
         }
-        __NR_select => poll::select(a0, [a1, a2, a3], sched::timeval(a4)?, 0),
+        __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?, 0),
         __NR_epoll_create1 => poll::epoll_create1(a0),
         // glibc's nginx calls it (musl's wrapper calls epoll_create1); its
         // size is only a hint, but must be positive.
         __NR_epoll_create if (a0 as i32) <= 0 => Err(EINVAL),
         __NR_epoll_create => poll::epoll_create1(0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-        __NR_epoll_pwait => {
-            poll::unmasked(poll::epoll_pwait(a0, a1, a2, sched::timeout_ms(a3), a4))
-        }
-        __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, sched::timeout_ms(a3), 0),
+        __NR_epoll_pwait => poll::unmasked(poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), a4)),
+        __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), 0),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
 
         // The network: socket.rs

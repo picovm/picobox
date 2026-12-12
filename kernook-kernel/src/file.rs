@@ -26,7 +26,7 @@ use crate::poll::{Epoll, EventFd};
 use crate::process;
 use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
-use crate::sched::SEC;
+use crate::time::SEC;
 use crate::{Global, Result, hypercall, socket, user, would_block};
 use alloc::boxed::Box;
 use alloc::rc::Rc;

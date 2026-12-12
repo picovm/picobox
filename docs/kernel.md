@@ -19,7 +19,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
 | `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
-| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); the clocks, virtual time it advances when every thread waits, and timeouts and deadlines | `time.md`, `processes.md` |
+| `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
+| `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), and timeouts and deadlines read from the program | `time.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
 | `serve.rs` | a live environment's commands (`nook run -d`): pid 1 the kernel's, `start` forking the image's command, then a loop of `serve` forking each request's, waiting for it, and sending its exit code on STATUS | `running.md`, `processes.md` |
@@ -48,7 +49,7 @@ it everywhere yet (a known gap: imports not yet by the rule).
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s shared items, except the clocks
-(`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
+(`time.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), stdin's read (`hypercall::stdin_read`
 records the channel its thread waits on with `net::awaits`), where the
 CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`
@@ -131,7 +132,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last POLL's channels and responses | a channel at its hangup; the POLL's lists at each POLL |
-| Clocks (`CLOCK`) | `sched.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
+| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |

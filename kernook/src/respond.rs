@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// The host's time, in ns since 1970: what responses that bring something
 /// from outside carry (a read of stdin's by `Source::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
-/// (see the kernel's sched.rs, its clocks).
+/// (see the kernel's time.rs, its clocks).
 fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)

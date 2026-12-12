@@ -2,7 +2,7 @@
 //! and HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, net, phys, sched};
+use crate::{Global, Result, frame, net, phys, time};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
@@ -60,9 +60,9 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     if let Hypercall::Poll { .. } = call {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.
-        sched::jump_to(sched::monotonic() + result as u64);
+        time::jump_to(time::monotonic() + result as u64);
     }
-    sched::catch_up_boot_time(now);
+    time::catch_up_boot_time(now);
     let result = if result < 0 { Err(-result as u32) } else { Ok(result as usize) };
     (result, &shared.response[RESPONSE_HEAD..])
 }

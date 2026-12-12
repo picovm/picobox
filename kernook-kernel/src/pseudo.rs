@@ -5,7 +5,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, new_inode};
-use crate::{Global, Late, Result, fd, frame, mm, process, sched, user};
+use crate::{Global, Late, Result, fd, frame, mm, process, time, user};
 use core::mem::offset_of;
 use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
@@ -30,7 +30,7 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
 
 // ## The random generator
 
-/// The generator's state (rdtsc's noise has its own: `sched::Clock`).
+/// The generator's state (rdtsc's noise has its own: `time::Clock`).
 static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 /// The boot block's seed, `random`'s start.
@@ -304,7 +304,7 @@ pub fn sysinfo(info: u64) -> Result<u64> {
     // unspecified, so none is copied out.
     user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
     let at = |offset: usize| info + offset as u64;
-    user::write_struct(at(offset_of!(sysinfo, uptime)), &(sched::read_clock() / sched::SEC))?;
+    user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::read_clock() / time::SEC))?;
     user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
     user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
     user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;

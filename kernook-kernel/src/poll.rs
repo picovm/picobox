@@ -11,7 +11,7 @@
 use crate::fd;
 use crate::file::{self, OpenFile, Target};
 use crate::sched::{self, Key};
-use crate::{BLOCK, Result, net, signal, user, would_block};
+use crate::{BLOCK, Result, net, signal, time, user, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -128,9 +128,9 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 /// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
 /// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
 fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
-    sched::read_clock();
+    time::read_clock();
     if found == 0 {
-        let waited = sched::wait_until(sched::deadline(timeout, false, CLOCK_MONOTONIC));
+        let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
         if sigmask != 0 && waited == Err(BLOCK) {
             return signal::rt_sigsuspend(Some(user::read_struct(sigmask)?));
         }
