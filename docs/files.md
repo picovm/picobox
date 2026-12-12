@@ -352,7 +352,13 @@ present or dead, never another file, given that a number the run made is
 never reused. Long-lived holders hold a small handle whose clone and drop
 move `holders`, so early returns are right by construction; a walk copies
 the number. Nameless inodes (shared anonymous memory's file, a /proc
-file per open) are born holding: their constructor returns the handle.
+file per open) are born holding: their constructor returns the handle. Without `RefCell`, a double borrow is no longer a
+panic but two live `&mut` to one slot, silently, so the accesses are
+short reads and writes of a slot by number, and one rule holds: no
+mutable reference to an inode is held across a call that can reach
+another inode, or across a copy to or from the program's memory (that
+copy can fault into the file system: a read of a file into an untouched
+page of its own mapping did, 2026-11-11).
 rmdir sets a directory's `nlink` to 0, as Linux does (it reports 1
 today). Its cost is in pages, which guest instructions don't count: a
 path's components land one per level, not packed as today's nodes are,
