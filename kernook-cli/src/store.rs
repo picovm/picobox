@@ -502,10 +502,11 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
 }
 
 /// An RFC 3339 time in UTC (`2026-08-15T06:00:59.266462882Z`, as image
-/// configs have), in ns since 1970.
+/// configs have), in ns since 1970; None past what a u64 holds (2554).
 fn unix_ns(time: &str) -> Option<u64> {
     let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
-    let num = |s: &str| s.parse::<i64>().ok();
+    // Each part an i32, so the i64 sums below can't overflow.
+    let num = |s: &str| s.parse::<i32>().ok().map(i64::from);
     let mut d = date.split('-').map(num);
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let (hms, frac) = clock.split_once('.').unwrap_or((clock, ""));
@@ -519,7 +520,8 @@ fn unix_ns(time: &str) -> Option<u64> {
     let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
     let secs = days * 86_400 + h * 3600 + min * 60 + s;
     let ns = format!("{frac:0<9}").get(..9)?.parse::<u64>().ok()?;
-    Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
+    let whole = u64::try_from(secs).ok()?.checked_mul(1_000_000_000)?;
+    whole.checked_add(ns)
 }
 
 /// The manifest digest of `reference` and our files of it, mapped
@@ -1118,6 +1120,9 @@ mod tests {
         assert_eq!(t, 1_786_773_659_266_462_882);
         assert_eq!(unix_ns("2024-02-29T12:00:00.5Z"), Some(1_709_208_000_500_000_000));
         assert_eq!(unix_ns("2026-08-15T06:00:59+02:00"), None);
+        // Past what u64 ns hold (2554), or i32's years: none, not an overflow.
+        assert_eq!(unix_ns("9999-12-31T23:59:59Z"), None);
+        assert_eq!(unix_ns("999999999999999999-01-01T00:00:00Z"), None);
     }
 
     /// The sources each cached format comes from, by their digest: a
