@@ -669,7 +669,11 @@ fn no_stdin_ends_at_once() {
         .spawn()
         .unwrap();
     let mut open = child.stdin.take().unwrap();
-    open.write_all(b"x\n").unwrap();
+    // Broken if `nook` has already ended (a loaded host kept us from
+    // writing first): it ended without the input, as it should.
+    if let Err(e) = open.write_all(b"x\n") {
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+    }
     let start = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed().as_secs() >= 10 {
