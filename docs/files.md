@@ -450,7 +450,7 @@ Linux's: SQLite's unix VFS defers its closes while it holds a lock, and
 a fork's child holds none of its parent's. `F_GETLK` names the first lock in the way, its range, type,
 and pid (`wineserver -k`
 signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
-start), and `F_SETLKW` waits on the file's locks (`sched::Key::Locks`)
+start), and `F_SETLKW` waits on the file's locks (`sched::Key::Object`, by its inode number)
 until one is let go: an unlock wakes its waiters, and so does a close
 or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
@@ -671,7 +671,7 @@ writer may lack room, under `PIPE_BUF` free or a seqpacket's message, so
 a read gives a writable pipe no edge, as on Linux; a Unix stream's
 writer is not woken when its reader takes a whole message, where
 Linux's is.) An
-epoll is itself waited on: its waiters name its key (`Key::Epoll`,
+epoll is itself waited on: its waiters name its key (`Key::Object`,
 by its number), and every `epoll_ctl` that changes the set
 wakes them (`sched::wake`, no file's count moved, so no `EPOLLET`
 entry takes it for an edge), so a thread blocked in `epoll_wait` looks

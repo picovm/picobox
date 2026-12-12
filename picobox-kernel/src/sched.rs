@@ -97,22 +97,21 @@ pub(crate) enum Key {
     /// which a new object may take while a wait on the freed one is live
     /// (another thread closed it), its wake then rousing that wait: a
     /// pipe's read side, an eventfd, a datagram socket with no channel yet,
-    /// a listener (a connect wakes it).
+    /// a listener (a connect wakes it). An epoll's set too: a change of it
+    /// wakes its waiters, to look at what they should wait on now (another
+    /// thread's epoll_ctl: tokio registers a connection from a worker while
+    /// its driver waits); no file's count moves, so EPOLLET entries see no
+    /// edge (its new entries report anyway). And a file's record locks, by
+    /// its inode number (fd.rs's `Lock`), which F_SETLKW waits on until a
+    /// lock is let go: a tree file's number is below 2^32, where objects'
+    /// numbers start, and were two ever to meet, a wake would only rouse a
+    /// wait that looks again, never miss one.
     Object(u64),
     /// A pipe's write side, by the pipe's number; a listener's queue's
     /// room, by the listener's (a connect past its backlog waits on it).
     PipeRoom(u64),
-    /// An epoll's set, by its number too: a change of it wakes its waiters,
-    /// to look at what they should wait on now (another thread's
-    /// epoll_ctl: tokio registers a connection from a worker while its
-    /// driver waits); no file's count moves, so EPOLLET entries see no
-    /// edge (its new entries report anyway).
-    Epoll(u64),
     /// A host channel, by its number.
     Channel(u32),
-    /// A file's record locks, by its inode number (fd.rs's `Lock`): an
-    /// F_SETLKW waits on it until a lock is let go.
-    Locks(u64),
     /// A process, by its pid: its `wait4` and `waitid` wait for a child's
     /// end (pid 1's also for an end that leaves it orphans), its
     /// `sigtimedwait` for a signal sent it.
@@ -288,7 +287,7 @@ fn bucket(key: Key) -> usize {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork(id) | Key::Channel(id) | Key::Process(id) => id as u64,
-        Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
+        Key::Object(n) | Key::PipeRoom(n) => n,
     };
     // Its hash: a multiplicative hash's top bits, as many as BUCKETS needs.
     (n.wrapping_mul(GOLDEN) >> (64 - BUCKETS.ilog2())) as usize

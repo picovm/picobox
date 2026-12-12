@@ -162,7 +162,7 @@ const MAX_NESTS: usize = 4;
 pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
-    /// Its number (`file::object_ino`), its waiters' `Key::Epoll`'s.
+    /// Its number (`file::object_ino`), its waiters' `Key::Object`'s.
     ino: u64,
 }
 
@@ -201,7 +201,7 @@ impl Epoll {
     /// readable so (Electron's embed thread waits on libuv's). A change of
     /// its set wakes the look's waiters too.
     pub fn ready(&self, depth: usize) -> bool {
-        sched::wait_on(Key::Epoll(self.ino));
+        sched::wait_on(Key::Object(self.ino));
         // Its set held by its own wait: this look came back to it, a loop.
         let Ok(set) = self.interests.try_borrow() else { return false };
         if depth > MAX_NESTS {
@@ -264,7 +264,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(Key::Epoll(ino));
+    sched::wake(Key::Object(ino));
     Ok(0)
 }
 
@@ -281,7 +281,7 @@ pub fn epoll_pwait(
     }
     let max = max as usize;
     let (set, ino) = interests(epfd)?;
-    sched::wait_on(Key::Epoll(ino));
+    sched::wait_on(Key::Object(ino));
     let mut set = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
