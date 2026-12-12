@@ -271,6 +271,20 @@ fn working_directory() {
     assert_eq!(nook(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
 }
 
+/// A working directory through a file, or at one, ends the run as
+/// Docker's does (125), saying why, not with a kernel panic.
+#[test]
+fn a_working_directory_through_a_file() {
+    for path in ["/etc/passwd/x", "/etc/passwd"] {
+        let run = ["run", "--log", "-w", path, &pinned("busybox"), "true"];
+        let ran = nook_command().args(run).output().unwrap();
+        let why = String::from_utf8(ran.stderr).unwrap();
+        assert_eq!(ran.status.code(), Some(125), "{why}");
+        assert!(why.contains(&format!("working directory {path}: not a directory")), "{why}");
+        assert!(!why.contains("panic"), "{why}");
+    }
+}
+
 /// uname's node name is the project's (a container's is its id).
 #[test]
 fn hostname() {

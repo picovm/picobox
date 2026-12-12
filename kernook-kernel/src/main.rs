@@ -193,7 +193,17 @@ extern "C" fn kmain() -> ! {
     net::init();
     pseudo::init_proc(&meta);
 
-    fd::set_cwd(&argv.pop().unwrap());
+    let cwd = argv.pop().unwrap();
+    if let Err(e) = fd::set_cwd(&cwd) {
+        let why = match e {
+            ENOTDIR => "not a directory".into(),
+            ENOENT => "no such file or directory".into(),
+            _ => alloc::format!("errno {e}"),
+        };
+        let line = [b"working directory ", &cwd[..], b": ", why.as_bytes(), b"\n"].concat();
+        hypercall::output(Stream::Stderr, &line);
+        hypercall::exit(125) // as Docker's run refusing a bad workdir
+    }
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true).and_then(|loaded| loaded.ok_or(ENOEXEC)) {

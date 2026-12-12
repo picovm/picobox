@@ -1079,14 +1079,14 @@ pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
 }
 
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
-pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
+pub fn mkdir_p(path: &[u8], mode: u32) -> Result<InodeRef> {
     let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
         let made = walk_from(Found::Inode(dir.clone()), name)
             .and_then(|w| create(&w, S_IFDIR | mode, Body::Dir(Dir::default())));
-        dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of)).unwrap();
+        dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of))?;
     }
-    dir
+    is_dir(&dir).then_some(dir).ok_or(ENOTDIR) // the last name a file
 }
 
 fn skip_slashes(path: &[u8]) -> &[u8] {

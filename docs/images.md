@@ -195,7 +195,11 @@ stable.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
-the boot block; the kernel never sees it.
+the boot block; the kernel never sees it. The kernel makes the working
+directory where missing, as Docker does; one through or at a file, or at
+a dangling symlink (a known difference from Linux), ends the run before the command, as
+Docker's refusal does: exit 125, `working directory <path>: not a
+directory` (or `no such file or directory`) on stderr.
 
 `nook gc` (`store::gc`) is the one way anything in the store is
 deleted (the Nix
