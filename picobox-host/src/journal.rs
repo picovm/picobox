@@ -492,7 +492,7 @@ mod tests {
     }
 
     /// A file that takes 3 bytes a write, after an interrupted one each
-    /// time: what a signal to the VMM (--sample, stop) and a short write do.
+    /// time: what a signal to the VMM (a stop) and a short write do.
     #[derive(Default)]
     struct Choppy {
         bytes: Vec<u8>,

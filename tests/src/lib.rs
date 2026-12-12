@@ -202,14 +202,14 @@ pub fn vm_console(
     first
 }
 
-/// Run `cmd` on `image` once, with the host's trace (`picobox_host::Tracing`): a line per
+/// Run `cmd` on `image` once, with the host's trace (`picobox_host::run_with`'s): a line per
 /// syscall after the kernel's console: the outcome, and the console.
 pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
-    let trace_to = Some((picobox_host::Tracing::Lines, &mut trace as &mut dyn io::Write));
-    let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to, None).unwrap().0);
+    let trace_to = Some(&mut trace as &mut dyn io::Write);
+    let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to).unwrap().0);
     let (outcome, log) = outcome(&host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
@@ -221,7 +221,7 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
-    let counter = picobox_host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
+    let counter = picobox_host::profile::counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
     (outcome(&host.source, exit).0, picobox_host::profile::count(&counter).unwrap())
 }

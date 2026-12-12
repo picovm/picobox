@@ -1,8 +1,7 @@
 //! The kernel's symbols from its ELF's .symtab and .strtab, which pbox
 //! embeds (`picobox_host::KERNEL_SYMTAB`): build.rs finds the trace's probes by
-//! them (this file is its module too), and the profiler and a panic's
-//! report name the kernel's functions by them, with no file or tool
-//! beside the binary.
+//! them (this file is its module too), and a panic's report names the
+//! kernel's functions by them, with no file or tool beside the binary.
 
 use rustc_demangle::demangle;
 use std::ffi::CStr;

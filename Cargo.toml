@@ -28,7 +28,7 @@ redundant_else = "warn"
 [workspace.dependencies]
 picobox-abi = { path = "picobox-abi" }
 picobox-image = { path = "picobox-image" }
-# The VMM's, and the profiler's (picobox-host/src/profile.rs) on the `Vm`'s `vcpu`.
+# The VMM's, and the trace's (picobox-host/src/profile.rs) on the `Vm`'s `vcpu`.
 kvm-bindings = "0.14.2"
 
 # The kernel and guest programs can't unwind; this also lets editors check

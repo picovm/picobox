@@ -187,7 +187,7 @@ fn an_interactive_run_waits_for_stdin_in_poll() {
 
 /// `--trace` prints a line per syscall, which `--console` doesn't, and a
 /// journal recorded without it replays with it (`a_trace_changes_nothing`);
-/// an environment (`-d`) refuses it, as it does `--sample`.
+/// an environment (`-d`) refuses it.
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
@@ -212,21 +212,17 @@ fn trace_only_when_asked() {
 /// A trace's line joins its journal: cat's two sendfiles from stdin, at
 /// indexes 0 and 1, are the journal's events 0 and 1 (its 3 bytes,
 /// then the end); each line has the instructions it took (each its own,
-/// not a count so far), and `--trace=summary`'s row for them has the two
-/// lines and the sum of their instructions (the same every run). A replay
-/// of the journal cut short says where the guest was when it failed.
+/// not a count so far). A replay of the journal cut short says where the
+/// guest was when it failed.
 #[test]
 fn a_trace_line_joins_its_journal() {
     let image = pinned("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined.pbox"));
-    let traced = |flag: &str| {
-        let args = ["run", "-i", flag, "--journal", journal, &image, "cat"];
-        let mut command = pbox_command();
-        command.args(args).stdin(ready_stdin(b"hi\n")).stdout(Stdio::null()).stderr(Stdio::piped());
-        let child = command.spawn().map(Owned::new).unwrap();
-        String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap()
-    };
-    let trace = traced("--trace");
+    let args = ["run", "-i", "--trace", "--journal", journal, &image, "cat"];
+    let mut command = pbox_command();
+    command.args(args).stdin(ready_stdin(b"hi\n")).stdout(Stdio::null()).stderr(Stdio::piped());
+    let child = command.spawn().map(Owned::new).unwrap();
+    let trace = String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap();
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
     let sendfiles: Vec<Vec<&str>> = lines.filter(|w| w.get(3) == Some(&"sendfile")).collect();
     let joined: Vec<(&str, &str)> = sendfiles.iter().map(|w| (w[0], w[8])).collect();
@@ -252,10 +248,6 @@ fn a_trace_line_joins_its_journal() {
     let failed = String::from_utf8(replayed.stderr).unwrap();
     assert!(failed.contains("pbox: where the guest was:\nkvm_regs {"), "{failed}");
     assert!(failed.contains("asked for input past its end"), "{failed}");
-    fresh(journal);
-    let summary = traced("--trace=summary");
-    let row = format!("sendfile 2 {}", spent.iter().sum::<u64>());
-    assert!(summary.lines().any(|l| l == row), "{row}: {summary}");
 }
 
 /// `--stat`'s fields after the run, on stderr: `--stat` a line each
@@ -410,57 +402,10 @@ fn stat_branches_repeat_exactly() {
     assert_eq!(first, second);
 }
 
-/// A profiled run is the run unprofiled: its output, trace, and guest
-/// instruction and branch counts (perf's) are the same (pbox's warning
-/// that samples were lost would show in the trace's stderr too), by guest
-/// instructions; samples come in proportion to instructions
-/// (half as many at twice the period), and a kernel one is a rip in its
-/// image.
-#[test]
-fn sample_leaves_the_run_unchanged() {
-    use picobox_abi::*;
-    let image = pinned("busybox");
-    let tmp = env!("CARGO_TARGET_TMPDIR");
-    let (file, counted) = (format!("{tmp}/samples"), format!("{tmp}/samples.perf"));
-    let forks = "for i in $(seq 100); do echo $i | cat >/dev/null; done";
-    let run = |profile: &[&str], every: &str| {
-        let mut perf = Command::new("perf");
-        perf.args(["stat", "-x,", "-o", &counted, "-e", "instructions:G,branches:G", "--"]);
-        perf.arg(env!("CARGO_BIN_EXE_pbox")).current_dir(pbox_command().get_current_dir().unwrap());
-        let args = [&["run", "--trace"], profile, &[&image, "sh", "-c", forks]].concat();
-        let out = perf.args(args).env("PBOX_SAMPLE_EVERY", every).output().unwrap();
-        assert!(out.status.success());
-        let perf = std::fs::read_to_string(&counted).unwrap();
-        let counts: Vec<String> = perf
-            .lines()
-            .filter(|l| l.contains(":G"))
-            .map(|l| l.split(',').next().unwrap().to_owned())
-            .collect();
-        assert_eq!(counts.len(), 2, "perf's counts: {perf}");
-        (out.stdout, out.stderr, counts)
-    };
-    let kernel = |rips: &[u64]| {
-        let image = KERNEL_VIRT + KERNEL_SLOT.0..KERNEL_VIRT + KERNEL_SLOT.1;
-        let kernel: Vec<_> = rips.iter().filter(|&&rip| rip >= KERNEL_VIRT).collect();
-        assert!(kernel.iter().all(|rip| image.contains(rip)));
-        kernel.len()
-    };
-    let plain = run(&[], "");
-    let mut counts = Vec::new();
-    for every in ["100000", "200000"] {
-        assert!(run(&["--sample", &file], every) == plain, "every {every} instructions");
-        let samples = picobox_host::profile::read(&file).unwrap();
-        assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
-        counts.push(samples.len());
-    }
-    let ratio = counts[0] as f64 / counts[1] as f64;
-    assert!((1.8..2.2).contains(&ratio), "{counts:?} samples at 100,000 and 200,000");
-}
-
 /// pbox needs nothing but itself to name the kernel's functions: a copy
 /// elsewhere, run where no tool is on the PATH (llvm-addr2line, a build's
-/// ELF read by path, as before), names them in `pbox report` of a
-/// replay's samples and in the report of a replay that fails.
+/// ELF read by path, as before), names them in the report of a replay
+/// that fails.
 #[test]
 fn pbox_alone_names_the_kernels_functions() {
     let dir = format!("{}/alone-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -489,19 +434,12 @@ fn pbox_alone_names_the_kernels_functions() {
         }
         panic!("{copy} busy for a second");
     };
-    let (journal, samples) = (format!("{dir}/journal"), format!("{dir}/samples"));
+    let journal = format!("{dir}/journal");
     // Its last response the end of its stdin, which the replay asks past
     // once the journal is cut short.
     let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
     let run = ["run", "-i", "--journal", &journal, &pinned("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
-    // A profiled replay is the replay: its output and exit the same.
-    let profiled = alone(&["replay", "--sample", &samples, &journal]);
-    let plain = alone(&["replay", &journal]);
-    assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
-    assert_eq!((profiled.status.code(), &profiled.stdout), (plain.status.code(), &plain.stdout));
-    let flat = String::from_utf8(alone(&["report", &samples]).stdout).unwrap();
-    assert!(flat.contains("picobox_kernel::"), "{flat}");
     // The journal less its last event (each a u32 length, then its
     // bytes).
     let mut bytes = std::fs::read(&journal).unwrap();

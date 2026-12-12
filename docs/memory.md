@@ -145,8 +145,7 @@ and a page fault (but a shared file mapping's, or a private one's read
 of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. An allocation on one shows as more
-guest instructions, and `--sample`'s profile names the function
-(`vmm.md`, "Profiling").
+guest instructions.
 
 The counts (and so the free lists) are outside the heap, at fixed
 places with room for their limits; they are reached through

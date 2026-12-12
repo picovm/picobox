@@ -1,9 +1,3 @@
-//! Profiling a run (`pbox run --sample`, `pbox replay --sample`): an
-//! instruction counter sends SIGPROF to the vCPU's thread, which ends
-//! `Vm::run` (`Ran::Signal`), and we sample the guest's rip there (`sample`), then run on. The counter lasts as long
-//! as the process: a run's ends with it. `pbox report` names the
-//! samples' kernel functions (`flat`) by the symbols pbox embeds.
-//!
 //! A line per syscall, traced from outside the guest (`pbox run --trace`,
 //! `pbox replay --trace`): the VMM stops the guest where the kernel
 //! dispatches a syscall (`handle_syscall`, its frame of registers in rdi)
@@ -11,20 +5,17 @@
 //! what the line says from guest memory. The kernel runs unmodified and
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
-//! (build.rs). Or, summed up (`--trace=summary`), a row per syscall at the
-//! end. And where a failed run's guest was (`report`).
-//! docs/debugging.md has them all.
+//! (build.rs). And where a failed run's guest was (`report`).
+//! docs/debugging.md has them both.
 
 use crate::Vm;
 use crate::symbols::{self, Symbol};
 use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use picobox_abi::*;
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::ptr;
+use std::os::fd::FromRawFd;
 
 /// The word of guest `memory` (the `Vm`'s `guest_bytes`) at the kernel address
 /// `addr` (KERNEL_VIRT maps physical 0: the kernel's image and stack), or
@@ -70,14 +61,6 @@ pub fn name(nr: u64) -> String {
     named.map_or_else(|| nr.to_string(), str::to_string)
 }
 
-/// What a trace writes: a line per syscall, or, at the run's end, a
-/// count and the instructions per syscall (`pbox run --trace=summary`).
-#[derive(Clone, Copy)]
-pub enum Tracing {
-    Lines,
-    Summary,
-}
-
 /// A trace under way (`picobox_host::run_with`'s): a line to `out` for each syscall:
 /// the journal's index at its entry (the events before it: its
 /// first response, if it has one, is the journal's at that index, and
@@ -97,21 +80,15 @@ pub enum Tracing {
 pub struct Trace<'a> {
     pending: Option<Entry>,
     instructions: File,
-    /// Summing up: each name's lines and instructions, in place of the lines.
-    summary: Option<BTreeMap<String, (u64, u64)>>,
     out: &'a mut dyn Write,
 }
 
 impl<'a> Trace<'a> {
     /// Trace `vm` from now on, to `out`: its probe armed.
-    pub fn start(vm: &Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
-        let summary = match tracing {
-            Tracing::Lines => None,
-            Tracing::Summary => Some(BTreeMap::new()),
-        };
+    pub fn start(vm: &Vm, out: &'a mut dyn Write) -> io::Result<Self> {
         probe(vm, &[HANDLE_SYSCALL])?;
-        let instructions = counter(0)?;
-        Ok(Trace { pending: None, instructions, summary, out })
+        let instructions = counter()?;
+        Ok(Trace { pending: None, instructions, out })
     }
 
     /// `vm` stopped at the probe `at` (`debugged`'s), at the journal's
@@ -137,25 +114,8 @@ impl<'a> Trace<'a> {
         probe(vm, &[HANDLE_SYSCALL])?;
         let Some(entry) = self.pending.take() else { return Ok(()) };
         let spent = instructions - entry.instructions;
-        if let Some(summary) = &mut self.summary {
-            let (lines, sum) = summary.entry(name(entry.nr)).or_default();
-            *lines += 1;
-            *sum += spent;
-        } else if let Some(line) = line(vm, &entry, frame, spent) {
+        if let Some(line) = line(vm, &entry, frame, spent) {
             writeln!(self.out, "{line}")?;
-        }
-        Ok(())
-    }
-
-    /// The run is over: the summary, if summing up, a syscall a line (its
-    /// name, lines, and instructions), the most instructions first.
-    pub fn finish(self) -> io::Result<()> {
-        let Some(summary) = self.summary else { return Ok(()) };
-        let mut rows: Vec<_> = summary.into_iter().collect();
-        rows.sort_by_key(|(_, (_, instructions))| std::cmp::Reverse(*instructions));
-        writeln!(self.out, "syscall lines instructions")?;
-        for (name, (lines, instructions)) in rows {
-            writeln!(self.out, "{name} {lines} {instructions}")?;
         }
         Ok(())
     }
@@ -216,104 +176,6 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64) -> Option<String> {
     Some(format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}"))
 }
 
-/// A run being profiled (`--sample <file>`).
-pub struct Profile<'a> {
-    /// The counter that signals, one that only counts (which perf never
-    /// stops), and the period.
-    counters: ([File; 2], u64),
-    /// The guest's rip at each SIGPROF.
-    samples: Vec<u64>,
-    /// Where `write` puts them.
-    file: &'a str,
-}
-
-impl<'a> Profile<'a> {
-    /// Sample `vm` from now on, every PBOX_SAMPLE_EVERY guest
-    /// instructions (100,000 unless it says), for `file`: where they go
-    /// (guest instructions, the measure of speed here), the same every run but for the counter's
-    /// skid. SIGPROF is blocked on this thread but inside KVM_RUN
-    /// (`signal_mask`), so it never interrupts a call of the host's
-    /// own and is never delivered: `sample` takes it.
-    pub fn start(vm: &mut Vm, file: &'a str) -> Result<Self, Box<dyn Error>> {
-        let every = std::env::var("PBOX_SAMPLE_EVERY").map(|n| n.parse::<u64>().ok());
-        let every = every.unwrap_or(Some(100_000));
-        let every = every.filter(|&n| n > 0).ok_or("PBOX_SAMPLE_EVERY: not a count")?;
-        // SAFETY: the kernel reads the set; no old one asked for.
-        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
-        signal_mask(vm)?;
-        // SAFETY: no memory involved.
-        let tid = unsafe { libc::gettid() };
-        let sampling = counter(every)?;
-        signal(&sampling, tid)?;
-        let counters = [sampling, counter(0)?];
-        Ok(Profile { counters: (counters, every), samples: Vec::new(), file })
-    }
-
-    /// Sample `vm`, which a SIGPROF stopped (`Ran::Signal`; one that came
-    /// while the host responded to a call ends the next KVM_RUN at once: the
-    /// call's site has the host's time), and take the signal, pending
-    /// again under the thread's mask: where the guest is, its rip.
-    pub fn sample(&mut self, vm: &Vm) -> io::Result<()> {
-        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: the kernel reads the set and `now`; no siginfo asked for.
-        unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
-        self.samples.push(vm.vcpu.get_regs()?.rip);
-        Ok(())
-    }
-
-    /// Write the samples to the file, each sample's rip a little-endian
-    /// u64. By instructions, warn if they are fewer than the instructions
-    /// counted give: perf stops a counter that interrupts more often than
-    /// kernel.perf_event_max_sample_rate allows, for the rest of the tick,
-    /// so what ran then has none.
-    pub fn write(&self) -> io::Result<()> {
-        let samples = &self.samples;
-        let bytes: Vec<u8> = samples.iter().flat_map(|rip| rip.to_le_bytes()).collect();
-        std::fs::write(self.file, bytes)?;
-        let ([_, total], period) = &self.counters;
-        let due = count(total)? / period;
-        if samples.len() as u64 * 10 < due * 9 {
-            eprintln!(
-                "pbox: {} samples where {due} were due: perf throttled the counter \
-                 (kernel.perf_event_max_sample_rate); a larger PBOX_SAMPLE_EVERY keeps them",
-                samples.len()
-            );
-        }
-        Ok(())
-    }
-}
-
-/// The rips `write` wrote to `file`.
-pub fn read(file: &str) -> Result<Vec<u64>, Box<dyn Error>> {
-    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    let rips = bytes.as_chunks::<8>().0;
-    Ok(rips.iter().map(|rip| u64::from_le_bytes(*rip)).collect())
-}
-
-/// `pbox report`: the samples in `file` as shares, the kernel's and the
-/// programs', then each kernel function's, by the samples whose rip it
-/// holds (self samples), the most first.
-pub fn flat(file: &str) -> Result<String, Box<dyn Error>> {
-    let rips = read(file)?;
-    let symbols = kernel_symbols();
-    let in_kernel: Vec<u64> = rips.iter().copied().filter(|&rip| rip >= KERNEL_VIRT).collect();
-    let mut counts = BTreeMap::<&str, usize>::new();
-    for &rip in &in_kernel {
-        let name = symbols::function(&symbols, rip).unwrap_or("?");
-        *counts.entry(name).or_default() += 1;
-    }
-    let share = |n: usize| 100.0 * n as f64 / rips.len().max(1) as f64;
-    let kernel = share(in_kernel.len());
-    let mut flat =
-        format!("{} samples: kernel {kernel:.1}%, programs {:.1}%\n", rips.len(), 100.0 - kernel);
-    let mut rows: Vec<_> = counts.into_iter().collect();
-    rows.sort_by_key(|&(name, n)| (std::cmp::Reverse(n), name));
-    for (name, n) in rows {
-        flat += &format!("{:>6.2}% {n:>7}  {name}\n", share(n));
-    }
-    Ok(flat)
-}
-
 /// The kernel's symbols, from those pbox embeds (`picobox_host::KERNEL_SYMTAB`),
 /// in its half: not the linker's constants (absolute, at small values).
 fn kernel_symbols() -> Vec<Symbol> {
@@ -328,21 +190,20 @@ pub const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRU
 pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
-/// overflowing at every `period` of them (0: never; a read gives the count:
-/// tests bound a run's cost so).
-pub fn counter(period: u64) -> io::Result<File> {
+/// a read giving the count (tests bound a run's cost so).
+pub fn counter() -> io::Result<File> {
     let count_alone = 0;
-    open(INSTRUCTIONS, period, count_alone)
+    open(INSTRUCTIONS, count_alone)
 }
 
-/// A counter of this thread's guest `event`s, never overflowing, whose
+/// A counter of this thread's guest `event`s, whose
 /// read gives beside the count how long it was enabled and how long it
 /// had one of the PMU's counters (`--stat`'s, read by `timed_count`).
 pub fn timed_counter(event: Event) -> io::Result<File> {
     const PERF_FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
     const PERF_FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
     let times = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
-    open(event, 0, times)
+    open(event, times)
 }
 
 /// What a `timed_counter` counted, or None if it was without a PMU
@@ -359,21 +220,20 @@ pub fn timed_count(mut counter: &File) -> io::Result<Option<u64>> {
     Ok(ran_throughout.then_some(count))
 }
 
-/// perf_event_open of this thread's guest `event`s, overflowing at every
-/// `period`, a read giving `read_format`'s fields.
-fn open((kind, config): Event, period: u64, read_format: u64) -> io::Result<File> {
+/// perf_event_open of this thread's guest `event`s, a read giving
+/// `read_format`'s fields.
+fn open((kind, config): Event, read_format: u64) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
-    let wakeup_events = 1; // a signal at each overflow
     let attr: [u64; 8] = [
         kind | ATTR_SIZE << 32,
         config,
-        period,
-        0, // sample_type: nothing recorded, only the signal
+        0, // sample_period: never overflowing
+        0, // sample_type: nothing recorded
         read_format,
         EXCLUDE_HOST,
-        wakeup_events,
+        0,
         0,
     ];
     let (this_thread, any_cpu, no_group) = (0, -1, -1);
@@ -407,35 +267,7 @@ pub fn report(vm: &Vm) -> io::Result<String> {
     Ok(report)
 }
 
-/// A set of SIGPROF alone.
-fn sigprof() -> libc::sigset_t {
-    // SAFETY: a sigset_t is integers alone; zeros, the empty set.
-    let mut set = unsafe { std::mem::zeroed() };
-    // SAFETY: `set` is a sigset_t.
-    unsafe { libc::sigaddset(&mut set, libc::SIGPROF) };
-    set
-}
-
-/// `counter`, sending SIGPROF to thread `tid` at each overflow.
-fn signal(counter: &File, tid: i32) -> io::Result<()> {
-    const F_SETSIG: i32 = 10;
-    const F_SETOWN_EX: i32 = 15;
-    const F_OWNER_TID: i32 = 0;
-    let (fd, owner) = (counter.as_raw_fd(), [F_OWNER_TID, tid]);
-    // SAFETY: on the counter's own fd; the kernel reads `owner`, the
-    // f_owner_ex it names.
-    let failed = unsafe {
-        libc::fcntl(fd, F_SETOWN_EX, &owner) < 0
-            || libc::fcntl(fd, F_SETSIG, libc::SIGPROF) < 0
-            || libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC) < 0
-    };
-    if failed {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-// ## The vCPU's probes and signal mask, through the `Vm`'s `vcpu`: no guest call reaches them
+// ## The vCPU's probes, through the `Vm`'s `vcpu`: no guest call reaches them
 
 /// Stop `Vm::run` (`Ran::Debug`) before the guest runs any instruction at
 /// `addrs` (up to four: the CPU's breakpoint registers), with no change
@@ -474,20 +306,6 @@ const RFLAGS_RF: u64 = 1 << 16;
 const DEBUG_VECTOR: u8 = 1;
 /// DR6's B0 to B3: which breakpoint register's address the guest reached.
 const DR6_BREAKPOINTS: u64 = 0xf;
-
-/// Let any signal reach KVM_RUN, which then ends `Vm::run` with
-/// `Ran::Signal` (KVM_RUN's own mask empty, whatever the thread's): a
-/// thread that blocks a signal (the profiler's SIGPROF) sees it only
-/// there, never in a call of its own.
-fn signal_mask(vm: &Vm) -> io::Result<()> {
-    const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
-    let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
-    // SAFETY: KVM reads the 12 bytes `none` is, on the VM's own vCPU's fd.
-    if unsafe { libc::ioctl(vm.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {

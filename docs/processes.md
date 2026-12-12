@@ -98,7 +98,7 @@ filter-js-from-html's lookup); waiting out the whole timeout would stall
 a yielder that has work. Its cost: a thread yielding often as the only
 one runnable, beside another waiting on a slow host socket, pays up to
 1 ms of real time a yield (about 1,000 yields a second at most); if a
-task shows it (the profiler's time mode would), the bound drops, or a
+task shows it, the bound drops, or a
 yield waits only when its last look found nothing. (A thread woken by a ready socket runs: it is
 not yielding, though no other thread can run.)
 

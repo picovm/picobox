@@ -54,7 +54,7 @@ and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock would stay held as long as the
 environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
 a line per syscall from outside the guest, is for `pbox run` and `pbox
-replay`, and refused with `-d`, as `--sample` and `--stat` are: replay a daemon's journal with `--trace` instead;
+replay`, and refused with `-d`, as `--stat` is: replay a daemon's journal with `--trace` instead;
 `debugging.md`). Each guest socket
 is two host fds (the socket and its epoll) in that process, so `pbox`
 raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker

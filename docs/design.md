@@ -415,7 +415,7 @@ loopback address (none with `--no-publish`).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi` |
+| `vmm.md` | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads | `picobox-vmm`, `picobox-abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |

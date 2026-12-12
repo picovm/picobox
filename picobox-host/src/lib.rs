@@ -25,8 +25,7 @@ use picobox_init::{COUNTS, FLAGS};
 pub use picobox_vmm::live::{HostIo, Input, Live, Net};
 pub use picobox_vmm::{Exit, Ran, Responder, Then, Vm, VmState};
 use picobox_vmm::{Image, Mmap};
-pub use profile::Tracing;
-use profile::{Profile, Trace};
+use profile::Trace;
 use stat::{Calls, Counting};
 use std::error::Error;
 use std::fs::File;
@@ -44,7 +43,7 @@ pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kern
 /// Its ELF's .symtab and .strtab, for its functions' names (`symbols`).
 const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.symtab"));
 const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.strtab"));
-/// KERNEL's digest (build.rs): what a samples file is checked by.
+/// KERNEL's digest (build.rs): the store keeps its files by it (`store::kernel_path`).
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-init), built for its own target, as the kernel is: a
 /// file of our layer (`import::ours`, /pbox-init), which the kernel
@@ -278,23 +277,20 @@ pub fn image(layers: &[ImageFile]) -> io::Result<Image> {
 /// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
 /// `fg`, SIGSTOP and SIGCONT) is run on from.
 pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
-    Ok(run_with(vm, host, None, None)?.0)
+    Ok(run_with(vm, host, None)?.0)
 }
 
-/// `run`, traced as `trace` says if it is given (profile.rs's `Trace`),
-/// and a sample at each SIGPROF if `profile` is (any other signal run on
-/// from too). If the kernel panics, the guest is refused (an exit the VM
-/// never makes, a bad request), or the run ends in an error (a replay's
-/// divergence),
-/// where the guest was goes to stderr first (`profile::report`). With how it
+/// `run`, traced to `trace` if it is given (profile.rs's `Trace`). If the
+/// kernel panics, the guest is refused (an exit the VM never makes, a bad
+/// request), or the run ends in an error (a replay's divergence), where
+/// the guest was goes to stderr first (`profile::report`). With how it
 /// ran, what `host` saw of its calls (`stat::Calls`, a stat's).
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Responder,
-    trace: Option<(Tracing, &mut dyn Write)>,
-    mut profile: Option<&mut Profile>,
+    trace: Option<&mut dyn Write>,
 ) -> Result<(Ran, Calls), Box<dyn Error>> {
-    let mut trace = trace.map(|(tracing, out)| Trace::start(vm, tracing, out)).transpose()?;
+    let mut trace = trace.map(|out| Trace::start(vm, out)).transpose()?;
     let mut host = Counting { host, calls: Calls::default() };
     loop {
         let ran = vm.run(&mut host);
@@ -309,13 +305,8 @@ pub fn run_with(
                     trace.hit(vm, at, host.calls.responses as usize)?;
                 }
             }
-            Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,
             Ok(Ran::Signal) => {}
-            ran => {
-                // A failed run's summary too: it is the one to look at.
-                trace.map(Trace::finish).transpose()?;
-                return Ok((ran?, host.calls));
-            }
+            ran => return Ok((ran?, host.calls)),
         }
     }
 }

@@ -13,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
-// The profiler's and the panic report's reader, `function` theirs alone.
+// The panic report's reader, `function` its alone.
 #[allow(dead_code)]
 #[path = "src/symbols.rs"]
 mod symbols;
@@ -56,7 +56,7 @@ fn main() {
             flat[to..to + len].copy_from_slice(&image[from..from + len]);
         }
     }
-    // The kernel's own digest, which a samples file carries (profile.rs):
+    // The kernel's own digest, which the store keeps it by (store.rs):
     // exact where the commit isn't (two -dirty builds of one commit).
     // DefaultHasher::new is the same in every process of one toolchain.
     let mut digest = DefaultHasher::new();

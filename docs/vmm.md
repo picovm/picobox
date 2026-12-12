@@ -14,7 +14,7 @@ live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what 
 
 | File | Its job |
 |---|---|
-| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; the pages the guest's counts of frames allocated say it gives back, `free_ranges`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Responder` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save_cpu` and `restore_cpu`, a vCPU's state read out of KVM and set into a new vCPU; `into_state` and `VmState::resume`, a VM letting go of KVM, its memory and that state kept, and a KVM VM made again); memory (the kernel's first GiB, guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, `map_file`, a restore's checkpoint pages copy-on-write, kept in `mapped` for the next checkpoint, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); a debug exit is returned as it is (the host arms the probes, handles their exits, sets the signal mask, and reads the registers itself, in `picobox-host/src/profile.rs`, through the `Vm`'s `vcpu`) |
+| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; the pages the guest's counts of frames allocated say it gives back, `free_ranges`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Responder` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save_cpu` and `restore_cpu`, a vCPU's state read out of KVM and set into a new vCPU; `into_state` and `VmState::resume`, a VM letting go of KVM, its memory and that state kept, and a KVM VM made again); memory (the kernel's first GiB, guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, `map_file`, a restore's checkpoint pages copy-on-write, kept in `mapped` for the next checkpoint, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); a debug exit is returned as it is (the host arms the probes, handles their exits, and reads the registers itself, in `picobox-host/src/profile.rs`, through the `Vm`'s `vcpu`) |
 | `picobox-vmm/src/live.rs` | `Live`, a live responder: a `HostIo`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, responding to a read of stdin itself and the rest by `Net`; and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal, and after giving back the guest's free memory once idle 1 s (`GIVE_BACK_AFTER_MS`; a branch's copy starts with no sockets) |
 | `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `MAX_CHANNELS`; the call area, `CallArea`; `Channel` (one from boot or dialed: `is_dialed` says which), `DialKind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-vmm's live.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live responder's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`); `memory.rs`, the memory layout (the table of the kernel's first GiB, its tables at fixed bases among it, the counts of frames taken at `HUGE_PAGES`, a `HugePage` each, whose list fields the host reads only for RAM's top page (`give_back_top`); RAM's base, `RAM_START`; the limits, `RAM_MAX`, `LAYERS_MAX`, `META_MAX`, `INODES_MAX`); and `boot.rs`, the boot block (with `read_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, `syscall`'s entry `MSR_LSTAR` and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
@@ -91,9 +91,9 @@ bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 3, all in boot.rs (`read_head`,
 and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 49: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 42: libc calls with no std
 wrapper (fork and stdio in pbox.rs and
-env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
+env/, perf in profile.rs,
 `getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 17 (start.rs 8, server.rs 5, client.rs 3, mod.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
@@ -458,39 +458,6 @@ then intercepts the guest's invalid-opcode faults (#UD), to emulate what
 Intel's CPUs have and AMD's lack in 64-bit mode (SYSENTER and SYSEXIT),
 so each #UD a program takes is a VM exit and an emulation attempt before
 the guest gets it, as it would have: slower, and the same every run.
-
-## Profiling
-
-The sampling profiler (`pbox run --sample`, read by `pbox report`) is the host's (`picobox-host/src/profile.rs`),
-the VMM's part `Ran::Signal` and the `Vm`'s `vcpu` and `memory`: the host
-sets the vCPU's signal mask itself (`profile::signal_mask`), so a signal
-reaches KVM_RUN, which then returns `EINTR` and `run` with
-`Ran::Signal`, and reads its registers (KVM_GET_REGS) and guest
-memory (its `kernel_word`). The one unsafe block this takes is that
-ioctl (KVM_SET_SIGNAL_MASK, which kvm-ioctls doesn't wrap): KVM reads
-the 12 bytes of a `[u32; 3]` on the stack (a sigset's length, 8, then
-the empty set) from the vCPU's own fd, which the `Vm` keeps open for
-the call; nothing unchecked beyond that, and no break known. The
-probes and the registers are kvm-ioctls' safe calls. What sends the signal is a perf
-counter of the thread's guest instructions that overflows every N of
-them. SIGPROF is blocked in the thread but inside
-KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: pbox blocks no
-other signal), so it never interrupts a syscall of the host's own (a
-poll, a read of stdin) and is never delivered: KVM blocks it again as
-KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
-`sigtimedwait`, records the guest's rip, and the run goes
-on. One that comes while the host responds to a call waits for the next
-KVM_RUN, which returns at once: the host's time is sampled at the
-guest's call. A sample reads the guest's registers (KVM_GET_REGS): its rip alone (`pbox
-report` names the kernel's). The samples file is those rips alone, a
-little-endian u64 each, so `pbox report` names them right only for
-the build that wrote them.
-
-The guest can't see a sample: the exit and the register read change
-nothing in it, and no host time reaches it, so a profiled run's output,
-trace, and guest instruction and branch counts are an unprofiled run's
-(`picobox-host/tests/cli.rs`' `sample_leaves_the_run_unchanged`). A
-sample costs a return to the VMM, about a call's cost.
 
 ## Memory map and boot
 

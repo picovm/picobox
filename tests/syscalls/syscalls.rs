@@ -7,7 +7,7 @@
 
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
-use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Tracing};
+use picobox_host::{Exit, HostIo, ImageFile, Input, Live};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
@@ -298,8 +298,7 @@ fn a_trace_changes_nothing() {
         let mut vm = picobox_host::boot(image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            picobox_host::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
-                .map(|(ran, _)| ran)
+            picobox_host::run_with(&mut vm, &mut record, Some(&mut trace)).map(|(ran, _)| ran)
         } else {
             picobox_host::run(&mut vm, &mut record)
         };
