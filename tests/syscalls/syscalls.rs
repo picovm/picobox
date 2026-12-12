@@ -538,7 +538,7 @@ fn a_freed_slot_is_nobody_elses() {
 }
 
 /// The scratch frame an absorbed fault maps is the kernel's for good, so
-/// it comes from the end of RAM whose frames outlive programs: a program
+/// it is a page of the kernel heap's, outside RAM: a program
 /// that frees a page and then has a fault absorbed there leaves as many 2 MiB
 /// pages all free (abi's `HUGE_FREE`, what the host takes back) as one
 /// whose write had none.

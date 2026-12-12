@@ -63,8 +63,8 @@ the two pieces that grow are at the ends, the stack down toward page 0
 and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages grow up from its bottom; programs' pages
-and their page tables (every page table: the kernel's half is the boot
-tables' alone) are
+and their page tables (every page table now: the kernel's half is the
+boot tables', which nothing extends) are
 handed out from its top down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages
 are what kept 2 MiB pages from going back: the files a
@@ -98,7 +98,7 @@ aligned to its size. Both come from one bump pointer up the room
 given back (not fixed), and the room used up ends the run, as RAM used
 up does (`frame::out_of_memory`). The host backs the first GiB a 4 KiB
 page at a time, as it is touched, so the heap holds the pages it
-touched, and an alignment's gap costs nothing. And no 2 MiB page of
+touched, and an alignment's gap costs no host memory (only room). And no 2 MiB page of
 RAM holds a heap page, so files deleted leave theirs whole to give
 back: in RAM, the heap's frames, never freed, had kept the 2 MiB pages
 they were in, whether taken among files' (a few of them kept each
@@ -151,12 +151,13 @@ Where the kernel needs the frame, the run ends, killed (137, as Docker's
 OOM killer: `frame::out_of_memory`), not a panic: a fault in kernel
 mode (a syscall's copy, a `read` into fresh memory, which can't be
 abandoned half done; a signal's frame), the kernel's own memory (the
-heap's room, pipe buffers too, used up; page tables made outside a fault: fork's and
+heap's room used up, pipe buffers on it too; page tables made outside a fault: fork's and
 exec's top tables, and `entry_cursor`'s for fork's shared pages and
 mremap). Every kill at a page fault is logged on the console (`--console`:
 "out of memory: pid N killed"), so pid 1's, ended as any process is, says why the run ended
 with 137. RAM's limit is the VM's: a
-harness that needs more raises `-m`.
+harness that needs more raises `-m`; the heap's room is fixed, and `-m`
+doesn't raise it.
 A shared mapping's page the file can't be given (RAM full, or a page
 too far past the file's end for its page map) is the process's SIGBUS,
 as Linux's past a file's end, not the run's end.

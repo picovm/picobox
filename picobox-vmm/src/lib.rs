@@ -432,7 +432,7 @@ impl Memory {
     /// a guest write to one ends the run (`kvm_vm`'s read-only slot) where
     /// the host would have copied it. RAM is in 2 MiB host pages where
     /// possible: shorter EPT walks make memory-heavy programs up to 20%
-    /// faster. Not the kernel's part, whose tables are written sparsely,
+    /// faster. Not the kernel's part, whose tables and heap are written sparsely,
     /// nor RAM's first 2 MiB, where files' frames start, nor its top 2 MiB,
     /// where program pages start (frames go from the top down) and an idle
     /// shell holds a few hundred KB: whole 2 MiB pages there would cost

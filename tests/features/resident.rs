@@ -16,7 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::time::Duration;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
-/// host page, which where the kernel and its heap start, or at the top of
+/// host page, which where the kernel and files' frames start, or at the top of
 /// RAM where its pages start, would hold alone. (Usually about 470 KiB;
 /// over 1 MiB, now and then, under a full test run.) However many files
 /// its image has: here busybox's and 300,000 empty ones, whose inodes'
@@ -329,9 +329,9 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
 }
 
 /// 20,000 small files written and removed (an install undone) leave the
-/// host none of their pages: the heap's frames, their inodes among them,
-/// are taken from 2 MiB pages of the kernel's own. Taken among files'
-/// pages, a few kept each 2 MiB page the files had: 84 MiB held.
+/// host none of their pages: the kernel heap, their inodes among them,
+/// is outside RAM, in the kernel's first GiB. Its frames taken among
+/// files' pages, a few kept each 2 MiB page the files had: 84 MiB held.
 #[test]
 fn files_removed_keep_none_of_their_memory() {
     let busybox = image(&reference("busybox"));
@@ -346,8 +346,8 @@ fn files_removed_keep_none_of_their_memory() {
         assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(host.printed(), "0\n0\n0\n0\n");
-    // The heap's peak (it keeps it: the inodes', the listing's) in its
-    // own few 2 MiB pages: 11 MiB more.
+    // The heap's peak (it keeps it: the inodes', the listing's), 4 KiB
+    // host pages in the kernel's first GiB.
     let held = (resident(&vm) >> 20) - before;
     assert!(held < 16, "the host holds {held} MiB more:\n{}", smaps(&vm));
 }

@@ -465,6 +465,42 @@ print(os.pwrite(fd, b'x', 4096))";
     assert_eq!((out.output.as_str(), out.exit), ("28\n28\n1\n", Exit::Code(0)));
 }
 
+/// A write whose page map would outgrow the kernel heap's room, though not
+/// RAM's (a byte at 300 GiB: 600 MiB of slots, under 2 GiB of RAM free), is
+/// ENOSPC too: checked against RAM, the map grew until the heap's room
+/// ran out, and the run ended.
+#[test]
+fn a_write_past_the_heaps_room_is_enospc() {
+    let script = "import os
+fd = os.open('/tmp/sparse', os.O_CREAT | os.O_WRONLY)
+try:
+    os.pwrite(fd, b'x', 300 << 30)
+except OSError as e:
+    print(e.errno)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!((out.output.as_str(), out.exit), ("28\n", Exit::Code(0)));
+}
+
+/// The kernel heap is outside RAM, so `-m` doesn't bound it: in 128 MiB,
+/// 200 pipes each holding 1 MiB (on the heap) are kept, and more, until
+/// the heap's room is used up, end the run as RAM used up does (137),
+/// not a panic, the same in the replay.
+#[test]
+fn the_heap_is_not_bounded_by_ram_and_its_room_used_up_ends_the_run() {
+    let script = "python3 -c 'import os, resource
+resource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))
+pipes = []
+for i in range(2000):
+    r, w = os.pipe()
+    os.write(w, b\"x\" * (1 << 20))
+    pipes.append((r, w))
+    if i == 199:
+        print(\"200 kept\", flush=True)
+'";
+    let expected = Outcome { output: "200 kept\n".into(), exit: Exit::Code(137) };
+    assert_eq!(in_128_mib(script), expected);
+}
+
 /// More than 1 GiB is there to use (cargo building tokio needed it): a
 /// program touches 1.25 GiB. Here, not in mmap.rs, so that it runs once
 /// (not in debug too: its arithmetic is any size's), and the host's memory

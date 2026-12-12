@@ -544,7 +544,7 @@ The lower half of every address space belongs to the program.
 The kernel's `kmain` (`main.rs`) has its own `arch.rs` install its GDT, TSS,
 and IDT and point `syscall` at its entry (LSTAR). The VMM's `create_vcpu`
 set the rest already: EFER.SCE, STAR, SFMASK, CR4, and XCR0; the three
-syscall MSRs are `KERNEL_MSRS`, which a branch's vCPU state carries. `kmain` then sets up the heap and frames, the file
+syscall MSRs are `KERNEL_MSRS`, which a branch's vCPU state carries. `kmain` then sets up the frames, the file
 tree, pid 1, and /proc's two inode numbers, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`
 and `rdtscp` fault in user mode; the kernel emulates them from virtual
 time.

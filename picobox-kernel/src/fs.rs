@@ -592,13 +592,14 @@ impl Vnode {
     pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
         let frames = self.copy_to_ram(self.stat.size)?;
         let index = index as usize;
-        // The map's slots up to the page are heap, whose growth past RAM
+        // The map's slots up to the page are heap, whose room used up
         // ends the run: a write far past the data (a sparse file) is ENOSPC
-        // instead, as a full tmpfs's, if growing them (old and new at once,
-        // at most three times the slots) could take what is free.
-        let may_take = (index as u64 + 1) * 3 * size_of::<u64>() as u64;
-        if index >= frames.capacity() && may_take > frame::free_bytes() {
-            missing!("a sparse file's page map past free RAM (ENOSPC)");
+        // instead, as a full tmpfs's, if growing them could take what is
+        // left (the new block's class at most four times the slots, and
+        // its alignment as much again).
+        let may_take = (index as u64 + 1) * 8 * size_of::<u64>() as u64;
+        if index >= frames.capacity() && may_take > crate::heap::left() {
+            missing!("a sparse file's page map past the heap's room (ENOSPC)");
             return None;
         }
         frames.resize(frames.len().max(index + 1), None);

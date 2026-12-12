@@ -74,7 +74,7 @@ fn pte_flags(prot: u32) -> u64 {
 /// pages, no lower levels: the direct map of the first 512 GiB (RAM and
 /// the image, so the kernel reaches any physical address at DIRECT_MAP
 /// plus it) and the kernel's 1 GiB at KERNEL_VIRT (where it is linked).
-/// The kernel extends them through `BOOT_PAGE_TABLES`, never this name.
+/// The kernel never writes them: a new space copies their upper half.
 #[used]
 #[unsafe(link_section = ".boot_tables")]
 static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
@@ -202,8 +202,8 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            let table = crate::frame::take(crate::frame::Pool::Program, true)?;
-            *e = table | PRESENT | WRITABLE | USER | ACCESSED;
+            let frame = crate::frame::take(crate::frame::Pool::Program, true)?;
+            *e = frame | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;
     }

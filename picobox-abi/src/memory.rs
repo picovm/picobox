@@ -74,6 +74,9 @@ const _: () = {
         i += 1;
     }
     assert!(LAYOUT[LAYOUT.len() - 1].1 <= RAM_START);
+    // The heap's start is the tables' end, rounded: past RAM's start, the
+    // tables would overlap RAM.
+    assert!(HEAP.0 < HEAP.1);
     assert!(HYPERCALL_AREA.0 + size_of::<Shared>() as u64 <= HYPERCALL_AREA.1);
     assert!(LAYERS + LAYERS_MAX <= MEMORY_MAX);
 };

@@ -58,7 +58,8 @@ struct Frames {
     /// each mapping. Less one, so that an image page, held by its file (or
     /// the image, once its file is copied: never freed) until a mapping
     /// shares it, needs no count written: the host gave them all zero. At
-    /// abi's FRAME_REFS, off the heap. A free frame's is its link in its free list (`FreeLists`).
+    /// abi's FRAME_REFS, with room for every frame: none grows. A free
+    /// frame's is its link in its free list (`FreeLists`).
     refs: &'static mut [u32],
 }
 
@@ -134,7 +135,8 @@ impl Frames {
 pub fn init(ram: u64) {
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
     let all_counted = ((FRAME_REFS.1 - FRAME_REFS.0) / FRAME_REF_BYTES) as usize;
-    // Off the heap; the host backs only the pages that fill.
+    // At fixed places with room for the limits; the host backs only the
+    // pages that fill.
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.

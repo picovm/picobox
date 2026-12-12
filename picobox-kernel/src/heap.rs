@@ -44,6 +44,11 @@ pub fn used() -> u64 {
     HEAP.top.get() - ROOM.0
 }
 
+/// The bytes of the heap's room never handed out.
+pub fn left() -> u64 {
+    ROOM.1 - HEAP.top.get()
+}
+
 // SAFETY: a block is at least its layout's size and aligned to it (a
 // class's size is a power of two at least both, and every block is aligned
 // to its class's size), and no block is handed out twice before it is

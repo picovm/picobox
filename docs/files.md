@@ -26,7 +26,7 @@ change copies it whole into frames of its own, as a new file's are
 see memory.md). Its frames are a `Vec` by page index, 0 for a page it
 has none of: 8 bytes of kernel heap a page up to the highest one
 written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
-192), and a hole far into a file costs its pages' slots: a write whose slots wouldn't fit in free RAM is ENOSPC (a known difference from Linux). The first change is a write (`write`, `pwrite`,
+192), and a hole far into a file costs its pages' slots: a write whose slots wouldn't fit in the heap's room left is ENOSPC (a known difference from Linux). The first change is a write (`write`, `pwrite`,
 `writev`, `pwritev`, a `splice` or `sendfile` into it), a truncate (`ftruncate`, or
 `truncate` by path, a symlink followed: stress-ng's hdd), which copies
 only the pages it keeps (none for a shell's `> file`), or a write fault
@@ -597,8 +597,9 @@ is the kernel's, its text made at each lookup (`pseudo::meminfo`; /proc's
 listing names it without making it, as ps lists /proc often): Linux's lines (each name and colon padded to 16
 columns, the kB to 8) with MemTotal, MemFree, and MemAvailable sysinfo's
 total and free RAM (one function gives both, `pseudo::ram`), all of
-the free available, and Buffers, Cached, SwapCached, Shmem, Slab,
-SwapTotal, and SwapFree 0 (libgtop warns without Shmem and Slab).
+the free available, Slab the kernel heap's room used (`heap::used`),
+and Buffers, Cached, SwapCached, Shmem, SwapTotal, and SwapFree 0
+(libgtop warns without Shmem).
 `/proc/uptime` is made the same way (`pseudo::uptime`): the virtual
 clock's time since boot to the hundredth, then an idle time of 0.00
 (procps' ps exits without it). `/proc/self/maps`, looked
