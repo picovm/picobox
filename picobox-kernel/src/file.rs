@@ -102,22 +102,11 @@ impl OpenFile {
         }
     }
 
-    /// What fstat says: a tree file's stat, or an anon file's.
-    pub fn stat(&self) -> stat {
-        match &self.backing {
-            Backing::File { vnode, .. } | Backing::Dir { vnode, .. } => stat_of(vnode),
-            _ => {
-                let (ino, st, rdev) = self.anon_stat();
-                stat(ino, &st, rdev)
-            }
-        }
-    }
-
     /// An anon file's number, stat, and device number, as its fstat gives
     /// them: one name, no size, and time 0. The numbers are `fs::new_ino`'s,
     /// or `u64::MAX` (Linux's anonymous inode's), so none meets a tree
     /// file's.
-    fn anon_stat(&self) -> (u64, Stat, u32) {
+    pub(crate) fn anon_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.backing {
             // Its pipe's, which both its ends have, as Linux's.
@@ -708,7 +697,7 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 // ## Metadata
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    uaccess::write_struct(buf, &fd::hold(fd)?.borrow().stat())?;
+    uaccess::write_struct(buf, &stat_of(&as_vnode(&fd::hold(fd)?)))?;
     Ok(0)
 }
 
@@ -807,14 +796,14 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
 }
 
 /// What stat says of `vnode`. /proc's files have no size, as on Linux, and
-/// /proc/self/task's link count is 2 plus one per thread; an anon file's stat
-/// is its fstat.
+/// /proc/self/task's link count is 2 plus one per thread; an anon file's
+/// vnode has its number and stat (`as_vnode`).
 fn stat_of(vnode: &VnodeRef) -> stat {
     let n = vnode.borrow();
     let rdev = match n.body {
         Body::Dev(rdev) => rdev,
         Body::Terminal(ref pty) => crate::pty::rdev(pty),
-        Body::Anon(ref file) => return file.borrow().stat(),
+        Body::Anon(ref file) => file.borrow().anon_stat().2,
         _ => 0,
     };
     let mut st = stat(n.ino, &n.stat, rdev);

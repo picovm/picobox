@@ -352,7 +352,7 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 /// a nameless file. Followed, it is the file itself, not its path walked.
 fn fd_link(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
-    let nameless = |kind| format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
+    let nameless = |kind| format!("{kind}:[{}]", as_vnode(file).borrow().ino).into_bytes();
     let target = match &f.backing {
         Backing::File { vnode, .. } | Backing::Dir { vnode, .. } if fs::has_name(vnode) => {
             fs::path_of(vnode)
