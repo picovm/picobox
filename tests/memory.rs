@@ -75,7 +75,7 @@ fn files_are_on_the_disk() {
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 1024, "the file isn't on the disk");
     // In 2 MiB host pages: more than RAM's 256 MiB of them are the disk's.
-    let huge: usize = (ram_smaps(&vm).lines())
+    let huge: usize = (smaps(&vm).lines())
         .filter_map(|l| l.strip_prefix("AnonHugePages:"))
         .map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap())
         .sum();
