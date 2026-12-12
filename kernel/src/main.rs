@@ -18,7 +18,7 @@ const EXIT: *mut u32 = 0x1000_0008 as *mut u32; // write a code to end the VM
 
 global_asm!(
     r#"
-    .section .text.boot
+    .section .boot, "ax"        // placed first, at 0x100000 (see build.rs)
     .global _start
 _start:
     adr     x2, _start          // kernel stack grows down from our image
