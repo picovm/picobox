@@ -435,9 +435,9 @@ it is memory, and after I1 RAM's frames alone.
 
 **The next steps are plans**, in the order the user approved
 (2026-11-11), each an experiment kept only if lines and the instruction count
-agree: `SLOT` and `UPPER` and one path
-walk, built (above); the objects as a trait
-was rejected on lines, the `Kind` matches staying.
+agree: `SLOT` and `UPPER`; one path
+walk landed (above), and the objects as a trait was
+rejected on lines, the `Kind` matches staying.
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook
 commit`): a walk of the tree's inodes (resolving a path makes an inode
