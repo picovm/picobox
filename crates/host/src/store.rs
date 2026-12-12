@@ -544,19 +544,13 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
         let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
         if !path.exists() {
             eprintln!("nook: converting a layer to our format (once per layer)");
-            write_aside(&path, |f| {
-                import::layer(data, descriptor, BufWriter::new(f))?;
-                Ok(())
-            })?;
+            write_aside(&path, |f| import::layer(data, descriptor, f))?;
         }
         paths.push(path);
     }
     let etc = converted(data, "etc");
     if !etc.exists() {
-        write_aside(&etc, |f| {
-            import::etc(BufWriter::new(f))?;
-            Ok(())
-        })?;
+        write_aside(&etc, |f| Ok(import::etc(f)?))?;
     }
     paths.push(etc);
     let mut files = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;

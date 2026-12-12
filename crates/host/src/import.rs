@@ -8,7 +8,7 @@ use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
-use std::io::{Read, Seek, Write};
+use std::io::{self, BufWriter};
 use std::path::Path;
 
 /// The files every image gets, in place of its own.
@@ -20,11 +20,7 @@ const ETC: [(&str, &[u8]); 2] = [
 /// Write `out` the layer `descriptor` (a manifest's) names, in the store
 /// `data` (see `store`): decompressed as read, file contents straight to
 /// `out`.
-pub fn layer<W: Write + Seek>(
-    data: &Path,
-    descriptor: &Value,
-    out: W,
-) -> Result<W, Box<dyn Error>> {
+pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<dyn Error>> {
     let media_type = descriptor["mediaType"].as_str().unwrap_or("");
     // OCI's and Docker's names for the same thing.
     if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
@@ -32,30 +28,8 @@ pub fn layer<W: Write + Seek>(
     }
     // The pull checked every blob's digest.
     let hex = store::sha256_hex(descriptor["digest"].as_str().unwrap()).unwrap();
-    let mut tree = Builder::new(out)?;
-    apply_layer(&mut tree, flate2::read::GzDecoder::new(File::open(store::blob(data, hex))?))?;
-    Ok(tree.finish()?)
-}
-
-/// Write `out` the layer every image gets on top: docker's /etc/hosts and
-/// /etc/resolv.conf, as docker writes them into every container, whatever
-/// the image has (ubuntu's are empty, busybox has neither): localhost
-/// resolves (loopback is the guest's), and names go to docker's fallback
-/// resolvers, Google's, which are public, so the VMM's policy needs no
-/// exception for them.
-pub fn etc<W: Write + Seek>(out: W) -> Result<W, Box<dyn Error>> {
-    let mut tree = Builder::new(out)?;
-    for (path, data) in ETC {
-        let kind = tree.file(data)?;
-        tree.insert(path, Node::new(kind, 0o644));
-    }
-    Ok(tree.finish()?)
-}
-
-fn apply_layer<W: Write + Seek>(
-    tree: &mut Builder<W>,
-    layer: impl Read,
-) -> Result<(), Box<dyn Error>> {
+    let mut tree = Builder::new(BufWriter::new(out))?;
+    let layer = flate2::read::GzDecoder::new(File::open(store::blob(data, hex))?);
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
@@ -104,6 +78,23 @@ fn apply_layer<W: Write + Seek>(
         };
         tree.insert(&path, node);
     }
+    tree.finish()?;
+    Ok(())
+}
+
+/// Write `out` the layer every image gets on top: docker's /etc/hosts and
+/// /etc/resolv.conf, as docker writes them into every container, whatever
+/// the image has (ubuntu's are empty, busybox has neither): localhost
+/// resolves (loopback is the guest's), and names go to docker's fallback
+/// resolvers, Google's, which are public, so the VMM's policy needs no
+/// exception for them.
+pub fn etc(out: &mut File) -> io::Result<()> {
+    let mut tree = Builder::new(BufWriter::new(out))?;
+    for (path, data) in ETC {
+        let kind = tree.file(data)?;
+        tree.insert(path, Node::new(kind, 0o644));
+    }
+    tree.finish()?;
     Ok(())
 }
 
