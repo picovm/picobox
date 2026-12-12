@@ -284,8 +284,8 @@ fn detach(
         if n > at {
             match crate::run(&mut vm, &mut replay) {
                 Ok(Ran::Stopped) => {}
-                Ok(_) => return Err(format!("the journal has no response {n}").into()),
-                Err(e) => return Err(format!("replaying to response {n}: {e}").into()),
+                Ok(_) => return Err(format!("the journal has no event {n}").into()),
+                Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
             }
         }
         // A replay's recording goes on from what its VM was given.

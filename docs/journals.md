@@ -181,7 +181,7 @@ new environment a call on one is `ECONNRESET`, as a branch's copy's are
 (`running.md`), and new ones take numbers the guest isn't using. The
 replay to the index is checked as any replay is (above): one that
 asks past the journal's end fails, and one that exits first is "no
-response n" (either fails the start, its `<journal>.<name>` removed); one
+event n" (either fails the start, its `<journal>.<name>` removed); one
 that diverged but asks as often reaches the index in
 another state, and the new environment starts there unnoticed (a known gap; no
 state ids either).

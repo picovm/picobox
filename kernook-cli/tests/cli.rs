@@ -1578,7 +1578,7 @@ fn restore_a_checkpoint() {
     }
     let gone = nook_command().args(["restore", &file]).output().unwrap();
     let why = String::from_utf8_lossy(&gone.stderr);
-    assert!(why.contains("no such environment"), "{why}");
+    assert!(why.contains("No such file or directory"), "{why}");
     // A journal is no checkpoint (its header has no parent): it replays
     // with `--at`.
     let journal_alone = nook_command().args(["restore", &journal]).output().unwrap();
@@ -1681,11 +1681,11 @@ fn replay_a_recording_at() {
     let past = nook_command().args(["replay", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
-    assert!(why.contains("no response"), "{why}");
+    assert!(why.contains("no event"), "{why}");
     // A failed branch leaves no journal of its own.
     assert_eq!(branches_of(&journal), before);
     let huge = nook_command().args(["replay", &journal, "--at", &usize::MAX.to_string()]).output();
-    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no response"));
+    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no event"));
     // The journal of a `nook run` without -d can't go on live.
     let run = format!("{journal}.run");
     fresh(&run);
