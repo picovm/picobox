@@ -759,22 +759,26 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command (its last response a RECV's
-/// none yet, -EAGAIN, a 10 ms read bringing nothing more): then nothing
-/// more is written until a client asks.
+/// the environment's first wait for a command: init has found CONTROL
+/// empty (a RECV's none yet, -EAGAIN) twice, once before its first wait
+/// and once after the busybox entrypoint's exit (its SIGCHLD) ends that
+/// wait; then nothing more is written until a client asks. A count, as
+/// the guest is deterministic, not a pause in the writing: a VMM thread
+/// preempted between the two reads makes a pause of any length, and a
+/// 10 ms one let the second read land after a test's filling.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
-    let mut before = None;
     let none_yet = -libc::EAGAIN as i64;
+    let reads_before_the_wait = 2;
     let waiting = |journal: &[u8]| {
         picobox::journal::parse(journal).is_ok_and(|(_, events)| {
             let responses = events_of(events);
-            responses.last().is_some_and(|(result, _)| *result == none_yet)
+            let empty_reads = responses.iter().filter(|(result, _)| *result == none_yet).count();
+            empty_reads >= reads_before_the_wait
         })
     };
-    while !(waiting(&journal) && before == Some(journal.len())) {
+    while !waiting(&journal) {
         std::thread::sleep(std::time::Duration::from_millis(10));
-        before = Some(journal.len());
         read(&mut journal);
     }
     journal
