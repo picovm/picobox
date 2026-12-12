@@ -3,7 +3,7 @@
 
 use crate::builder::push;
 use crate::index::{self, Header, Link, Meta};
-use crate::{Entry, IMPLIED, Image, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, hash};
+use crate::{Entry, IMPLIED, Image, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT};
 use core::slice;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -134,7 +134,7 @@ pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a 
 /// Write the index of `layers` (each a layer's whole file, oldest first,
 /// as they lie on the disk) to `out`: the tree `merge` gives, breadth
 /// first, so that each directory's children are contiguous, in order of
-/// hash and name.
+/// name (`merge`'s).
 pub fn write_index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts on the disk.
     let mut bases = Vec::new();
@@ -143,16 +143,14 @@ pub fn write_index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
         bases.push(at);
         at += layer.span() as u64;
     }
-    // Each name's hash, the name, and what shows of it; each directory's
-    // children.
-    let mut tree: Vec<(u32, &[u8], Merged)> = vec![(hash(b""), b"", root(layers))];
+    // Each name and what shows of it; each directory's children.
+    let mut tree: Vec<(&[u8], Merged)> = vec![(b"", root(layers))];
     let mut children = Vec::new();
     let mut i = 0;
     while i < tree.len() {
         let first = tree.len();
-        let sources = core::mem::take(&mut tree[i].2.sources);
-        merge(layers, &sources, |name, m| tree.push((hash(name), name, m)));
-        tree[first..].sort_unstable_by_key(|&(hash, name, _)| (hash, name));
+        let sources = core::mem::take(&mut tree[i].1.sources);
+        merge(layers, &sources, |name, m| tree.push((name, m)));
         children.push(first..tree.len());
         i += 1;
     }
@@ -167,12 +165,12 @@ pub fn write_index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
     let mut inodes = HashMap::new();
     let mut links = Vec::new();
     let mut entries = Vec::with_capacity(tree.len());
-    for (i, &(hash, bytes, ref m)) in tree.iter().enumerate() {
+    for (i, &(bytes, ref m)) in tree.iter().enumerate() {
         let e = m.entry;
         let (size, off) = match e.mode & S_IFMT {
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
-                let dirs = kids.iter().filter(|(_, _, m)| m.entry.is_dir()).count() as u64;
+                let dirs = kids.iter().filter(|(_, m)| m.entry.is_dir()).count() as u64;
                 ((2 + dirs) << 32 | kids.len() as u64, children[i].start as u32)
             }
             S_IFLNK => (e.size, name(layers[m.layer].data(&e))?),
@@ -190,7 +188,7 @@ pub fn write_index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
         });
         let name_len = u16::try_from(bytes.len()).expect("a name longer than an index holds");
         entries.push(index::Entry {
-            hash,
+            key: index::key(bytes),
             name: name(bytes)?,
             name_len,
             meta,

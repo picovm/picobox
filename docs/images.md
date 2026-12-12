@@ -101,9 +101,9 @@ image with more than 65,536 of them fails its import, as one past the
 index's `u32` offsets would; none has come near), the files
 with hard links in a table of their own, and the names (and symlinks'
 targets) each stored once. A directory's children are contiguous and in
-order of their name's hash, then name (each entry holds its name's
-hash), so the kernel finds one name by binary search, comparing hashes
-first, and lists a directory in the same order everywhere (`files.md`);
+order of name (each entry holds its name's first four bytes, `key`), so
+the kernel finds one name by binary search, comparing those before the
+name, and lists a directory in the same order everywhere (`files.md`);
 a directory's link count is counted (2 and one per subdirectory), so
 `stat` of one needs no listing; a file's data is where it is on the
 disk, in its layer, by its first page (the layers are one after

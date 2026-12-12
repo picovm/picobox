@@ -14,8 +14,9 @@
 //!                        version <v> (`LAYER`) writes it: a cache,
 //!                        rebuilt when it changes
 //! layers/etc.<v>         the layer every image gets on top (`import::etc`)
-//! layers/<hex>.index.<v> the index of the image of manifest <hex>: its
-//!                        layers merged (`kernook_image::write_index`)
+//! layers/<hex>.index.<v>.<i>  the index of the image of manifest <hex>:
+//!                        its layers merged (`kernook_image::write_index`),
+//!                        as index version <i> (`INDEX`) writes it
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -528,6 +529,10 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box
 /// `import` adds), since layers are kept under it.
 const LAYER: u32 = 7;
 
+/// What `write_index` writes: bump it when that changes, since indexes
+/// are kept under it (and `LAYER`, as they are made of the layers).
+const INDEX: u32 = 10;
+
 /// Our layer of the layer blob `hex` (or `etc`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.{LAYER}"))
@@ -535,7 +540,7 @@ fn converted(data: &Path, hex: &str) -> PathBuf {
 
 /// The index of the image of manifest `hex`.
 fn indexed(data: &Path, hex: &str) -> PathBuf {
-    data.join("layers").join(format!("{hex}.index.{LAYER}"))
+    data.join("layers").join(format!("{hex}.index.{LAYER}.{INDEX}"))
 }
 
 /// Our files of the image of manifest `hex`, as a VM's disk has them: its
@@ -823,5 +828,22 @@ mod tests {
         assert_eq!(t, 1_786_773_659_266_462_882);
         assert_eq!(unix_ns("2024-02-29T12:00:00.5Z"), Some(1_709_208_000_500_000_000));
         assert_eq!(unix_ns("2026-08-15T06:00:59+02:00"), None);
+    }
+
+    /// The sources each cached format comes from, by their digest: a
+    /// change to one fails this until its version is bumped (or, for a
+    /// change that writes the same bytes, the digest is pinned anew).
+    #[test]
+    fn a_format_change_bumps_its_version() {
+        let digest = |sources: &[&str]| sha256(sources.concat().as_bytes())[..16].to_owned();
+        let layer = [
+            include_str!("../../image/src/lib.rs"),
+            include_str!("../../image/src/builder.rs"),
+            include_str!("import.rs"),
+        ];
+        let index =
+            [include_str!("../../image/src/index.rs"), include_str!("../../image/src/merge.rs")];
+        assert_eq!((LAYER, digest(&layer).as_str()), (7, "813d2400306e2d9a"));
+        assert_eq!((INDEX, digest(&index).as_str()), (10, "937e3e91f2d38f0d"));
     }
 }

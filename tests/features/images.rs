@@ -4,7 +4,7 @@
 
 use host::{Exit, Mmap};
 use kernook_image::index::Index;
-use kernook_image::{Image, hash, merge, root};
+use kernook_image::{Image, merge, root};
 use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
@@ -131,7 +131,7 @@ fn busybox_files() {
 fn inode_numbers_are_index_entries() {
     let (index, _) = busybox().split_last().unwrap();
     let index = unsafe { Index::at(index.as_ptr()) };
-    let at = |dir, name: &str| index.find(dir, hash(name.as_bytes()), name.as_bytes()).unwrap();
+    let at = |dir, name: &str| index.find(dir, name.as_bytes()).unwrap();
     let root = &index.entries[0];
     let ((bin, bin_entry), (_, etc)) = (at(root, "bin"), at(root, "etc"));
     let inos = [index.link(at(etc, "hosts").0).0, index.link(at(bin_entry, "sh").0).0, bin];
@@ -156,18 +156,19 @@ fn two_runs_are_the_same() {
     assert_eq!(run(), first);
 }
 
-/// A directory lists in order of its names' hash, then name, as ext4's
-/// (not docker's: its order is the file system's): one read from the
-/// index as the listing reads it, one after a lookup in it, one changed
-/// since it was read, and one made here.
+/// A directory lists in order of its names, sorted (not docker's: its
+/// order is the file system's): one read from the index as the listing
+/// reads it, one after a lookup in it, one changed since it was read (a
+/// name added, one of the image's removed), and one made here.
 #[test]
-fn directories_list_by_hash() {
+fn directories_list_by_name() {
     let python = image(&reference("python"));
     let script = "import os\n\
         print(*os.listdir('/etc'))\n\
         os.stat('/usr/local/bin/python3')\n\
         print(*os.listdir('/usr/local/bin'))\n\
         open('/etc/0new', 'w').close()\n\
+        os.remove('/etc/passwd')\n\
         print(*os.listdir('/etc'))\n\
         os.mkdir('/tmp/d')\n\
         for n in ['b', 'a', '10', '2']: open('/tmp/d/' + n, 'w').close()\n\
@@ -177,10 +178,9 @@ fn directories_list_by_hash() {
     let lists: Vec<Vec<&str>> = out.output.lines().map(|l| l.split(' ').collect()).collect();
     assert_eq!(lists.len(), 4, "{}", out.output);
     for list in &lists {
-        let mut ordered = list.clone();
-        ordered.sort_by_key(|n| (hash(n.as_bytes()), *n));
-        assert_eq!(*list, ordered);
+        assert!(list.is_sorted(), "{list:?}");
     }
+    assert!(lists[0].contains(&"passwd") && !lists[2].contains(&"passwd"), "{}", out.output);
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 

@@ -11,7 +11,7 @@
 //! poll.rs.
 
 use crate::fd::{self, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, is_dir, lookup, start};
+use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, lookup, start};
 use crate::time::SEC;
 use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
@@ -54,7 +54,7 @@ impl OpenFile {
             Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
             Kind::Socket(socket) => net::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
-            Kind::Dir { .. } => return Err(EISDIR),
+            Kind::Dir(_) => return Err(EISDIR),
             _ => 0,
         };
         Ok(n as u64)
@@ -136,14 +136,12 @@ impl OpenFile {
     }
 }
 
-/// A listing of a directory by getdents64: its names as the listing
-/// started (at `pos` 0, or a position sought to), in order (by hash, then
-/// name: `kernook_image::hash`), and the next
-/// one at `pos`, so entries removed meanwhile don't make it skip others.
+/// A listing of a directory by getdents64, in order of name: the last
+/// name it gave, at `pos`, so it goes on after that name though names
+/// were removed meanwhile (`rm -r` deleting as it reads).
 struct DirCursor {
     pos: u64,
-    names: Vec<Rc<[u8]>>,
-    next: usize,
+    last: Option<Vec<u8>>,
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
@@ -171,7 +169,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW.
         Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
-        Kind::Dir { .. } if writable => return Err(EISDIR),
+        Kind::Dir(_) if writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
             d.truncate(0);
@@ -224,7 +222,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let mut f = f.borrow_mut();
     let size = match &f.node.borrow().kind {
         Kind::File(d) => d.len() as i64,
-        Kind::Dir { .. } => 0,
+        Kind::Dir(_) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
         _ => return Err(ESPIPE),
@@ -264,61 +262,55 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let file = fd::get(fd)?;
     let dir = file.borrow().node.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
-    // `entries` borrows the directory (the root is its own parent).
+    // the listing borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
     // /proc/self/fd's: the fds open as it is read, as Linux lists them
     // (this one among them, so before it is borrowed for writing).
     let links;
-    let dir_entries;
-    let mut sorted = Vec::new();
-    let entries = if matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)) {
+    let dir_names;
+    let names: &fs::Dir = if matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)) {
         links = fs::proc_fd_entries();
         &links
     } else {
-        dir_entries = fs::listing(&dir, &mut sorted)?;
-        &*dir_entries
+        dir_names = fs::dir_of(&dir)?;
+        &dir_names
     };
     let f = &mut *file.borrow_mut();
-    if !f.cursor.as_ref().is_some_and(|c| c.pos == f.pos) {
-        // Read from the index just now, the directory gave every name, in
-        // order; else they are sorted so: by hash, then name.
-        if sorted.len() != entries.len() {
-            sorted = entries.keys().cloned().collect();
-            sorted.sort_by_cached_key(|name| (kernook_image::hash(name), name.clone()));
-        }
-        let next = f.pos.saturating_sub(DOTS) as usize;
-        f.cursor = Some(DirCursor { pos: f.pos, names: sorted, next });
-    }
-    let cursor = f.cursor.as_mut().unwrap();
+    // Going on where it was; else from the start, to the position sought.
+    let (mut last, skip) = match f.cursor.take() {
+        Some(c) if c.pos == f.pos => (c.last, 0),
+        _ => (None, f.pos.saturating_sub(DOTS) as usize),
+    };
+    let mut rest = names.list(last.as_deref()).skip(skip);
     let out = user::bytes_mut(buf, len as usize)?;
     let mut used = 0;
-    loop {
-        let (ino, mode, name, next): (u64, u32, &[u8], usize) = match f.pos {
-            0 => (dir_ino, S_IFDIR, b".", cursor.next),
-            1 => (parent_ino, S_IFDIR, b"..", cursor.next),
-            _ => {
-                let mut rest = cursor.names.iter().enumerate().skip(cursor.next);
-                // Names removed since the listing started are skipped.
-                match rest.find_map(|(i, name)| entries.get(name).map(|node| (i, name, node))) {
-                    Some((i, name, node)) => {
-                        (node.borrow().ino, node.borrow().mode, &name[..], i + 1)
-                    }
-                    None => break,
-                }
-            }
+    let mut given = None;
+    let full = loop {
+        let (name, ino, mode) = match f.pos {
+            0 => (&b"."[..], dir_ino, S_IFDIR),
+            1 => (&b".."[..], parent_ino, S_IFDIR),
+            _ => match rest.next() {
+                Some(next) => next,
+                None => break false,
+            },
         };
         // The name ends in a NUL, and records are padded to 8 bytes.
         let reclen = (NAME + name.len() + 1).next_multiple_of(8);
         if used + reclen > out.len() {
-            return if used == 0 { Err(EINVAL) } else { Ok(used as u64) };
+            break true;
         }
         dirent(&mut out[used..used + reclen], ino, f.pos + 1, mode, name);
         used += reclen;
         f.pos += 1;
-        cursor.pos = f.pos;
-        cursor.next = next;
+        if f.pos > DOTS {
+            given = Some(name);
+        }
+    };
+    if let Some(name) = given {
+        last = Some(name.to_vec());
     }
-    Ok(used as u64)
+    f.cursor = Some(DirCursor { pos: f.pos, last });
+    if full && used == 0 { Err(EINVAL) } else { Ok(used as u64) }
 }
 
 /// One getdents64 record (struct linux_dirent64) filling `rec`: `next` is
@@ -447,14 +439,7 @@ fn stat(node: &NodeRef) -> stat {
     match &n.kind {
         Kind::File(d) => st.st_size = d.len() as _,
         Kind::Symlink(t) => st.st_size = t.len() as _,
-        Kind::Dir { entries, unread } => {
-            st.st_size = 4096;
-            // Its name, its ".", and each subdirectory's "..": the index
-            // counted them for a directory not read yet.
-            if unread.is_none() {
-                st.st_nlink = 2 + entries.values().filter(|c| is_dir(c)).count() as u64;
-            }
-        }
+        Kind::Dir(_) => st.st_size = 4096,
         // 2 and one per thread, as Linux's.
         Kind::Proc(ProcFile::Task) => st.st_nlink = 2 + crate::proc::threads() as u64,
         _ => {}
@@ -558,7 +543,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     let (to, new) = parent_of(newdirfd, new)?;
     match flags as u32 {
         0 => fs::rename(&from, old, &to, new)?,
-        RENAME_NOREPLACE if fs::entries(&to)?.contains_key(new) => return Err(EEXIST),
+        RENAME_NOREPLACE if fs::child(&to, new).is_ok() => return Err(EEXIST),
         RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
         _ => {
             crate::vmm::missing(format_args!("renameat2's flags {flags:#x}"));

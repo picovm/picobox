@@ -111,8 +111,8 @@ fn apply_layer<W: Write + Seek>(
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
-    use kernook_image::index::Index;
-    use kernook_image::{Image, Merged, S_IFDIR, S_IFLNK, S_IFMT, hash, merge, root};
+    use kernook_image::index::{Index, key};
+    use kernook_image::{Image, Merged, S_IFDIR, S_IFLNK, S_IFMT, merge, root};
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -233,11 +233,10 @@ mod tests {
         fn check(&self, dir: &Merged, at: u32) {
             let index = self.index();
             let at = &index.entries[at as usize];
-            let mut entries = self.entries(dir);
-            entries.sort_by_key(|(n, _)| (hash(n.as_bytes()), n.clone()));
+            let entries = self.entries(dir);
             let names: Vec<&[u8]> = index.children(at).iter().map(|e| index.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
-            assert!(index.children(at).iter().all(|e| e.hash == hash(index.name(e))));
+            assert!(index.children(at).iter().all(|e| e.key == key(index.name(e))));
             let dirs = entries.iter().filter(|(_, m)| m.entry.is_dir()).count();
             assert_eq!(at.dir_nlink() as usize, 2 + dirs);
             for (i, ((name, m), e)) in (at.off..).zip(entries.iter().zip(index.children(at))) {
@@ -328,8 +327,8 @@ mod tests {
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).entry, img.lookup(&["bin", "sh"]).entry);
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
         let index = img.index();
-        let (_, bin) = index.find(&index.entries[0], hash(b"bin"), b"bin").unwrap();
-        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(bin, hash(name), name));
+        let (_, bin) = index.find(&index.entries[0], b"bin").unwrap();
+        let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| index.find(bin, name));
         let [(bb, _), (sh, _)] = [bb.unwrap(), sh.unwrap()];
         assert_eq!(index.link(bb), index.link(sh), "in the index too");
         assert_eq!(index.link(bb), (bb.min(sh), 2), "its first entry");

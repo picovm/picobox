@@ -11,32 +11,37 @@ and polling live here too.
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
-directory's entries are read from the image's index (its layers merged:
-`images.md`) the first time it is listed or changed; a lookup before
-then finds its one name there by binary search (`fs::child`; a
-directory's children are in order, below) and makes that node alone, so running
-`/bin/sh` doesn't make busybox's 400 others (startup 0.9M to 0.1M guest
-instructions), and a read later keeps the nodes made; `stat` of a
-directory not read yet takes its link count from the index; and
-a file's data is its pages on the disk: a file from the image is written
+directory's names are the image's index's (its layers merged:
+`images.md`), read in place, under the program's changes; a lookup
+finds its one name there by binary search (`fs::child`; below) and
+makes that node alone, so running `/bin/sh` doesn't make busybox's 400
+others (startup 0.9M to 0.1M guest instructions), and a listing makes
+none; and a file's data is its pages on the disk: a file from the image is written
 in its pages there, and its pages past them, or a new file's, are frames
-of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so the guest writes no
+of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are the index's entry indices plus one (a hard link's are its
 first entry's), then a counter from there, so an image's are the same
 whatever a run did first, and small (git keeps 32 bits of them). A
-directory lists in order of its names' hash, then name, as ext4 orders a
-directory (`kernook_image::hash`, FxHash's, unseeded, so runs repeat),
-the index's order, in which a lookup there compares hashes before
-names. In the tree a directory's entries are a hash map (`hashbrown`,
-with `rustc-hash`'s fixed hasher; `fs::Entries`) for lookups, and
-`getdents64` lists them from the copy of the names it takes as a
-listing starts (at 0, or a position sought to: `DirCursor`; a directory
-read from the index by that listing gives them in order, otherwise they
-are sorted so), skipping names removed since, so entries removed
-meanwhile (`rm -r` deleting as it reads) don't make it skip others, and
-names added meanwhile wait for the next listing; `.` carries its
+directory is an overlay (`fs::Dir`): its children in the index, sorted
+by name and read where they are mapped, under a `BTreeMap` of what the
+program changed (a name added, to its node; an image name removed, to
+None) and of the nodes lookups made of the image's names, whose keys
+are borrowed from the index; a directory the program made has only the
+map. A lookup tries the map, then binary-searches the index's children,
+comparing each entry's first four name bytes (`index::key`, kept in the
+entry, bbtree's inline keys) before the name, and keeps the node it
+made. A directory lists in order of name, the same everywhere:
+`getdents64` merges the index's children with the map, an image name
+there replaced by what the map says, giving inode and type from the
+index for a name with no node (making none), and goes on after the last
+name it gave (`DirCursor`; from the start, counting, at a position sought
+to), so entries removed meanwhile (`rm -r` deleting as it reads) don't
+make it skip others, and a name added meanwhile is listed if it sorts
+after that one. A directory's link count is kept on its node (the
+index's, then one more or fewer as a subdirectory is named or not);
+`.` carries its
 directory's inode (glibc's readdir skips inode 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at boot,
 and `/dev/shm`, where glibc keeps POSIX semaphores (Python's

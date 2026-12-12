@@ -41,7 +41,7 @@
 //! An index is the image as the guest sees it, its layers merged as the
 //! OCI image spec merges them (`merge`), in a format of its own
 //! (index.rs): no whiteouts and no flags, a directory's children in order
-//! of their names' `hash`, then name, as ext4 orders a directory, and its
+//! of name, and its
 //! files' data the layers', on the disk, where the layers lie one after
 //! another, each from a page boundary, and the index after them.
 
@@ -199,13 +199,4 @@ impl<'a> Image<'a> {
         }
         None
     }
-}
-
-/// A name's hash, the order of an index's directory: FxHash's, unseeded,
-/// so the same in every build and run.
-pub fn hash(name: &[u8]) -> u32 {
-    use core::hash::Hasher;
-    let mut hasher = rustc_hash::FxHasher::default();
-    hasher.write(name);
-    (hasher.finish() >> 32) as u32
 }

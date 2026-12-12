@@ -1,22 +1,22 @@
 //! The file system: one in-memory tree that starts as the image (the
 //! image's index, which merges its layers, after them past RAM's end)
-//! and is filled in lazily. A directory's entries are read from the index the first time
-//! it is listed or changed, and a lookup before then makes only the node
-//! it finds (`child`); a file's data is its pages, a layer's written in
-//! place (`Data`). Deleting just
-//! removes the node, so the guest writes no whiteouts, and since the tree
-//! lives in guest memory, a fork of the VM copies it too.
+//! and is filled in lazily. A directory is its names in the index, read
+//! in place, under the program's changes to them (`Dir`); a lookup makes
+//! only the node it finds (`child`); a file's data is its pages, a
+//! layer's written in place (`Data`). Deleting just removes the name, so
+//! the guest writes no whiteouts, and since the tree lives in guest
+//! memory, a fork of the VM copies it too.
 
 use crate::file::FileRef;
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
 use crate::{Global, Result, fd};
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
-use core::hash::BuildHasherDefault;
-use core::ops::Range;
+use core::ops::{Bound, Range};
 use kernook_abi::{STDERR, STDOUT};
 use kernook_image::index::{Entry, Index};
 use linux_raw_sys::errno::*;
@@ -29,8 +29,8 @@ pub const MAX_SYMLINKS: u32 = 40;
 
 pub struct Node {
     pub ino: u64,
-    /// Names of a file or symlink (hard links); a directory's, as the
-    /// index counts them, until it is read (then `stat` counts them).
+    /// Names of a file or symlink (hard links); a directory's: its name,
+    /// its ".", and each subdirectory's "..".
     pub nlink: u32,
     /// File type and permissions, as in `st_mode`.
     pub mode: u32,
@@ -47,12 +47,7 @@ pub struct Node {
 pub enum Kind {
     File(Data),
     Symlink(Vec<u8>),
-    /// `unread`: the directory's entry in the index until its entries
-    /// there are all in `entries`.
-    Dir {
-        entries: Entries,
-        unread: Option<u32>,
-    },
+    Dir(Dir),
     Dev(Dev),
     /// A pipe's end.
     Pipe(crate::pipe::Stream),
@@ -67,11 +62,111 @@ pub enum Kind {
     Fifo(crate::pipe::PipeRef),
 }
 
-/// A directory's entries, by hash: lookups are most of a directory's use
-/// (the measurements). `getdents` lists a copy of the names, in order (by
-/// hash, then name, as the index). The
-/// hasher is fixed, so runs repeat.
-pub type Entries = hashbrown::HashMap<Rc<[u8]>, NodeRef, BuildHasherDefault<rustc_hash::FxHasher>>;
+/// A directory: its children in the index (`image`'s, sorted by name,
+/// read in place), the nodes made of them, by position (a lookup's, or
+/// another moved to the name), and the program's changes. Each part is
+/// made when first needed, so that a node stays in a 128-byte block.
+pub struct Dir {
+    /// Its entry in the index; None for one the program made.
+    image: Option<u32>,
+    /// The image name last looked up, by position: looked up again first.
+    hint: u32,
+    nodes: Box<[Option<NodeRef>]>,
+    changes: Option<Box<Changes>>,
+}
+
+#[derive(Default)]
+struct Changes {
+    /// The image's names removed, by position.
+    gone: Vec<bool>,
+    /// The names it added, none of them the image's.
+    added: BTreeMap<Box<[u8]>, NodeRef>,
+}
+
+impl Dir {
+    fn new(image: Option<u32>) -> Dir {
+        Dir { image, hint: 0, nodes: Box::new([]), changes: None }
+    }
+
+    fn changes(&mut self) -> &mut Changes {
+        self.changes.get_or_insert_default()
+    }
+
+    fn added(&self, name: &[u8]) -> Option<&NodeRef> {
+        self.changes.as_ref()?.added.get(name)
+    }
+
+    /// Its entry in the index, if it has one.
+    fn entry(&self) -> Option<&'static Entry> {
+        let index: &'static Index = INDEX.get();
+        self.image.map(|at| &index.entries[at as usize])
+    }
+
+    /// Where `name` is among the image's names, by binary search.
+    fn search(&self, name: &[u8]) -> core::result::Result<usize, usize> {
+        self.entry().map_or(Err(0), |dir| INDEX.get().search(dir, name))
+    }
+
+    /// The node of the image's name `at`, if one is made (`nodes` made
+    /// now if it isn't).
+    fn node(&mut self, at: usize) -> &mut Option<NodeRef> {
+        if self.nodes.is_empty() {
+            self.nodes = alloc::vec![None; self.entry().unwrap().children()].into();
+        }
+        &mut self.nodes[at]
+    }
+
+    fn is_gone(&self, at: usize) -> bool {
+        self.changes.as_ref().is_some_and(|c| c.gone.get(at).copied().unwrap_or(false))
+    }
+
+    /// Mark the image's name `at` removed, or there again.
+    fn set_gone(&mut self, at: usize, gone: bool) {
+        let children = self.entry().unwrap().children();
+        let changes = self.changes();
+        if changes.gone.is_empty() {
+            changes.gone = alloc::vec![false; children];
+        }
+        changes.gone[at] = gone;
+    }
+
+    /// Its names in order, after `after`: each one's name, inode, and
+    /// mode (an image name's from the index, making no node).
+    pub fn list<'a>(
+        &'a self,
+        after: Option<&[u8]>,
+    ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
+        let index: &'static Index = INDEX.get();
+        let (first, image) = self.entry().map_or((0, &[][..]), |d| (d.off, index.children(d)));
+        let skip = after.map_or(0, |name| self.search(name).map_or_else(|at| at, |at| at + 1));
+        let mut image = (skip..image.len())
+            .filter(move |&i| !self.is_gone(i))
+            .map(move |i| (i, &image[i]))
+            .peekable();
+        let after = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let added =
+            self.changes.as_ref().map(|c| c.added.range::<[u8], _>((after, Bound::Unbounded)));
+        let mut added = added.into_iter().flatten().peekable();
+        core::iter::from_fn(move || {
+            let from_image = match (image.peek(), added.peek()) {
+                (None, None) => return None,
+                (Some((_, e)), Some((name, _))) => index.name(e) < &name[..],
+                (from_image, _) => from_image.is_some(),
+            };
+            if !from_image {
+                let (name, node) = added.next().unwrap();
+                return Some((&name[..], node.borrow().ino, node.borrow().mode));
+            }
+            let (i, e) = image.next().unwrap();
+            if let Some(Some(node)) = self.nodes.get(i) {
+                return Some((index.name(e), node.borrow().ino, node.borrow().mode));
+            }
+            let at = first + i as u32;
+            let ino = if index.meta(e).mode & S_IFMT == S_IFDIR { at } else { index.link(at).0 };
+            Some((index.name(e), ino as u64 + 1, index.meta(e).mode))
+        })
+    }
+}
 
 /// A regular file's contents, in frames, which mappings of the file map
 /// too: a file from the image starts as its pages there (its own, as
@@ -292,7 +387,7 @@ fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
         return node.clone();
     }
     let kind = match meta.mode & S_IFMT {
-        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: Some(at) },
+        S_IFDIR => Kind::Dir(Dir::new(Some(at))),
         S_IFLNK => Kind::Symlink(index.target(e).to_vec()),
         // Its data is in its layer, from page `off`.
         _ => {
@@ -318,7 +413,7 @@ fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
 }
 
 pub fn empty_dir() -> Kind {
-    Kind::Dir { entries: Entries::default(), unread: None }
+    Kind::Dir(Dir::new(None))
 }
 
 /// A node not (yet) in the tree.
@@ -327,7 +422,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
     let ino = *NEXT_INO.get();
     Rc::new(RefCell::new(Node {
         ino,
-        nlink: 1,
+        nlink: if matches!(kind, Kind::Dir(_)) { 2 } else { 1 },
         mode,
         uid: 0,
         gid: 0,
@@ -338,53 +433,75 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
 }
 
 pub fn is_dir(node: &NodeRef) -> bool {
-    matches!(node.borrow().kind, Kind::Dir { .. } | Kind::Proc(ProcFile::Fd | ProcFile::Task))
+    matches!(node.borrow().kind, Kind::Dir(_) | Kind::Proc(ProcFile::Fd | ProcFile::Task))
 }
 
-/// A directory's entries, read from the index the first time it is listed
-/// or changed (a lookup alone uses `child`), the nodes lookups made kept.
-pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, Entries>> {
-    listing(dir, &mut Vec::new())
+/// A directory node's `Dir`.
+pub fn dir_of(node: &NodeRef) -> Result<RefMut<'_, Dir>> {
+    RefMut::filter_map(node.borrow_mut(), |n| match &mut n.kind {
+        Kind::Dir(dir) => Some(dir),
+        _ => None,
+    })
+    .map_err(|_| ENOTDIR)
 }
 
-/// The same, and if they are read now, their names in `sorted`, in the
-/// index's order, so a listing needn't sort them.
-pub fn listing<'a>(dir: &'a NodeRef, sorted: &mut Vec<Rc<[u8]>>) -> Result<RefMut<'a, Entries>> {
-    let mut node = dir.borrow_mut();
-    let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
-    if let Some(at) = unread.take() {
-        let index = *INDEX.get();
-        // Names looked up already keep their nodes.
-        let dir_entry = &index.entries[at as usize];
-        for (i, e) in (dir_entry.off..).zip(index.children(dir_entry)) {
-            let name: Rc<[u8]> = index.name(e).into();
-            entries.entry(name.clone()).or_insert_with(|| from_image(i, e, Rc::downgrade(dir)));
-            sorted.push(name);
+/// `dir`'s entry `name`: the program's, else the index's, by binary
+/// search there, its node made now and kept (none for the names beside
+/// it).
+pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
+    let mut d = dir_of(dir)?;
+    if let Some(node) = d.added(name) {
+        return Ok(node.clone());
+    }
+    let index: &'static Index = INDEX.get();
+    if let (Some(Some(node)), Some(dir_entry)) = (d.nodes.get(d.hint as usize), d.entry()) {
+        let e = &index.children(dir_entry)[d.hint as usize];
+        if index.order(e, kernook_image::index::key(name), name).is_eq() {
+            return Ok(node.clone());
         }
     }
-    Ok(RefMut::map(node, |n| match &mut n.kind {
-        Kind::Dir { entries, .. } => entries,
-        _ => unreachable!(),
-    }))
+    let at = d.search(name).map_err(|_| ENOENT)?;
+    if d.is_gone(at) {
+        return Err(ENOENT);
+    }
+    d.hint = at as u32;
+    let dir_entry = d.entry().unwrap();
+    let node = d.node(at).get_or_insert_with(|| {
+        let e = &INDEX.get().children(dir_entry)[at];
+        from_image(dir_entry.off + at as u32, e, Rc::downgrade(dir))
+    });
+    Ok(node.clone())
 }
 
-/// `dir`'s entry `name`. Unread, the directory gives that one alone, by
-/// binary search in the index: a lookup makes no nodes for the names
-/// beside it. What changes a directory reads it all first (`entries`), so
-/// its unread names are the index's as they were.
-pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
-    let mut node = dir.borrow_mut();
-    let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
-    if let Some(child) = entries.get(name) {
-        return Ok(child.clone());
+/// Give `node` the name `name` in `dir`, where it is free.
+fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
+    if is_dir(&node) {
+        dir.borrow_mut().nlink += 1;
     }
-    let index = *INDEX.get();
-    let found = unread
-        .and_then(|at| index.find(&index.entries[at as usize], kernook_image::hash(name), name));
-    let (at, e) = found.ok_or(ENOENT)?;
-    let child = from_image(at, e, Rc::downgrade(dir));
-    entries.insert(name.into(), child.clone());
-    Ok(child)
+    let mut d = dir_of(dir).unwrap();
+    match d.search(name) {
+        Ok(at) => {
+            d.set_gone(at, false);
+            *d.node(at) = Some(node);
+        }
+        Err(_) => drop(d.changes().added.insert(name.into(), node)),
+    }
+}
+
+/// Take away `dir`'s name `name`, whose node is made.
+fn unname(dir: &NodeRef, name: &[u8]) {
+    let mut d = dir_of(dir).unwrap();
+    let node = match d.search(name) {
+        Ok(at) => {
+            d.set_gone(at, true);
+            d.node(at).take().unwrap()
+        }
+        Err(_) => d.changes().added.remove(name).unwrap(),
+    };
+    drop(d);
+    if is_dir(&node) {
+        dir.borrow_mut().nlink -= 1;
+    }
 }
 
 pub fn parent(node: &NodeRef) -> NodeRef {
@@ -488,13 +605,13 @@ pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeR
 /// (then `node` isn't called: a new node would take an inode number and
 /// read the clock).
 fn add(dir: &NodeRef, name: &[u8], node: impl FnOnce() -> NodeRef) -> Result<NodeRef> {
-    let mut entries = entries(dir)?;
-    if entries.contains_key(name) {
-        return Err(EEXIST);
+    match child(dir, name) {
+        Ok(_) => return Err(EEXIST),
+        Err(ENOENT) => {}
+        Err(e) => return Err(e),
     }
     let node = node();
-    entries.insert(name.into(), node.clone());
-    drop(entries);
+    name_it(dir, name, node.clone());
     touch(dir);
     Ok(node)
 }
@@ -506,14 +623,14 @@ pub fn touch(node: &NodeRef) {
 /// Remove `name` from `dir`: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
 pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
-    let node = entries(dir)?.get(name).cloned().ok_or(ENOENT)?;
+    let node = child(dir, name)?;
     match (is_dir(&node), want_dir) {
         (true, false) => return Err(EISDIR),
         (false, true) => return Err(ENOTDIR),
-        (true, true) if !entries(&node)?.is_empty() => return Err(ENOTEMPTY),
+        (true, true) if dir_of(&node)?.list(None).next().is_some() => return Err(ENOTEMPTY),
         _ => {}
     }
-    entries(dir)?.remove(name);
+    unname(dir, name);
     touch(dir);
     let mut n = node.borrow_mut();
     n.nlink = n.nlink.saturating_sub(1);
@@ -545,20 +662,19 @@ fn under(dir: &NodeRef, node: &NodeRef) -> bool {
 }
 
 pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
-    let node = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
+    let node = child(from, old)?;
     if is_dir(&node) && under(to, &node) {
         return Err(EINVAL);
     }
-    let existing = entries(to)?.get(new).cloned(); // not in the `if let`: that would keep `to` borrowed
-    if let Some(existing) = existing {
-        if Rc::ptr_eq(&existing, &node) {
-            return Ok(());
-        }
-        remove(to, new, is_dir(&node))?;
+    match child(to, new) {
+        Ok(existing) if Rc::ptr_eq(&existing, &node) => return Ok(()),
+        Ok(_) => remove(to, new, is_dir(&node))?,
+        Err(ENOENT) => {}
+        Err(e) => return Err(e),
     }
-    entries(from)?.remove(old);
+    unname(from, old);
     node.borrow_mut().parent = Rc::downgrade(to);
-    entries(to)?.insert(new.into(), node);
+    name_it(to, new, node);
     touch(from);
     touch(to);
     Ok(())
@@ -576,9 +692,9 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     }
     // Its parent is where it was made or last moved to; its name there may
     // be gone (removed, though open or still linked elsewhere).
-    let entries = entries(&parent).unwrap();
-    let name = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir));
-    path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _)| name));
+    let d = dir_of(&parent).unwrap();
+    let name = d.list(None).find(|&(_, ino, _)| ino == dir.borrow().ino);
+    path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _, _)| name));
     path
 }
 
@@ -654,9 +770,11 @@ pub fn proc_maps() -> Result<NodeRef> {
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
-pub fn proc_fd_entries() -> Entries {
+pub fn proc_fd_entries() -> Dir {
     let link = |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node)));
-    fd::open_fds().map(|(n, file)| (alloc::format!("{n}").as_bytes().into(), link(file))).collect()
+    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
+    let added = fds.collect();
+    Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::new(None) }
 }
 
 /// What /proc/self/fd/N links to: its file's path, or Linux's

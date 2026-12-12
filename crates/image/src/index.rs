@@ -10,6 +10,7 @@
 //! names     names and symlinks' targets, each once
 //! ```
 
+use core::cmp::Ordering;
 use core::mem::size_of;
 use core::slice;
 
@@ -22,13 +23,14 @@ pub struct Header {
     pub names: u32,
 }
 
-/// One name of the merged tree: 32 bytes, so a page holds 128.
+/// One name of the merged tree: 40 bytes, so a page holds 102.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Entry {
-    /// The name's `hash`: a directory's children are in its order, then
-    /// the name's.
-    pub hash: u32,
+    /// The name's first eight bytes, big-endian, zeros past its end
+    /// (`key`): a search compares them before the name, which it reads
+    /// only on a tie (bbtree's inline keys).
+    pub key: u64,
     /// The name, in the names.
     pub name: u32,
     pub name_len: u16,
@@ -44,7 +46,7 @@ pub struct Entry {
 }
 
 pub const ENTRY: usize = size_of::<Entry>();
-const _: () = assert!(ENTRY == 32);
+const _: () = assert!(ENTRY == 40);
 
 #[repr(C)]
 pub struct Meta {
@@ -128,13 +130,26 @@ impl<'a> Index<'a> {
         &self.entries[dir.off as usize..][..dir.children()]
     }
 
-    /// `dir`'s child `name`, whose `hash` is `hash`, by binary search: its
-    /// index and its entry.
-    pub fn find(&self, dir: &Entry, hash: u32, name: &[u8]) -> Option<(u32, &'a Entry)> {
-        let children = self.children(dir);
-        let order = |e: &Entry| e.hash.cmp(&hash).then_with(|| self.name(e).cmp(name));
-        let at = children.binary_search_by(order).ok()?;
-        Some((dir.off + at as u32, &children[at]))
+    /// `dir`'s child `name`, by binary search: its index and its entry.
+    pub fn find(&self, dir: &Entry, name: &[u8]) -> Option<(u32, &'a Entry)> {
+        let at = self.search(dir, name).ok()?;
+        Some((dir.off + at as u32, &self.children(dir)[at]))
+    }
+
+    /// Where `name` is among `dir`'s children (sorted by name), or would
+    /// be, by binary search, comparing keys before names.
+    pub fn search(&self, dir: &Entry, name: &[u8]) -> Result<usize, usize> {
+        let key = key(name);
+        self.children(dir).binary_search_by(|e| self.order(e, key, name))
+    }
+
+    /// Where `e` is from `name`, whose `key` is `key`: two names of at
+    /// most eight bytes with one key are the same, unread.
+    pub fn order(&self, e: &Entry, key: u64, name: &[u8]) -> Ordering {
+        e.key.cmp(&key).then_with(|| match name.len() <= 8 && e.name_len <= 8 {
+            true => Ordering::Equal,
+            false => self.name(e).cmp(name),
+        })
     }
 
     /// File `index`'s inode (its first entry) and link count.
@@ -144,4 +159,13 @@ impl<'a> Index<'a> {
             Err(_) => (index, 1),
         }
     }
+}
+
+/// A name's first eight bytes as a number, in their order: a shorter name
+/// is padded with zeros, which no name holds.
+pub fn key(name: &[u8]) -> u64 {
+    let mut bytes = [0; 8];
+    let n = name.len().min(8);
+    bytes[..n].copy_from_slice(&name[..n]);
+    u64::from_be_bytes(bytes)
 }
