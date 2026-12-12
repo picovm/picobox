@@ -308,7 +308,10 @@ fn fuzz_from(args: &str) {
 /// then is EFAULT, where Linux writes none (a known difference from Linux).
 #[test]
 fn a_fault_absorbed_mid_copy_out() {
-    let (out, log) = vm_log(&image(&program("badptr")), &["/prog", "in-vm"], &[], "/", None);
+    // An image of its own: badptr's test makes one of that name at once.
+    let bytes = fs::read(program("badptr")).unwrap();
+    let image = image_of("badptr-in-vm", &[("prog", Content::File(&bytes, 0o755))]);
+    let (out, log) = vm_log(&image, &["/prog", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     let expected = "stdout from a buffer into a gap: EFAULT true\n\
         a pipe from a buffer into a gap: EFAULT true, it holds 5000\n";
