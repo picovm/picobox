@@ -106,6 +106,17 @@ fn stuck_processes_are_killed() {
     );
 }
 
+/// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
+/// TSC (so not compared with the host): see timer.rs.
+#[test]
+fn timer() {
+    let out = run_in_vm(program!("timer"));
+    assert_eq!(
+        (out.output.as_str(), out.exit),
+        ("advances: true\nsteps vary: true\n", Exit::Code(0))
+    );
+}
+
 /// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).
 #[test]
 fn rdrand_panics_kernel() {
@@ -125,4 +136,4 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(hello regs bigwrite files tls writes timer mmap fork exec threads epoll avx select signals);
+same_as_host!(hello regs bigwrite files tls writes mmap fork exec threads epoll avx select signals);

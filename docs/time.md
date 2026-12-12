@@ -14,7 +14,10 @@ through the network and stdin, where it matters.
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
 `time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, and every file time
-set), so loops waiting for time to pass still end. Sleeping
+set), so loops waiting for time to pass still end. `rdtsc` (and `rdtscp`)
+adds under 1 µs of seeded noise (`time::tsc`), so its steps vary as a real TSC's
+do: aws-lc's jitter entropy, its source with RDRAND hidden, aborts on a
+timer whose steps never change (hf_xet's downloads). Sleeping
 (`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
 threads run, and when none can, the counter jumps to the earliest
 deadline: waits take no real time, but a wait for a host socket, which

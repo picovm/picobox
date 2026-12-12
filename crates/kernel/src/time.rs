@@ -42,6 +42,20 @@ pub fn now_ns() -> u64 {
     *NOW_NS.get()
 }
 
+/// A seeded xorshift64's state, for rdtsc's noise.
+static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
+
+/// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
+/// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
+/// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
+pub fn tsc() -> u64 {
+    let x = NOISE.get();
+    *x ^= *x << 13;
+    *x ^= *x >> 7;
+    *x ^= *x << 17;
+    now_ns() + *x % 1000
+}
+
 /// The wall clock now, in ns since 1970 (a file's times).
 pub fn wall_ns() -> i64 {
     (now_ns() + *WALL_NS.get()) as i64
