@@ -8,8 +8,7 @@ use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
-use linux_raw_sys::elf_uapi::{ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD, PT_PHDR};
-use linux_raw_sys::elf_uapi::{elf64_hdr, elf64_phdr};
+use linux_raw_sys::elf_uapi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 

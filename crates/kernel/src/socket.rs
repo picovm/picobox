@@ -26,20 +26,11 @@ use core::ops::Range;
 use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+// By name: if_arp's glob also has netlink's constants, ambiguous with netlink's.
 use linux_raw_sys::if_arp::{ARPHRD_ETHER, ARPHRD_LOOPBACK};
 use linux_raw_sys::net::net_device_flags::*;
-use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, AF_UNIX, AF_UNSPEC, IP_OPTIONS, MSG_CMSG_CLOEXEC,
-    MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD,
-    SHUT_RDWR, SHUT_WR, SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM,
-    SOCK_RAW, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in,
-    sockaddr_in6, sockaddr_un,
-};
-use linux_raw_sys::netlink::{
-    IFA_ADDRESS, IFA_F_PERMANENT, IFA_LABEL, IFA_LOCAL, IFLA_IFNAME, NETLINK_ROUTE, NLM_F_DUMP,
-    NLM_F_MULTI, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR,
-    RTM_NEWLINK,
-};
+use linux_raw_sys::net::*;
+use linux_raw_sys::netlink::*;
 
 pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).

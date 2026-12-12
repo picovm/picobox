@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use kernook_abi::{STDERR, STDIN, STDOUT};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOASYNC, FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
+use linux_raw_sys::ioctl::*;
 
 /// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
 pub const MAX_FDS: usize = 1024;

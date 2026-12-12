@@ -19,8 +19,8 @@ use kernook_abi::{
     HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
-use linux_raw_sys::general::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT};
-use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
+use linux_raw_sys::general::*;
+use linux_raw_sys::net::*;
 
 /// The channels dialed, each with when it had its last edge (WAIT's
 /// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
