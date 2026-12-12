@@ -198,6 +198,9 @@ impl Vm {
     /// `run` on the file system `image` (worldline-image format), and send
     /// its log (`Host::log`) if `log`.
     pub fn new(kernel: &[u8], image: &Mmap, run: &Run, log: bool) -> Result<Self, Box<dyn Error>> {
+        if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
+            return Err("the kernel overruns the boot block, which follows it".into());
+        }
         let memory = run.memory;
         if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
@@ -380,4 +383,26 @@ fn map(vm: &VmFd, slot: u32, at: u64, memory: &Mmap) -> io::Result<()> {
         userspace_addr: memory.ptr as u64,
     };
     unsafe { vm.set_user_memory_region(region) }.map_err(io::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A kernel too large would lose its end to the boot block.
+    #[test]
+    fn the_kernel_fits_below_the_boot_block() {
+        let image = Mmap::image(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml").as_path());
+        let run = Run {
+            cmd: vec![],
+            env: vec![],
+            cwd: "/".into(),
+            time: 0,
+            stdin: false,
+            memory: 64 << 20,
+        };
+        let kernel = vec![0; (BOOT - KERNEL_ADDR) as usize + 1];
+        let err = Vm::new(&kernel, &image.unwrap(), &run, false).err().unwrap();
+        assert!(err.to_string().contains("boot block"), "{err}");
+    }
 }

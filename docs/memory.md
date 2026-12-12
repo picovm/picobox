@@ -19,8 +19,8 @@ would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM.
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
-boot block, and `IO_BUF`. The kernel gets 512 KiB, which `wl` checks when
-it is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it,
+boot block, and `IO_BUF`. The kernel gets 512 KiB, which `Vm::new` checks
+before it copies one in (an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 The kernel heap (`linked_list_allocator`, which carves allocations from
 the bottom; a buddy allocator writes into every half it splits) holds the
