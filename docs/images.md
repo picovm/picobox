@@ -299,6 +299,9 @@ young). Older versions' directories, and `tree/` (the metadata's in an
 older layout), go whole only with a bare `pbox gc`: they are every image's (a
 harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
 harness's per-image eviction never runs one;
+either form also removes each of `pbox build`'s cached steps
+(`builds/cache/`) whose layer it removes, so the cache names no layer
+a gc took, and a bare one other builds' step caches (`running.md`);
 a bare `pbox gc` also removes the API sockets in `run/` no server
 listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its

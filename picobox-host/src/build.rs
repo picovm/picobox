@@ -395,7 +395,8 @@ impl Building<'_> {
     /// it changed the next layer. Its journal is `<line>.journal` in
     /// the record. Cached as BuildKit caches it: the key is the image so far
     /// (its every layer and its config), the command and its variables, not
-    /// what the command fetches; a hit runs nothing (`cached`).
+    /// what the command fetches; a hit runs nothing (`cached`), and only
+    /// for this build of pbox (`store::step_cache`).
     fn run(
         &mut self,
         line: usize,
@@ -414,7 +415,7 @@ impl Building<'_> {
         fs::write(beside("manifest"), serde_json::to_vec(&self.image.manifest)?)?;
         fs::write(beside("config"), serde_json::to_vec(&self.image.config)?)?;
         let journal = beside("journal");
-        let cached = self.data.join("builds/cache").join(&key);
+        let cached = store::step_cache(self.data).join(&key);
         let hit = self.cached(&cached, &journal)?;
         let (at, layer) = match hit {
             Some(hit) => hit,
@@ -431,8 +432,8 @@ impl Building<'_> {
     /// The RUN cached at `cached` (`entry`, its journal index, layer hex and
     /// size, and `journal`): the index and layer, its journal linked at
     /// `journal`, its layer made again from it (`replay_run`) if the store
-    /// lost it. None if none is cached (or `--no-cache`), or its replay
-    /// failed (a kernel since that runs it otherwise): then it runs again.
+    /// lost it; a replay that fails fails the build (the entry is this
+    /// build's: `store::step_cache`). None if none is cached (or `--no-cache`).
     fn cached(&mut self, cached: &Path, journal: &Path) -> Result<Option<RunMade>, Box<dyn Error>> {
         let Some(entry) = self.entry(cached) else { return Ok(None) };
         let fields: Vec<&str> = entry.split(' ').collect();
@@ -444,15 +445,7 @@ impl Building<'_> {
             return Ok(Some((at, (hex.to_owned(), size.parse()?))));
         }
         eprintln!("pbox build: cached, its layer made again from its journal");
-        match replay_run(self.data, journal, at as usize, hex) {
-            Ok(layer) => Ok(Some((at, layer))),
-            Err(e) => {
-                eprintln!("pbox build: its replay failed ({e}): run again");
-                fs::remove_file(journal)?;
-                let _ = fs::remove_dir_all(cached);
-                Ok(None)
-            }
-        }
+        Ok(Some((at, replay_run(self.data, journal, at as usize, hex)?)))
     }
 
     /// `argv` run live in a new environment of the image so far, with
@@ -688,7 +681,7 @@ impl Building<'_> {
         key: &str,
         write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
     ) -> Result<(String, u64), Box<dyn Error>> {
-        let cached = self.data.join("builds/cache").join(key);
+        let cached = store::step_cache(self.data).join(key);
         let entry = self.entry(&cached);
         let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
         if let Some((hex, size)) = hit.filter(|(hex, _)| oci::here(self.data, hex)) {
