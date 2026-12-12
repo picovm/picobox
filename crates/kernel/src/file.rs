@@ -856,11 +856,15 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
             (t.tv_sec, t.tv_nsec)
         }
     };
+    let special = [UTIME_NOW, UTIME_OMIT].map(|u| u as i64).contains(&nsec);
+    if !special && !(0..SEC as i64).contains(&nsec) {
+        return Err(EINVAL);
+    }
     let mut n = fs::change(&inode);
     match nsec as u32 {
         UTIME_OMIT => {}
         UTIME_NOW => n.dinode.mtime = crate::time::realtime_ns(),
-        _ => n.dinode.mtime = secs * SEC as i64 + nsec,
+        _ => n.dinode.mtime = secs.saturating_mul(SEC as i64).saturating_add(nsec), // clamped, as Linux's
     }
     Ok(0)
 }

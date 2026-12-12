@@ -12,6 +12,7 @@
 #![no_std]
 #![no_main]
 
+use guest::errno::EINVAL;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
@@ -102,6 +103,16 @@ fn unheld() {
         timespec { tv_sec: 1 << 30, tv_nsec: 0 },
     ];
     let (d, at) = (c"lower/d".as_ptr() as u64, times.as_ptr() as u64);
+    // First a nanosecond count past a second (EINVAL), and the latest
+    // second there is (taken, clamped).
+    let past = [timespec { tv_sec: 0, tv_nsec: 0 }, timespec { tv_sec: 0, tv_nsec: 1_000_000_000 }];
+    let late = [timespec { tv_sec: 0, tv_nsec: 0 }, timespec { tv_sec: i64::MAX, tv_nsec: 0 }];
+    let [past, late] =
+        [past, late].map(|t| syscall4(__NR_utimensat, AT_FDCWD as u64, d, t.as_ptr() as u64, 0));
+    println!(
+        "utimensat of 10^9 ns: EINVAL {}; of the latest second: {late}",
+        past == -(EINVAL as i64)
+    );
     syscall4(__NR_utimensat, AT_FDCWD as u64, d, at, 0);
     let fd = guest::open(c"lower/f", O_WRONLY) as u64;
     guest::write(fd, b"F");
