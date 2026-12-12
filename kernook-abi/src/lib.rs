@@ -1,32 +1,6 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! Guest physical memory map:
-//!
-//! ```text
-//! 0x00_0000_0000  RAM, Boot::ram bytes
-//!   0x0000_1000    the boot page tables, written by the VMM
-//!   0x0010_0000    kernel, a flat binary; its stack grows down from here
-//!   0x0018_0000    BOOT_ADDR: boot information, written by the VMM (up to HYPERCALL_BUF_ADDR)
-//!   0x001c_0000    HYPERCALL_BUF_ADDR: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
-//!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, its inode table,
-//!                  then its heap and the rest, the kernel's to lay out
-//!                  (docs/memory.md)
-//! Boot::ram       the image: its layers (kernook-image), then its metadata,
-//!                 each from a HUGE_PAGE_SIZE boundary (the gaps between
-//!                 never used), mapped read-only (a guest write ends
-//!                 the run); a file's first change copies it into RAM
-//!                 (docs/memory.md)
-//! ```
-//!
-//! The kernel runs in the higher half: it is linked at
-//! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
-//! DIRECT_MAP + p. The lower half belongs to the program.
-//!
-//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory
-//! (`boot_block` writes it, `read_boot` reads it).
-//!
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: the request in HYPERCALL_BUF_ADDR, a
 //! `Request` head (op, channel, arg, flags: four u32s) then the op's
@@ -109,6 +83,32 @@
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which go
 //! between the guest and the host's calls as they are).
 //!
+//! Guest physical memory map:
+//!
+//! ```text
+//! 0x00_0000_0000  RAM, Boot::ram bytes
+//!   0x0000_1000    the boot page tables, written by the VMM
+//!   0x0010_0000    kernel, a flat binary; its stack grows down from here
+//!   0x0018_0000    BOOT_ADDR: boot information, written by the VMM (up to HYPERCALL_BUF_ADDR)
+//!   0x001c_0000    HYPERCALL_BUF_ADDR: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
+//!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, its inode table,
+//!                  then its heap and the rest, the kernel's to lay out
+//!                  (docs/memory.md)
+//! Boot::ram       the image: its layers (kernook-image), then its metadata,
+//!                 each from a HUGE_PAGE_SIZE boundary (the gaps between
+//!                 never used), mapped read-only (a guest write ends
+//!                 the run); a file's first change copies it into RAM
+//!                 (docs/memory.md)
+//! ```
+//!
+//! The kernel runs in the higher half: it is linked at
+//! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
+//! DIRECT_MAP + p. The lower half belongs to the program.
+//!
+//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
+//! strings: the command, its environment, and its working directory
+//! (`boot_block` writes it, `read_boot` reads it).
+//!
 //! Last, the CPU state both sides set up: the kernel's segment selectors,
 //! rflags' reserved bit, the extended state (XCR0), and the MSRs syscall
 //! uses.
@@ -119,13 +119,118 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-// ## The memory map
+// ## The calls
+//
+// Each call's flags are its own (and so are its arg's): DIAL_AGAIN and
+// HANGUP_CLOSE are both 3, in two namespaces.
 
-/// The kernel's release and version as programs see them (uname, and
-/// /proc/version, our layer's file: the host's `import::ETC`, checked
-/// against these): a Linux new enough for what they check.
-pub const UTS_RELEASE: &str = "6.8.0";
-pub const UTS_VERSION: &str = "#1 SMP";
+/// Data goes through memory: a VM exit per write or read, not per 8 bytes.
+pub const HYPERCALL_BUF_ADDR: u64 = 0x1c_0000;
+pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
+
+/// The hypercall: an I/O port. Writing the length (u32, `out`) of a
+/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any response
+/// is in HYPERCALL_BUF_ADDR. A port, not MMIO: KVM hands a port write over
+/// without decoding the instruction, a fifth of a call less (the measurements).
+pub const HYPERCALL_PORT: u16 = 0x10;
+
+/// The calls' numbers.
+pub const DIAL: u32 = 1;
+pub const SEND: u32 = 2;
+pub const RECV: u32 = 3;
+pub const WAIT: u32 = 4;
+pub const HANGUP: u32 = 5;
+pub const RELEASE: u32 = 6;
+pub const EXIT: u32 = 7;
+/// The calls' names, by number (0 none of them), for people reading them.
+pub const OP_NAMES: [&str; 8] = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
+
+/// DIAL's modes, in its flags: what to dial (a connection, a datagram
+/// socket, or a listener), or, on a stream dialed, how its connect goes.
+pub const DIAL_STREAM: u32 = 1;
+pub const DIAL_DATAGRAM: u32 = 2;
+pub const DIAL_AGAIN: u32 = 3;
+pub const DIAL_LISTEN: u32 = 4;
+pub const DIAL_PING: u32 = 5;
+
+/// HANGUP's hows, in its flags, past Linux's SHUT_RD, SHUT_WR, and
+/// SHUT_RDWR (0 to 2): the channel is gone.
+pub const HANGUP_CLOSE: u32 = 3;
+
+/// EXIT's flags past the program's exit code (0 to 255): the kernel
+/// panicked.
+pub const EXIT_PANIC: u32 = 256;
+
+/// WAIT's timeout for none: until a channel has an event.
+pub const FOREVER: u64 = u64::MAX;
+/// WAIT's event past the POLL* ones: something came on the channel (bytes,
+/// a datagram, room to send, an error) since a WAIT's response last had EDGE for
+/// it, even on a channel ready already: an edge for EPOLLET
+/// (docs/network.md).
+pub const EDGE: u32 = 1 << 16;
+
+/// The most one RECV brings, past a datagram's sender.
+pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
+/// A RECV's room for a datagram's sender: a sockaddr_in6's size.
+pub const SOCKADDR_IN6_SIZE: usize = 28;
+
+/// The channels there from boot; dialed ones are numbered from
+/// FIRST_DIALED.
+pub const STDIN: u32 = 0;
+pub const STDOUT: u32 = 1;
+pub const STDERR: u32 = 2;
+pub const LOG: u32 = 3;
+pub const FIRST_DIALED: u32 = 4;
+
+// ## The request and response heads
+
+/// A request's head; the op's data follows. `arg` and `flags` are each
+/// op's own (the calls above), 0 where it has none.
+#[repr(C)]
+pub struct Request {
+    pub op: u32,
+    pub channel: u32,
+    /// SEND's destination sockaddr's length; RECV's most to take.
+    pub arg: u32,
+    /// DIAL's DIAL_*; RECV's MSG_PEEK; HANGUP's SHUT_* or HANGUP_CLOSE;
+    /// and EXIT's exit code, or EXIT_PANIC.
+    pub flags: u32,
+}
+
+/// A response's head: the call it responds to (its request's op and channel,
+/// where they were, so a journal of responses reads alone), the result (a
+/// count, or -errno), and the host's time (ns since 1970, or 0: the
+/// guest's wall clock catches up to it; the one place real time comes in;
+/// see the calls above); the op's data follows.
+#[repr(C)]
+pub struct Response {
+    pub op: u32,
+    pub channel: u32,
+    pub result: i64,
+    pub time: u64,
+}
+
+/// Respond to the request in `buf` with `result` and `time`: its op and
+/// channel, where the response's are, stay.
+pub fn write_response(buf: &mut [u8], result: i64, time: u64) {
+    write_head(buf, Response { result, time, ..read_head(buf) });
+}
+
+pub const REQUEST_HEAD: usize = size_of::<Request>();
+pub const RESPONSE_HEAD: usize = size_of::<Response>();
+
+/// The head at the start of `buf`. Every head is integers alone, so any
+/// bytes are one; a `bool` or a reference in a head would make this UB.
+pub fn read_head<T>(buf: &[u8]) -> T {
+    unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
+}
+
+/// Put `head` at the start of `buf`; its data follows.
+pub fn write_head<T>(buf: &mut [u8], head: T) {
+    unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
+}
+
+// ## The memory layout
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages_end`, and
@@ -169,7 +274,7 @@ pub const MEMORY_MAX: u64 = 512 << 30;
 pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
 pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
 
-// ## The boot block
+// ## The boot block, and the state the kernel starts in
 
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
@@ -212,110 +317,6 @@ pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
     (read_head(block), block[size_of::<Boot>()..].split(|&b| b == 0))
 }
 
-// ## The calls
-
-/// Data goes through memory: a VM exit per write or read, not per 8 bytes.
-pub const HYPERCALL_BUF_ADDR: u64 = 0x1c_0000;
-pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
-
-/// The hypercall: an I/O port. Writing the length (u32, `out`) of a
-/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any response
-/// is in HYPERCALL_BUF_ADDR. A port, not MMIO: KVM hands a port write over
-/// without decoding the instruction, a fifth of a call less (the measurements).
-pub const HYPERCALL_PORT: u16 = 0x10;
-
-/// The calls.
-pub const DIAL: u32 = 1;
-pub const SEND: u32 = 2;
-pub const RECV: u32 = 3;
-pub const WAIT: u32 = 4;
-pub const HANGUP: u32 = 5;
-pub const RELEASE: u32 = 6;
-pub const EXIT: u32 = 7;
-pub const EXIT_PANIC: u32 = 256;
-/// The calls' names, by number (0 none of them), for people reading them.
-pub const OP_NAMES: [&str; 8] = ["?", "DIAL", "SEND", "RECV", "WAIT", "HANGUP", "RELEASE", "EXIT"];
-
-/// The channels there from boot; dialed ones are numbered from
-/// FIRST_DIALED.
-pub const STDIN: u32 = 0;
-pub const STDOUT: u32 = 1;
-pub const STDERR: u32 = 2;
-pub const LOG: u32 = 3;
-pub const FIRST_DIALED: u32 = 4;
-
-/// DIAL's flags: what to dial (a connection, a datagram socket, or a
-/// listener), or, on a stream dialed, how its connect goes. Each op's flags are its own: DIAL_AGAIN and HANGUP_CLOSE share a
-/// value.
-pub const DIAL_STREAM: u32 = 1;
-pub const DIAL_DATAGRAM: u32 = 2;
-pub const DIAL_AGAIN: u32 = 3;
-pub const DIAL_LISTEN: u32 = 4;
-pub const DIAL_PING: u32 = 5;
-/// HANGUP's flags past Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR (0 to 2):
-/// the channel is gone.
-pub const HANGUP_CLOSE: u32 = 3;
-
-/// WAIT's timeout for none: until a channel has an event.
-pub const FOREVER: u64 = u64::MAX;
-/// WAIT's event past the POLL* ones: something came on the channel (bytes,
-/// a datagram, room to send, an error) since a WAIT's response last had EDGE for
-/// it, even on a channel ready already: an edge for EPOLLET
-/// (docs/network.md).
-pub const EDGE: u32 = 1 << 16;
-
-/// A request's head; the op's data follows. `arg` and `flags` are each
-/// op's own (the calls above), 0 where it has none.
-#[repr(C)]
-pub struct Request {
-    pub op: u32,
-    pub channel: u32,
-    /// SEND's destination sockaddr's length; RECV's most to take.
-    pub arg: u32,
-    /// DIAL's DIAL_*; RECV's MSG_PEEK; HANGUP's SHUT_* or HANGUP_CLOSE;
-    /// and EXIT's exit code, or EXIT_PANIC.
-    pub flags: u32,
-}
-
-/// A response's head: the call it responds to (its request's op and channel,
-/// where they were, so a journal of responses reads alone), the result (a
-/// count, or -errno), and the host's time (ns since 1970, or 0: the
-/// guest's wall clock catches up to it; the one place real time comes in;
-/// see the calls above); the op's data follows.
-#[repr(C)]
-pub struct Response {
-    pub op: u32,
-    pub channel: u32,
-    pub result: i64,
-    pub time: u64,
-}
-
-/// Respond to the request in `buf` with `result` and `time`: its op and
-/// channel, where the response's are, stay.
-pub fn write_response(buf: &mut [u8], result: i64, time: u64) {
-    write_head(buf, Response { result, time, ..read_head(buf) });
-}
-
-pub const REQUEST_HEAD: usize = size_of::<Request>();
-pub const RESPONSE_HEAD: usize = size_of::<Response>();
-/// The most one RECV brings, past a datagram's sender.
-pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
-/// A RECV's room for a datagram's sender: a sockaddr_in6's size.
-pub const SOCKADDR_IN6_SIZE: usize = 28;
-
-/// The head at the start of `buf`. Every head is integers alone, so any
-/// bytes are one; a `bool` or a reference in a head would make this UB.
-pub fn read_head<T>(buf: &[u8]) -> T {
-    unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
-}
-
-/// Put `head` at the start of `buf`; its data follows.
-pub fn write_head<T>(buf: &mut [u8], head: T) {
-    unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
-}
-
-// ## The CPU
-
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
 /// the vCPU in them, and the kernel's GDT has them.
 pub const KERNEL_CS: u64 = 0x10;
@@ -337,6 +338,12 @@ pub const MSR_SFMASK: u32 = 0xc000_0084;
 /// The MSRs the kernel sets that a copy of the vCPU must keep (EFER and
 /// the FS base are in KVM's special registers).
 pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
+
+/// The kernel's release and version as programs see them (uname, and
+/// /proc/version, our layer's file: the host's `import::ETC`, checked
+/// against these): a Linux new enough for what they check.
+pub const UTS_RELEASE: &str = "6.8.0";
+pub const UTS_VERSION: &str = "#1 SMP";
 
 #[cfg(test)]
 mod tests {
