@@ -77,9 +77,9 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     // return, so a segment it can't map kills the process (SIGSEGV). The
     // interpreter, a shared object, goes in the highest room under the
     // stack, above the program and its heap (as `mm::find_gap` would find).
-    let Some(at) = place(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
-    let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= at.1);
-    let Some(ld_at) = ld.as_ref().map_or(Some((0, 0)), |ld| place(ld, room)) else {
+    let Some((base, end)) = place(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
+    let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= end);
+    let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| place(ld, room)) else {
         return Ok(None);
     };
 
@@ -88,13 +88,13 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     process::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
     process::exec_ids(&elf.inode.borrow());
-    let program = load_elf(&elf, at);
-    mm::set_brk(program.end);
+    let program = load_elf(&elf, base);
+    mm::set_brk(end);
     // A dynamically linked program starts in its interpreter (ld.so),
-    // which maps the libraries.
-    let ld = ld.map(|ld| load_elf(&ld, ld_at));
-    let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
-    let sp = build_stack(&argv, &envp, &execfn, &program, interp_base);
+    // which maps the libraries; with none, its base is 0.
+    let ld = ld.map(|ld| load_elf(&ld, ld_base));
+    let entry = ld.map_or(program.entry, |ld| ld.entry);
+    let sp = build_stack(&argv, &envp, &execfn, &program, ld_base);
     Ok(Some((entry, sp)))
 }
 
@@ -143,11 +143,9 @@ struct Elf {
 }
 
 struct Loaded {
-    base: u64,
     entry: u64,
     phdr: u64,
     phnum: u64,
-    end: u64,
 }
 
 /// The headers of `inode`, if it is an x86-64 executable that loading can't
@@ -225,7 +223,7 @@ fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64
 /// Map each PT_LOAD segment from the file at its address plus `base`
 /// (`place`'s, which checked them; its pages load on first touch), with
 /// zeros for the rest of it (.bss), and its permissions.
-fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
+fn load_elf(elf: &Elf, base: u64) -> Loaded {
     let header = elf.header;
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
     // Whole image pages map in place. A page two segments share is the
@@ -261,11 +259,9 @@ fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
         None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + header.e_phoff,
     };
     Loaded {
-        base,
         entry: base.wrapping_add(header.e_entry),
         phdr: base.wrapping_add(phdr),
         phnum: header.e_phnum as u64,
-        end,
     }
 }
 
