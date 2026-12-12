@@ -471,7 +471,7 @@ impl Building<'_> {
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
         let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
-        let ran = env.exec("", user, argv, vars, 0, None, out, err);
+        let ran = env.exec("", user, argv, vars, 0, None, None, out, err);
         let at = match ran {
             Ok((0, at, _)) => at,
             failed => {

@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
 /// `pbox checkpoint`, and `pbox stop` take: requests on its API
@@ -54,7 +55,8 @@ impl Env {
     /// and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
     /// instructions (else none). With `TERMINAL`, it runs on a terminal
     /// (`pbox exec -t`): `stdin` is typed there, and what it shows, its
-    /// output and errors, is `out`'s.
+    /// output and errors, is `out`'s. Past `deadline`, if any, it fails
+    /// `TimedOut`, hanging up, which kills the command (the server's watch).
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
@@ -63,6 +65,7 @@ impl Env {
         argv: &[String],
         env: &[String],
         flags: u8,
+        deadline: Option<Instant>,
         stdin: Option<Box<dyn Read + Send>>,
         out: &mut dyn Write,
         err: &mut dyn Write,
@@ -98,7 +101,7 @@ impl Env {
                 }
             });
         }
-        let ran = replies(&mut s, out, err);
+        let ran = replies(&mut s, out, err, deadline);
         let _ = s.shutdown(std::net::Shutdown::Both);
         ran
     }
@@ -227,11 +230,25 @@ pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
 }
 
 /// A command's replies on `s`, its output to `out` and its errors to `err`
-/// as they come, until its exit code, journal index, and count, if any.
-fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<Exited> {
+/// as they come, until its exit code, journal index, and count, if any;
+/// `TimedOut` past `deadline`.
+fn replies(
+    s: &mut UnixStream,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    deadline: Option<Instant>,
+) -> io::Result<Exited> {
     loop {
+        if let Some(deadline) = deadline {
+            // A timeout of zero is refused: one passed waits a nanosecond.
+            let left = deadline.saturating_duration_since(Instant::now());
+            s.set_read_timeout(Some(left.max(Duration::from_nanos(1))))?;
+        }
         let ended = || io::Error::other("the command ended unfinished");
-        let (kind, payload) = read_message(s).map_err(|_| ended())?;
+        let (kind, payload) = read_message(s).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+            _ => ended(),
+        })?;
         let to: &mut dyn Write = match Reply::from(kind) {
             Some(Reply::Exited) => {
                 return protocol::read_exited(&payload).ok_or_else(ended);

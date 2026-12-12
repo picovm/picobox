@@ -3,7 +3,11 @@
 //! "Python"). A start spawns `pbox` (a fork inside a Python process of
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's API socket; everything else
-//! is a request on that socket, in this process.
+//! is a request on that socket, in this process, on the caller's thread
+//! (a command's timeout is the socket's: `Env::exec`'s deadline). One
+//! thread is kept for good, the spawner (`spawn`): PR_SET_PDEATHSIG
+//! follows the thread that spawned a server, and Python's calls come
+//! from threads that end, so it must not go.
 
 use picobox_host::env;
 use picobox_host::stat::Count;
@@ -19,7 +23,7 @@ use std::process::{self, Child, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 create_exception!(
     picobox,
@@ -139,12 +143,9 @@ impl Env {
         let within = limit(timeout)?;
         let flags = if stat { env::COUNTED } else { 0 };
         let env = self.env.clone();
-        let (ran, out, err) = py.detach(|| match within {
-            None => exec(&env, &cwd, &user, &argv, &vars, &stdin, flags),
-            Some(limit) => {
-                exec_within(env, cwd, user, argv, vars, stdin, flags, limit, self.server_pid())
-            }
-        });
+        let server = self.server_pid();
+        let (ran, out, err) =
+            py.detach(|| exec(&env, &cwd, &user, &argv, &vars, &stdin, flags, within, server));
         let failed = match ran {
             Ok((code, index, count)) => {
                 return Ok(Ran {
@@ -472,7 +473,13 @@ fn pbox(py: Python<'_>) -> PyResult<PathBuf> {
 /// errors, as far as they came if it failed.
 type Exec = (io::Result<env::Exited>, Vec<u8>, Vec<u8>);
 
-/// Run a command in `env` (`Env::exec`), `vars` added to its variables.
+/// Run a command in `env` (`Env::exec`), `vars` added to its variables,
+/// on the caller's thread, for at most `limit`: past it the environment is
+/// stopped (`pbox stop` kills one too busy to answer), which ends the
+/// command, and the error is `TimedOut`, with what the command printed
+/// until then and, its message, what each thread of the `server` (its pid,
+/// if this process started it) was doing.
+#[allow(clippy::too_many_arguments)] // an exec's parts, and its limit
 fn exec(
     env: &env::Env,
     cwd: &str,
@@ -481,45 +488,21 @@ fn exec(
     vars: &[String],
     stdin: &[u8],
     flags: u8,
+    limit: Option<Duration>,
+    server: Option<u32>,
 ) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     // None for no input: no thread to send it.
     let input = || Box::new(std::io::Cursor::new(stdin.to_vec())) as Box<dyn std::io::Read + Send>;
     let stdin = (!stdin.is_empty()).then(input);
-    let ran = env.exec(cwd, user, argv, vars, flags, stdin, &mut out, &mut err);
-    (ran, out, err)
-}
-
-/// `exec`, on a thread of its own, for at most `limit`: past it the
-/// environment is stopped (`pbox stop` kills one too busy to answer),
-/// which ends the command, and the error is `TimedOut`, with what the
-/// command printed until then and, its message, what each thread of the
-/// `server` (its pid, if this process started it) was doing.
-#[allow(clippy::too_many_arguments)] // an exec's parts, and its limit
-fn exec_within(
-    env: env::Env,
-    cwd: String,
-    user: String,
-    argv: Vec<String>,
-    vars: Vec<String>,
-    stdin: Vec<u8>,
-    flags: u8,
-    limit: Duration,
-    server: Option<u32>,
-) -> Exec {
-    let (done, ran) = mpsc::channel();
-    let command = {
-        let env = env.clone();
-        thread::spawn(move || done.send(exec(&env, &cwd, &user, &argv, &vars, &stdin, flags)))
-    };
-    if let Ok(ran) = ran.recv_timeout(limit) {
-        return ran;
+    let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
+    let ran = env.exec(cwd, user, argv, vars, flags, deadline, stdin, &mut out, &mut err);
+    if ran.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
+        let threads = server.map(threads).unwrap_or_default();
+        let _ = env.stop();
+        return (Err(io::Error::new(io::ErrorKind::TimedOut, threads)), out, err);
     }
-    let threads = server.map(threads).unwrap_or_default();
-    let _ = env.stop();
-    let _ = command.join(); // the command ends with its environment
-    let (_, out, err) = ran.recv().unwrap();
-    (Err(io::Error::new(io::ErrorKind::TimedOut, threads)), out, err)
+    (ran, out, err)
 }
 
 /// `timeout` seconds, if given.

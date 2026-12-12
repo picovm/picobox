@@ -804,7 +804,9 @@ environments with the client `pbox` is, no protocol of its own:
   runs the command under `env K=V...`, as `pbox exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `pbox exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped
-  (nothing ends a command alone) and `picobox.Timeout` raised. A start's
+  (nothing ends a command alone) and `picobox.Timeout` raised, the limit
+  `Env::exec`'s deadline (its socket's read timeout), on the caller's
+  thread. A start's
   or (of an environment this process started) a command's `Timeout`
   says what each thread of the `pbox` serving it was doing (its state,
   kernel wait, and CPU ticks, from /proc), read before it is ended.

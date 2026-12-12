@@ -44,7 +44,7 @@ fn commands() {
     let mut out_half = Both(&both);
     let mut err_half = Both(&both);
     let interleaved = ["sh", "-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"].map(String::from);
-    env.exec("", "", &interleaved, &[], 0, None, &mut out_half, &mut err_half).unwrap();
+    env.exec("", "", &interleaved, &[], 0, None, None, &mut out_half, &mut err_half).unwrap();
     assert_eq!(both.into_inner(), b"1\n2\n3\n4\n");
     // Stdin, read or not (the next command still starts where it should),
     // and in a directory that isn't there.
@@ -204,7 +204,7 @@ fn an_exec_without_input_makes_no_thread() {
         unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &one) };
         let argv = ["true".to_string()];
         let ran = std::panic::catch_unwind(|| {
-            served.env.exec("", "", &argv, &[], 0, None, &mut io::sink(), &mut io::sink())
+            served.env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink())
         });
         let answered = matches!(ran, Ok(Ok((0, ..))));
         let _ = says.write_all(if answered { b"answered" } else { b"failed" });
@@ -282,7 +282,7 @@ fn exec_variables_add_to_the_images() {
         let argv = ["/bin/env".to_owned()];
         let vars: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
         let mut out = Vec::new();
-        served.env.exec("", "", &argv, &vars, 0, None, &mut out, &mut io::sink()).unwrap();
+        served.env.exec("", "", &argv, &vars, 0, None, None, &mut out, &mut io::sink()).unwrap();
         let out = String::from_utf8(out).unwrap();
         let mut got: Vec<String> = out.lines().map(String::from).collect();
         got.retain(|v| !v.starts_with("SHLVL="));
@@ -535,7 +535,7 @@ fn a_batch_of_branches() {
     let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
     let index_after_true = |env: &Env| {
         let argv = ["true".to_string()];
-        env.exec("", "", &argv, &[], 0, None, &mut io::sink(), &mut io::sink()).unwrap().1
+        env.exec("", "", &argv, &[], 0, None, None, &mut io::sink(), &mut io::sink()).unwrap().1
     };
     let at = index_after_true(env);
     for (i, copy) in copies.iter().enumerate() {
@@ -977,7 +977,7 @@ fn streams(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> (String, String
     let mut out = Vec::new();
     let mut err = Vec::new();
     let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
-    let (code, ..) = env.exec(cwd, "", &argv, &[], 0, stdin, &mut out, &mut err).unwrap();
+    let (code, ..) = env.exec(cwd, "", &argv, &[], 0, None, stdin, &mut out, &mut err).unwrap();
     (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), code)
 }
 
@@ -995,14 +995,14 @@ fn out(s: &str, code: i32) -> (String, i32) {
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let stdin: Option<Box<dyn Read + Send>> = Some(Box::new(io::Cursor::new(stdin.to_vec())));
-    env.exec(cwd, "", &argv, &[], 0, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
+    env.exec(cwd, "", &argv, &[], 0, None, stdin, &mut io::sink(), &mut io::sink()).unwrap().0
 }
 
 /// A command's output, any bytes.
 fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    env.exec("", "", &argv, &[], 0, None, &mut out, &mut io::sink()).unwrap();
+    env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut io::sink()).unwrap();
     out
 }
 
@@ -1140,7 +1140,7 @@ fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
     let mut argv = vec!["/pbox-init".to_owned(), "dump".to_owned()];
     argv.extend(args.iter().map(|a| a.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (code, ..) = env.exec("", "", &argv, &[], 0, None, &mut out, &mut err).unwrap();
+    let (code, ..) = env.exec("", "", &argv, &[], 0, None, None, &mut out, &mut err).unwrap();
     (out, err, code)
 }
 
