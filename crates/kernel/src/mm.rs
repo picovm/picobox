@@ -53,7 +53,7 @@ pub type SpaceRef = Rc<Global<Space>>;
 
 /// The running thread's space.
 fn space() -> &'static mut Space {
-    crate::proc::mm().as_ref().unwrap().get()
+    crate::proc::space_slot().as_ref().unwrap().get()
 }
 
 impl Space {
@@ -109,7 +109,7 @@ pub fn fork() -> SpaceRef {
 pub fn reset() {
     let new = Space::new();
     new.activate();
-    *crate::proc::mm() = Some(Rc::new(Global::new(new)));
+    *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
 }
 
 pub fn exe() -> Vec<u8> {

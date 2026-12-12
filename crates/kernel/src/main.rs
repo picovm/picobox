@@ -33,7 +33,8 @@ mod sys;
 mod time;
 mod user;
 use fs::{fd, file, poll};
-use proc::{cred, exec, signal};
+use proc::cred::{self, EFFECTIVE, Id, REAL};
+use proc::{exec, signal};
 
 use alloc::vec::Vec;
 use arch::TrapFrame;
@@ -175,15 +176,15 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_dup3 => fd::dup3(a0, a1, a2),
 
             // Waiting on files: fs/poll.rs
-            __NR_ppoll => signal::masked(a3, poll::poll(a0, a1, time::timeout(a2))),
+            __NR_ppoll => signal::with_sigmask(a3, poll::poll(a0, a1, time::timeout(a2))),
             __NR_pselect6 => {
                 // Its sigmask argument is a struct: the sigset's address, then size.
                 let set = if a5 == 0 { 0 } else { user::read_u64(a5) };
-                signal::masked(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
+                signal::with_sigmask(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
             }
             __NR_epoll_create1 => poll::epoll_create1(a0),
             __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-            __NR_epoll_pwait => signal::masked(a4, poll::epoll_pwait(a0, a1, a2, a3)),
+            __NR_epoll_pwait => signal::with_sigmask(a4, poll::epoll_pwait(a0, a1, a2, a3)),
             __NR_eventfd2 => poll::eventfd2(a0, a1),
 
             // Memory: mm.rs
@@ -223,16 +224,16 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_exit_group => proc::exit_group(a0),
 
             // User and group ids: proc/cred.rs
-            __NR_getuid => cred::getid(false, 0),
-            __NR_geteuid => cred::getid(false, 1),
-            __NR_getgid => cred::getid(true, 0),
-            __NR_getegid => cred::getid(true, 1),
-            __NR_getresuid => cred::getresid([a0, a1, a2], false),
-            __NR_getresgid => cred::getresid([a0, a1, a2], true),
-            __NR_setuid => cred::setid(a0, false),
-            __NR_setgid => cred::setid(a0, true),
-            __NR_setresuid => cred::setresid([a0, a1, a2], false),
-            __NR_setresgid => cred::setresid([a0, a1, a2], true),
+            __NR_getuid => cred::getid(Id::User, REAL),
+            __NR_geteuid => cred::getid(Id::User, EFFECTIVE),
+            __NR_getgid => cred::getid(Id::Group, REAL),
+            __NR_getegid => cred::getid(Id::Group, EFFECTIVE),
+            __NR_getresuid => cred::getresid(Id::User, [a0, a1, a2]),
+            __NR_getresgid => cred::getresid(Id::Group, [a0, a1, a2]),
+            __NR_setuid => cred::setid(Id::User, a0),
+            __NR_setgid => cred::setid(Id::Group, a0),
+            __NR_setresuid => cred::setresid(Id::User, [a0, a1, a2]),
+            __NR_setresgid => cred::setresid(Id::Group, [a0, a1, a2]),
             __NR_getgroups => cred::getgroups(a0, a1),
             __NR_setgroups => cred::setgroups(a0, a1),
 

@@ -7,43 +7,81 @@ use crate::time::SEC;
 use crate::user;
 use alloc::collections::BTreeMap;
 
-/// A thread's stack for handlers (sigaltstack's stack_t): none at first
-/// (SS_DISABLE).
+/// A thread's stack for handlers (sigaltstack's stack_t, a word per
+/// field, as the program wrote them): none at first (SS_DISABLE).
 #[derive(Clone)]
-pub(super) struct AltStack([u8; 24]);
+pub(super) struct AltStack {
+    sp: u64,
+    flags: u64,
+    size: u64,
+}
 
 impl Default for AltStack {
     fn default() -> Self {
-        let mut ss = [0; 24];
-        ss[8] = SS_DISABLE as u8;
-        AltStack(ss)
+        AltStack { sp: 0, flags: SS_DISABLE as u64, size: 0 }
     }
 }
 
-/// A signal's action, as rt_sigaction takes it: the handler (or SIG_DFL,
-/// SIG_IGN), flags, the restorer it returns to, and the mask it runs with.
+impl AltStack {
+    fn words(&self) -> [u64; 3] {
+        [self.sp, self.flags, self.size]
+    }
+}
+
+/// The handlers that aren't functions.
+const SIG_DFL: u64 = 0;
+const SIG_IGN: u64 = 1;
+
+/// A signal's action, as rt_sigaction takes it (struct sigaction): the
+/// handler (or SIG_DFL, SIG_IGN), flags, the restorer it returns to, and
+/// the mask it runs with.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Action([u64; 4]);
+pub(super) struct Action {
+    handler: u64,
+    flags: u64,
+    restorer: u64,
+    mask: u64,
+}
+
+impl Action {
+    fn words(&self) -> [u64; 4] {
+        [self.handler, self.flags, self.restorer, self.mask]
+    }
+}
 
 /// Every signal's action (Default isn't derived for arrays over 32, hence
 /// the impl).
 #[derive(Clone, Copy)]
-pub(super) struct Table([Action; 64]);
-pub(super) type Actions = Rc<RefCell<Table>>;
+pub(super) struct SigActions([Action; 64]);
+/// A process's actions, shared by its threads.
+pub(super) type SigActionsRef = Rc<RefCell<SigActions>>;
 
-impl Default for Table {
+impl Default for SigActions {
     fn default() -> Self {
-        Table([Action::default(); 64])
+        SigActions([Action::default(); 64])
+    }
+}
+
+impl SigActions {
+    fn get(&self, sig: u32) -> &Action {
+        &self.0[sig as usize - 1]
+    }
+
+    fn get_mut(&mut self, sig: u32) -> &mut Action {
+        &mut self.0[sig as usize - 1]
     }
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
-pub(super) fn after_exec(actions: &Actions) -> Actions {
+pub(super) fn after_exec(actions: &SigActionsRef) -> SigActionsRef {
     let actions = actions.borrow().0;
-    Rc::new(RefCell::new(Table(actions.map(|a| match a.0[0] {
-        1 => a, // SIG_IGN
-        _ => Action::default(),
-    }))))
+    let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
+    Rc::new(RefCell::new(SigActions(actions.map(reset))))
+}
+
+/// `sig`'s handler in `actions`.
+fn handler_of(actions: &SigActionsRef, sig: u32) -> u64 {
+    actions.borrow().get(sig).handler
 }
 
 /// Little-endian words.
@@ -63,18 +101,22 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
         return Err(EINVAL);
     }
-    let words = |addr| u64s(user::bytes(addr, 32));
-    let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
-    // struct sigaction: the handler, flags, restorer, and mask.
-    if let Some(Action([_, flags, ..])) = &new
-        && flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
+    let new = (new != 0).then(|| {
+        let [handler, flags, restorer, mask] = u64s(user::bytes(new, 32))[..] else {
+            unreachable!()
+        };
+        Action { handler, flags, restorer, mask }
+    });
+    if let Some(new) = &new
+        && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
         crate::host::missing(format_args!("SA_NODEFER and SA_RESETHAND (ignored)"));
     }
-    let actions = &mut cur().actions.borrow_mut().0[sig as usize - 1];
-    crate::user::write_u64s(old, &actions.0);
+    let mut actions = cur().actions.borrow_mut();
+    let action = actions.get_mut(sig);
+    crate::user::write_u64s(old, &action.words());
     if let Some(new) = new {
-        *actions = new;
+        *action = new;
     }
     Ok(0)
 }
@@ -113,7 +155,7 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
 /// for none): if it would block, it waits as rt_sigsuspend with that mask,
 /// so a signal the mask lets in ends it with EINTR and the old mask is
 /// back after the handler.
-pub fn masked(set: u64, ret: Result<u64>) -> Result<u64> {
+pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
@@ -141,35 +183,34 @@ pub fn deliver(frame: &mut TrapFrame) {
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then.
-    if ready == 0 || t.retry && t.blocked.is_none() {
+    if ready == 0 || t.retry && t.blocked_at.is_none() {
         return;
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
     // Blocked when sent, now unblocked: spare pid 1 its default end, as
     // `send` does, except for the kernel's own SIGKILL (out of memory).
-    let handler = t.actions.borrow().0[sig as usize - 1].0[0];
-    if t.pid == 1 && sig != SIGKILL && handler == 0 && fatal(sig) {
-        // A wait's mask goes, as in `run`.
+    if t.pid == 1 && sig != SIGKILL && handler_of(&t.actions, sig) == SIG_DFL && fatal(sig) {
+        // A wait's mask goes, as in `act_on`.
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
     }
-    run(frame, sig);
+    act_on(frame, sig);
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default.
-fn run(frame: &mut TrapFrame, sig: u32) {
+fn act_on(frame: &mut TrapFrame, sig: u32) {
     let t = cur();
-    let Action([handler, flags, restorer, mask]) = t.actions.borrow().0[sig as usize - 1];
-    if handler == 0 && fatal(sig) {
+    let Action { handler, flags, restorer, mask } = *t.actions.borrow().get(sig);
+    if handler == SIG_DFL && fatal(sig) {
         // Killed: the process ends, and the next thread runs (and maybe
         // gets a signal of its own).
         let _ = end_process(sig);
         reschedule(frame);
         return deliver(frame);
     }
-    if handler <= 1 {
+    if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes.
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
@@ -184,7 +225,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     // unless the handler asks it restarted (SA_RESTART) and it isn't a wait
     // for a signal, a poll, or a sleep (pause would wait on forever).
     if core::mem::take(&mut t.retry) {
-        (t.wait, t.blocked) = (None, None);
+        (t.wait, t.blocked_at) = (None, None);
         let nr = frame.rax as u32;
         let waits = matches!(
             nr,
@@ -210,12 +251,11 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     t.handler_fpus.push(fpu);
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
-    let alt = u64s(&t.sigaltstack.0);
-    let (alt_sp, alt_size) = (alt[0], alt[2]);
-    let on_alt = (alt_sp..alt_sp + alt_size).contains(&frame.rsp);
-    let use_alt = flags & SA_ONSTACK as u64 != 0 && alt[1] & SS_DISABLE as u64 == 0;
+    let alt = &t.sigaltstack;
+    let on_alt = (alt.sp..alt.sp + alt.size).contains(&frame.rsp);
+    let use_alt = flags & SA_ONSTACK as u64 != 0 && alt.flags & SS_DISABLE as u64 == 0;
     let top = if use_alt && !on_alt {
-        alt_sp + alt_size
+        alt.sp + alt.size
     } else {
         frame.rsp - 128 // below the red zone
     };
@@ -225,7 +265,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     let mut words = [0u64; FRAME as usize / 8];
     words[0] = restorer;
     let ucontext = &mut words[1..];
-    ucontext[UC_STACK..][..3].copy_from_slice(&alt);
+    ucontext[UC_STACK..][..3].copy_from_slice(&alt.words());
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
@@ -236,11 +276,11 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     siginfo[1..4].copy_from_slice(&match sig {
         // si_code, then si_pid and si_uid, si_status: the exit code, or
         // the signal that killed it.
-        SIGCHLD => match t.child.1 & 0x7f {
-            0 => [CLD_EXITED as u64, t.child.0 as u64, t.child.1 as u64 >> 8],
-            sig => [CLD_KILLED as u64, t.child.0 as u64, sig as u64],
+        SIGCHLD => match t.child.status & TERMSIG {
+            0 => [CLD_EXITED as u64, t.child.pid as u64, t.child.status as u64 >> EXIT_SHIFT],
+            sig => [CLD_KILLED as u64, t.child.pid as u64, sig as u64],
         },
-        _ => [t.fault.0 as u64, t.fault.1, 0], // si_code, si_addr
+        _ => [t.fault.code as u64, t.fault.addr, 0], // si_code, si_addr
     });
     crate::user::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
@@ -263,9 +303,10 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
-    crate::user::write_u64s(old, &u64s(&t.sigaltstack.0));
+    crate::user::write_u64s(old, &t.sigaltstack.words());
     if new != 0 {
-        t.sigaltstack.0.copy_from_slice(user::bytes(new, 24));
+        let [sp, flags, size] = u64s(user::bytes(new, 24))[..] else { unreachable!() };
+        t.sigaltstack = AltStack { sp, flags, size };
     }
     Ok(0)
 }
@@ -276,13 +317,13 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
     let t = cur();
     let mut actions = t.actions.borrow_mut();
-    let action = &mut actions.0[sig as usize - 1];
-    if action.0[0] <= 1 || t.sigmask & bit(sig) != 0 {
+    let action = actions.get_mut(sig);
+    if action.handler == SIG_DFL || action.handler == SIG_IGN || t.sigmask & bit(sig) != 0 {
         *action = Action::default();
     }
     drop(actions);
-    t.fault = (code, addr);
-    run(frame, sig);
+    t.fault = Fault { code, addr };
+    act_on(frame, sig);
 }
 
 /// Whether a signal's default action ends the process (the rest's ignore
@@ -297,21 +338,21 @@ fn fatal(sig: u32) -> bool {
 /// dropped: unblocked, and ignored (explicitly or by default) or, for pid
 /// 1, fatal by default (Linux spares a namespace's init).
 fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
-    let procs = PROCS.get();
-    let list = &mut procs.list;
+    let threads = THREADS.get();
+    let list = &mut threads.all;
     let live = |t: &Thread| t.pid == pid && !t.exited && tid.is_none_or(|tid| t.tid == tid);
     let first = list.iter().position(live)?;
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
     // is unblocked.
-    let handler = list[first].actions.borrow().0[sig as usize - 1].0[0];
+    let handler = handler_of(&list[first].actions, sig);
     let blocked = list[first].sigmask & bit(sig) != 0;
-    if !blocked && (handler == 1 || handler == 0 && (!fatal(sig) || pid == 1)) {
+    if !blocked && (handler == SIG_IGN || handler == SIG_DFL && (!fatal(sig) || pid == 1)) {
         return None;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
-    let i = if open(&list[procs.current]) {
-        procs.current
+    let i = if open(&list[threads.current]) {
+        threads.current
     } else {
         list.iter().position(open).unwrap_or(first)
     };
@@ -319,19 +360,19 @@ fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let t = &mut list[i];
     t.pending |= bit(sig);
     // A futex wait or sleep ends for the handler: the syscall gives EINTR
-    // or restarts (`run`) with its deadline kept. A blocked thread looks
+    // or restarts (`act_on`) with its deadline kept. A blocked thread looks
     // again.
     if wakes && t.wait.take().is_some() {
-        t.blocked = None;
+        t.blocked_at = None;
     }
-    event();
+    notify();
     Some(i)
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
 pub(super) fn sigchld(parent: u32, child: u32, status: u32) {
     if let Some(i) = send(parent, SIGCHLD, None) {
-        PROCS.get().list[i].child = (child, status);
+        THREADS.get().all[i].child = ChildExit { pid: child, status };
     }
 }
 
@@ -422,7 +463,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     if sig > 64 {
         return Err(EINVAL);
     }
-    let leaders = PROCS.get().list.iter().filter(|t| t.tid == t.pid);
+    let leaders = THREADS.get().all.iter().filter(|t| t.tid == t.pid);
     let pids: Vec<u32> = match pid {
         1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
         -1 => {
@@ -445,7 +486,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).
 pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
-    let t = PROCS.get().list.iter().find(|t| t.tid == tid as u32 && !t.exited);
+    let t = THREADS.get().all.iter().find(|t| t.tid == tid as u32 && !t.exited);
     signal_to(t.ok_or(ESRCH)?.pid, sig, Some(tid as u32))
 }
 

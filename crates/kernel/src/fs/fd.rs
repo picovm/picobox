@@ -32,7 +32,7 @@ pub type FilesRef = Rc<Global<Files>>;
 
 /// The running process's files.
 pub fn files() -> &'static mut Files {
-    crate::proc::files().as_ref().unwrap().get()
+    crate::proc::files_slot().as_ref().unwrap().get()
 }
 
 fn fds() -> &'static mut Vec<Option<Fd>> {
@@ -73,7 +73,7 @@ pub fn fork() -> FilesRef {
 /// At exec, a table shared with another process (CLONE_FILES) becomes
 /// the process's own, as in Linux.
 pub fn unshare() {
-    let files = crate::proc::files();
+    let files = crate::proc::files_slot();
     if Rc::strong_count(files.as_ref().unwrap()) > 1 {
         *files = Some(fork());
     }

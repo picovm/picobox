@@ -160,11 +160,11 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         }
         let Some(f) = interest.file.upgrade() else { continue }; // closed
         let now = ready(&f.borrow()) & (interest.events | EPOLLERR | EPOLLHUP);
-        let fresh = proc::events() != interest.seen;
+        let fresh = proc::event_count() != interest.seen;
         let edge = interest.events & EPOLLET != 0;
         let report = if edge && !fresh { now & !interest.reported } else { now };
         interest.reported = now;
-        interest.seen = proc::events();
+        interest.seen = proc::event_count();
         if report != 0 {
             let e = &mut out[n * EVENT_SIZE..][..EVENT_SIZE];
             e[..4].copy_from_slice(&report.to_le_bytes());

@@ -290,7 +290,7 @@ fn join(s: &mut Socket, listener: &SocketRef) {
         (l.local.clone(), Some(s.local.clone().unwrap_or(UNNAMED.to_vec())));
     server.stream = Some(Stream { rx: Some(to_server), tx: Some(to_client) });
     l.queue.as_mut().unwrap().push_back(Rc::new(RefCell::new(server)));
-    crate::proc::event();
+    crate::proc::notify();
 }
 
 /// Only to the guest's own addresses (binding to any address and port 0,
@@ -354,7 +354,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
                 // Only a non-blocking receive makes an event: two blocked
                 // receivers would wake each other forever.
                 if nonblock {
-                    crate::proc::event();
+                    crate::proc::notify();
                 }
                 s.awaited |= POLLIN;
                 return Err(would_block(nonblock));
@@ -380,7 +380,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     // Read dry: what comes next is a new edge for EPOLLET, even before the
     // next epoll_wait looks (as on Linux).
     if got < out.len() {
-        crate::proc::event();
+        crate::proc::notify();
     }
     Ok((got as u64, from))
 }
@@ -643,7 +643,7 @@ pub fn wait(timeout: Option<u64>) -> Option<u64> {
         ready |= e != 0;
     }
     if ready {
-        crate::proc::event();
+        crate::proc::notify();
     }
     Some(passed)
 }

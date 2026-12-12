@@ -189,7 +189,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::EventFd(count) => {
             let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
             *count = count.checked_add(add).ok_or(EAGAIN)?;
-            crate::proc::event();
+            crate::proc::notify();
         }
         Kind::Dev(Dev::Stdout) => host::out(worldline_abi::STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => host::out(worldline_abi::STDERR, bytes),

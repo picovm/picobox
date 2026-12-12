@@ -141,7 +141,7 @@ in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
 the time left), and `epoll_pwait` report it, and wait (blocking, with a timeout in
 virtual time) when nothing is ready; epoll's `EPOLLET` entries report
 what became ready since their last look, or all that is ready if anything
-that may unblock a thread happened since (`proc::event`). On Linux each
+that may unblock a thread happened since (`proc::notify`). On Linux each
 new event is an edge, even on a file already ready (mio's waker writes an
 eventfd it never reads, and tokio programs slept through it to their
 timeouts); this reports more edges than Linux, never fewer.

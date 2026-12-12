@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::net::ucred;
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
@@ -34,17 +35,25 @@ pub struct Pipe {
 }
 
 /// What a socketpair's write sent besides its bytes: the files it passed
-/// (SCM_RIGHTS) and its sender's credentials (pid, uid, gid).
+/// (SCM_RIGHTS) and its sender's credentials.
 struct Message {
     /// Its bytes not yet read.
     len: usize,
     files: Vec<crate::file::FileRef>,
-    cred: [u32; 3],
+    cred: ucred,
 }
 
 /// What a receive gives besides the bytes: the files passed with them, and
 /// the sender's credentials if the reader asked for them (SO_PASSCRED).
-pub type Passed = (Vec<crate::file::FileRef>, Option<[u32; 3]>);
+#[derive(Default)]
+pub struct Passed {
+    pub files: Vec<crate::file::FileRef>,
+    pub cred: Option<ucred>,
+}
+
+fn same_sender(a: &ucred, b: &ucred) -> bool {
+    a.pid == b.pid && a.uid == b.uid && a.gid == b.gid
+}
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
@@ -93,7 +102,7 @@ pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
     }
     let (read, write) = (access != O_WRONLY, access != O_RDONLY);
     pipe.borrow_mut().open(read, write);
-    crate::proc::event(); // a reader waiting for a writer
+    crate::proc::notify(); // a reader waiting for a writer
     Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
@@ -129,10 +138,16 @@ impl Stream {
         let mut passed = Passed::default();
         if let Some(messages) = messages {
             let first = messages.front_mut().unwrap();
-            passed = (core::mem::take(&mut first.files), passcred.then_some(first.cred));
+            passed = Passed {
+                files: core::mem::take(&mut first.files),
+                cred: passcred.then_some(first.cred),
+            };
             let cred = first.cred;
             let along = messages.iter().enumerate().take_while(|(i, m)| {
-                *i == 0 || !*packets && m.files.is_empty() && (!*passcred || m.cred == cred)
+                *i == 0
+                    || !*packets
+                        && m.files.is_empty()
+                        && (!*passcred || same_sender(&m.cred, &cred))
             });
             let end: usize = along.map(|(_, m)| m.len).sum();
             n = n.min(end);
@@ -152,7 +167,7 @@ impl Stream {
         }
         out.iter_mut().zip(buf.drain(..n)).for_each(|(o, b)| *o = b);
         buf.drain(..dropped);
-        crate::proc::event(); // room for a writer
+        crate::proc::notify(); // room for a writer
         Some((n, passed))
     }
 
@@ -185,7 +200,7 @@ impl Stream {
         {
             messages.push_back(Message { len: n, files, cred: crate::proc::cred::current() });
         }
-        crate::proc::event();
+        crate::proc::notify();
         Ok(n)
     }
 
@@ -217,6 +232,6 @@ impl Drop for Stream {
         if let Some(tx) = &self.tx {
             tx.borrow_mut().writers -= 1;
         }
-        crate::proc::event();
+        crate::proc::notify();
     }
 }

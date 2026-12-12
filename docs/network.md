@@ -17,7 +17,7 @@ receives don't. A stream's receive takes all there is up to its buffer,
 in as many VMM calls as that takes, as Linux's does (tokio takes a short
 read as the socket drained and waits for an edge; uv's downloads timed
 out so); one that leaves the host socket empty (a short read, or none
-without blocking) is an event (`proc::event`), so EPOLLET reports bytes
+without blocking) is an event (`proc::notify`), so EPOLLET reports bytes
 that come before the next epoll_wait, as a new edge on Linux (a receive
 about to block makes none: two would wake each other for good). An error
 the host gives after data waits in the socket for the next receive. A send can name an address and a
