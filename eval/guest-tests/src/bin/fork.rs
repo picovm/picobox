@@ -20,7 +20,7 @@ fn main() -> u64 {
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);
     unsafe { VALUE = 2 };
-    let pid = unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) };
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
         // After fork, writes are private: the child sees 2 whatever the
         // parent writes, and the parent keeps its own value.
@@ -43,23 +43,21 @@ fn main() -> u64 {
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
     println!("parent's value: {}", unsafe { VALUE });
     let mut status = 0u32;
-    let waited = unsafe {
-        guest::syscall6(
-            __NR_wait4,
-            u64::MAX,
-            &mut status as *mut u32 as u64,
-            0,
-            0,
-            0,
-            0,
-        )
-    };
+    let waited = guest::syscall6(
+        __NR_wait4,
+        u64::MAX,
+        &mut status as *mut u32 as u64,
+        0,
+        0,
+        0,
+        0,
+    );
     println!(
         "waited for the child: {}, status {:#x}",
         waited == pid,
         status
     );
-    let again = unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) };
+    let again = guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
     println!(
         "no more children: {}",
         -again == guest::errno::ECHILD as i64
@@ -67,10 +65,10 @@ fn main() -> u64 {
 
     let mut reaped = 0;
     for _ in 0..5000 {
-        if unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) } == 0 {
+        if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
             guest::exit(0);
         }
-        reaped += (unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) } > 0) as u32;
+        reaped += (guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) > 0) as u32;
     }
     println!("reaped {reaped}");
 
@@ -79,13 +77,13 @@ fn main() -> u64 {
     let mut tid = 0u32;
     let flags = (CLONE_CHILD_SETTID | SIGCHLD) as u64;
     let ptr = &raw mut tid as u64;
-    let pid = unsafe { guest::syscall6(__NR_clone, flags, 0, 0, ptr, 0, 0) };
+    let pid = guest::syscall6(__NR_clone, flags, 0, 0, ptr, 0, 0);
     if pid == 0 {
         let me = syscall3(__NR_getpid, 0, 0, 0) as u32;
         guest::exit((unsafe { (&raw const tid).read_volatile() } == me) as u64);
     }
     let mut status = 0u32;
-    unsafe { guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0) };
+    guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0);
     println!(
         "child saw its tid: {}, the parent's copy: {}",
         status >> 8 == 1,
@@ -96,7 +94,7 @@ fn main() -> u64 {
     // arrives (the loop's bound turns a hang into a wrong answer).
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);
-    if unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) } == 0 {
+    if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
         let ten_ms = [0u64, 10_000_000];
         syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
         guest::write(w, b"x");
@@ -107,6 +105,6 @@ fn main() -> u64 {
         guest::read(r, &mut buf) == 1
     });
     println!("a yielding parent let the sleeper wake: {woke}");
-    unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) };
+    guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
     0
 }

@@ -87,17 +87,15 @@ fn main() -> u64 {
     show(c"data/w/b.txt");
 
     // A hard link: two names, one file.
-    let link = unsafe {
-        guest::syscall6(
-            __NR_linkat,
-            AT_FDCWD as u64,
-            c"data/w/b.txt".as_ptr() as u64,
-            AT_FDCWD as u64,
-            c"data/w/c.txt".as_ptr() as u64,
-            0,
-            0,
-        )
-    };
+    let link = guest::syscall6(
+        __NR_linkat,
+        AT_FDCWD as u64,
+        c"data/w/b.txt".as_ptr() as u64,
+        AT_FDCWD as u64,
+        c"data/w/c.txt".as_ptr() as u64,
+        0,
+        0,
+    );
     let nlink = guest::stat(c"data/w/c.txt", 0).map(|st| st.st_nlink);
     println!("link: {link}, links: {nlink:?}");
     at(__NR_unlinkat, c"data/w/c.txt", 0);
@@ -111,7 +109,7 @@ fn main() -> u64 {
     let fd = new(c"data/w/b.txt", O_RDWR);
     for (flags, byte) in [(MAP_SHARED, 0), (MAP_PRIVATE, 1)] {
         let prot = (PROT_READ | PROT_WRITE) as u64;
-        let p = unsafe { guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0) };
+        let p = guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0);
         unsafe { (p as *mut u8).add(byte).write(b'M') };
         syscall3(__NR_munmap, p as u64, 4096, 0);
     }

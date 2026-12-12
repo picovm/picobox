@@ -34,10 +34,8 @@ pub fn syscall4(nr: u32, a: u64, b: u64, c: u64, d: u64) -> i64 {
     ret as i64
 }
 
-/// # Safety
-/// The arguments must be valid for the syscall.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
+pub fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     let ret: u64;
     unsafe {
         asm!("syscall", inlateout("rax") nr as u64 => ret, in("rdi") a, in("rsi") b, in("rdx") c,
@@ -47,7 +45,7 @@ pub unsafe fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) 
 }
 
 #[cfg(target_arch = "aarch64")]
-pub unsafe fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
+pub fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     let ret: u64;
     unsafe {
         asm!("svc #0", in("x8") nr, inlateout("x0") a => ret, in("x1") b, in("x2") c, in("x3") d,

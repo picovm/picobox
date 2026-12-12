@@ -14,7 +14,7 @@ use worldline_vmm::{Exit, Mmap};
 
 /// Path of a test program, e.g. `program!("hello")`.
 macro_rules! program {
-    ($name:literal) => {
+    ($name:expr) => {
         env!(concat!("CARGO_BIN_FILE_WORLDLINE_GUEST_TESTS_", $name))
     };
 }
@@ -87,11 +87,6 @@ fn assert_kernel_panics(program: &str) {
 }
 
 #[test]
-fn hello() {
-    assert_same_as_host(program!("hello"));
-}
-
-#[test]
 fn enosys() {
     assert_same_as_host(program!("enosys"));
     // Called twice, logged once.
@@ -100,38 +95,8 @@ fn enosys() {
 }
 
 #[test]
-fn regs() {
-    assert_same_as_host(program!("regs"));
-}
-
-#[test]
-fn bigwrite() {
-    assert_same_as_host(program!("bigwrite"));
-}
-
-#[test]
-fn files() {
-    assert_same_as_host(program!("files"));
-}
-
-#[test]
-fn tls() {
-    assert_same_as_host(program!("tls"));
-}
-
-#[test]
-fn writes() {
-    assert_same_as_host(program!("writes"));
-}
-
-#[test]
 fn undefined_instruction_panics_kernel() {
     assert_kernel_panics(program!("udf"));
-}
-
-#[test]
-fn rdtsc_reads_virtual_time() {
-    assert_same_as_host(program!("timer"));
 }
 
 /// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).
@@ -146,32 +111,14 @@ fn rdrand_panics_kernel() {
     assert_kernel_panics(program!("rdrand"));
 }
 
-#[test]
-fn mmap() {
-    assert_same_as_host(program!("mmap"));
+/// Programs whose output and exit must be the same in the VM as natively.
+macro_rules! same_as_host {
+    ($($name:ident)*) => {$(
+        #[test]
+        fn $name() {
+            assert_same_as_host(program!(stringify!($name)));
+        }
+    )*};
 }
 
-#[test]
-fn fork() {
-    assert_same_as_host(program!("fork"));
-}
-
-#[test]
-fn exec() {
-    assert_same_as_host(program!("exec"));
-}
-
-#[test]
-fn threads() {
-    assert_same_as_host(program!("threads"));
-}
-
-#[test]
-fn epoll() {
-    assert_same_as_host(program!("epoll"));
-}
-
-#[test]
-fn avx() {
-    assert_same_as_host(program!("avx"));
-}
+same_as_host!(hello regs bigwrite files tls writes timer mmap fork exec threads epoll avx);

@@ -11,8 +11,9 @@ use guest::{println, syscall3};
 
 guest::entry!(main);
 
+/// The rest of the six arguments zero (epoll_pwait's sigmask).
 fn sys(nr: u32, a: u64, b: u64, c: u64, d: u64) -> i64 {
-    unsafe { guest::syscall6(nr, a, b, c, d, 0, 0) }
+    guest::syscall6(nr, a, b, c, d, 0, 0)
 }
 
 /// epoll_wait with a zero timeout: how many events, and the first one's data.

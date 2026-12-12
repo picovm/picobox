@@ -7,7 +7,7 @@ mod import;
 pub mod journal;
 pub mod store;
 
-pub use import::import;
+use import::import;
 
 /// The /etc/resolv.conf a program with the network gets, as Docker makes
 /// it: the host's, without loopback nameservers (on systemd hosts the

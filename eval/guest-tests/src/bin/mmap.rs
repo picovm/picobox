@@ -12,9 +12,8 @@ const SIZE: u64 = 1 << 30;
 
 fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
-    let mmap = |len: u64| unsafe {
-        guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0)
-    };
+    let mmap =
+        |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
     let base = mmap(SIZE) as *mut u64;
     let mut sum = 0;
     for i in 0..16 {
@@ -33,23 +32,21 @@ fn main() -> u64 {
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
     let _blocker = mmap(4096); // likely right after, so it must move
-    let grown = unsafe {
-        guest::syscall6(
-            __NR_mremap,
-            again as u64,
-            4096,
-            4 * 4096,
-            MREMAP_MAYMOVE as u64,
-            0,
-            0,
-        )
-    } as *mut u64;
+    let grown = guest::syscall6(
+        __NR_mremap,
+        again as u64,
+        4096,
+        4 * 4096,
+        MREMAP_MAYMOVE as u64,
+        0,
+        0,
+    ) as *mut u64;
     let last = unsafe { grown.byte_add(3 * 4096) };
     unsafe { last.write(7) };
     guest::println!("grown: {} {}", unsafe { grown.read() }, unsafe {
         last.read()
     });
-    let shrunk = unsafe { guest::syscall6(__NR_mremap, grown as u64, 4 * 4096, 4096, 0, 0, 0) };
+    let shrunk = guest::syscall6(__NR_mremap, grown as u64, 4 * 4096, 4096, 0, 0, 0);
     guest::println!(
         "shrunk in place: {}, still {}",
         shrunk == grown as i64,

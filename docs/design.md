@@ -241,19 +241,22 @@ counter jumps ahead, so it takes no real time. There is no vDSO, so libc asks th
 clock is the counter; every other clock counts from boot. `getrandom` and
 `AT_RANDOM` give the same bytes every run.
 
-## Images (`crates/image`, `crates/wl/src/{store,import}.rs`)
+## Running (`crates/wl/src/main.rs`)
 
-Destroying a VM takes about 10 ms (KVM waits for RCU grace periods), so
-`wl run` exits first: a child inherits the VM and tears it down once `wl`
-is gone (`busybox echo` takes 5 ms end to end). `wl run` starts an image as
-`docker run` would: its config (read from
+`wl run` starts an image as `docker run` would: its config (read from
 `data/oci` by `store::config`; the kernel never sees it) gives the
 entrypoint and command, which `--entrypoint` and the command line
 override, the environment (with Docker's default `PATH` and `HOME` when
 missing), and the working directory, which the boot block passes to the
-kernel (created if missing). `wl pull` fetches an image with skopeo into
-one shared OCI layout in `data/oci`, and flattens it into our read-only
-format in `data/images`:
+kernel (created if missing). Destroying a VM takes about 10 ms (KVM waits
+for RCU grace periods), so `wl run` exits first: a child inherits the VM
+and tears it down once `wl` is gone (`busybox echo` takes 5 ms end to
+end).
+
+## Images (`crates/image`, `crates/wl/src/{store,import}.rs`)
+
+`wl pull` fetches an image with skopeo into one shared OCI layout in
+`data/oci`, and flattens it into our read-only format in `data/images`:
 a file tree whose directories' children are sorted (lookup is a binary
 search) and whose larger files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
@@ -332,7 +335,8 @@ Agent harnesses start a container and run many commands in it, as
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
 forks a process that boots the VM and listens on `data/run/<id>.sock`,
 and prints the id once the VM is up; the child lets go of the terminal at
-once, since harnesses read `docker run -d`'s output until it closes.
+once, since harnesses read `docker run -d`'s output until it closes (with
+`WL_LOG=1`, the kernel's messages go to `data/run/<id>.log`).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command

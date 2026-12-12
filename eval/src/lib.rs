@@ -17,13 +17,9 @@ pub fn spec() -> Value {
     serde_json::from_str(include_str!("../containers.json")).unwrap()
 }
 
-/// Each image's pinned reference, by its name in containers.json.
-pub fn images() -> BTreeMap<String, String> {
-    let spec = spec();
-    let images = spec.as_object().unwrap().iter();
-    images
-        .map(|(name, image)| (name.clone(), image["image"].as_str().unwrap().into()))
-        .collect()
+/// An image's pinned reference, by its name in containers.json.
+pub fn reference(name: &str) -> String {
+    spec()[name]["image"].as_str().unwrap().into()
 }
 
 /// The repository's data/, where images are pulled.

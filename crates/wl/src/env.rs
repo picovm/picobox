@@ -121,7 +121,7 @@ impl Host for Env {
         let found = (self.out.windows(self.marker.len())).position(|w| w == self.marker);
         let Some(at) = found else {
             // Keep what could be the start of a marker.
-            let keep = self.out.len().min(self.marker.len() + 12);
+            let keep = self.out.len().min(self.marker.len() - 1);
             let sent: Vec<u8> = self.out.drain(..self.out.len() - keep).collect();
             if !sent.is_empty() {
                 self.send(&sent);
