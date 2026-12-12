@@ -249,12 +249,12 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
     let mut out = String::new();
-    // A run of reads: its position, channel, count, bytes, and first and last time.
-    let mut reads: Option<(usize, u32, usize, usize, u64, u64)> = None;
-    let flush = |reads: &mut Option<_>, out: &mut String| {
-        if let Some((at, channel, n, bytes, t0, t1)) = reads.take() {
-            let span = secs(t1) - secs(t0);
-            *out += &format!("{at:>8}  READ on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
+    let mut reads: Option<ReadRun> = None;
+    let flush = |reads: &mut Option<ReadRun>, out: &mut String| {
+        if let Some(ReadRun { at, channel, reads, bytes, first, last }) = reads.take() {
+            let span = secs(last) - secs(first);
+            *out +=
+                &format!("{at:>8}  READ on {channel}: {reads} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
     for (at, (response, data)) in responses.iter().enumerate() {
@@ -277,12 +277,16 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
             }
             (READ | ACCEPT, _) if result > 0 => {
                 match &mut reads {
-                    Some((_, c, n, b, _, t1)) if *c == channel => {
-                        (*n, *b, *t1) = (*n + 1, *b + data.len(), time)
+                    Some(run) if run.channel == channel => {
+                        run.reads += 1;
+                        run.bytes += data.len();
+                        run.last = time;
                     }
                     _ => {
                         flush(&mut reads, &mut out);
-                        reads = Some((at, channel, 1, data.len(), time, time));
+                        let bytes = data.len();
+                        reads =
+                            Some(ReadRun { at, channel, reads: 1, bytes, first: time, last: time });
                     }
                 }
                 continue;
@@ -294,6 +298,17 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     }
     flush(&mut reads, &mut out);
     Ok(out)
+}
+
+/// A run of reads on one channel, a line of `show`'s: its position, its
+/// count and bytes, and its first and last read's time.
+struct ReadRun {
+    at: usize,
+    channel: u32,
+    reads: usize,
+    bytes: usize,
+    first: u64,
+    last: u64,
 }
 
 /// A call as a person reads it: its op's name, and its channel.
