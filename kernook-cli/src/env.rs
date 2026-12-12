@@ -9,8 +9,10 @@
 //! server's), the argument count, the arguments, each with `\` and
 //! newline escaped as `\\` and `\n`, and its stdin's byte count; then
 //! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
-//! is random per environment, so output doesn't fake it. Clients (`Env`)
-//! reach the environment's `Server` over a Unix socket: `x`, a length
+//! is random per environment, so output doesn't fake it, and split in the
+//! script (`command`), so the server's own argv, which `ps auxww` prints,
+//! doesn't hold it whole. Clients (`Env`) reach the environment's
+//! `Server` over a Unix socket: `x`, a length
 //! (one cut short is dropped), and a command, `b` to branch, `k` to keep
 //! a snapshot, `c` for a checkpoint (of a recorded environment), or `s`
 //! to stop; for a command the answer is chunks, each a tag (`STDOUT`,
@@ -71,20 +73,24 @@ while IFS= read -r cwd && IFS= read -r n; do
 done
 "#;
 
-/// The guest's command for an environment running `cmd`.
+/// The guest's command for an environment running `cmd`: the nonce goes
+/// in its script as two halves, `ab""cd`, which the shell joins.
 pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
-    let script = SERVER.replace("NONCE", nonce);
+    let (first, second) = nonce.split_at(nonce.len() / 2);
+    let script = SERVER.replace("NONCE", &format!("{first}\"\"{second}"));
     let head = ["/bin/sh", "-c", &script, "sh"].map(String::from);
     head.into_iter().chain(cmd.iter().cloned()).collect()
 }
 
 /// The nonce of an environment's guest command (`command`'s): in its
-/// script where the template has `NONCE`, up to the space after it; None
-/// if `cmd` is no environment's (a journal of `nook run` without `-d`).
-pub fn nonce(cmd: &[String]) -> Option<&str> {
+/// script where the template has `NONCE`, up to the space after it, its
+/// halves joined; None if `cmd` is no environment's (a journal of `nook
+/// run` without `-d`).
+pub fn nonce(cmd: &[String]) -> Option<String> {
     let at = SERVER.find("NONCE").unwrap();
     let script = cmd.get(2).filter(|s| s.starts_with(&SERVER[..at]))?;
-    script[at..].split(' ').next()
+    let split = script[at..].split(' ').next()?;
+    Some(split.replace("\"\"", ""))
 }
 
 fn escape(s: &str) -> String {

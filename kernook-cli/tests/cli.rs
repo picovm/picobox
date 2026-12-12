@@ -719,6 +719,21 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
+/// The command server's own argv (`ps auxww` shows it, as
+/// /proc/1/cmdline) never holds its output's end marker whole, so a
+/// command that prints it has its output and exit code in full.
+#[test]
+fn the_servers_argv_holds_no_marker() {
+    let id = format!("argv-{}", std::process::id());
+    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let script = "cat /proc/1/cmdline; echo end";
+    let cat = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
+    nook(&["stop", &id]);
+    let out = String::from_utf8_lossy(&cat.stdout);
+    assert!(out.starts_with("/bin/sh\0-c\0") && out.ends_with("end\n"), "{out:?}");
+    assert_eq!(cat.status.code(), Some(0));
+}
+
 /// A command stuck for good (a thread waiting on a lock it holds, nothing
 /// else to run) ends the environment, as killed (the client sees it gone:
 /// exit code 1): every thread blocked for good ends the VM, by decision

@@ -61,7 +61,8 @@ those that have a `\`: undoing takes a command substitution, a fork, and
 it was a third of a step, and its stdin's byte count), then those bytes,
 which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
-the script prints a random per-environment nonce and the exit code,
+the script prints a random per-environment nonce (split in two in the
+script, so its argv, which `ps` prints, never holds it whole) and the exit code,
 which the host strips. The client side is `cli::env`'s: a `Client`
 (`Client::open`, which finds `<id>.sock` or `<id>.snap` by id) copies
 (`branch`, an `Env`; `snapshot`, a `Client` of `<id>.snap`, below),
