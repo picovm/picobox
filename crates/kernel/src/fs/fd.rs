@@ -2,9 +2,10 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
-use crate::file::{FileRef, open_file};
-use crate::fs::{self, Dev, Kind, NodeRef, lookup};
+use crate::file::{FileRef, fd_link, open_file};
+use crate::fs::{self, Dev, Kind, NodeRef, lookup, new_node};
 use crate::{Global, Result, user};
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -39,6 +40,14 @@ pub fn files() -> &'static mut Files {
 
 fn fds() -> &'static mut Vec<Option<Fd>> {
     &mut files().fds
+}
+
+/// /proc/self/fd's entries: each open fd, a link to its file (Chromium's
+/// crash reporter lists them).
+pub fn links() -> BTreeMap<Vec<u8>, NodeRef> {
+    let link = |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node)));
+    let open = fds().iter().enumerate().filter_map(|(n, fd)| Some((n, fd.as_ref()?)));
+    open.map(|(n, fd)| (alloc::format!("{n}").into_bytes(), link(&fd.file))).collect()
 }
 
 pub fn cwd() -> NodeRef {

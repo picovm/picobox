@@ -42,10 +42,10 @@ wl run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/
 wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
-A browser: headless Chromium loads a page and runs its script.
+A browser: Chromium, from Selenium's image, loads a page and runs its script.
 
 ```sh
-wl run zenika/alpine-chrome:124 --no-sandbox --dump-dom 'data:text/html,<script>document.write(6*7)</script>'   # ...<body>42</body>...
+wl run --entrypoint /usr/lib/chromium/chromium selenium/standalone-chromium --headless --no-sandbox --use-gl=disabled --log-level=3 --dump-dom 'data:text/html,<script>document.write(6*7)</script>'   # ...<body>42</body>...
 ```
 
 Each change is checked against podman on the images and commands in

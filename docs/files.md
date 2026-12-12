@@ -159,7 +159,9 @@ it. `readlink` of `/proc/self/fd/N` gives the file's path (by
 `fs::path_of`) or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
-the file; `/proc/self/fd` can't be opened (ENOTDIR). `/proc/self/task`
+the file; `/proc/self/fd`, read as a directory, lists the fds open as
+it is read, each a link (`fd::links`; Chromium's crash reporter
+lists it, and logged an error). `/proc/self/task`
 is a directory with a link count, 2 and one per thread of the process
 (`proc::threads`), as Linux's: Chrome's sandbox checks a process is
 single-threaded so. It lists no entries, but a live thread's `TID` is

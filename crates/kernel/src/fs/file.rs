@@ -76,11 +76,12 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => node.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
+    let dir = fs::is_dir(&node);
     let mut n = node.borrow_mut();
     match &mut n.kind {
         Kind::Symlink(_) | Kind::SelfExe => return Err(ELOOP),
         Kind::Dir { .. } if writable => return Err(EISDIR),
-        k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
+        _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
             d.truncate(0);
             n.mtime = crate::time::wall_ns();
@@ -282,13 +283,23 @@ const DOTS: u64 = 2;
 const NAME: usize = 19;
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let f = fd::get(fd)?;
-    let mut f = f.borrow_mut();
-    let dir = f.node.clone();
+    let file = fd::get(fd)?;
+    let dir = file.borrow().node.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // `entries` borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
-    let entries = fs::entries(&dir)?;
+    // /proc/self/fd's: the fds open as it is read, as Linux lists them
+    // (this one among them, so before it is borrowed for writing).
+    let links;
+    let dir_entries;
+    let entries = if matches!(dir.borrow().kind, Kind::SelfFd) {
+        links = fd::links();
+        &links
+    } else {
+        dir_entries = fs::entries(&dir)?;
+        &*dir_entries
+    };
+    let mut f = file.borrow_mut();
     let from = match &f.cursor {
         Some(cursor) if cursor.pos == f.pos => Some(Excluded(cursor.last.clone())),
         _ => {
@@ -330,6 +341,20 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     Ok(used as u64)
 }
 
+/// What /proc/self/fd/N links to: its file's path, or Linux's
+/// "kind:[inode]" for a nameless file.
+pub fn fd_link(node: &NodeRef) -> Vec<u8> {
+    let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &fs::root());
+    let n = node.borrow();
+    match n.kind {
+        _ if named => fs::path_of(node),
+        Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
+        Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
+        Kind::Pty(ref end) if !end.master => end.path(),
+        _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
+    }
+}
+
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = user::path(path)?;
     let node = lookup(dirfd, name, false)?;
@@ -340,15 +365,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let target = match fs::link_target(&node) {
         Some(target) => target,
         None if through_fd() && matches!(parent_of(dirfd, path)?.0.borrow().kind, Kind::SelfFd) => {
-            let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(&node, &fs::root());
-            let n = node.borrow();
-            match n.kind {
-                _ if named => fs::path_of(&node),
-                Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
-                Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
-                Kind::Pty(ref end) if !end.master => end.path(),
-                _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
-            }
+            fd_link(&node)
         }
         None => return Err(EINVAL),
     };

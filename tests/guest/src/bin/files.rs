@@ -375,5 +375,24 @@ fn main() -> u64 {
     // glibc's daemon() takes /dev/null only as device 1:3 (tmux's server).
     let null = guest::stat(c"/dev/null", 0).unwrap();
     println!("/dev/null is 1:3: {}", null.st_rdev == 1 << 8 | 3);
+    // The fds open, as /proc/self/fd lists them as it is read, its own fd
+    // among them (Chromium's crash reporter lists it).
+    let dir = guest::open(c"/proc/self/fd", O_RDONLY | O_DIRECTORY) as u64;
+    let n = guest::syscall3(__NR_getdents64, dir, dents.as_mut_ptr() as u64, dents.len() as u64);
+    let mut fds = [0usize; 32];
+    let mut count = 0;
+    let mut off = 0;
+    while off < n.max(0) as usize {
+        let reclen = u16::from_le_bytes([dents[off + 16], dents[off + 17]]) as usize;
+        let name = &dents[off + 19..off + reclen];
+        let name = &name[..name.iter().position(|&b| b == 0).unwrap()];
+        if let Ok(fd) = core::str::from_utf8(name).unwrap().parse() {
+            fds[count] = fd;
+            count += 1;
+        }
+        off += reclen;
+    }
+    fds[..count].sort_unstable();
+    println!("/proc/self/fd: {:?}", &fds[..count]);
     0
 }
