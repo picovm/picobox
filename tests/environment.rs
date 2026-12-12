@@ -11,7 +11,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::{process, thread};
 use worldline_tests::{Captured, image, reference};
-use worldline_vmm::{Net, RAM_SIZE, Run};
+use worldline_vmm::{Net, Run};
 
 /// Commands run one at a time in one VM, each seeing what the last left,
 /// with stderr merged into the output, the exit code, a directory, and
@@ -36,7 +36,7 @@ fn environment() {
             cwd: "/".into(),
             stdin: true,
             time: EARLIEST,
-            memory: RAM_SIZE,
+            memory: host::RAM_SIZE,
         },
     };
     let listener = UnixListener::bind(&socket).unwrap();

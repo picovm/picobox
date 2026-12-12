@@ -17,6 +17,11 @@ use worldline_vmm::{Mmap, Run, Vm};
 /// The guest kernel, built for its own target by build.rs: a `wl` always
 /// runs the kernel it was built with.
 pub const KERNEL: &[u8] = include_bytes!(env!("WORLDLINE_KERNEL"));
+
+/// RAM unless a run asks for another size (`wl run -m`). The host
+/// allocates only what the guest touches. Files aren't in it: SWE-bench
+/// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
+pub const RAM_SIZE: u64 = 2 << 30;
 // The boot block follows the kernel in guest RAM.
 const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 

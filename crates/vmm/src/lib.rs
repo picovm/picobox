@@ -21,11 +21,6 @@ use worldline_abi::{
 mod arch;
 mod net;
 
-/// RAM unless a run asks for another size (`wl run -m`; `Vm::new` takes
-/// any). The host allocates only what the guest touches. Files aren't in
-/// it: SWE-bench Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
-pub const RAM_SIZE: u64 = 2 << 30;
-
 pub use arch::State;
 pub use net::{Net, socket_addr};
 
@@ -49,7 +44,7 @@ pub struct Run {
     pub time: u64,
     /// Whether fd 0 reads the host's stdin; otherwise it is /dev/null.
     pub stdin: bool,
-    /// RAM, in bytes: 64 MiB at least; `RAM_SIZE` is the usual.
+    /// RAM, in bytes: 64 MiB at least.
     pub memory: u64,
 }
 

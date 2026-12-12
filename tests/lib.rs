@@ -221,7 +221,7 @@ pub fn boot(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) ->
         cwd: cwd.into(),
         time: EARLIEST,
         stdin,
-        memory: worldline_vmm::RAM_SIZE,
+        memory: host::RAM_SIZE,
     };
     host::boot(image, &run, true).unwrap()
 }
