@@ -4,7 +4,7 @@
 //! Guest physical memory map:
 //!
 //! ```text
-//! 0x00_0000_0000  RAM, RAM_SIZE bytes
+//! 0x00_0000_0000  RAM, Boot::memory bytes
 //!   0x0000_1000    the boot page tables, written by the VMM
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
@@ -54,12 +54,6 @@
 //! strings: the command, its environment, and its working directory.
 
 #![no_std]
-
-/// RAM unless a run asks for another size (`wl run -m`). The host
-/// allocates only what the guest touches, but registering memory with KVM
-/// takes time in proportion to its size (about 0.16 ms a GiB). Large cargo
-/// builds need more than 1 GiB; Docker sets no limit.
-pub const RAM_SIZE: u64 = 8 << 30;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
 /// ones: the kernel, its frame lists (10 bytes a frame, the heap's first

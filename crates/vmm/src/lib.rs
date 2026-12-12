@@ -12,7 +12,6 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
-pub use worldline_abi::RAM_SIZE;
 use worldline_abi::{
     ANSWER_HEAD, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
     NET_SOCKET, NET_WAIT, READ, RELEASE, REQUEST_HEAD, STDERR, STDOUT, WRITE,
@@ -20,6 +19,12 @@ use worldline_abi::{
 
 mod arch;
 mod net;
+
+/// RAM unless a run asks for another size (`wl run -m`; `Vm::new` takes
+/// any). The host allocates only what the guest touches, but registering
+/// memory with KVM takes time in proportion to its size (about 0.16 ms a
+/// GiB). Large cargo builds need more than 1 GiB; Docker sets no limit.
+pub const RAM_SIZE: u64 = 8 << 30;
 
 pub use net::Net;
 
