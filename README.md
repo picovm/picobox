@@ -55,7 +55,7 @@ kernel in a live environment (here drawn on an Xvfb inside the guest; a
 GUI can also be viewed through noVNC). Its tab shows the guest's `uname`
 and process list; [`docs/programs.md`](docs/programs.md) has the Wine entry.
 
-![Notepad++ under Wine on Kernook](docs/images/wine-notepad.png)
+![Notepad++ under Wine on Kernook](docs/figures/wine-notepad.png)
 
 To use it yourself: on the dev machine, build the image
 (a Wine image), load it, and start it
