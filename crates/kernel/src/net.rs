@@ -87,10 +87,13 @@ pub enum Outbound {
     /// until a connect again dials anew.
     Failed(Channel),
     /// A datagram socket: a channel once it sends or connects, and the
-    /// peer a connect named, for sends without an address.
+    /// peer a connect named, for sends without an address. Until it has a
+    /// channel its receivers and pollers wait on `unsent`, by its number,
+    /// and the send (another thread's) that dials the channel wakes them.
     Datagram {
         channel: Option<Channel>,
         peer: Option<SocketAddr>,
+        unsent: Key,
     },
 }
 
@@ -131,19 +134,12 @@ fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     Ok(Channel { id })
 }
 
-/// A datagram socket's key while it has no channel, by the channel's
-/// place: its receivers and pollers wait on it, and the send (another
-/// thread's) that dials the channel wakes them.
-fn unsent(channel: &Option<Channel>) -> Key {
-    Key::Object(channel as *const Option<Channel> as usize)
-}
-
 /// A datagram socket's channel, dialed at its first send or connect, for
 /// its family only (a sockaddr's first field): its sends name where to.
-fn datagram_channel(family: u32, channel: &mut Option<Channel>) -> Result<u32> {
+fn datagram_channel(family: u32, channel: &mut Option<Channel>, unsent: Key) -> Result<u32> {
     if channel.is_none() {
         *channel = Some(dial(DIAL_DATAGRAM, &(family as u16).to_le_bytes())?);
-        sched::wake(unsent(channel));
+        sched::wake(unsent);
     }
     Ok(channel.as_ref().unwrap().id)
 }
@@ -152,7 +148,10 @@ impl Outbound {
     pub fn new(ty: u32) -> Outbound {
         match ty {
             SOCK_STREAM => Outbound::Unconnected,
-            _ => Outbound::Datagram { channel: None, peer: None },
+            _ => {
+                let unsent = Key::Object(crate::file::object_ino());
+                Outbound::Datagram { channel: None, peer: None, unsent }
+            }
         }
     }
 
@@ -166,8 +165,8 @@ impl Outbound {
 
     /// A datagram socket with no channel waits for a send to dial one.
     fn awaits_channel(&self) {
-        if let Outbound::Datagram { channel, .. } = self {
-            sched::wait_on(unsent(channel));
+        if let Outbound::Datagram { unsent, .. } = self {
+            sched::wait_on(*unsent);
         }
     }
 
@@ -186,8 +185,8 @@ impl Outbound {
     /// for `family`.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
-            Outbound::Datagram { channel, peer } => {
-                datagram_channel(family, channel)?;
+            Outbound::Datagram { channel, peer, unsent } => {
+                datagram_channel(family, channel, *unsent)?;
                 *peer = Some(addr);
                 Ok(0)
             }
@@ -309,7 +308,9 @@ impl Outbound {
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
             let id = match self {
-                Outbound::Datagram { channel, .. } => datagram_channel(family, channel)?,
+                Outbound::Datagram { channel, unsent, .. } => {
+                    datagram_channel(family, channel, *unsent)?
+                }
                 _ => self.channel().ok_or(EPIPE)?.id,
             };
             match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {

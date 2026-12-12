@@ -9,7 +9,7 @@
 //! (`net::edges`), the rest where they wake their readers.
 
 use crate::fd;
-use crate::file::{OpenFile, Target};
+use crate::file::{self, OpenFile, Target};
 use crate::sched::{self, Key};
 use crate::{BLOCK, Result, mm, net, signal, time, would_block};
 use alloc::collections::BTreeMap;
@@ -126,8 +126,9 @@ const EVENT_SIZE: usize = size_of::<epoll_event>();
 /// The most events an epoll_wait asks for, Linux's.
 const EP_MAX_EVENTS: i32 = i32::MAX / EVENT_SIZE as i32;
 
-/// An epoll instance: what it watches, by fd.
-pub struct Epoll(Interests);
+/// An epoll instance: what it watches, by fd, and its waiters' key, by
+/// its number (`Key::Epoll`).
+pub struct Epoll(Interests, Key);
 
 type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
 
@@ -142,24 +143,20 @@ struct Interest {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll = Target::Epoll(Epoll(Default::default()));
+    let epoll = Target::Epoll(Epoll(Default::default(), Key::Epoll(file::object_ino())));
     fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
-fn interests(epfd: u64) -> Result<Interests> {
+/// An epoll's set and key.
+fn interests(epfd: u64) -> Result<(Interests, Key)> {
     match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll(map)) => Ok(map.clone()),
+        Target::Epoll(Epoll(map, key)) => Ok((map.clone(), *key)),
         _ => Err(EINVAL),
     }
 }
 
-/// An epoll's key, by its set's address (`Key::Epoll`).
-fn key(map: &Interests) -> Key {
-    Key::Epoll(Rc::as_ptr(map) as usize)
-}
-
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
-    let set = interests(epfd)?;
+    let (set, key) = interests(epfd)?;
     let mut map = set.borrow_mut();
     let file = Rc::downgrade(&fd::get(fd)?);
     let fd = fd as i32;
@@ -184,7 +181,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(key(&set));
+    sched::wake(key);
     Ok(0)
 }
 
@@ -194,8 +191,8 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
         return Err(EINVAL);
     }
     let max = max as usize;
-    let set = interests(epfd)?;
-    sched::wait_on(key(&set));
+    let (set, key) = interests(epfd)?;
+    sched::wait_on(key);
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
@@ -235,19 +232,24 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    fd::install_target(Target::EventFd(EventFd(Cell::new(initval), Cell::new(0))), O_RDWR, flags)
+    let key = Key::Object(file::object_ino());
+    fd::install_target(
+        Target::EventFd(EventFd(Cell::new(initval), Cell::new(0), key)),
+        O_RDWR,
+        flags,
+    )
 }
 
 /// An eventfd: a counter, which a write adds to and a read takes whole;
-/// and how many writes ever came.
-pub struct EventFd(Cell<u64>, pub Cell<u64>);
+/// how many writes ever came; and its waiters' key, by its number.
+pub struct EventFd(Cell<u64>, pub Cell<u64>, Key);
 
 impl EventFd {
     /// Take the count: none yet waits, or fails if `nonblock`.
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.0.get() == 0 {
-            sched::wait_on(self.key());
+            sched::wait_on(self.2);
             return Err(would_block(nonblock));
         }
         *out = self.0.take().to_le_bytes();
@@ -263,7 +265,7 @@ impl EventFd {
         }
         self.0.set(self.0.get().checked_add(add).ok_or(EAGAIN)?);
         self.1.set(self.1.get() + 1);
-        sched::wake(self.key());
+        sched::wake(self.2);
         Ok(bytes.len())
     }
 
@@ -271,12 +273,7 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::wait_on(self.key());
+        sched::wait_on(self.2);
         (self.0.get() > 0, true)
-    }
-
-    /// Its key, by its address.
-    fn key(&self) -> Key {
-        Key::Object(self as *const EventFd as usize)
     }
 }

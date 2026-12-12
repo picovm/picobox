@@ -85,15 +85,19 @@ pub(crate) enum Key {
     Vfork {
         child: u32,
     },
-    /// An object, by its address: a pipe's read side (its write side's is
-    /// the next), an eventfd.
-    Object(usize),
-    /// An epoll's set, by its address: a change of it wakes its waiters,
+    /// An object, by its number (`file::object_ino`), not its address,
+    /// which a new object may take while a wait on the freed one is live
+    /// (another thread closed it), its wake then rousing that wait: a
+    /// pipe's read side, an eventfd, a datagram socket with no channel yet.
+    Object(u64),
+    /// A pipe's write side, by the pipe's number.
+    PipeRoom(u64),
+    /// An epoll's set, by its number too: a change of it wakes its waiters,
     /// to look at what they should wait on now (another thread's
     /// epoll_ctl: tokio registers a connection from a worker while its
     /// driver waits); no file's count moves, so EPOLLET entries see no
     /// edge (its new entries report anyway).
-    Epoll(usize),
+    Epoll(u64),
     /// A host channel, by its number.
     Channel(u32),
 }
@@ -232,7 +236,7 @@ fn bucket(key: Key) -> usize {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork { child: id } | Key::Channel(id) => id as u64,
-        Key::Object(address) | Key::Epoll(address) => address as u64,
+        Key::Object(number) | Key::PipeRoom(number) | Key::Epoll(number) => number,
     }) as usize
 }
 

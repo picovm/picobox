@@ -22,7 +22,11 @@ wait queues: a syscall's try names the keys (`sched::Key`) of what it
 looks at (`sched::wait_on`, onto `Thread.waits`), a pipe's side, an
 eventfd, a host channel, and the epoll an `epoll_wait` waits in (a
 file's readiness names its keys whatever it finds: `kernel.md`,
-`files.md`); if it blocks, `syscall_done` puts the thread in each key's
+`files.md`). An object's key is its number (`file::object_ino`), not
+its address: a waiter on an object another thread closed (its wait still
+live) would otherwise be woken by a new object the heap put in its place
+(`reused` in the syscalls tier), and which objects share a place depends
+on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
 list of 64, by a hash of the key (`Sched.waiters`), under a number for
 this wait (`Thread.wait`). A change of the object wakes its key
 (`sched::wake`: a pipe or an eventfd written, a pipe read where a
@@ -54,7 +58,7 @@ A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or
 an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
-channel still to come (`net::unsent`: its first send, another
+channel still to come (its key `unsent`, by its number: its first send, another
 thread's, dials it), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
 switch to it), or past its deadline, it retries. Every wake also
 moves the wake count, which only says whether anything happened, for a
