@@ -415,7 +415,7 @@ pub fn blob(data: &Path, hex: &str) -> PathBuf {
 
 /// Write `path` with `write`, into a file of this writer's alone beside it
 /// and then renamed into place.
-fn write_aside(
+pub(crate) fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {

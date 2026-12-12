@@ -9,15 +9,17 @@
 //! and those pages' bytes, ended by `END`, an extent of no pages at an
 //! address no extent has, so that a client sees a stream cut short. The
 //! extents are RAM's present pages but those all zeros (a restored VM's
-//! RAM starts zeroed). The image isn't in it (the guest never writes it,
-//! `files.md`'s I1): the target maps its own
-//! copy, by digest; nor its journal, which must be at its path there
+//! RAM starts zeroed) outside the kernel's slot (which starts as the
+//! kernel's file, `cli::kernel`: its pages never touched aren't in it).
+//! The image isn't in it (the guest never writes it, `files.md`'s I1):
+//! the target maps its own copy, by digest; nor its journal, which must be at its path there
 //! (`nook journal --flatten` to move one alone). A branch of it records
 //! on from that journal, and
 //! `nook branch <journal> --at` starts from the nearest one at or before
 //! its position.
 //! Nothing checks a checkpoint came from this build: one from another may
-//! misbehave (by design).
+//! misbehave, its untouched kernel pages this build's (by design,
+//! 2026-11-09).
 
 use crate::journal::{self, Header, Parent};
 use kernook_abi::*;
@@ -71,7 +73,7 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
     let mut cpu = [0; size_of::<Cpu>()];
     input.read_exact(&mut cpu)?;
     let cpu = from_bytes(&cpu);
-    let mut memory = Mmap::memory(ram as usize, &crate::image(image))?;
+    let mut memory = Mmap::memory(ram as usize, &crate::image(image)?)?;
     loop {
         let at = u64_of(input)? as usize;
         let pages = u64_of(input)? as usize;
@@ -147,7 +149,9 @@ fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
     }
     let mut extents: Vec<Range<usize>> = Vec::new();
     for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
-        if ram[page..][..PAGE] == [0; PAGE] {
+        // The kernel's slot starts as its file, not zeros (`Mmap::memory`).
+        let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
+        if !kernel && ram[page..][..PAGE] == [0; PAGE] {
             continue;
         }
         match extents.last_mut() {

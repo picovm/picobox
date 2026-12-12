@@ -190,17 +190,16 @@ pub struct Vm {
 }
 
 impl Vm {
-    /// A fresh VM about to start `kernel` (a flat binary) on the file
-    /// system of `image` (kernook-image format, which the VMM doesn't
+    /// A fresh VM about to start `image`'s kernel (a flat binary) on its file
+    /// system (kernook-image format, which the VMM doesn't
     /// read), handing it `boot`, the boot block as abi encodes it (what to
     /// run, and RAM's size, which the VM takes from it). Neither is checked
     /// here: the host checks both fit (`cli::boot`).
-    pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+    pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
         let mut memory = Mmap::memory(ram as usize, image)?;
         let mem = memory.ram_mut(ram as usize);
-        mem[KERNEL_SLOT.0 as usize..][..kernel.len()].copy_from_slice(kernel);
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
         boot_page_tables(mem);
 
@@ -422,6 +421,8 @@ pub struct Mmap {
 pub struct Image {
     pub files: Vec<(RawFd, usize)>,
     pub dinodes: u64,
+    /// The kernel, a flat binary in a file, by fd and page-padded length.
+    pub kernel: (RawFd, usize),
 }
 
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
@@ -434,7 +435,8 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    /// A VM's memory: `ram` bytes of zeroed RAM, then each of an image's
+    /// A VM's memory: `ram` bytes of zeroed RAM (but the kernel's slot, its
+    /// file's, copy-on-write), then each of an image's
     /// files (its layers, then its metadata), each from a 2 MiB boundary,
     /// read-only: the guest copies a file into RAM before it changes it
     /// (files.md's I1), so its pages load on first touch, VMs share them in
@@ -471,6 +473,17 @@ impl Mmap {
         // and one writable mapping until its image goes in, merged with it.
         // SAFETY: as the hint above.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
+        // The kernel in its slot, copy-on-write from its file: the guest's
+        // writes (.data, .bss) copy a page, its code never does, and a
+        // start copies none of it. Still RAM, one KVM slot with the rest.
+        let (fd, kernel_len) = image.kernel;
+        let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
+        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
+        // SAFETY: MAP_FIXED over RAM's kernel slot, which nothing has
+        // touched: the kernel's bytes go where zeros were.
+        if unsafe { libc::mmap(slot, kernel_len, prot, flags, fd, 0) } == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
         let mut at = 0usize; // from RAM's end
         for &(fd, len) in &image.files {
             at = at.next_multiple_of(huge);

@@ -27,8 +27,14 @@ journal are trusted: the VMM checks a response's shape only so that a
 corrupted journal fails loudly.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
-(`nook` embeds it, `cli::KERNEL`; the VMM doesn't build or choose it),
-which the VMM copies to `KERNEL_SLOT`'s start,
+(`nook` embeds it, `cli::KERNEL`; the VMM doesn't build or choose it)
+as a file, `Image::kernel` (written once per kernel into the data
+directory, `cli::kernel`), which the VMM maps copy-on-write over
+`KERNEL_SLOT`'s start (`Mmap::memory`, a checkpoint's memory too): a
+start copies none of it, the guest's writes (.data, .bss) copy a page
+each, its code never does, and it stays RAM in one KVM slot with the
+rest, shared by a branch's fork, its touched pages in a checkpoint
+(the rest mapped from the file again when it is read),
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
 reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and

@@ -28,8 +28,9 @@ pub use respond::{Live, Net, Source};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `nook` always runs the kernel it was built with.
@@ -104,7 +105,43 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
-    Vm::new(KERNEL, &image(layers), &boot)
+    Vm::new(&image(layers)?, &boot)
+}
+
+/// KERNEL's length in its file, page-padded.
+const KERNEL_LEN: usize = KERNEL.len().next_multiple_of(PAGE_SIZE as usize);
+
+/// KERNEL in a file of its own, KERNEL_LEN long, which each VM maps
+/// copy-on-write into its slot (`Mmap::memory`): written once per kernel
+/// (its digest) into the data directory, opened once per process.
+fn kernel() -> io::Result<(RawFd, usize)> {
+    static FILE: OnceLock<File> = OnceLock::new();
+    if let Some(file) = FILE.get() {
+        return Ok((file.as_raw_fd(), KERNEL_LEN));
+    }
+    let file = kernel_file()?;
+    Ok((FILE.get_or_init(|| file).as_raw_fd(), KERNEL_LEN))
+}
+
+/// `kernel`'s file, written unless there (in the same directory aside,
+/// synced, then renamed: runs and threads at once each write their own,
+/// and every rename has the same bytes).
+fn kernel_file() -> io::Result<File> {
+    let path = store::data_dir().join(format!("kernel/{KERNEL_DIGEST}"));
+    if let Ok(file) = File::open(&path) {
+        return Ok(file);
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let padded = [KERNEL, &[0; KERNEL_LEN - KERNEL.len()]].concat();
+    // Synced before the rename: a crash leaves the whole file or none,
+    // never a short one that every boot would then map.
+    let write = |f: &mut File| {
+        f.write_all(&padded)?;
+        Ok(f.sync_all()?)
+    };
+    let written = store::write_aside(&path, write);
+    written.map_err(|e| io::Error::other(e.to_string()))?;
+    File::open(&path)
 }
 
 /// The path of the program `run`'s command names in the image `tree`: a
@@ -159,13 +196,14 @@ impl std::ops::Deref for Layer {
 }
 
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
-/// them: each one's fd and length, and the metadata's inode count.
-pub fn image(layers: &[Layer]) -> Image {
+/// them: each one's fd and length, the metadata's inode count, and the
+/// kernel's file (`kernel`).
+pub fn image(layers: &[Layer]) -> io::Result<Image> {
     // SAFETY: the last layer is the metadata, mapped from its start (a page
     // boundary), and `layers` holds it while `meta` is read.
     let meta = unsafe { kernook_image::tree::Tree::at(layers.last().unwrap().as_ptr()) };
     let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
-    Image { files, dinodes: meta.dinodes.len() as u64 }
+    Ok(Image { files, dinodes: meta.dinodes.len() as u64, kernel: kernel()? })
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted

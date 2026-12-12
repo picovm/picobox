@@ -417,7 +417,9 @@ fn image_files_are_copied_not_written() {
         .lines()
         .filter_map(|l| {
             let words: Vec<&str> = l.split_whitespace().collect();
-            (words[0].contains('-') && words.len() == 6).then(|| words[1].to_owned())
+            let kernel = words.last().is_some_and(|path| kernel_file(path));
+            let image = words[0].contains('-') && words.len() == 6 && !kernel;
+            image.then(|| words[1].to_owned())
         })
         .collect();
     assert!(!perms.is_empty() && perms.iter().all(|p| p == "r--p"), "the image mapped {perms:?}");
@@ -525,7 +527,22 @@ fn refused(code: &[u8]) -> String {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(0, false, "");
-    let mut vm = Vm::new(code, &cli::image(image(&reference("busybox"))), &boot).unwrap();
+    // The "kernel" in a file, page-padded, as a VM maps it (`Vm::new`).
+    let thread = std::thread::current().id();
+    let path = std::env::temp_dir().join(format!("nook-refused-{}-{thread:?}", std::process::id()));
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let len = code.len().next_multiple_of(4096);
+    std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
+    let mut image = cli::image(image(&reference("busybox"))).unwrap();
+    image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
+    let mut vm = Vm::new(&image, &boot).unwrap();
     match cli::run(&mut vm, &mut cli::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Refused(why)) => why,
         ran => panic!("{ran:?}"),
@@ -651,9 +668,31 @@ fn mappings_are_its_own(vm: &Vm) {
     }
 }
 
+/// The kernel is mapped into its slot copy-on-write from its file, not
+/// copied at each start: after a run, the mapping holds the pages the
+/// guest wrote (.data, .bss) as copies, and its code as the file's.
+#[test]
+fn the_kernel_is_mapped_not_copied() {
+    let mut vm = boot(image(&reference("busybox")), &["/bin/true"], &[], "/");
+    let mut host = Captured::lines(&[]);
+    assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    let smaps = smaps(&vm);
+    let mut lines = smaps.lines().skip_while(|l| !kernel_file(l));
+    assert!(lines.next().is_some(), "no mapping of the kernel's file:\n{smaps}");
+    let field = |lines: &[&str], name: &str| -> usize {
+        let line = lines.iter().find(|l| l.starts_with(name)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    // Its fields, up to the next mapping's first line (a '-' in its first word).
+    let header = |l: &&str| l.split_whitespace().next().unwrap().contains('-');
+    let fields: Vec<&str> = lines.take_while(|l| !header(l)).collect();
+    let (rss, copied) = (field(&fields, "Rss:"), field(&fields, "Anonymous:"));
+    assert!(copied * 4 < rss, "the kernel's pages copied: {copied} of {rss} KiB");
+}
+
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
 /// memory in its mappings of the image's files (smaps' header lines with
-/// a path).
+/// a path), not the kernel's (`cli::kernel`), whose writes are RAM's.
 fn image_copies(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     let mut file = false;
@@ -661,7 +700,8 @@ fn image_copies(vm: &Vm) -> usize {
     for line in smaps.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         if words[0].contains('-') {
-            file = words.len() == 6;
+            let kernel = words.last().is_some_and(|path| kernel_file(path));
+            file = words.len() == 6 && !kernel;
         } else if file && words[0] == "Anonymous:" {
             kb += words[1].parse::<usize>().unwrap();
         }
@@ -688,4 +728,10 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
         let again = replay(busybox, &journal, log).0;
         assert_eq!(first.0, again, "replayed with the log at {log:?}");
     }
+}
+
+/// Whether `line` (an smaps header's, or its path) ends in the kernel's
+/// file (`cli::kernel`), mapped into its slot.
+fn kernel_file(line: &str) -> bool {
+    line.ends_with(&format!("/kernel/{}", cli::KERNEL_DIGEST))
 }
