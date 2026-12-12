@@ -8,6 +8,12 @@ edition.workspace = true
 test = false
 doctest = false
 
+# The `wl` command (src/main.rs), a thin wrapper over the library.
+[[bin]]
+name = "wl"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"

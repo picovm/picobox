@@ -74,12 +74,11 @@ little memory, fast startup.
 
 - `crates/vmm`: copies the kernel and one program into guest RAM and runs
   one vCPU. Its only devices are three MMIO registers: console, exit, panic.
-  The kernel is embedded in it.
+  The kernel is embedded in it. Also the `wl` command.
 - `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it at EL0
   with the MMU off, and implements `write` and `exit`; other syscalls return
   `-ENOSYS`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
-- `crates/cli`: the `wl` command.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
 

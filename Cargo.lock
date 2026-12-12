@@ -56,13 +56,6 @@ name = "worldline-abi"
 version = "0.1.0"
 
 [[package]]
-name = "worldline-cli"
-version = "0.1.0"
-dependencies = [
- "worldline-vmm",
-]
-
-[[package]]
 name = "worldline-guest-tests"
 version = "0.1.0"
 
