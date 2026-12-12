@@ -390,8 +390,8 @@ reference as `nook run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
-copied at, or null. A branch of a snapshot names the snapshot; a
-branch from a journal (`--at`) or a checkpoint has no parent and names
+copied at, or null. A branch of a snapshot names the snapshot; an
+environment replayed `--at` or restored has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
 start fails, the process that wrote the record removes it and the
 socket (the starter doesn't: the name may be another start's that won
@@ -415,14 +415,13 @@ with its `memory` in bytes.
 
 ## Branch (`Env::branch`, `nook branch`)
 
-`nook branch <state>` is the one command that makes an environment from
-a state, as `nook run -d` makes one from an image: from a live
-environment's name or a snapshot's (here and below), a checkpoint's file
-(Checkpoint, below), or `<journal> --at <n>`
-(`journals.md`); it prints the new environment's name. An argument that is
-a file that exists is a checkpoint, any other a name (random hex,
-or `nook run -d --name`'s), so a file wins over an environment of the
-same name. There is no restore in place (Snapshot's branch, below).
+Each source of a new environment has its verb, and each prints the new
+environment's name, as `nook run -d` does from an image: `nook branch`
+of a live environment or a snapshot (here and below), `nook restore` of
+a checkpoint's file (Restore, below), and `nook replay <journal> --at
+<index>` of a recording (Replay to an index, below). A name is random
+hex, or `nook run -d --name`'s. There is no restore in place
+(Snapshot's branch, below).
 
 `nook branch <name>` copies a live environment between commands: the copy is a
 new environment, with a new name and socket, in the state the original was
@@ -461,12 +460,7 @@ it points at. The copy writes that header once its socket is bound
 (`own`), so a copy that fails before it serves leaves no journal. A
 request that fails before the fork (the VM's state unread, no fork)
 fails to its caller alone: the original drops its connection unanswered
-and goes on serving. A recorded environment can also be branched
-after it is gone, from its journal at any response (`nook replay
-<journal> --at <index>`, `journals.md`): n counts responses, and a harness
-takes the index after a command from `nook exec --index` (above);
-`nook journal <journal>` lists each command and
-download with its index, to pick one.
+and goes on serving.
 
 Costs (the benchmarks; the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies
@@ -540,14 +534,14 @@ cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
 once the server waits for its first command, which moves the cost into
 the start, where it belongs, but doesn't remove it.
 
-## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `kernook::env::restore`, `nook restore <file>`)
+## Checkpoint (`Env::checkpoint`, `nook checkpoint`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:
 2026-11-09): `nook checkpoint <name> <file>` writes a recorded
 environment's to a file, a new one as a journal is (one there, the
-environment's own journal too, is refused), and `nook restore <file>` starts a new
-environment from one and prints its name, as `nook run -d` does. Only
+environment's own journal too, is refused), and `nook restore <file>`
+starts a new environment from one (Restore, below). Only
 these explicit commands make one. Files only, and always pointing at a
 journal (cut both: the pipe through stdin and
 stdout, and an unrecorded environment's checkpoint, were removed); an
@@ -561,8 +555,8 @@ the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The journal isn't in it: a checkpoint of
 a recorded environment needs its journal at the same path, there or on
-another machine, or its branch fails naming it; `nook journal --flatten
-<journal>` writes the journal whole (its parents' responses in it), the
+another machine, or its restore fails naming it; `nook journal --flatten
+<journal>` writes the journal whole (its parents' events in it), the
 way to move one alone. The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull
 <name>@sha256:<digest>`: the checkpoint has no repository name to pull
@@ -577,20 +571,37 @@ goes on after the ~1 ms a snapshot takes. The child finds the pages with `PAGEMA
 6.7) over its own copy of guest RAM, before it writes anything: pages
 present or swapped out, not the shared zero page, and not all zeros (RAM
 is in 2 MiB host pages, mostly zeros at first); not the image's, which
-the guest never writes (`files.md`'s I1). Branching one reads the
-stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping
-the file instead would split RAM's 2 MiB pages into 4 KiB ones on the
-guest's writes), a
-`kernook_vmm::Frozen`, which resumes as a branch's copy does: host
-connections reset, the kernel's console as it was (`nook branch` takes no
-`--console`: the kernel read its flag at boot). The stream ends in a mark
+the guest never writes (`files.md`'s I1). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `nook checkpoint`, which removes the file.
-The new environment records on from the checkpoint's journal, a branch
-of it in `<journal>.<name>` beside it,
-so it replays from boot (`journals.md`).
 
 Costs: the measurements ("Checkpoints").
+
+## Restore (`kernook::env::restore`, `nook restore <file>`)
+
+`nook restore <file>` starts a new environment from a checkpoint, its
+image already pulled, and prints its name. It reads the stream eagerly
+into a fresh VM's memory (`checkpoint::read`; mapping the file instead
+would split RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
+`kernook_vmm::Frozen`, which resumes as a branch's copy does: host
+connections reset, the kernel's console as it was (`nook restore` takes
+no `--console`: the kernel read its flag at boot). The new environment
+records on from the checkpoint's journal, a branch of it in
+`<journal>.<name>` beside it, so it replays from boot (`journals.md`).
+`--end-with <pid>` ends it with that process, as `nook run -d`'s does.
+
+## Replay to an index (`kernook::env::replay`, `nook replay <journal> --at <index>`)
+
+A recorded environment goes on from its journal at any event, even once
+it is gone: `nook replay <journal> --at <index>` replays the events up
+to the index, from the nearest checkpoint beside the journal at or
+before it, then serves as a live environment, recording on in
+`<journal>.<name>`, and prints its name (`journals.md`, "Indexes, and
+replaying to one"). The index counts events; a harness takes the one
+after a command from `nook exec --index` (above), and `nook journal
+<journal>` lists each command and download with its index, to pick one.
+Without `--at`, `nook replay` runs the journal offline instead
+(`journals.md`). `--end-with <pid>` as for Restore.
 
 ## Python (`kernook-py`)
 
