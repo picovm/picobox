@@ -353,6 +353,33 @@ fn a_timed_out_wait_ends_once() {
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
+/// Threads with one deadline wake in one order, their slots', the run's as
+/// the replay's (`run_in_vm` compares them), and a deadline gone with its
+/// wait wakes nothing: deadlines.rs's four sleepers, and its poller's
+/// second poll, tried only to wait and at its time though the first's
+/// deadline passed between (each try in the trace, in debug). In the VM
+/// only: the order is the run's.
+#[test]
+fn deadlines_wake_in_order_and_once() {
+    let out = run_in_vm(&program("deadlines"));
+    let expected = "woke 0123, polls [1, 0]\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (_, trace) = vm_trace(&image(&program("deadlines")), &["/prog"]);
+    // A line: position, time, tid, name, three arguments, "=", the result.
+    let tries = |name: &str| -> Vec<String> {
+        let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
+        lines.filter(|f| f.len() > 8 && f[3] == name).map(|f| f[8].to_owned()).collect()
+    };
+    assert_eq!(tries("ppoll"), ["wait", "0x1", "wait", "0x0"], "{trace}");
+    // Each sleeper's: to wait, then at its time; the four interleaved.
+    let mut sleeps = tries("clock_nanosleep");
+    sleeps.sort();
+    assert_eq!(sleeps, [["0x0"; 4], ["wait"; 4]].concat(), "{trace}");
+}
+
 /// A wait is woken by its own event and no other: unrelated.rs's epoll_wait
 /// on a listener and accept on another, each tried once more, only when
 /// connected to, not at a child's exit, a thread's exit, or another
