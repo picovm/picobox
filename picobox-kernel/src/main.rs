@@ -171,7 +171,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_msync => Ok(0), // nothing to persist
 
         // Processes: task.rs, exec.rs, sched.rs, signal.rs
-        __NR_clone => task::clone(regs, a0 & task::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
+        __NR_clone => task::clone(regs, a0 & task::CLONE_FLAGS, a1, a2, a3, a4),
         __NR_clone3 => task::clone3(regs, a0, a1),
         __NR_fork => task::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => task::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),

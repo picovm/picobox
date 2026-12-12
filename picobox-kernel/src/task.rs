@@ -166,9 +166,10 @@ pub fn files() -> &'static mut fd::Files {
 // ## Made, replaced, ended, waited for
 
 /// clone's flags: glibc's clone() takes an int, whose register's upper half
-/// the x86-64 ABI leaves undefined (Linux's lower_32_bits); clone3's are 64
-/// bits.
-pub const CLONE_LEGACY_FLAGS: u64 = u32::MAX as u64;
+/// the x86-64 ABI leaves undefined (Linux's lower_32_bits).
+pub const CLONE_FLAGS: u64 = u32::MAX as u64;
+/// The flags clone3 takes: clone's, and CLONE_CLEAR_SIGHAND above them.
+const CLONE3_FLAGS: u64 = CLONE_FLAGS | CLONE_CLEAR_SIGHAND;
 
 /// A wait status: the killing signal in its low bits, or the exit code
 /// above them.
@@ -329,11 +330,12 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if a.set_tid | a.set_tid_size != 0 {
         return Err(missing!(EINVAL, "clone3's set_tid"));
     }
-    if a.flags & !(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
+    if a.flags & !CLONE3_FLAGS != 0 {
         return Err(missing!(EINVAL, "clone3 flags {:#x}", a.flags));
     }
     // clone's stack is where the stack pointer starts: the range's top.
-    let flags = a.flags | a.exit_signal & CSIGNAL as u64;
+    let exit_signal = a.exit_signal & CSIGNAL as u64;
+    let flags = a.flags | exit_signal;
     clone(regs, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
 }
 
