@@ -1,12 +1,14 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::Frozen`)
-//! as a file, written in one pass, to take a VM to another machine. In order: the environment's journal header (a journal's
-//! first frame, a u32 length and its bytes, `Header`: the image's digest and
-//! the run's boot block, RAM's size among it, and as its parent, as a
-//! branch's journal's header has, the journal so far: `Parent`, its file
-//! name, the checkpoint being the file `<journal>.<name>.checkpoint`
-//! beside it, and its end), the index there (a u64: the events the VM had
-//! been given, so a restore reads no journal), the vCPU's state (`Cpu`'s
-//! bytes), then how many
+//! as a file, written in one pass, to take a VM to another machine. In
+//! order: two frames as a journal's header is (`journal::frame`), the
+//! journal so far as a branch of it points at it (`Origin::Branch`: its
+//! end and its file name, the checkpoint being the file
+//! `<journal>.<name>.checkpoint` beside it), then the run as a journal
+//! from boot holds it (`Origin::Boot`: the image's digest and the run's
+//! boot block, RAM's size among it), a branch's too, whose own journal
+//! holds neither, since a restore reads no journal; the index
+//! there (a u64: the events the VM had been given), the vCPU's state
+//! (`Cpu`'s bytes), then how many
 //! extents of guest memory follow (a u64), each its guest physical address
 //! and page count (u64s), then zeros to the next 4 KiB of the file and
 //! the extents' pages, each at a page's offset, so a restore kept for
@@ -26,7 +28,7 @@
 //! misbehave, its untouched kernel pages this build's (no versions
 //! between our own components).
 
-use crate::journal::{self, Header, Parent};
+use crate::journal::{self, Header, Origin, Prefix};
 use picobox_abi::*;
 use picobox_vmm::{Cpu, Frozen, Memory};
 use std::error::Error;
@@ -43,7 +45,7 @@ const PAGE: usize = PAGE_SIZE as usize;
 pub(crate) fn write(
     out: &mut File,
     header: &Header,
-    journal: &Parent,
+    journal: &Prefix,
     at: u64,
     snapshot: &Frozen,
 ) -> io::Result<()> {
@@ -52,7 +54,8 @@ pub(crate) fn write(
     let mut out = io::BufWriter::new(out);
     // Its journal by its file name, as a branch's journal names its
     // parent: beside it, a directory moved whole still restores.
-    out.write_all(&journal::branch_header(header, &journal.name, journal.end))?;
+    out.write_all(&journal::frame(&journal.branch()))?;
+    out.write_all(&journal::frame(&Origin::Boot(header.clone())))?;
     out.write_all(&at.to_le_bytes())?;
     out.write_all(bytes(&snapshot.cpu))?;
     out.write_all(&(extents.len() as u64).to_le_bytes())?;
@@ -71,10 +74,15 @@ pub(crate) fn write(
 
 /// A checkpoint's header, its journal so far, and its index there, its
 /// first part. Next, with the image mapped, the snapshot (`read`).
-pub fn header(input: &mut dyn Read) -> Result<(Header, Parent, u64), Box<dyn Error>> {
-    let (header, parent) = journal::header(&read_field(input)?)?;
-    let parent = parent.ok_or("not a checkpoint")?;
-    Ok((header, parent, u64_of(input)?))
+pub fn header(input: &mut dyn Read) -> Result<(Header, Prefix, u64), Box<dyn Error>> {
+    // A checkpoint starts with both frames, a journal with one: one from
+    // boot is refused here, a branch's at its first event.
+    let Origin::Branch(journal) = journal::origin(&read_field(input)?)? else {
+        return Err("not a checkpoint".into());
+    };
+    let run = journal::origin(&read_field(input)?)?;
+    let Origin::Boot(header) = run else { return Err("not a checkpoint".into()) };
+    Ok((header, journal, u64_of(input)?))
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh

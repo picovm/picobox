@@ -1,7 +1,7 @@
 //! Recording a run: each response it is given, written to its journal
 //! as it comes (the format is journal.rs's).
 
-use crate::journal::{Header, Parent, branch_header, header_frame};
+use crate::journal::{Header, Origin, Prefix, frame};
 use picobox_abi::*;
 use picobox_vmm::live::timed_out;
 use picobox_vmm::{Responder, Then};
@@ -12,21 +12,23 @@ use std::io::{self, IoSlice, Write};
 pub struct Recorder<H, W: Write> {
     pub(crate) host: H,
     pub(crate) out: W,
+    /// The run, from boot (a branch's too: its chain's), which a
+    /// checkpoint keeps.
     pub(crate) header: Header,
     /// The journal recorded, by name, and its length so far, as `read`
     /// gives it (a branch's, its parent's up to its end too): a branch of
     /// it starts there. A restore's or a replay's snapshot, which records
     /// nothing itself, has the one it points at. None for a run recorded
     /// to no file.
-    pub(crate) journal: Option<Parent>,
+    pub(crate) journal: Option<Prefix>,
 }
 
 impl<H: Responder, W: Write> Recorder<H, W> {
     /// A recording to `out`, the file `journal` names, if any.
     pub fn new(host: H, mut out: W, header: &Header, journal: Option<String>) -> io::Result<Self> {
-        let frame = header_frame(header, None);
-        out.write_all(&frame)?;
-        let journal = journal.map(|name| Parent { name, end: frame.len() as u64 });
+        let boot = frame(&Origin::Boot(header.clone()));
+        out.write_all(&boot)?;
+        let journal = journal.map(|name| Prefix { name, end: boot.len() as u64 });
         Ok(Recorder { host, out, header: header.clone(), journal })
     }
 
@@ -39,14 +41,14 @@ impl<H: Responder, W: Write> Recorder<H, W> {
     /// it is now, then the responses from here. Only a recorded run's.
     pub fn branch(&mut self, mut out: W, name: String) -> io::Result<()> {
         let journal = self.journal.as_mut().expect("a recorded run");
-        out.write_all(&branch_header(&self.header, &journal.name, journal.end))?;
+        out.write_all(&frame(&journal.branch()))?;
         self.out = out;
         journal.name = name;
         Ok(())
     }
 
     /// The journal recorded, if any, and its length so far (`journal`).
-    pub fn journal(&self) -> Option<&Parent> {
+    pub fn journal(&self) -> Option<&Prefix> {
         self.journal.as_ref()
     }
 
