@@ -5,7 +5,8 @@
 //!
 //! ```text
 //! Header
-//! dentries  16 bytes each, names; dentry 0 is the root directory
+//! dentries  16 bytes each, names, each directory's children together
+//!           (its dinode says where they start and how many)
 //! inodes    32 bytes each, what the dentries name, by their place, which
 //!           is their inode number too: inode 0 is empty, as 0 is no
 //!           inode, and the root is inode 1 (`ROOT`)

@@ -32,7 +32,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | **The network** | depends on files (a socket is one, its streams pipes) and the hypercalls | |
-| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket with its canned answers (`route`, the dumps in `data/`); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
+| `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `Link`; connections inside the guest (loopback, Unix stream and datagram sockets, socketpairs), and the route-netlink socket with its canned answers (`route`, the dumps in `data/`); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Dialed`), and waiting for them | `network.md` |
 
 The files are flat; a call into another file names it (`sched::wake`).

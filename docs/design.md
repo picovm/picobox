@@ -143,7 +143,7 @@ host mounts, no shared directories: the image is the only host data the
 guest reads. A program that took over our kernel could break its own
 determinism, not the host. Programs still run in user mode (ring 3), for
 Linux's behavior rather than for safety: a touch of a guard page
-(`PROT_NONE`, mapped without the user bit) or a wild write into the
+(`PROT_NONE`, its entry not present) or a wild write into the
 kernel faults, and the program gets `SIGSEGV` as on Linux, where in ring
 0 it would corrupt the kernel; and a fault switches to the kernel's
 stack, sparing the 128 bytes below the program's stack pointer that

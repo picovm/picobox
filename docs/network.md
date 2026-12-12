@@ -13,7 +13,7 @@ as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 
 ## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/respond.rs`)
 
-A socket is in one of six states (`socket.rs`'s `State`), and each socket
+A socket is in one of six states (`socket.rs`'s `Link`), and each socket
 call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,
@@ -23,10 +23,13 @@ call matches on it:
   EINVAL first, as Linux's), and an internet socket's listening channel
   on the host (below), if the host could listen.
 - `Connected`: a stream connected inside the guest (loopback,
-  Unix, a socketpair), its `PipeEnd` and the peer's address.
+  Unix, a socketpair), its `PipeEnd` and the peer's address; or a route
+  netlink socket (its peer `Addr::Netlink`), its `PipeEnd` holding the
+  answers.
 - `Datagram`: a Unix datagram socket, its `PipeEnd` (below) and the peer it
   connected to, if any (none: its getpeername is `ENOTCONN`).
-- `Netlink`: a route netlink socket, its `PipeEnd` holding the answers.
+- `Fixed`: one of the VMM's fixed channels (`boot_channel`): `CONTROL`,
+  our init's fd 0, or `STDOUT` or `STDERR`.
 - `Host`: the VMM's (`net.rs`'s `Dialed`), where an internet socket
   starts, in a phase of its own, each holding only what it has: a stream
   `Unconnected`, then `Connecting` (a channel and the peer, the outcome
