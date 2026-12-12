@@ -270,8 +270,7 @@ fn fetch_blob(registry: &mut Registry, digest: &str, path: &Path) -> Result<(), 
         if hex(hash.finish()) != sha256_hex(digest)? {
             return Err(format!("{digest}: the registry served other bytes").into());
         }
-        // On disk before it's named: a blob that exists is trusted.
-        Ok(f.sync_all()?)
+        Ok(())
     })
 }
 
