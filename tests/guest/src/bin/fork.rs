@@ -25,9 +25,7 @@ fn main() -> u64 {
     // uv asks for its group by getpgid(0).
     let group = syscall3(__NR_getpgrp, 0, 0, 0);
     println!("getpgid(0) is getpgrp: {}", syscall3(__NR_getpgid, 0, 0, 0) == group);
-    let mut fds = [0u32; 2];
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
-    let (r, w) = (fds[0] as u64, fds[1] as u64);
+    let (r, w) = guest::pipe(0);
     // FIONREAD: what a read would get now (the JDK's available() asks).
     const FIONREAD: u32 = 0x541b;
     guest::write(w, b"hello");
@@ -38,7 +36,7 @@ fn main() -> u64 {
     println!("FIONREAD: {n}");
     unsafe { VALUE = 2 };
     syscall3(__NR_umask, 0o022, 0, 0);
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         // After fork, writes are private: the child sees 2 whatever the
         // parent writes, and the parent keeps its own value.
@@ -70,7 +68,7 @@ fn main() -> u64 {
 
     let mut reaped = 0;
     for _ in 0..5000 {
-        if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+        if guest::fork() == 0 {
             guest::exit(0);
         }
         reaped += (guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) > 0) as u32;
@@ -87,17 +85,15 @@ fn main() -> u64 {
         let me = syscall3(__NR_getpid, 0, 0, 0) as u32;
         guest::exit((unsafe { (&raw const tid).read_volatile() } == me) as u64);
     }
-    let mut status = 0u32;
-    guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0);
+    let status = guest::wait(pid);
     println!("child saw its tid: {}, the parent's copy: {}", status >> 8 == 1, unsafe {
         (&raw const tid).read_volatile()
     });
 
     // The child sleeps, then writes; the parent only yields until the byte
     // arrives (the loop's bound turns a hang into a wrong answer).
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
-    let (r, w) = (fds[0] as u64, fds[1] as u64);
-    if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+    let (r, w) = guest::pipe(O_NONBLOCK);
+    if guest::fork() == 0 {
         let ten_ms = [0u64, 10_000_000];
         syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
         guest::write(w, b"x");
@@ -108,28 +104,27 @@ fn main() -> u64 {
         guest::read(r, &mut buf) == 1
     });
     println!("a yielding parent let the sleeper wake: {woke}");
-    guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
+    guest::wait(-1);
 
     // A pipe holds 64 KiB, as Linux's: a writer that runs ahead of its
     // reader waits (or gets EAGAIN), rather than filling memory.
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
+    let (r, w) = guest::pipe(O_NONBLOCK);
     static BIG: [u8; 1 << 20] = [0; 1 << 20];
-    let took = guest::write(fds[1] as u64, &BIG);
-    let more = guest::write(fds[1] as u64, b"x");
+    let took = guest::write(w, &BIG);
+    let more = guest::write(w, b"x");
     println!(
         "a pipe takes {took}, then {}",
         if -more == EAGAIN as i64 { "EAGAIN" } else { "more" }
     );
-    guest::close(fds[0] as u64);
-    guest::close(fds[1] as u64);
+    guest::close(r);
+    guest::close(w);
 
     // A vfork child ended by a thread other than its first: its parent
     // goes on (it waited forever).
     let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
     let top = unsafe { (&raw mut STACKS[0]).add(1) } as u64;
     unsafe { guest::spawn(flags, top, null_mut(), null_mut(), vfork_child) };
-    let mut status = 0u32;
-    guest::syscall6(__NR_wait4, u64::MAX, &raw mut status as u64, 0, 0, 0, 0);
+    let status = guest::wait(-1);
     println!("the vfork parent went on: status {:#x}", status);
 
     // A futex in a shared file mapping is one futex in both processes: the
@@ -139,18 +134,18 @@ fn main() -> u64 {
     syscall3(__NR_ftruncate, fd, 4096, 0);
     let prot = (PROT_READ | PROT_WRITE) as u64;
     let word = guest::syscall6(__NR_mmap, 0, 4096, prot, MAP_SHARED as u64, fd, 0) as *mut u32;
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         while unsafe { word.read_volatile() } == 0 {
-            guest::syscall6(__NR_futex, word as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
+            guest::futex(word, FUTEX_WAIT, 0, 0);
         }
         guest::exit(0);
     }
     let ten_ms = [0u64, 10_000_000];
     syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0); // the child waits
     unsafe { word.write_volatile(1) };
-    guest::syscall6(__NR_futex, word as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
-    guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0);
+    guest::futex(word, FUTEX_WAKE, 1, 0);
+    let status = guest::wait(pid);
     println!("a shared futex woke the other process: status {status:#x}");
     0
 }
@@ -158,9 +153,7 @@ fn main() -> u64 {
 static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
 
 extern "C" fn vfork_child() {
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
-    let top = unsafe { (&raw mut STACKS[1]).add(1) } as u64;
-    unsafe { guest::spawn(flags as u64, top, null_mut(), null_mut(), ends_its_process) };
+    guest::thread(unsafe { &raw mut STACKS[1] }, ends_its_process);
     loop {
         syscall3(__NR_sched_yield, 0, 0, 0);
     }

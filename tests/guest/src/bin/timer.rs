@@ -35,9 +35,7 @@ fn main() -> u64 {
     }
     guest::println!("steps vary: {}", deltas[0] != deltas[1] || deltas[1] != deltas[2]);
 
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
-    let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
-    unsafe { guest::spawn(flags as u64, top, core::ptr::null_mut(), core::ptr::null_mut(), other) };
+    guest::thread(&raw mut STACK, other);
     // No syscall while it waits: only the TSC reads can let the other run.
     let mut reads = 0;
     while unsafe { (&raw const DONE).read_volatile() } == 0 && reads < 100_000 {

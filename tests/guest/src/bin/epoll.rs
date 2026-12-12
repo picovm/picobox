@@ -35,9 +35,7 @@ fn add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
 }
 
 fn main() -> u64 {
-    let mut fds = [0u32; 2];
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
-    let (r, w) = (fds[0] as u64, fds[1] as u64);
+    let (r, w) = guest::pipe(O_NONBLOCK);
     let mut buf = [0u8; 8];
     println!("empty read: {}", -guest::read(r, &mut buf) == EAGAIN as i64);
 
@@ -79,6 +77,7 @@ fn main() -> u64 {
 
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
+    let mut fds = [0u32; 2];
     let pair = sys(__NR_socketpair, AF_UNIX as u64, ty, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     guest::write(a, b"ab");
@@ -158,14 +157,13 @@ fn main() -> u64 {
     // A timeout counts from the start of the wait, even while unrelated
     // events wake it to check again: a child writes to a pipe and reads the
     // clock (so virtual time passes) until the parent's poll ends.
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
-    let (stop_r, stop_w) = (fds[0] as u64, fds[1] as u64);
+    let (stop_r, stop_w) = guest::pipe(O_NONBLOCK);
     let mut ts = [0u64; 2];
     let mut now = || {
         syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
         ts[0] * 1_000_000_000 + ts[1]
     };
-    if sys(__NR_clone, SIGCHLD as u64, 0, 0, 0) == 0 {
+    if guest::fork() == 0 {
         guest::close(stop_w);
         for _ in 0..1_000_000 {
             if guest::read(stop_r, &mut buf) == 0 {
@@ -185,20 +183,18 @@ fn main() -> u64 {
     let n = sys(__NR_ppoll, pollfd.as_ptr() as u64, 1, timeout.as_ptr() as u64, 0);
     println!("timed out: {}, in time: {}", n == 0, now() - start < 500_000_000);
     guest::close(stop_w);
-    sys(__NR_wait4, u64::MAX, 0, 0, 0);
+    guest::wait(-1);
 
     // A closed file leaves epoll: its fd, reused, can be added again (mio
     // and asyncio reuse fds).
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    let mut fds = [0u32; 2];
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
-    add(ep, fds[0] as u64, EPOLLIN, 0);
-    guest::close(fds[0] as u64);
-    guest::close(fds[1] as u64);
-    let mut again = [0u32; 2];
-    syscall3(__NR_pipe2, again.as_mut_ptr() as u64, 0, 0);
-    let r = add(ep, again[0] as u64, EPOLLIN, 0);
-    println!("reused fd {}: added {r}", again[0] == fds[0]);
+    let (first, w) = guest::pipe(0);
+    add(ep, first, EPOLLIN, 0);
+    guest::close(first);
+    guest::close(w);
+    let (again, _) = guest::pipe(0);
+    let r = add(ep, again, EPOLLIN, 0);
+    println!("reused fd {}: added {r}", again == first);
 
     // A Unix socket bound to a path (redis-server's unixsocket): a socket
     // file, listened on, connected to, and talked over both ways.
@@ -299,12 +295,11 @@ fn main() -> u64 {
 
     // A pipe whose reader has gone reports EPOLLERR on its write end, even
     // to EPOLLIN alone: how asyncio learns a child closed its stdin.
-    let mut fds = [0u32; 2];
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
+    let (r, w) = guest::pipe(0);
     let ep4 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
-    add(ep4, fds[1] as u64, EPOLLIN, 4);
+    add(ep4, w, EPOLLIN, 4);
     println!("write end, reader open: {:?}", poll(ep4));
-    guest::close(fds[0] as u64);
+    guest::close(r);
     let mut event = [0u8; 12];
     let n = sys(__NR_epoll_pwait, ep4, event.as_mut_ptr() as u64, 1, 0);
     let got = u32::from_le_bytes(event[..4].try_into().unwrap());

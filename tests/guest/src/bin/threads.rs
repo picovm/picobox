@@ -10,10 +10,9 @@
 #![no_std]
 #![no_main]
 
-use core::ptr::null_mut;
 use guest::errno::*;
 use guest::linux::*;
-use guest::println;
+use guest::{futex, println};
 
 guest::entry!(main);
 
@@ -35,10 +34,6 @@ extern "C" fn child() {
     unsafe { SHARED = 42 };
 }
 
-fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
-    guest::syscall6(__NR_futex, addr as u64, op as u64, val as u64, timeout, 0, 0)
-}
-
 /// /proc/self/task's link count: 2, and one per thread.
 fn task_links() -> u64 {
     guest::stat(c"/proc/self/task/", 0).map_or(0, |st| st.st_nlink)
@@ -48,29 +43,17 @@ fn task_links() -> u64 {
 /// sandbox asks: 0 or an errno.
 fn task_dir(tid: i64) -> i64 {
     let proc = guest::open(c"/proc/", O_RDONLY | O_DIRECTORY) as u64;
-    let mut digits = [0u8; 20];
-    let mut i = digits.len();
-    let mut n = tid;
-    while i == digits.len() || n > 0 {
-        i -= 1;
-        digits[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    let mut path = [0u8; 40];
-    let len = 10 + 20 - i;
-    path[..10].copy_from_slice(b"self/task/");
-    path[10..len].copy_from_slice(&digits[i..]);
-    path[len] = b'/';
+    let path = guest::path!("self/task/{tid}/");
+    let path = path.cstr().as_ptr() as u64;
     let mut st: stat = unsafe { core::mem::zeroed() };
-    let ret = guest::syscall4(__NR_newfstatat, proc, path.as_ptr() as u64, &raw mut st as u64, 0);
+    let ret = guest::syscall4(__NR_newfstatat, proc, path, &raw mut st as u64, 0);
     guest::close(proc);
     ret
 }
 
 fn main() -> u64 {
     println!("/proc/self/task links, one thread: {}", task_links());
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
-    let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+    let flags = guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
     let tid = unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, child) };
     println!("spawned: {}", tid > 0);
@@ -98,9 +81,7 @@ fn main() -> u64 {
     println!("timed out: {}", -ret == ETIMEDOUT as i64);
 
     // Wake a waiting thread, then compute without a syscall: it runs.
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
-    let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
-    unsafe { guest::spawn(flags as u64, top, null_mut(), null_mut(), waiter) };
+    guest::thread(&raw mut STACK2, waiter);
     let ten_ms = [0u64, 10_000_000];
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
     println!("with the waiter too: {}", task_links());

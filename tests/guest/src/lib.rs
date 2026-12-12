@@ -8,6 +8,7 @@
 use core::arch::asm;
 use core::ffi::CStr;
 use core::fmt;
+use core::ptr::null_mut;
 use linux_raw_sys::general::*;
 
 pub use linux_raw_sys::errno;
@@ -66,6 +67,40 @@ pub fn syscall3(nr: u32, a: u64, b: u64, c: u64) -> i64 {
     syscall4(nr, a, b, c, 0)
 }
 
+/// The clone flags of a thread, as pthread_create's (without its tid and
+/// TLS ones).
+pub const THREAD: u32 = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+
+/// A thread that runs `f` on `stack`, then exits; its tid.
+pub fn thread(stack: *mut [u64; 2048], f: extern "C" fn()) -> i64 {
+    let top = stack as u64 + size_of::<[u64; 2048]>() as u64;
+    unsafe { spawn(THREAD as u64, top, null_mut(), null_mut(), f) }
+}
+
+/// fork: the child's pid, or 0 in the child.
+pub fn fork() -> i64 {
+    syscall3(__NR_clone, SIGCHLD as u64, 0, 0)
+}
+
+/// Waits for the child `pid` (-1: any child) to end; its status.
+pub fn wait(pid: i64) -> u32 {
+    let mut status = 0u32;
+    syscall4(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0);
+    status
+}
+
+/// pipe2: the read end and the write end.
+pub fn pipe(flags: u32) -> (u64, u64) {
+    let mut fds = [0u32; 2];
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, flags as u64, 0);
+    (fds[0] as u64, fds[1] as u64)
+}
+
+/// A futex operation; `timeout` points to a timespec, or is 0 for none.
+pub fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
+    syscall4(__NR_futex, addr as u64, op as u64, val as u64, timeout)
+}
+
 pub fn write(fd: u64, buf: &[u8]) -> i64 {
     syscall3(__NR_write, fd, buf.as_ptr() as u64, buf.len() as u64)
 }
@@ -95,6 +130,39 @@ pub fn exit(code: u64) -> ! {
     loop {
         core::hint::spin_loop(); // exit does not return
     }
+}
+
+/// A path made by `path!`, NUL-ended.
+#[derive(Default)]
+pub struct Path {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl Path {
+    pub fn cstr(&self) -> &CStr {
+        CStr::from_bytes_until_nul(&self.bytes).unwrap()
+    }
+}
+
+impl fmt::Write for Path {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.len + s.len();
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// A path, as `format!` makes a string: `path!("/proc/self/fd/{fd}")`.
+#[macro_export]
+macro_rules! path {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write as _;
+        let mut path = $crate::Path::default();
+        let _ = write!(path, $($arg)*);
+        path
+    }};
 }
 
 pub struct Stdout;

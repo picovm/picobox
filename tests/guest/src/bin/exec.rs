@@ -97,11 +97,11 @@ fn main() -> u64 {
         -run(c"data/bad", &null) == ENOEXEC as i64
     );
     script(c"data/s", &[b"#!", guest::args().next().unwrap().to_bytes(), b"\n"]);
-    if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+    if guest::fork() == 0 {
         run(c"data/s", &null);
         guest::exit(1);
     }
-    guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
+    guest::wait(-1);
     // As ./b from its directory, b a hard link to a copy of this program
     // whose first name is gone: /proc/self/exe is still absolute, though no
     // directory lists the name the file was made with.
@@ -130,10 +130,7 @@ fn main() -> u64 {
     guest::write(shared, b"old\n");
     let (rw, flags) = ((PROT_READ | PROT_WRITE) as u64, MAP_SHARED as u64);
     unsafe { MAP = guest::syscall6(__NR_mmap, 0, 4096, rw, flags, shared, 0) as u64 };
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
-    let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
-    let null = core::ptr::null_mut();
-    unsafe { guest::spawn(flags as u64, top, null, null, thread) };
+    guest::thread(&raw mut STACK, thread);
     loop {
         syscall3(__NR_sched_yield, 0, 0, 0); // until the thread's exec ends this
     }

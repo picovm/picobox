@@ -31,7 +31,7 @@ extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
     unsafe { CODE = *info.add(2) };
 }
 
-static mut PIPE: [u32; 2] = [0; 2];
+static mut PIPE: (u64, u64) = (0, 0);
 
 static mut DONE: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
@@ -47,24 +47,24 @@ extern "C" fn count(_: i32) {
 // Wakes the main thread from its futex wait, and makes a SIGCHLD for it
 // before it runs again.
 extern "C" fn waker() {
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         guest::exit(0);
     }
     unsafe { (&raw mut WOKEN).write_volatile(1) };
-    syscall6(__NR_futex, &raw const WOKEN as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
-    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::futex(&raw const WOKEN, FUTEX_WAKE, 1, 0);
+    guest::wait(pid);
 }
 
 extern "C" fn wake(_: i32) {
-    guest::write(unsafe { PIPE[1] } as u64, b"x");
+    guest::write(unsafe { PIPE.1 }, b"x");
 }
 
 extern "C" fn reader() {
     let mut buf = [0u8; 8];
-    let n = guest::read(unsafe { PIPE[0] } as u64, &mut buf);
+    let n = guest::read(unsafe { PIPE.0 }, &mut buf);
     unsafe { (&raw mut DONE).write_volatile(n as u32) };
-    syscall6(__NR_futex, &raw const DONE as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
+    guest::futex(&raw const DONE, FUTEX_WAKE, 1, 0);
 }
 
 static mut FAULT: [u64; 2] = [0; 2];
@@ -133,7 +133,7 @@ fn main() -> u64 {
     // Blocked until we wait for it, so it can't come too early.
     let chld = 1u64 << (SIGCHLD - 1);
     mask(SIG_BLOCK, chld);
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         guest::exit(7);
     }
@@ -147,19 +147,16 @@ fn main() -> u64 {
 
     // Another thread waits on the pipe while this one waits in a futex
     // (tokio's runtime): SIGCHLD comes here, and its handler must run.
-    syscall6(__NR_pipe2, &raw mut PIPE as u64, 0, 0, 0, 0, 0);
+    unsafe { PIPE = guest::pipe(0) };
     let act = [wake as *const () as u64, SA_RESTORER as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_UNBLOCK, chld);
-    let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
-    let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
-    let (null, f) = (core::ptr::null_mut(), reader as extern "C" fn());
-    unsafe { guest::spawn(flags as u64, top, null, null, f) };
-    if syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+    guest::thread(&raw mut STACK, reader);
+    if guest::fork() == 0 {
         guest::exit(0);
     }
     while unsafe { (&raw const DONE).read_volatile() } == 0 {
-        syscall6(__NR_futex, &raw const DONE as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
+        guest::futex(&raw const DONE, FUTEX_WAIT, 0, 0);
     }
     println!("the other thread read: {}", unsafe { DONE });
 
@@ -168,17 +165,17 @@ fn main() -> u64 {
     let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
-    let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+    let flags = guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, waker) };
     while unsafe { (&raw const WOKEN).read_volatile() } == 0 {
-        syscall6(__NR_futex, &raw const WOKEN as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
+        guest::futex(&raw const WOKEN, FUTEX_WAIT, 0, 0);
     }
     loop {
         let t = unsafe { (&raw const TID).read_volatile() };
         if t == 0 {
             break;
         }
-        syscall6(__NR_futex, &raw const TID as u64, FUTEX_WAIT as u64, t as u64, 0, 0, 0);
+        guest::futex(&raw const TID, FUTEX_WAIT, t, 0);
     }
     println!("handler ran, after the wake: {}", unsafe { CAUGHT });
 
@@ -188,11 +185,11 @@ fn main() -> u64 {
     let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_BLOCK, chld);
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         guest::exit(3);
     }
-    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     let got = unsafe { probe() };
     let [code, addr] = unsafe { FAULT };
     println!("SIGSEGV: code {code}, address {addr}, then {}", got == 42 + 0x1234 + 0x5678);
@@ -211,7 +208,7 @@ fn main() -> u64 {
     let act = [0, 0, 0, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let child = |handle: bool| {
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let pid = guest::fork();
         if pid == 0 {
             if handle {
                 let act = [usr1 as *const () as u64, SA_RESTORER as u64, restorer, 0];
@@ -226,18 +223,13 @@ fn main() -> u64 {
         syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
         pid as u64
     };
-    let status = |pid: u64| {
-        let mut status = 0u32;
-        syscall6(__NR_wait4, pid, &raw mut status as u64, 0, 0, 0, 0);
-        status
-    };
     let pid = child(false);
     let alive = syscall6(__NR_kill, pid, 0, 0, 0, 0, 0);
     let r = syscall6(__NR_kill, pid, SIGTERM as u64, 0, 0, 0, 0);
-    println!("kill {alive} {r}: status {:#x}", status(pid));
+    println!("kill {alive} {r}: status {:#x}", guest::wait(pid as i64));
     let pid = child(true);
     syscall6(__NR_kill, pid, SIGUSR1 as u64, 0, 0, 0, 0);
-    println!("kill, handled: status {:#x}", status(pid));
+    println!("kill, handled: status {:#x}", guest::wait(pid as i64));
     let gone = syscall6(__NR_kill, pid, 0, 0, 0, 0, 0);
     println!("kill of a reaped child: ESRCH {}", -gone == ESRCH as i64);
     // A signal past 64: EINVAL, to a process or a thread.
@@ -252,12 +244,9 @@ fn main() -> u64 {
     // A process of two threads, killed: once its first has exited, and
     // through its second while the first sleeps with the signal blocked.
     let threads = |leader_exits: bool| {
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let pid = guest::fork();
         if pid == 0 {
-            let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
-            let (null, f) = (core::ptr::null_mut(), sleeper as extern "C" fn());
-            let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
-            unsafe { guest::spawn(flags as u64, top, null, null, f) };
+            guest::thread(&raw mut STACK2, sleeper);
             if leader_exits {
                 syscall6(__NR_exit, 0, 0, 0, 0, 0, 0);
             }
@@ -269,21 +258,21 @@ fn main() -> u64 {
         let ms = [0u64, 10_000_000];
         syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
         syscall6(__NR_kill, pid as u64, SIGTERM as u64, 0, 0, 0, 0);
-        status(pid as u64)
+        guest::wait(pid)
     };
     println!("killed, its first thread gone: status {:#x}", threads(true));
     println!("killed, through its second thread: status {:#x}", threads(false));
 
     // A fault with no handler ends only its process, killed by the signal.
     let crash = |code: fn()| {
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let pid = guest::fork();
         if pid == 0 {
             let act = [0u64, 0, 0, 0]; // the default, as a new program has
             syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
             code();
             guest::exit(0);
         }
-        status(pid as u64) & 0x7f // not the core dump bit, which the host's ulimit sets
+        guest::wait(pid) & 0x7f // not the core dump bit, which the host's ulimit sets
     };
     let null = || unsafe {
         core::ptr::read_volatile(core::ptr::null::<u64>());
@@ -307,18 +296,17 @@ fn main() -> u64 {
     let act = [0u64, 0, 0, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let broken = |ignore: bool| {
-        let mut fds = [0u32; 2];
-        syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
-        guest::close(fds[0] as u64);
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let (r, w) = guest::pipe(0);
+        guest::close(r);
+        let pid = guest::fork();
         if pid == 0 {
             let act = [ignore as u64, 0, 0, 0]; // SIG_IGN or SIG_DFL
             syscall6(__NR_rt_sigaction, SIGPIPE as u64, act.as_ptr() as u64, 0, 8, 0, 0);
-            let r = guest::write(fds[1] as u64, b"x");
+            let r = guest::write(w, b"x");
             guest::exit((-r == EPIPE as i64) as u64);
         }
-        guest::close(fds[1] as u64);
-        status(pid as u64)
+        guest::close(w);
+        guest::wait(pid)
     };
     println!("SIGPIPE: status {:#x}, ignored {:#x}", broken(false) & 0x7f, broken(true));
 
@@ -327,27 +315,26 @@ fn main() -> u64 {
     let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_BLOCK, chld);
-    let mut fds = [0u32; 2];
-    syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
+    let (r, _) = guest::pipe(0);
     let empty = 0u64;
     let waits = |ppoll: bool| {
         unsafe { GOT = [0; 4] };
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let pid = guest::fork();
         if pid == 0 {
             guest::exit(4);
         }
-        let r = if ppoll {
-            let pfd = [fds[0] as u64]; // fd, events 0: never ready
+        let ret = if ppoll {
+            let pfd = [r]; // fd, events 0: never ready
             syscall6(__NR_ppoll, pfd.as_ptr() as u64, 1, 0, &raw const empty as u64, 8, 0)
         } else {
-            let set = 1u64 << fds[0];
+            let set = 1u64 << r;
             let sigmask = [&raw const empty as u64, 8];
             let (s, m) = (&raw const set as u64, sigmask.as_ptr() as u64);
-            syscall6(__NR_pselect6, fds[0] as u64 + 1, s, 0, 0, 0, m)
+            syscall6(__NR_pselect6, r + 1, s, 0, 0, 0, m)
         };
-        syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+        guest::wait(pid);
         let [sig, _, status, _] = unsafe { GOT };
-        (-r == EINTR as i64, sig, status, mask(u32::MAX, 0) & chld != 0)
+        (-ret == EINTR as i64, sig, status, mask(u32::MAX, 0) & chld != 0)
     };
     println!("pselect6 with a mask: {:?}; ppoll: {:?}", waits(false), waits(true));
 
@@ -361,7 +348,7 @@ fn main() -> u64 {
     let paused = syscall6(__NR_pause, 0, 0, 0, 0, 0, 0);
     syscall6(__NR_alarm, 5, 0, 0, 0, 0, 0);
     let left = syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0);
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         let act = [0u64, 0, 0, 0];
         syscall6(__NR_rt_sigaction, SIGALRM as u64, act.as_ptr() as u64, 0, 8, 0, 0);
@@ -370,7 +357,7 @@ fn main() -> u64 {
         syscall6(__NR_nanosleep, five.as_ptr() as u64, 0, 0, 0, 0, 0);
         guest::exit(0);
     }
-    let alarmed = status(pid as u64) & 0x7f;
+    let alarmed = guest::wait(pid) & 0x7f;
     println!(
         "setitimer: pause EINTR {}, handler ran {}; alarm left {left}; unhandled: signal {alarmed}",
         -paused == EINTR as i64,
@@ -394,33 +381,32 @@ fn main() -> u64 {
         syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     };
     let interrupted = |write: bool| {
-        let mut fds = [0u32; 2];
-        syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
-        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        let (r, w) = guest::pipe(0);
+        let pid = guest::fork();
         if pid == 0 {
             nap(); // the parent blocked first
             if write {
-                guest::write(fds[1] as u64, b"x");
+                guest::write(w, b"x");
             }
             guest::exit(0);
         }
         let mut buf = [0u8; 1];
-        let r = guest::read(fds[0] as u64, &mut buf);
-        syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
-        guest::close(fds[0] as u64);
-        guest::close(fds[1] as u64);
-        r
+        let got = guest::read(r, &mut buf);
+        guest::wait(pid);
+        guest::close(r);
+        guest::close(w);
+        got
     };
     let eintr = interrupted(false);
     let ready = interrupted(true);
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         nap();
         guest::exit(0);
     }
     let one = [1u64, 0];
     let slept = syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0);
-    syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     println!(
         "read: EINTR {}; ready, then the handler: {ready}; sleep EINTR {}",
         -eintr == EINTR as i64,
@@ -429,7 +415,7 @@ fn main() -> u64 {
 
     // Process groups (dune puts each job in its own and kills it whole),
     // and sigtimedwait (OCaml's Thread.wait_signal).
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
         let ten = [10u64, 0];
@@ -440,7 +426,7 @@ fn main() -> u64 {
     let group = syscall6(__NR_getpgid, pid as u64, 0, 0, 0, 0, 0);
     let mine = syscall6(__NR_getpgid, 0, 0, 0, 0, 0, 0);
     syscall6(__NR_kill, (-pid) as u64, SIGTERM as u64, 0, 0, 0, 0);
-    let killed = status(pid as u64) & 0x7f;
+    let killed = guest::wait(pid) & 0x7f;
     let none = syscall6(__NR_kill, (-999_999i64) as u64, 0, 0, 0, 0, 0);
     println!(
         "process group: its own {}, not ours {}, killed whole: {killed}, none: ESRCH {}",
@@ -451,13 +437,13 @@ fn main() -> u64 {
     // An anti-debugging check (Terminal-Bench's vulnerable-secret) asks to
     // be traced, which succeeds with no tracer. In a child, which exits at
     // once: natively, its parent (this) traces it then.
-    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         const PTRACE_TRACEME: u64 = 0; // <linux/ptrace.h>
         let traced = syscall6(__NR_ptrace, PTRACE_TRACEME, 0, 0, 0, 0, 0);
         guest::exit(traced as u64);
     }
-    println!("PTRACE_TRACEME: status {:#x}", status(pid as u64));
+    println!("PTRACE_TRACEME: status {:#x}", guest::wait(pid));
     // sudo's PAM session (pam_limits) asks the session and priority, and
     // sets the priority, and fails if it can't.
     let sid = syscall6(__NR_getsid, 0, 0, 0, 0, 0, 0);

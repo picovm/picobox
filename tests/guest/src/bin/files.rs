@@ -20,16 +20,13 @@ fn kind(mode: u32) -> &'static str {
     }
 }
 
-/// "/proc/self/fd/N" for `fd`, NUL-terminated (Linux takes no leading zero).
-fn self_fd(fd: u32) -> [u8; 20] {
-    let mut path = [0u8; 20];
-    path[..14].copy_from_slice(b"/proc/self/fd/");
-    let digits = [fd / 100, fd / 10 % 10, fd % 10];
-    let first = digits.iter().position(|&d| d != 0).unwrap_or(2);
-    for (i, d) in digits[first..].iter().enumerate() {
-        path[14 + i] = b'0' + *d as u8;
-    }
-    path
+/// What /proc/self/fd/`fd` links to.
+fn fd_link(fd: i64, target: &mut [u8]) -> &[u8] {
+    let path = guest::path!("/proc/self/fd/{fd}");
+    let path = path.cstr().as_ptr() as u64;
+    let (buf, len) = (target.as_mut_ptr() as u64, target.len() as u64);
+    let n = guest::syscall4(__NR_readlinkat, AT_FDCWD as u64, path, buf, len);
+    &target[..n.max(0) as usize]
 }
 
 fn show_stat(path: &core::ffi::CStr, flags: u32) {
@@ -188,9 +185,7 @@ fn main() -> u64 {
     );
     // splice: a pipe's bytes into a file, back from it at an offset, and
     // into /dev/null (GNU grep drains its input so when its output is it).
-    let mut pipe = [0u32; 2];
-    guest::syscall3(__NR_pipe2, pipe.as_mut_ptr() as u64, 0, 0);
-    let (r, w) = (pipe[0] as u64, pipe[1] as u64);
+    let (r, w) = guest::pipe(0);
     guest::write(w, b"hello");
     let file = guest::open(c"data/spliced", O_RDWR | O_CREAT | O_TRUNC) as u64;
     let into = guest::syscall6(__NR_splice, r, 0, file, 0, 5, 0);
@@ -270,7 +265,7 @@ fn main() -> u64 {
     let n = guest::read(r, &mut buf);
     guest::close(w);
     guest::close(r);
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         let w = guest::open(c"data/fifo", O_WRONLY) as u64;
         guest::write(w, b"x");
@@ -278,7 +273,7 @@ fn main() -> u64 {
     }
     let r = guest::open(c"data/fifo", O_RDONLY) as u64;
     let m = guest::read(r, &mut buf[2..]);
-    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     guest::close(r);
     println!(
         "mknod fifo {made}, a fifo {fifo}: {:?}",
@@ -287,7 +282,7 @@ fn main() -> u64 {
     // The writer first (`echo hi > p & cat p`): in the VM it opens, writes,
     // and exits while the reader sleeps; on Linux its open waits for the
     // reader. Either way the reader reads what was written, then the end.
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         let w = guest::open(c"data/fifo", O_WRONLY) as u64;
         guest::write(w, b"yo");
@@ -298,7 +293,7 @@ fn main() -> u64 {
     let r = guest::open(c"data/fifo", O_RDONLY) as u64;
     let n = guest::read(r, &mut buf);
     let end = guest::read(r, &mut buf[2..]);
-    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     guest::close(r);
     println!(
         "a fifo's writer first: {:?}, then {end}",
@@ -306,21 +301,11 @@ fn main() -> u64 {
     );
     // /proc/self/fd/N is fd N's file (bash's <(...) hands a pipe on so,
     // as /dev/fd/N); /dev/stdout is fd 1's.
-    let mut fds = [0u32; 2];
-    guest::syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
-    guest::write(fds[1] as u64, b"abc");
-    // The fd's number as a name (Linux takes no leading zero), then a
-    // closed fd's (999), which isn't there.
-    let mut path = *b"/dev/fd/999\0\0";
-    let mut end = 8;
-    for d in [fds[0] / 100, fds[0] / 10 % 10, fds[0] % 10] {
-        if d != 0 || end > 8 {
-            path[end] = b'0' + d as u8;
-            end += 1;
-        }
-    }
-    path[end] = 0;
-    let again = guest::open(core::ffi::CStr::from_bytes_until_nul(&path).unwrap(), O_RDONLY);
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"abc");
+    // The fd's number as a name, then a closed fd's (999), which isn't
+    // there.
+    let again = guest::open(guest::path!("/dev/fd/{r}").cstr(), O_RDONLY);
     let mut buf = [0u8; 3];
     let n = guest::read(again.max(0) as u64, &mut buf);
     let stdout = guest::open(c"/dev/stdout", O_WRONLY);
@@ -333,24 +318,8 @@ fn main() -> u64 {
     // Its link names the fd's file (systemd finds an fd's path so).
     let hello = guest::open(c"data/hello.txt", O_RDONLY);
     let mut target = [0u8; 256];
-    let path = self_fd(hello as u32);
-    let n = guest::syscall4(
-        __NR_readlinkat,
-        AT_FDCWD as u64,
-        path.as_ptr() as u64,
-        target.as_mut_ptr() as u64,
-        target.len() as u64,
-    );
-    let named = target[..n.max(0) as usize].ends_with(b"/data/hello.txt");
-    let path = self_fd(fds[0]);
-    let n = guest::syscall4(
-        __NR_readlinkat,
-        AT_FDCWD as u64,
-        path.as_ptr() as u64,
-        target.as_mut_ptr() as u64,
-        target.len() as u64,
-    );
-    let pipe = target[..n.max(0) as usize].starts_with(b"pipe:[");
+    let named = fd_link(hello, &mut target).ends_with(b"/data/hello.txt");
+    let pipe = fd_link(r as i64, &mut target).starts_with(b"pipe:[");
     println!("/proc/self/fd/N links to its file: {named}, a pipe's: {pipe}");
     // nginx's master asks for SIGIO on its channel to a worker, and gives
     // up on the worker if it can't have it.

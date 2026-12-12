@@ -52,11 +52,10 @@ fn rights(fd: u64) -> [u64; 3] {
 fn main() -> u64 {
     // A pipe's read end, passed: the fd received reads what was written.
     let (a, b) = pair(SOCK_STREAM);
-    let mut p = [0u32; 2];
-    guest::syscall3(__NR_pipe2, p.as_mut_ptr() as u64, 0, 0);
-    guest::write(p[1] as u64, b"through the fd");
-    let sent = send(a, b"x", &rights(p[0] as u64));
-    guest::close(p[0] as u64);
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"through the fd");
+    let sent = send(a, b"x", &rights(r));
+    guest::close(r);
     let mut buf = [0u8; 32];
     let mut control = [0u64; 8];
     let (n, len, flags) = recv(b, &mut buf, &mut control, 0);
@@ -79,9 +78,9 @@ fn main() -> u64 {
     syscall6(__NR_listen, server, 1, 0, 0, 0, 0);
     syscall6(__NR_connect, client, at, 16, 0, 0, 0);
     let conn = syscall6(__NR_accept, server, 0, 0, 0, 0, 0) as u64;
-    guest::syscall3(__NR_pipe2, p.as_mut_ptr() as u64, 0, 0);
-    guest::write(p[1] as u64, b"by path");
-    send(client, b"z", &rights(p[0] as u64));
+    let (r, w) = guest::pipe(0);
+    guest::write(w, b"by path");
+    send(client, b"z", &rights(r));
     recv(conn, &mut buf, &mut control, 0);
     let got = guest::read(control[2] & 0xffff_ffff, &mut buf);
     println!("connected: it reads {:?}", core::str::from_utf8(&buf[..got.max(0) as usize]));

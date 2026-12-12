@@ -179,14 +179,14 @@ fn main() -> u64 {
     guest::println!("fd with its upper half set: {}", unsafe { (alias as *const u64).read() });
     let copy = guest::syscall3(__NR_dup, fd, 0, 0) as u64;
     guest::println!("closed so: {}", guest::syscall3(__NR_close, copy | garbage, 0, 0));
-    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    let pid = guest::fork();
     if pid == 0 {
         let theirs = map();
         unsafe { theirs.add(1).write_volatile(theirs.read_volatile() + 41) };
         unsafe { mine.add(2).write_volatile(7) }; // inherited, still shared
         guest::exit(0);
     }
-    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    guest::wait(pid);
     let word = |i| unsafe { mine.add(i).read_volatile() };
     guest::println!("shared mapping, the child's writes: {} {}", word(1), word(2));
     // A write() shows in the mapping, and the mapping's writes in read(),

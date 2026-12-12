@@ -6,7 +6,7 @@
 #![no_main]
 
 use guest::linux::*;
-use guest::{println, syscall3, syscall6};
+use guest::{println, syscall6};
 
 guest::entry!(main);
 
@@ -23,9 +23,7 @@ fn pselect6(n: u64, read: &mut [u64; 16], timeout: Option<[u64; 2]>) -> i64 {
 }
 
 fn main() -> u64 {
-    let mut fds = [0u32; 2];
-    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
-    let (r, w) = (fds[0] as u64, fds[1] as u64);
+    let (r, w) = guest::pipe(0);
 
     // x86-64's select, with a timeval: only the write end is ready.
     let (mut read, mut write) = (set(r), set(w));
@@ -46,14 +44,14 @@ fn main() -> u64 {
     guest::read(r, &mut buf);
 
     // No timeout: wait until a child writes.
-    if syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
+    if guest::fork() == 0 {
         guest::write(w, b"y");
         guest::exit(0);
     }
     let mut read = set(r);
     let n = pselect6(r + 1, &mut read, None);
     println!("the child wrote: {n}, read {:#x}", read[0]);
-    syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
+    guest::wait(-1);
 
     guest::close(w);
     let mut write = set(w);
