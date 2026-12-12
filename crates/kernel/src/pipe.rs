@@ -31,10 +31,13 @@ pub struct Pipe {
     readers: Option<usize>,
     writers: Option<usize>,
     shape: Shape,
-    /// The writes that ever came, what an EPOLLET reader reports when
-    /// moved. A writer needs no count: room comes only to one that lacked
-    /// it, so it is new readiness, as is a close's hangup or error.
+    /// The writes that ever came, and the reads that made room where a
+    /// writer may have lacked it: what an EPOLLET reader, and writer,
+    /// report when moved (a writer told it is writable, then filled, is
+    /// told again once a read makes room). Two, so a reader's own reads
+    /// are no edge of its.
     writes: u64,
+    reads: u64,
 }
 
 /// What a pipe's writes are besides its bytes: nothing, or each one's
@@ -98,7 +101,7 @@ impl Pipe {
 
     /// A pipe of `shape` with its ends open (None: none yet).
     fn with(shape: Shape, readers: Option<usize>, writers: Option<usize>) -> PipeRef {
-        let pipe = Pipe { buf: VecDeque::new(), readers, writers, shape, writes: 0 };
+        let pipe = Pipe { buf: VecDeque::new(), readers, writers, shape, writes: 0, reads: 0 };
         Rc::new(RefCell::new(pipe))
     }
 
@@ -263,6 +266,7 @@ impl Ends {
         }
         buf.drain(..taken);
         if writer_may_wait {
+            pipe.reads += 1;
             sched::wake(write_side(rx));
         }
         Ok((n, passed))
@@ -305,9 +309,11 @@ impl Ends {
         tx.borrow().no_reader()
     }
 
-    /// The writes that ever came to what it reads (`Pipe::writes`).
-    pub fn writes(&self) -> u64 {
-        self.rx.as_ref().map_or(0, |p| p.borrow().writes)
+    /// The events that ever came to it: the writes to what it reads and
+    /// the reads of what it writes (`Pipe::writes`, `Pipe::reads`).
+    pub fn events(&self) -> u64 {
+        let writes = self.rx.as_ref().map_or(0, |p| p.borrow().writes);
+        writes + self.tx.as_ref().map_or(0, |p| p.borrow().reads)
     }
 
     /// Whether a read, and a write, would go ahead now; each side waited on

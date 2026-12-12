@@ -478,15 +478,17 @@ glibc widens -1 with its sign) are `EINVAL`, as Linux's. Epoll's
 became ready since their last look, or all that is ready if an event
 came since, by the file's own count of what ever arrived
 (`OpenFile::events`): a host socket's edges the VMM saw
-(`network.md`), a pipe's writes (`Pipe::writes`: an in-guest socket's
-and a terminal's read pipes too), an eventfd's writes, a listener's
+(`network.md`), a pipe's writes to what the file reads and the reads
+of what it writes that made room (`Pipe::writes`, `Pipe::reads`: an
+in-guest socket's and a terminal's pipes too; two counts, so a reader's
+own reads are no edge of its), an eventfd's writes, a listener's
 connections. On Linux each new event is an edge, even on a file already
 ready (mio's waker writes an eventfd it never reads, and tokio programs
 slept through it to their timeouts), so an eventfd, and a pipe's or an
 in-guest socket's read side, is waited on even while readable; another
-file's event is no edge of this one's, as on Linux. A writer keeps no
-count: room comes only to one that lacked it, new readiness, as a
-close's hangup or error is. (A pipe's write side has a
+file's event is no edge of this one's, as on Linux. A writer told it is
+writable, then filled to `EAGAIN` before it looked again, is told again
+once a read makes room (Go's netpoller and tokio write so). (A pipe's write side has a
 key of its own, `pipe::write_side`, as Linux's pipe has two wait queues:
 always waited on, it is woken by its last reader's close (asyncio
 watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to

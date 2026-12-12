@@ -170,6 +170,23 @@ fn main() -> u64 {
     // Another file's writes are no edge of the pipe's, unread since.
     println!("edge, not after another file's writes: {:?}", poll(ep2));
 
+    // A writer's EPOLLET entry, reported writable, then filled to EAGAIN,
+    // reports again once a read makes room (Go's netpoller and tokio
+    // write so): a pipe's, and a socketpair's.
+    let (pr, pw) = guest::pipe(O_NONBLOCK);
+    let mut sp = [0u32; 2];
+    let nonblock = (SOCK_STREAM | O_NONBLOCK) as u64;
+    syscall4(__NR_socketpair, AF_UNIX as u64, nonblock, 0, sp.as_mut_ptr() as u64);
+    for (r, w) in [(pr, pw), (sp[1] as u64, sp[0] as u64)] {
+        let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+        add(ep, w, EPOLLOUT | EPOLLET, 4);
+        let first = poll(ep);
+        while guest::write(w, &[b'f'; 4096]) > 0 {}
+        let mut big = [0u8; 65536];
+        while guest::read(r, &mut big) > 0 {}
+        println!("a writer filled, then drained: {first:?}, then {:?}", poll(ep));
+    }
+
     // Edge-triggered reports each new event, even on a file that was
     // already ready: a waker (mio's) writes to an eventfd it never reads.
     let ep3 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;

@@ -494,7 +494,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
 pub fn events(socket: &SocketRef) -> u64 {
     match &mut socket.borrow_mut().state {
         State::Connected { ends, .. } | State::Datagram { ends, .. } | State::Netlink(ends) => {
-            ends.writes()
+            ends.events()
         }
         State::Listening { connections, .. } => *connections,
         State::Host(host) => host.channel().map_or(0, |c| crate::net::edges(c.id)),

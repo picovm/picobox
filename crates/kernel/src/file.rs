@@ -297,7 +297,7 @@ impl OpenFile {
     /// entry reports when moved; none for a file always ready.
     pub fn events(&self) -> u64 {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => ends.writes(),
+            Target::Pipe(ends) | Target::Pty(End { ends, .. }) => ends.events(),
             Target::Socket(socket) => socket::events(socket),
             Target::EventFd(eventfd) => eventfd.1.get(),
             _ => 0,
