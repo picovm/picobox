@@ -9,7 +9,7 @@
 //! (`net::edges`), the rest where they wake their readers.
 
 use crate::fd;
-use crate::file::{self, Backing, OpenFile};
+use crate::file::{Backing, OpenFile};
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::{Result, net, signal, time, user};
 use alloc::collections::BTreeMap;
@@ -162,7 +162,7 @@ const MAX_NESTS: usize = 4;
 pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
-    /// Its number (`file::anon_ino`), its waiters' `Key::Object`'s.
+    /// Its number (`fs::new_ino`), its waiters' `Key::Object`'s.
     ino: u64,
 }
 
@@ -229,7 +229,7 @@ impl Epoll {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll = Backing::Epoll(Epoll { interests: Default::default(), ino: file::anon_ino() });
+    let epoll = Backing::Epoll(Epoll { interests: Default::default(), ino: crate::fs::new_ino() });
     fd::install_backing(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
@@ -345,7 +345,7 @@ pub struct EventFd {
     count: Cell<u64>,
     /// How many writes ever came.
     pub writes: Cell<u64>,
-    /// Its number (`file::anon_ino`), its waiters' `Key::Object`'s.
+    /// Its number (`fs::new_ino`), its waiters' `Key::Object`'s.
     ino: u64,
 }
 
@@ -354,7 +354,7 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    let ino = file::anon_ino();
+    let ino = crate::fs::new_ino();
     fd::install_backing(
         Backing::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), ino }),
         O_RDWR,

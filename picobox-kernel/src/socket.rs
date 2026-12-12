@@ -52,7 +52,7 @@ pub struct Socket {
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
     options: BTreeMap<(u32, u32), u32>,
-    /// Its number, which its fstat gives (`file::anon_ino`).
+    /// Its number, which its fstat gives (`fs::new_ino`).
     pub ino: u64,
 }
 
@@ -104,7 +104,7 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 const TYPE_MASK: u32 = 0xf;
 
 impl Socket {
-    /// A socket numbered `ino` (`file::anon_ino`'s).
+    /// A socket numbered `ino` (`fs::new_ino`'s).
     fn new(ty: u32, family: u32, state: State, ino: u64) -> Socket {
         Socket { ty, family, local: None, state, options: BTreeMap::new(), ino }
     }
@@ -137,7 +137,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let icmp = if family == AF_INET6 { IPPROTO_ICMPV6 as u64 } else { IPPROTO_ICMP as u64 };
     let ping = ty == SOCK_DGRAM && protocol == icmp;
     // Its number first, which a host socket's state takes.
-    let ino = crate::file::anon_ino();
+    let ino = crate::fs::new_ino();
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
@@ -276,7 +276,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
                 _ => peer,
             };
             let state = State::Host(Dialed::Connected(channel, peer));
-            let mut conn = Socket::new(s.ty, s.family, state, crate::file::anon_ino());
+            let mut conn = Socket::new(s.ty, s.family, state, crate::fs::new_ino());
             conn.local = s.local.clone();
             Rc::new(RefCell::new(conn))
         }
@@ -473,7 +473,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// (CONTROL, STDOUT, or STDERR: pid 1's, `fd::init`).
 pub fn boot_channel(channel: Channel) -> OpenFileRef {
     let state = State::Fixed(channel);
-    let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::file::anon_ino());
+    let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::fs::new_ino());
     crate::file::open_file(Backing::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
 }
 
@@ -872,7 +872,7 @@ fn connect_inside(
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
     let client = crate::process::ucred();
     let server_state = State::Connected { ends: server_ends, peer: client_address, cred: client };
-    let mut server = Socket::new(s.ty, s.family, server_state, crate::file::anon_ino());
+    let mut server = Socket::new(s.ty, s.family, server_state, crate::fs::new_ino());
     server.local = l.local.clone();
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
@@ -890,7 +890,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnd::open(Some(rx), Some(tx));
         let state = State::Connected { ends, peer: Addr::Unnamed, cred: crate::process::ucred() };
-        Socket::new(ty, AF_UNIX, state, crate::file::anon_ino())
+        Socket::new(ty, AF_UNIX, state, crate::fs::new_ino())
     })
 }
 

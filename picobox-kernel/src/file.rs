@@ -28,11 +28,11 @@ use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::sched::would_block;
 use crate::time::SEC;
-use crate::{OneCpu, Result, socket, user};
+use crate::{Result, socket, user};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -88,18 +88,6 @@ pub fn open_file(backing: Backing, flags: u32) -> OpenFileRef {
     Rc::new(RefCell::new(OpenFile { backing, flags }))
 }
 
-/// The last number given a pipe or a socket (`anon_ino`). Counted, not
-/// its address: a run's numbers, and so its journal, don't depend on the
-/// heap's layout, and no kernel address shows. From 2^32, past any tree
-/// file's (`fs::Fs.next_ino` counts on from the image's inodes).
-static ANON_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(1 << 32));
-
-/// A new pipe's or socket's number, its own for its life.
-pub fn anon_ino() -> u64 {
-    ANON_INO.update(|n| n + 1);
-    ANON_INO.get()
-}
-
 impl OpenFile {
     /// The file of the tree it is of; none for an object.
     pub fn vnode(&self) -> Option<&VnodeRef> {
@@ -133,7 +121,7 @@ impl OpenFile {
     /// channels' too: stdio is sockets); a terminal's end a character
     /// device's; an eventfd, an epoll, or an inotify fd Linux's anonymous
     /// inode, one number for them all. One name, no size, time 0. The numbers are
-    /// `anon_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
+    /// `fs::new_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
     /// tree file's.
     fn anon_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.

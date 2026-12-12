@@ -493,9 +493,20 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     vnode
 }
 
-fn new_owned(perm: Perm, body: Body) -> VnodeRef {
+/// A number no file or object has had: a new vnode's, a pipe's, a socket's,
+/// an epoll's or an eventfd's (its `Key::Object`'s), counted on from the
+/// image's inodes, so every one is its own (record locks wait on a tree
+/// file's as `Key::Object` too). Counted, not an address: a run's numbers,
+/// and so its journal, don't depend on the heap's layout, and no kernel
+/// address shows.
+pub fn new_ino() -> u64 {
     let ino = FS.get().next_ino.get();
     FS.get().next_ino.set(ino + 1);
+    ino
+}
+
+fn new_owned(perm: Perm, body: Body) -> VnodeRef {
+    let ino = new_ino();
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_index(perm);

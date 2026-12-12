@@ -90,7 +90,7 @@ pub(crate) enum Key {
     Futex(FutexKey),
     /// A vfork parent's wait, by its child's pid.
     Vfork(u32),
-    /// An object, by its number (`file::anon_ino`), not its address,
+    /// An object, by its number (`fs::new_ino`), not its address,
     /// which a new object may take while a wait on the freed one is live
     /// (another thread closed it), its wake then rousing that wait: a
     /// pipe's read side, an eventfd, a datagram socket with no channel yet,
@@ -100,9 +100,7 @@ pub(crate) enum Key {
     /// its driver waits); no file's count moves, so EPOLLET entries see no
     /// edge (its new entries report anyway). And a file's record locks, by
     /// its inode number (fd.rs's `Lock`), which F_SETLKW waits on until a
-    /// lock is let go: a tree file's number is below 2^32, where objects'
-    /// numbers start, and were two ever to meet, a wake would only rouse a
-    /// wait that looks again, never miss one.
+    /// lock is let go: one counter numbers files and objects, so no two meet.
     Object(u64),
     /// A pipe's write side, by the pipe's number; a listener's queue's
     /// room, by the listener's (a connect past its backlog waits on it).

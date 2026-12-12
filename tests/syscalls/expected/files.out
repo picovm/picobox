@@ -70,6 +70,7 @@ an eventfd's number: its dup's true, through /dev/fd true, another's true, a fil
 its link anon_inode: true; its /dev/fd opens -13
 an epoll's number the eventfd's true, its link anon_inode: true, its /dev/fd opens -13
 a pipe's number: its ends' one true, its dup's true, another pipe's false; a FIFO true; its write end read 1
+a new file's number a pipe's: false
 a pipe's fchmodat2 0, fchownat 0, utimensat 0 by AT_EMPTY_PATH
 a pipe's chmod 0, utimensat 0 by /proc/self/fd/N
 a socket's number: its dup's true, its peer's false, its link's true; a socket true; its /dev/fd opens -6; fchmod 0

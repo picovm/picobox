@@ -249,8 +249,8 @@ image inode, and no inode number of the tree's: a pipe's end, a socket, a pseudo
 epoll, or an inotify fd, each kind's state its own. An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::anon_stat`): a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
-from a counter of its own as the pipe is made, `file::anon_ino`, from
-2^32 up, not its address, so a run's numbers don't depend on the heap's
+as the pipe is made by the counter that numbers the tree's new files too,
+`fs::new_ino`, not its address, so a run's numbers don't depend on the heap's
 layout and no kernel address shows), a socket its own (`S_IFSOCK` 0777,
 counted too, its link `socket:[N]`; the VMM's channels too, below), a terminal's master the pipe it
 reads's, an eventfd,

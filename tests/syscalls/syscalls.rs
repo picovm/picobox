@@ -602,7 +602,9 @@ fn an_object_walk_takes_no_inode_number() {
     let image = image_of("files-inodes", &[("prog", Content::File(&bytes, 0o755))]);
     let out = vm(&image, &["/prog", "inodes"]);
     assert_eq!(
-        out.output, "a pipe's /proc/self/fd/N takes 0 more; a new file's number its own: true\n",
+        out.output,
+        "a pipe's /proc/self/fd/N takes 0 more; a new file's number its own: true\n\
+         a pipe between two new files: true\n",
         "{out:?}"
     );
 }

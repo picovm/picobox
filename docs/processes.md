@@ -23,7 +23,7 @@ looks at (`sched::wait_on`, onto `Thread.sched.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `Thread.sched.awaits`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
-`files.md`). An object's key is its number (`file::anon_ino`), not
+`files.md`). An object's key is its number (`fs::new_ino`), not
 its address: a waiter on an object another thread closed (its wait still
 live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends

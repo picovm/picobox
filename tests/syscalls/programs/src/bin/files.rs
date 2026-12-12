@@ -55,16 +55,23 @@ fn inode_numbers() -> u64 {
     let c = made(c"n3");
     let more = (c - b) - (b - a);
     println!("a pipe's /proc/self/fd/N takes {more} more; a new file's number its own: {}", a != b);
+    // One counter numbers files and objects: a pipe made between two new
+    // files takes the number between theirs.
+    let (p, _) = guest::pipe(0);
+    let d = made(c"n4");
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    guest::syscall3(__NR_fstat, p, &raw mut st as u64, 0);
+    println!("a pipe between two new files: {}", st.st_ino == c + 1 && d == c + 2);
     0
 }
 
 /// In the VM only: the numbers of a pipe, a socket, and a terminal's
-/// master, made after `dirs` directories (the kernel's heap used more or
-/// less before them), so that a run's numbers don't depend on it.
-fn object_numbers(dirs: &str) -> u64 {
-    for i in 0..dirs.parse::<u32>().unwrap() {
-        let path = guest::path!("heap-{i}");
-        guest::syscall3(__NR_mkdirat, AT_FDCWD as u64, path.cstr().as_ptr() as u64, 0o755);
+/// master, made after `opens` opens of /dev/null kept open (the kernel's
+/// heap used more or less before them, and no number taken), so that a
+/// run's numbers don't depend on it.
+fn object_numbers(opens: &str) -> u64 {
+    for _ in 0..opens.parse::<u32>().unwrap() {
+        guest::open(c"/dev/null", O_RDONLY);
     }
     let ino = |fd: u64| {
         let mut st: stat = unsafe { core::mem::zeroed() };
@@ -636,6 +643,14 @@ fn main() -> u64 {
         id(r) == id(r2),
         st.st_mode & S_IFMT == S_IFIFO
     );
+    // A pipe's number is no new file's: one counter numbers both.
+    let numbered = guest::open(c"data/numbered", O_CREAT | O_WRONLY) as u64;
+    let (r3, w3) = guest::pipe(0);
+    println!("a new file's number a pipe's: {}", id(numbered).1 == id(r3).1);
+    for fd in [numbered, r3, w3] {
+        guest::close(fd);
+    }
+    guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/numbered".as_ptr() as u64, 0);
     // Its mode, ids, and time change by AT_EMPTY_PATH as by its fd.
     let (empty, none) = (c"".as_ptr() as u64, u32::MAX as u64);
     let chmod = guest::syscall6(__NR_fchmodat2, r2, empty, 0o600, AT_EMPTY_PATH as u64, 0, 0);
