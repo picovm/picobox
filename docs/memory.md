@@ -30,11 +30,13 @@ the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places so, and the tail past the image unmapped after
 (`Memory::new`): left, it merged with writable memory mapped next (another
-VM's RAM, in a test process), and smaps counted that as this VM's. The
-first GiB and RAM's first 2 MiB are marked `MADV_NOHUGEPAGE` for the same
-reason: the next VM's memory, placed just below and one writable mapping
-until its image goes in, merged with it otherwise. On a host whose THP
-mode is "always", it also keeps the head off 2 MiB pages, as intended.
+VM's RAM, in a test process), and smaps counted that as this VM's. Both
+ends are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
+so a host whose THP mode is "always" keeps them off 2 MiB pages too. The
+mark also sets the head apart from the next VM's memory, placed just
+below and one writable mapping until its image goes in, which merged
+with it otherwise. The top is also marked `MADV_DONTDUMP` (first), only
+so its flags differ from the head of the VM above it.
 
 The first GiB is the kernel's, laid out by the table in picobox-abi's
 [memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose

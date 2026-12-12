@@ -443,10 +443,17 @@ impl Memory {
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
-        // Flags of its own, too: else the next VM's memory, placed just
-        // below, merges with it.
+        // Both ends refuse them outright, else a host whose THP is always
+        // gives them 2 MiB pages. The top is left out of core dumps too,
+        // only so its flags differ from the head's: Linux places the next
+        // VM's memory just below, and the two would merge into one mapping,
+        // which smaps counts as one VM's.
         // SAFETY: as the hint above.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
+        // SAFETY: as the hint above.
+        unsafe { libc::madvise(m.ptr.wrapping_add(high).cast(), huge, libc::MADV_DONTDUMP) };
+        // SAFETY: as the hint above.
+        unsafe { libc::madvise(m.ptr.wrapping_add(high).cast(), huge, libc::MADV_NOHUGEPAGE) };
         // The kernel in its slot, copy-on-write from its file: the guest's
         // writes (.data, .bss) copy a page, its code never does, and a
         // start copies none of it. In the kernel's part, one KVM slot with RAM.
