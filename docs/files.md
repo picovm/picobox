@@ -51,10 +51,11 @@ and in memory), an image file's vnode's copied from its image inode when it is m
 table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
 metadata, which stay as the metadata has them: none for a directory the
-program made), so stat reads one `Stat` whatever made it (`file::stat`).
+program made; the kernel never reads a directory's), so stat reads one `Stat` whatever made it (`file::stat`).
 The rest of an image inode is the body's where it needs it: a file's
-first page in the image while its pages are there (`Pages::Image`), a directory's first child
-dirent (`Dir`), a device's number (`Body::Dev`; a terminal's comes
+first page in the image while its pages are there (`Pages::Image`), a directory's children
+in the metadata, as a slice made with the vnode, and the first one's place among
+the dirents (`Dir`), a device's number (`Body::Dev`; a terminal's comes
 from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata: a
 vnode's parent is its `Name` (below), and a directory nobody holds is as
 the image has it, never moved (one moved is held by its new parent's

@@ -203,16 +203,10 @@ impl<'a> Meta<'a> {
         &self.names[i.off as usize..][..i.stat.size as usize]
     }
 
+    /// A directory's children: its `size` dirents from its `off`.
     #[inline]
     pub fn children(&self, dir: &Inode) -> &'a [Dirent] {
-        self.children_at(dir.off, dir.stat.size)
-    }
-
-    /// The `len` dirents from `first`: a directory's children (`children`,
-    /// and the kernel's directory vnodes, which keep where theirs start).
-    #[inline]
-    pub fn children_at(&self, first: u32, len: u64) -> &'a [Dirent] {
-        &self.dirents[first as usize..][..len as usize]
+        &self.dirents[dir.off as usize..][..dir.stat.size as usize]
     }
 
     /// Where `name` is among a directory's `children` (sorted by name), or

@@ -811,7 +811,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its vnode's `size` is
-    // its children in the metadata).
+    // its image inode's count of children, which nothing reads).
     st.st_size = if ty == S_IFDIR { BLOCK as _ } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its vnode): ls -l's total counts them.

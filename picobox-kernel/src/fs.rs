@@ -49,8 +49,8 @@ pub struct Vnode {
     /// directory's: its name, its ".", and each subdirectory's ".."); its
     /// last change (written, truncated, or, for a directory, a name added
     /// or removed; atime and ctime say the same); a file's or a symlink's
-    /// length; a directory's number of children in the metadata (none for
-    /// a new one), which stay as they are.
+    /// length; a directory's count of image children, as its image inode
+    /// has it (none for a new one), not read here (`Dir.image` holds them).
     pub stat: Stat,
     /// Where its name is (`Name`).
     name: Name,
@@ -126,7 +126,9 @@ const NO_DIRENT: u32 = u32::MAX;
 /// 128-byte block.
 #[derive(Default)]
 pub struct Dir {
-    /// Its first child's dirent in the metadata (its count is its size).
+    /// Its children in the metadata, read in place.
+    image: &'static [Dirent],
+    /// Its first child's place among the metadata's dirents.
     first: u32,
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
@@ -205,19 +207,14 @@ impl Dir {
         Dir { changes: Some(changes), ..Dir::default() }
     }
 
-    /// Its children in the metadata, `stat` its vnode's.
-    fn image_dirents(&self, stat: &Stat) -> &'static [Dirent] {
-        FS.get().image.children_at(self.first, stat.size)
-    }
-
-    /// Mark the image's name `at` among its `children` ones removed, or
+    /// Mark the image's name `at` among its image ones removed, or
     /// there again. Inlined, its `gone` a constant in each caller: `rm -rf`
     /// of an image's conda cache 0.9% fewer kernel instructions
     /// (`#[inline]` left it a call).
     #[inline(always)]
-    fn set_gone(&mut self, children: usize, at: usize, gone: bool) {
+    fn set_gone(&mut self, at: usize, gone: bool) {
         let changes = self.changes.get_or_insert_default();
-        changes.gone.resize(children, false);
+        changes.gone.resize(self.image.len(), false);
         changes.gone[at] = gone;
     }
 
@@ -419,11 +416,11 @@ impl Vnode {
         }
     }
 
-    /// A directory's children in the metadata (`Dir::image_dirents`); none for
+    /// A directory's children in the metadata (`Dir.image`); none for
     /// anything else.
     pub fn image_dirents(&self) -> &'static [Dirent] {
         let Body::Dir(dir) = &self.body else { return &[] };
-        dir.image_dirents(&self.stat)
+        dir.image
     }
 
     /// A directory's names in order, after `after` (`Dir::list`).
@@ -478,7 +475,9 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     let meta = FS.get().image;
     let inode = image_inode(ino);
     let body = match perm(inode.stat.perm).mode & S_IFMT {
-        S_IFDIR => Body::Dir(Dir { first: inode.off, ..Dir::default() }),
+        S_IFDIR => {
+            Body::Dir(Dir { image: meta.children(inode), first: inode.off, ..Dir::default() })
+        }
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
         _ => Body::File(Pages::Image(inode.off)),
@@ -845,14 +844,13 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     let (first, children, d, hint) = match *dir {
         Found::Vnode(ref vnode) => {
             n = vnode.borrow_mut();
-            let Vnode { stat, body: Body::Dir(d), .. } = &mut *n else { return None };
+            let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
             let added = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named));
             if let Some(vnode) = added {
                 return Some((Spot::Added, Some(Found::Vnode(vnode.clone()))));
             }
-            let children = d.image_dirents(stat);
-            let Dir { first, hint, changes } = d;
-            (*first, children, changes.as_deref(), hint)
+            let Dir { image, first, hint, changes } = d;
+            (*first, *image, changes.as_deref(), hint)
         }
         Found::Image { ino, .. } if dir.is_dir() => {
             let (of, hint) = &mut LOOKUP.get().hints[ino as usize % HINTS_LEN];
@@ -899,13 +897,13 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
     if is_dir(&vnode) {
         n.stat.nlink += 1;
     }
-    let Vnode { stat, body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
+    let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     let ino = vnode.borrow().ino;
     match spot {
         // Its own image name (renamed away and back): there again, its
         // vnode still in `Fs.vnode_of`, as a vnode with no names left isn't linked.
-        Spot::Image(at) if d.image_dirents(stat)[at as usize].ino() as u64 == ino => {
-            d.set_gone(stat.size as usize, at as usize, false)
+        Spot::Image(at) if d.image[at as usize].ino() as u64 == ino => {
+            d.set_gone(at as usize, false)
         }
         _ => {
             drop(d.changes.get_or_insert_default().added.insert((key(bytes), bytes.into()), vnode))
@@ -921,9 +919,9 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Spot, is_dir: bool) {
     if is_dir {
         n.stat.nlink -= 1;
     }
-    let Vnode { stat, body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
+    let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     match spot {
-        Spot::Image(at) => d.set_gone(stat.size as usize, at as usize, true),
+        Spot::Image(at) => d.set_gone(at as usize, true),
         _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
     }
 }
@@ -1534,7 +1532,7 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let Name::In { dir, dirent } = &n.name else { unreachable!("named: it has a parent") };
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
-    let names = d.image_dirents(&p.stat);
+    let names = d.image;
     // Found by no dirent yet (an ancestor made by `Found::into_dir`, a
     // "..", a name the program gave): its image name here, by one scan,
     // kept as its dirent, or NO_DIRENT for none, so each is scanned for
