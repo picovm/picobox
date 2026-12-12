@@ -20,7 +20,7 @@
 //! docs/memory.md says why each is so.
 
 use crate::Global;
-use crate::paging::{self, phys};
+use crate::paging::phys;
 use core::ops::Range;
 use core::slice;
 use picobox_abi::*;
@@ -31,8 +31,6 @@ pub const PAGE: u64 = picobox_abi::PAGE_SIZE;
 pub fn page_start(addr: u64) -> u64 {
     addr & !(PAGE - 1)
 }
-
-// ## Frames
 
 /// What a frame is for, which says its end of RAM.
 #[derive(Clone, Copy, PartialEq)]
@@ -157,9 +155,6 @@ pub fn init(ram: u64) {
     let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
     let free = FreeLists { slots, counts, .. };
     *FRAMES.get() = Frames { unused: RAM_START..RAM_START + ram, ram, free, extra_refs };
-    // The large blocks' tables made before any address space copies the
-    // top level: mapped later, they would be the boot tables' alone.
-    paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, crate::heap::HEAP_VIRT).unwrap();
 }
 
 /// RAM's size.

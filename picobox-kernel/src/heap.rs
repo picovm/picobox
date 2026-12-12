@@ -6,11 +6,11 @@ use crate::frame::{PAGE, Pool, alloc, out_of_memory};
 use crate::paging::{self, phys};
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
-use picobox_abi::MEMORY_MAX;
+use picobox_abi::{BOOT_PAGE_TABLES, MEMORY_MAX};
 
 /// Where the kernel heap is mapped: a top-level page table entry of its
 /// own in the kernel's half, which every address space shares.
-pub(crate) const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
+const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
 /// That entry's end (it maps 512 GiB).
 const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 
@@ -30,6 +30,13 @@ struct KernelHeap {
         Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
     /// Where the next large block goes: past it, nothing is mapped.
     top: Global<u64> = Global::new(HEAP_VIRT),
+}
+
+/// The large blocks' tables, made once RAM has frames and before any
+/// address space copies the top level: mapped later, they would be the
+/// boot tables' alone.
+pub fn init() {
+    paging::leaf_table(BOOT_PAGE_TABLES.0, HEAP_VIRT).unwrap();
 }
 
 /// Size classes: powers of two from SMALLEST, up to all the memory the

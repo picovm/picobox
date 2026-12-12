@@ -101,6 +101,7 @@ extern "C" fn kmain() -> ! {
     // while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(picobox_abi::META)) };
     frame::init(boot.ram);
+    heap::init();
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();
     hypercall::CALLS.get().logging = boot.console != 0;
