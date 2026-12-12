@@ -252,3 +252,25 @@ impl Net {
         (passed.min(i64::MAX as u64) as i64, fds.len() * 4)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without the network, the VMM opens no socket, whatever the guest's
+    /// kernel asks: the VMM is the boundary, not the kernel.
+    #[test]
+    fn no_network_without_net() {
+        let mut request = Vec::new();
+        for word in [NET_SOCKET, libc::SOCK_STREAM as u32, libc::AF_INET as u32] {
+            request.extend(word.to_le_bytes());
+        }
+        let answer = |mut net: Net| {
+            let mut buf = [0u8; 64];
+            net.call(&request, &mut buf);
+            i64::from_le_bytes(buf[..8].try_into().unwrap())
+        };
+        assert_eq!(answer(Net::default()), -libc::EAFNOSUPPORT as i64);
+        assert!(answer(Net::new("", false)) >= 0);
+    }
+}

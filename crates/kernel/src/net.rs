@@ -25,7 +25,8 @@ use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, MSG_DONTWAIT, SHUT_RD, SHUT_WR, SO_TYPE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNSPEC, MSG_DONTWAIT, SHUT_RD, SHUT_WR, SO_TYPE, SOCK_DGRAM, SOCK_STREAM,
+    SOL_SOCKET,
 };
 use worldline_abi::{
     IO_BUF, IO_BUF_SIZE, NET, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
@@ -208,6 +209,12 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Err(EISCONN);
     }
     let addr = user_bytes(addr, len as usize);
+    if addr.get(..2) == Some(&(AF_UNSPEC as u16).to_le_bytes()) {
+        // Dissolving the association (glibc's getaddrinfo does, to reuse a
+        // socket); the next connect makes a new one.
+        s.peer = None;
+        return Ok(0);
+    }
     let (port, own) = parse(addr)?;
     let listener = (PORTS.get().get(&port))
         .and_then(Weak::upgrade)
@@ -215,8 +222,10 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     match listener {
         Some(listener) => {
             if s.local.is_none() {
-                let any = any(s.family);
-                bind_to(&socket, &mut s, &any)?;
+                // At the address it connects to, as Linux picks the source.
+                let mut local = addr.to_vec();
+                local[2..4].fill(0);
+                bind_to(&socket, &mut s, &local)?;
             }
             let (to_server, to_client) = (Pipe::new(), Pipe::new());
             s.stream = Some(Stream {
@@ -416,11 +425,25 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Where bound, or else (the host's business) any address, port 0.
+/// Where bound, or else (the host's business) any address, port 0, in
+/// the peer's form: an IPv6 socket connected to an IPv4 address has an
+/// IPv4-mapped one (glibc's getaddrinfo asserts it, sorting addresses).
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
-    write_addr(&s.local.clone().unwrap_or(any(s.family)), addr, addr_len);
+    let local = s.local.clone().unwrap_or_else(|| {
+        let mut local = any(s.family);
+        // A dual-stack socket takes IPv4 peers as sockaddr_in or mapped.
+        let v4 = |a: &[u8]| {
+            a.get(..2) == Some(&(AF_INET as u16).to_le_bytes())
+                || a.get(8..20) == Some(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])
+        };
+        if s.family == AF_INET6 && s.peer.as_deref().is_some_and(v4) {
+            local[18..20].fill(0xff);
+        }
+        local
+    });
+    write_addr(&local, addr, addr_len);
     Ok(0)
 }
 
