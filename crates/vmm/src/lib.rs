@@ -93,7 +93,8 @@ pub enum Exit {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
-    /// A layer's file, which each VM maps again into its disk.
+    /// An image's file (a layer, or its index), which each VM maps again
+    /// into its disk.
     file: Option<File>,
 }
 
@@ -118,7 +119,8 @@ impl Mmap {
         Ok(m)
     }
 
-    /// A layer's file, read-only, rounded up to whole pages.
+    /// An image's file (a layer, or its index), read-only, rounded up to
+    /// whole pages.
     pub fn layer(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
@@ -127,12 +129,13 @@ impl Mmap {
         Ok(m)
     }
 
-    /// A VM's disk: its own copy of each of `layers`, one after another,
-    /// then zeros, DISK_SIZE in all. Each layer is mapped private, so its
-    /// pages load on first touch, VMs share those they only read in the
-    /// host's page cache (any image with the layer), and the host copies
-    /// one when the guest first writes it; fork copies the disk as it does
-    /// RAM. The host backs none of the rest until touched.
+    /// A VM's disk: its own copy of each of an image's files (its layers,
+    /// then its index), one after another, then zeros, DISK_SIZE in all.
+    /// Each is mapped private, so its pages load on first touch, VMs share
+    /// those they only read in the host's page cache (any image with the
+    /// layer), and the host copies one when the guest first writes it; fork
+    /// copies the disk as it does RAM. The host backs none of the rest
+    /// until touched.
     fn disk(layers: &[Mmap]) -> io::Result<Self> {
         let len: usize = layers.iter().map(|l| l.len).sum();
         if len > DISK_SIZE as usize {
@@ -201,11 +204,12 @@ pub struct Vm {
 
 impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
-    /// `run` on the file system of `layers` (kernook-image format, oldest
-    /// first), and send its log (`Host::log`) if `log`.
+    /// `run` on the file system of `image` (kernook-image format: its
+    /// layers, oldest first, then its index), and send its log
+    /// (`Host::log`) if `log`.
     pub fn new(
         kernel: &[u8],
-        layers: &[Mmap],
+        image: &[Mmap],
         run: &Run,
         log: bool,
     ) -> Result<Self, Box<dyn Error>> {
@@ -220,7 +224,7 @@ impl Vm {
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
-            image_len: layers.iter().map(|l| l.len as u64).sum(),
+            index: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
             boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
@@ -239,7 +243,7 @@ impl Vm {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let disk = Mmap::disk(layers)?;
+        let disk = Mmap::disk(image)?;
         let vm = kvm_vm(&ram, &disk)?;
         let vcpu = arch::create_vcpu(&vm, ram.as_mut_slice())?;
         Ok(Vm { vcpu, _vm: vm, ram, disk, net: Net::default(), paused: None })

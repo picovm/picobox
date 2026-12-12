@@ -1,0 +1,188 @@
+//! An image's layers merged, as the OCI image spec merges them, into its
+//! index (`index`): once, on the host, when the image is imported.
+
+use crate::builder::push;
+use crate::{ENTRY, Entry, IMPLIED, Image, OPAQUE};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::vec;
+use std::vec::Vec;
+
+/// An entry of an image: its layer (the oldest is 0) and its index there.
+pub type At = (usize, u32);
+
+/// A name in a directory of several layers: the newest layer that has it,
+/// its entry there (with a lower layer's metadata if that one is only
+/// implied), and, for a directory, its entry in each layer whose entries
+/// under it show, newest first (`merge` reads them).
+pub struct Merged {
+    pub layer: usize,
+    pub entry: Entry,
+    pub sources: Vec<At>,
+    /// Lower layers' entries under it don't show (an opaque directory).
+    opaque: bool,
+    /// Nothing lower shows: it, or a lower layer's entry, isn't a directory.
+    closed: bool,
+}
+
+impl Merged {
+    fn new(layer: usize, entry: Entry) -> Self {
+        let dir = entry.is_dir();
+        let sources = if dir { vec![(layer, entry.index)] } else { Vec::new() };
+        Merged { layer, entry, sources, opaque: entry.flags & OPAQUE != 0, closed: !dir }
+    }
+
+    /// The same name in a lower layer: under a directory, its entries show
+    /// too, unless one above hid them, and it gives an implied directory
+    /// its metadata.
+    fn lower(&mut self, layer: usize, e: Entry) {
+        if self.closed || !e.is_dir() {
+            self.closed = true;
+            return;
+        }
+        if self.entry.flags & IMPLIED != 0 && e.flags & IMPLIED == 0 {
+            let Entry { mode, uid, gid, mtime, .. } = e;
+            self.entry =
+                Entry { mode, uid, gid, mtime, flags: self.entry.flags & !IMPLIED, ..self.entry };
+        }
+        if !self.opaque {
+            self.sources.push((layer, e.index));
+            self.opaque = e.flags & OPAQUE != 0;
+        }
+    }
+
+    /// Whether lower layers can add nothing: no entries, nor metadata.
+    fn done(&self) -> bool {
+        self.closed || self.opaque && self.entry.flags & IMPLIED == 0
+    }
+}
+
+/// What shows of one name, given its entry in each layer that has it,
+/// newest first: nothing under a whiteout.
+fn fold(mut found: impl Iterator<Item = (usize, Entry)>) -> Option<Merged> {
+    let (layer, e) = found.next()?;
+    if e.is_whiteout() {
+        return None;
+    }
+    let mut m = Merged::new(layer, e);
+    while !m.done()
+        && let Some((layer, e)) = found.next()
+    {
+        m.lower(layer, e);
+    }
+    Some(m)
+}
+
+/// The root of `layers` (oldest first).
+pub fn root(layers: &[Image]) -> Merged {
+    fold((0..layers.len()).rev().map(|layer| (layer, layers[layer].root()))).unwrap()
+}
+
+/// A directory's entries, its `sources` (`Merged`'s) merged, as the OCI
+/// image spec merges layers: a name is the newest layer's, a whiteout hides
+/// it in the layers below, and a directory's entries are those of every
+/// layer down to one that hides what is below it. `each` gets them in
+/// order of name.
+pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
+    if let &[(layer, index)] = sources {
+        // Most directories are in one layer: its entries, as they are.
+        let img = layers[layer];
+        for e in img.children(&img.entry(index)).filter(|e| !e.is_whiteout()) {
+            each(img.name(&e), Merged::new(layer, e));
+        }
+        return;
+    }
+    // Each layer's entries are sorted: merged in one pass a layer, newest
+    // first, whiteouts kept until the end to hide names below them.
+    let mut merged: Vec<(&[u8], Merged)> = Vec::new();
+    for &(layer, index) in sources {
+        let img = layers[layer];
+        let dir = img.entry(index);
+        let mut lower = img.children(&dir).map(|e| (img.name(&e), e)).peekable();
+        let mut upper = core::mem::take(&mut merged).into_iter().peekable();
+        merged.reserve(upper.len() + dir.size as usize);
+        loop {
+            match (upper.peek(), lower.peek()) {
+                (Some((above, _)), Some((name, _))) if above == name => {
+                    // A whiteout above is closed: it hides this.
+                    let (name, mut m) = upper.next().unwrap();
+                    let (_, e) = lower.next().unwrap();
+                    m.lower(layer, e);
+                    merged.push((name, m));
+                }
+                (Some((above, _)), Some((name, _))) if above < name => {
+                    merged.push(upper.next().unwrap());
+                }
+                (_, Some(_)) => {
+                    let (name, e) = lower.next().unwrap();
+                    merged.push((name, Merged::new(layer, e)));
+                }
+                (Some(_), None) => merged.push(upper.next().unwrap()),
+                (None, None) => break,
+            }
+        }
+    }
+    for (name, m) in merged.into_iter().filter(|(_, m)| !m.entry.is_whiteout()) {
+        each(name, m);
+    }
+}
+
+/// Write the index of `layers` (each a layer's whole file, oldest first,
+/// as they lie on the disk) to `out`: the tree `merge` gives, breadth
+/// first, so that each directory's children are contiguous, in its order.
+pub fn index(layers: &[Image], mut out: impl Write) -> io::Result<()> {
+    // Where each layer starts on the disk.
+    let mut bases = Vec::new();
+    let mut at = 0;
+    for layer in layers {
+        bases.push(at);
+        at += layer.span() as u64;
+    }
+    // Each name, what shows of it, and its parent's index; each
+    // directory's first child and how many it has.
+    let mut tree: Vec<(&[u8], Merged, u32)> = vec![(b"", root(layers), 0)];
+    let mut children = Vec::new();
+    let mut i = 0;
+    while i < tree.len() {
+        let first = tree.len();
+        let sources = core::mem::take(&mut tree[i].1.sources);
+        merge(layers, &sources, |name, m| tree.push((name, m, i as u32)));
+        children.push(first..tree.len());
+        i += 1;
+    }
+    let mut names = Vec::new();
+    let mut end = 16;
+    let mut stored = HashMap::new();
+    // Hard links' inodes: their first entry, by layer and the layer's inode.
+    let mut inodes = HashMap::new();
+    let mut entries = Vec::with_capacity(tree.len() * ENTRY);
+    for (i, (name, m, parent)) in tree.iter().enumerate() {
+        let e = m.entry;
+        let (nlink, size, off, ino) = if e.is_dir() {
+            let kids = &tree[children[i].clone()];
+            let dirs = kids.iter().filter(|(_, m, _)| m.entry.is_dir()).count() as u32;
+            (2 + dirs, kids.len() as u64, children[i].start as u64, i as u32)
+        } else {
+            let ino = *inodes.entry((m.layer, e.ino)).or_insert(i as u32);
+            (e.nlink, e.size, bases[m.layer] + e.off, ino)
+        };
+        let entry = Entry {
+            index: i as u32,
+            parent: *parent,
+            name_off: push(&mut stored, &mut names, &mut end, name)?,
+            name_len: name.len() as u32,
+            nlink,
+            size,
+            off,
+            ino,
+            flags: 0,
+            ..e
+        };
+        entry.put(&mut entries);
+    }
+    out.write_all(&(tree.len() as u64).to_le_bytes())?;
+    out.write_all(&end.to_le_bytes())?;
+    out.write_all(&names)?;
+    out.write_all(&entries)?;
+    out.flush()
+}

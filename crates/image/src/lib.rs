@@ -1,9 +1,13 @@
-//! Our image format: one layer of a container image's file system,
-//! converted once on the host (`nook pull`) and used in place by the guest
-//! kernel, each VM in its own copy (the host's file is never written). An
-//! image is its layers, oldest first, which the kernel merges (`merge`) as
-//! it reads a directory. The format is the contract between the two, so
-//! writer, reader, and the merge live here together.
+//! Our image format: an image's layers, each converted once on the host
+//! (`nook pull`) from a layer of a container image, then the image's
+//! index, which merges them. The guest kernel reads the index alone, and
+//! the files' data in place in the layers, each VM in its own copy (the
+//! host's files are never written). The format is the contract between the
+//! two, so writers and reader live here together: the reader (`Image`),
+//! for both; the writers, of a layer (`Builder`) and of an index (`index`,
+//! by `merge`), on the host's side alone (`std`).
+//!
+//! A layer and an index are laid out alike:
 //!
 //! ```text
 //! 0   entry count, u64
@@ -12,7 +16,7 @@
 //!     then the entries, ENTRY bytes each; entry 0 is the root directory
 //! ```
 //!
-//! The format has no magic or version: the host's layer cache names it
+//! The format has no magic or version: the host's cache names it
 //! (crates/host/src/store.rs), and only this build writes and reads it.
 //!
 //! The entries come last so that a writer can stream file data out as
@@ -25,28 +29,37 @@
 //! parent index, name offset and length, link count, mtime, size, `off`,
 //! inode, and flags. For a file or symlink, `size` bytes of data (the
 //! contents or the target) start at offset `off`; for a directory, its
-//! `size` children are entries `off..`, sorted by name (the kernel lists
-//! them in order). Hard links are entries with the same inode: the index of
-//! the first of them, in the same layer. A whiteout (an entry of no type,
-//! mode 0) hides its name in lower layers; a directory's flags say whether
-//! it hides what lower layers have under it (`OPAQUE`), and whether the
-//! layer only implies it, holding entries under it, so its metadata is a
-//! lower layer's (`IMPLIED`).
+//! `size` children are entries `off..`, sorted by name. Hard links are
+//! entries with the same inode: the index of the first of them.
+//!
+//! In a layer, `off` is in the layer, and a hard link's first entry too. A
+//! whiteout (an entry of no type, mode 0) hides its name in lower layers;
+//! a directory's flags say whether it hides what lower layers have under
+//! it (`OPAQUE`), and whether the layer only implies it, holding entries
+//! under it, so its metadata is a lower layer's (`IMPLIED`).
+//!
+//! An index is the image as the guest sees it, its layers merged as the
+//! OCI image spec merges them (`merge`): no whiteouts and no flags. Its
+//! files' data is the layers': a file's or symlink's `off` is on the disk,
+//! where the layers lie one after another, each from a page boundary, and
+//! the index after them. A directory's link count is 2 and one for each
+//! directory in it, as Linux counts them (a layer's is 1).
 
 #![no_std]
 
-extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-use alloc::vec;
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 #[cfg(feature = "std")]
 mod builder;
 #[cfg(feature = "std")]
+mod merge;
+#[cfg(feature = "std")]
 pub use builder::{Builder, Kind, Node};
+#[cfg(feature = "std")]
+pub use merge::{At, Merged, index, merge, root};
 
 const ENTRY: usize = 64;
 
@@ -72,11 +85,13 @@ pub struct Entry {
     pub parent: u32,
     name_off: u64,
     name_len: u32,
-    /// Names (entries) of this inode; directories leave it to the reader.
+    /// Names (entries) of this inode; a directory's, as the format says.
     pub nlink: u32,
     pub mtime: i64,
     pub size: u64,
-    off: u64,
+    /// Where a file's or symlink's data starts (in an index, on the disk),
+    /// or a directory's first child.
+    pub off: u64,
     /// The index of the inode's first entry: hard links share it.
     pub ino: u32,
     pub flags: u32,
@@ -90,17 +105,35 @@ impl Entry {
     pub fn is_whiteout(&self) -> bool {
         self.mode & S_IFMT == 0
     }
+
+    /// Append it to `out` as the format writes it (its `index` is where).
+    #[cfg(feature = "std")]
+    fn put(&self, out: &mut std::vec::Vec<u8>) {
+        out.extend(self.mode.to_le_bytes());
+        out.extend(self.uid.to_le_bytes());
+        out.extend(self.gid.to_le_bytes());
+        out.extend(self.parent.to_le_bytes());
+        out.extend(self.name_off.to_le_bytes());
+        out.extend(self.name_len.to_le_bytes());
+        out.extend(self.nlink.to_le_bytes());
+        out.extend(self.mtime.to_le_bytes());
+        out.extend(self.size.to_le_bytes());
+        out.extend(self.off.to_le_bytes());
+        out.extend(self.ino.to_le_bytes());
+        out.extend(self.flags.to_le_bytes());
+    }
 }
 
 impl<'a> Image<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
+    pub const fn new(bytes: &'a [u8]) -> Self {
         Image(bytes)
     }
 
-    /// The layer at `at`, which runs to its entries' end (they come last).
+    /// The layer or index at `at`, which runs to its entries' end (they
+    /// come last).
     ///
     /// # Safety
-    /// A layer is at `at`, and stays there.
+    /// A layer or an index is at `at`, and stays there.
     pub unsafe fn at(at: *const u8) -> Image<'static> {
         let header = unsafe { core::slice::from_raw_parts(at, 16) };
         let head = Image(header);
@@ -108,7 +141,7 @@ impl<'a> Image<'a> {
         Image(unsafe { core::slice::from_raw_parts(at, len) })
     }
 
-    /// Its length to its last page's end: where the next layer starts.
+    /// Its length to its last page's end: where the next one starts.
     pub fn span(&self) -> usize {
         self.0.len().next_multiple_of(4096)
     }
@@ -153,7 +186,7 @@ impl<'a> Image<'a> {
         &self.0[e.name_off as usize..][..e.name_len as usize]
     }
 
-    /// A file's contents or a symlink's target.
+    /// A file's contents or a symlink's target, in a layer.
     pub fn data(&self, e: &Entry) -> &'a [u8] {
         &self.0[e.off as usize..][..e.size as usize]
     }
@@ -178,148 +211,4 @@ impl<'a> Image<'a> {
         }
         None
     }
-}
-
-/// An entry of an image: its layer (the oldest is 0) and its index there.
-pub type At = (usize, u32);
-
-/// A name in a directory of several layers: the newest layer that has it,
-/// its entry there (with a lower layer's metadata if that one is only
-/// implied), and, for a directory, its entry in each layer whose entries
-/// under it show, newest first (`merge` reads them).
-pub struct Merged {
-    pub layer: usize,
-    pub entry: Entry,
-    pub sources: Vec<At>,
-    /// Lower layers' entries under it don't show (an opaque directory).
-    opaque: bool,
-    /// Nothing lower shows: it, or a lower layer's entry, isn't a directory.
-    closed: bool,
-}
-
-impl Merged {
-    fn new(layer: usize, entry: Entry) -> Self {
-        let dir = entry.is_dir();
-        let sources = if dir { vec![(layer, entry.index)] } else { Vec::new() };
-        Merged { layer, entry, sources, opaque: entry.flags & OPAQUE != 0, closed: !dir }
-    }
-
-    /// The same name in a lower layer: under a directory, its entries show
-    /// too, unless one above hid them, and it gives an implied directory
-    /// its metadata.
-    fn lower(&mut self, layer: usize, e: Entry) {
-        if self.closed || !e.is_dir() {
-            self.closed = true;
-            return;
-        }
-        if self.entry.flags & IMPLIED != 0 && e.flags & IMPLIED == 0 {
-            let Entry { mode, uid, gid, mtime, .. } = e;
-            self.entry =
-                Entry { mode, uid, gid, mtime, flags: self.entry.flags & !IMPLIED, ..self.entry };
-        }
-        if !self.opaque {
-            self.sources.push((layer, e.index));
-            self.opaque = e.flags & OPAQUE != 0;
-        }
-    }
-
-    /// Whether lower layers can add nothing: no entries, nor metadata.
-    fn done(&self) -> bool {
-        self.closed || self.opaque && self.entry.flags & IMPLIED == 0
-    }
-}
-
-/// What shows of one name, given its entry in each layer that has it,
-/// newest first: nothing under a whiteout.
-fn fold(mut found: impl Iterator<Item = (usize, Entry)>) -> Option<Merged> {
-    let (layer, e) = found.next()?;
-    if e.is_whiteout() {
-        return None;
-    }
-    let mut m = Merged::new(layer, e);
-    while !m.done()
-        && let Some((layer, e)) = found.next()
-    {
-        m.lower(layer, e);
-    }
-    Some(m)
-}
-
-/// The root of `layers` (oldest first).
-pub fn root(layers: &[Image]) -> Merged {
-    fold((0..layers.len()).rev().map(|layer| (layer, layers[layer].root()))).unwrap()
-}
-
-/// A directory's entries, its `sources` (`Merged`'s) merged, as the OCI
-/// image spec merges layers: a name is the newest layer's, a whiteout hides
-/// it in the layers below, and a directory's entries are those of every
-/// layer down to one that hides what is below it. `each` gets them in
-/// order of name.
-pub fn merge<'a>(layers: &[Image<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
-    if let &[(layer, index)] = sources {
-        // Most directories are in one layer: its entries, as they are.
-        let img = layers[layer];
-        for e in img.children(&img.entry(index)).filter(|e| !e.is_whiteout()) {
-            each(img.name(&e), Merged::new(layer, e));
-        }
-        return;
-    }
-    // Each layer's entries are sorted: merged in one pass a layer, newest
-    // first, whiteouts kept until the end to hide names below them.
-    let mut merged: Vec<(&[u8], Merged)> = Vec::new();
-    for &(layer, index) in sources {
-        let img = layers[layer];
-        let dir = img.entry(index);
-        let mut lower = img.children(&dir).map(|e| (img.name(&e), e)).peekable();
-        let mut upper = core::mem::take(&mut merged).into_iter().peekable();
-        merged.reserve(upper.len() + dir.size as usize);
-        loop {
-            match (upper.peek(), lower.peek()) {
-                (Some((above, _)), Some((name, _))) if above == name => {
-                    // A whiteout above is closed: it hides this.
-                    let (name, mut m) = upper.next().unwrap();
-                    let (_, e) = lower.next().unwrap();
-                    m.lower(layer, e);
-                    merged.push((name, m));
-                }
-                (Some((above, _)), Some((name, _))) if above < name => {
-                    merged.push(upper.next().unwrap());
-                }
-                (_, Some(_)) => {
-                    let (name, e) = lower.next().unwrap();
-                    merged.push((name, Merged::new(layer, e)));
-                }
-                (Some(_), None) => merged.push(upper.next().unwrap()),
-                (None, None) => break,
-            }
-        }
-    }
-    for (name, m) in merged.into_iter().filter(|(_, m)| !m.entry.is_whiteout()) {
-        each(name, m);
-    }
-}
-
-/// The entry `merge` would give for `name`, found in each layer by binary
-/// search, the other names left unread.
-pub fn find(layers: &[Image], sources: &[At], name: &[u8]) -> Option<Merged> {
-    fold(sources.iter().filter_map(|&(layer, index)| {
-        let img = layers[layer];
-        Some((layer, img.child(&img.entry(index), name)?))
-    }))
-}
-
-/// How many directories `merge` would give, without making its entries
-/// when the directory is in one layer (stat counts an unread one's).
-pub fn subdirs(layers: &[Image], sources: &[At]) -> usize {
-    if let &[(layer, index)] = sources {
-        let img = layers[layer];
-        return img.children(&img.entry(index)).filter(Entry::is_dir).count();
-    }
-    let mut dirs = 0;
-    merge(layers, sources, |_, m| {
-        if m.entry.is_dir() {
-            dirs += 1;
-        }
-    });
-    dirs
 }

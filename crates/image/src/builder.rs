@@ -4,7 +4,7 @@
 //! unreferenced, and so does the padding that page-aligns every file (6%
 //! of python:3-slim).
 
-use crate::{ENTRY, IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{ENTRY, Entry, IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
@@ -236,18 +236,22 @@ impl<W: Write + Seek> Builder<W> {
                     (S_IFDIR, n as u64, first_child[i])
                 }
             };
-            entries.extend((ty | node.mode & 0o7777).to_le_bytes());
-            entries.extend(node.uid.to_le_bytes());
-            entries.extend(node.gid.to_le_bytes());
-            entries.extend(parents[i].to_le_bytes());
-            entries.extend(name_off.to_le_bytes());
-            entries.extend((name.len() as u32).to_le_bytes());
-            entries.extend(nlink.to_le_bytes());
-            entries.extend(node.mtime.to_le_bytes());
-            entries.extend(size.to_le_bytes());
-            entries.extend(off.to_le_bytes());
-            entries.extend(ino.to_le_bytes());
-            entries.extend(node.flags.to_le_bytes());
+            let entry = Entry {
+                index: i as u32,
+                mode: ty | node.mode & 0o7777,
+                uid: node.uid,
+                gid: node.gid,
+                parent: parents[i],
+                name_off,
+                name_len: name.len() as u32,
+                nlink,
+                mtime: node.mtime,
+                size,
+                off,
+                ino,
+                flags: node.flags,
+            };
+            entry.put(&mut entries);
         }
         drop(push);
         let table = end;
@@ -272,7 +276,7 @@ fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
 }
 
 /// Write `bytes` at `end`, unless already written; return their offset.
-fn push<'a>(
+pub(crate) fn push<'a>(
     stored: &mut HashMap<&'a [u8], u64>,
     out: &mut impl Write,
     end: &mut u64,

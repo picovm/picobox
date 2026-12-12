@@ -11,8 +11,8 @@
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
 //!   0x0020_0000    HEAP_START: the rest, the kernel's to lay out
 //!                  (docs/memory.md)
-//! 0x60_0000_0000  DISK: the image's layers (kernook-image), one after
-//!                 another, then
+//! 0x60_0000_0000  DISK: the image's layers (kernook-image), then its
+//!                 index, one after another, then
 //!                 room for files' new pages, DISK_SIZE bytes in all; the
 //!                 VM's own copy, written in place (docs/memory.md)
 //! ```
@@ -100,10 +100,10 @@ pub const BOOT: u64 = 0x18_0000;
 /// The boot information's fixed part, at BOOT, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
-    /// The image's layers' lengths together: they lie one after another
-    /// from DISK, oldest first, each from a page boundary, and the disk's
-    /// free frames start after them.
-    pub image_len: u64,
+    /// Where on the disk the image's index is: after its layers, oldest
+    /// first, one after another from DISK, each from a page boundary. The
+    /// disk's free frames start after the index.
+    pub index: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     pub argc: u32,

@@ -9,7 +9,7 @@ pub mod cases;
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
-use kernook_image::{Builder, Node};
+use kernook_image::{Builder, Image, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -38,7 +38,8 @@ pub fn config(reference: &str) -> host::store::Config {
 
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into data/ on first use, its layers
-/// converted and mapped, as `nook run` does; once per process.
+/// converted and indexed, and mapped, as `nook run` does (its layers, then
+/// its index); once per process.
 pub fn image(reference: &str) -> &'static [Mmap] {
     static CACHE: Mutex<BTreeMap<String, &'static [Mmap]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
@@ -260,7 +261,17 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     Mmap::layer(&path).unwrap()
 }
 
-/// An image of one layer of `files` (`layer_of`).
+/// An image of one layer of `files` (`layer_of`), with its index.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
-    vec![layer_of(name, files)]
+    with_index(name, vec![layer_of(name, files)])
+}
+
+/// An image of `layers` (oldest first): them, then their index, at
+/// target/images/<name>.index, as the store makes an image's.
+pub fn with_index(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
+    let path = root().join(format!("target/images/{name}.index"));
+    let images: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
+    kernook_image::index(&images, io::BufWriter::new(fs::File::create(&path).unwrap())).unwrap();
+    layers.push(Mmap::layer(&path).unwrap());
+    layers
 }

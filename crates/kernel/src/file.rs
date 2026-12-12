@@ -11,7 +11,7 @@
 //! poll.rs.
 
 use crate::fd::{self, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, is_dir, layers, lookup, start};
+use crate::fs::{self, Data, Dev, Kind, NodeRef, ProcFile, is_dir, lookup, start};
 use crate::time::SEC;
 use crate::{Result, net, user, would_block};
 use alloc::rc::Rc;
@@ -427,16 +427,6 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
     }
 }
 
-/// Counted from the layers while the directory is unread, so that stat
-/// doesn't create nodes for its entries.
-fn subdirs(dir: &NodeRef) -> usize {
-    match &dir.borrow().kind {
-        Kind::Dir { unread, .. } if !unread.is_empty() => kernook_image::subdirs(layers(), unread),
-        Kind::Dir { entries, .. } => entries.values().filter(|c| is_dir(c)).count(),
-        _ => 0,
-    }
-}
-
 /// What stat says of `node`.
 fn stat(node: &NodeRef) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
@@ -455,10 +445,13 @@ fn stat(node: &NodeRef) -> stat {
     match &n.kind {
         Kind::File(d) => st.st_size = d.len() as _,
         Kind::Symlink(t) => st.st_size = t.len() as _,
-        Kind::Dir { .. } => {
+        Kind::Dir { entries, unread } => {
             st.st_size = 4096;
-            // Not `n.nlink`: its name, its ".", and each subdirectory's "..".
-            st.st_nlink = 2 + subdirs(node) as u64;
+            // Its name, its ".", and each subdirectory's "..": the index
+            // counted them for a directory not read yet.
+            if unread.is_none() {
+                st.st_nlink = 2 + entries.values().filter(|c| is_dir(c)).count() as u64;
+            }
         }
         // 2 and one per thread, as Linux's.
         Kind::Proc(ProcFile::Task) => st.st_nlink = 2 + crate::proc::threads() as u64,

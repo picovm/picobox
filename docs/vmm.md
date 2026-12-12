@@ -25,11 +25,12 @@ determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
 (`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
-the boot block (the image's length and how many layers it has, the wall
-clock at boot, flags, argv, envp, and cwd), and the image's layers. The
+the boot block (where the image's index is, the wall
+clock at boot, flags, argv, envp, and cwd), and the image's files: its
+layers, then its index, which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
-on the VM's own disk (its layers mapped private, one after another), so nothing on the host changes under it and
+on the VM's own disk (the image's files mapped private, one after another), so nothing on the host changes under it and
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries

@@ -3,32 +3,33 @@
 The file system a program sees is the image plus its own writes: a tree
 that starts as the image and fills in on first use, over the VM's own
 disk, where files are written in place. No overlay file system at run
-time (layers merge once a directory, into the tree, and copy-up is per
-page, by the host), no host files, and
+time (the host merged the layers into the image's index, once, at
+import, and copy-up is per page, by the host), no host files, and
 since it is the VM's memory, it branches with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
 ## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
-directory's entries are read the first time it is listed or changed,
-merged across the image's layers that have it (`kernook_image::merge`:
-`images.md`); a lookup before then finds its one name in each layer by
-binary search (`fs::child`, `kernook_image::find`; a layer's children
-are sorted) and makes that node alone, so running `/bin/sh` doesn't make
-busybox's 400 others (startup 0.9M to 0.1M guest instructions), and a
-read later keeps the nodes made; and
+directory's entries are read from the image's index (its layers merged:
+`images.md`) the first time it is listed or changed; a lookup before
+then finds its one name there by binary search (`fs::child`; a
+directory's children are sorted) and makes that node alone, so running
+`/bin/sh` doesn't make busybox's 400 others (startup 0.9M to 0.1M guest
+instructions), and a read later keeps the nodes made; `stat` of a
+directory not read yet takes its link count from the index; and
 a file's data is its pages on the disk: a file from the image is written
 in its pages there, and its pages past them, or a new file's, are frames
 of its own (`fs::Data`; mappings of the file map them: see memory.md). Deleting removes the node, so the guest writes no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will branch with the VM. Inode
-numbers are a layer's entry indices plus one, the layer in the high 32 bits (a
-hard link's are its first entry's), then a counter; a directory's
+numbers are the index's entry indices plus one (a hard link's are its
+first entry's), then a counter from there, so an image's are the same
+whatever a run did first, and small (git keeps 32 bits of them); a directory's
 entries are a hash map (`hashbrown`, with `rustc-hash`'s fixed hasher,
 so runs repeat; `fs::Entries`) for lookups, and `getdents64` lists them
 by name from the copy of the names it takes as a listing starts (at 0,
-or a position sought to: `DirCursor`; a directory merged by that listing gives them in order,
+or a position sought to: `DirCursor`; a directory read from the index by that listing gives them in order,
 otherwise they are sorted), skipping names removed since, so entries
 removed meanwhile (`rm -r` deleting as it reads) don't make it skip
 others, and names added meanwhile wait for the next listing; `.` carries its directory's inode (glibc's readdir skips

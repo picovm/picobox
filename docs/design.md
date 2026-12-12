@@ -202,16 +202,19 @@ from the actions, not from noise.
 ### Images mapped in place
 
 An image's layers are each converted once into a format whose files
-are page-aligned, and each VM maps them privately, one after another, as
-the start of its disk: the kernel merges them as it reads each directory
-(the newest layer's name wins, a whiteout hides lower ones), maps their
-pages straight into programs (shared libraries, Python's standard
-library), and writes files in place, and the host copies a page only when
-it is written, for that VM alone: copy-up per page, done by the host. So
-starting costs nothing per file, images share the layers they have in
-common, on disk and in the host's page cache, and the file system the
-guest sees is the image plus its own writes, on its disk, which branches
-with it. Files' pages aren't in RAM, so `-m` limits
+are page-aligned, and the host merges them once, when the image is
+imported, into the image's index (the newest layer's name wins, a
+whiteout hides lower ones: decided 2026-11-06, over the kernel
+merging each directory as it read it). Each VM maps the layers and the
+index privately, one after another, as the start of its disk: the kernel
+reads the index alone for names and metadata, maps the files' pages,
+in their layers, straight into programs (shared libraries, Python's
+standard library), and writes files in place, and the host copies a page
+only when it is written, for that VM alone: copy-up per page, done by
+the host. So starting costs nothing per file, images share the layers
+they have in common, on disk and in the host's page cache, and the file
+system the guest sees is the image plus its own writes, on its disk,
+which branches with it. Files' pages aren't in RAM, so `-m` limits
 programs, as docker's does.
 
 ### Docker's interface, kept outside the kernel

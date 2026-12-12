@@ -1,15 +1,17 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
-//! layers merged in the kernel, two runs the same, and the streams apart.
+//! layers merged as the kernel sees them, two runs the same, and the
+//! streams apart.
 
 use host::{Exit, Mmap};
 use kernook_image::{Image, merge, root};
-use kernook_tests::{Captured, boot, image, reference, vm, vm_log};
+use kernook_tests::{Captured, boot, image, reference, vm, vm_log, with_index};
 
 fn busybox() -> &'static [Mmap] {
     image(&reference("busybox"))
 }
 
-/// The kernel's file system over layers, as busybox's applets see it:
+/// The kernel's file system over layers (their index), as busybox's
+/// applets see it:
 /// whiteouts, opaque and implied directories, a file over a directory
 /// and a directory over a file, hard links in two layers at the same
 /// entry index (one node: a write through one name shows through the
@@ -65,6 +67,7 @@ fn layers_in_the_kernel() {
         ],
     );
     let layers = [Mmap::layer(&paths[0]).unwrap(), l1, l2, l3, Mmap::layer(&paths[1]).unwrap()];
+    let layers = with_index("kernel", layers.into());
     // Queries that look names up in /m before it is listed, and again after.
     let queries = "stat -c '%h %a %n' /m /m/t /m/d; \
         for p in d/b o/old w/old f/old gone; do [ -e /m/$p ] && echo $p shows; done; \
@@ -101,7 +104,8 @@ fn layers_in_the_kernel() {
 /// File-reading applets see the image.
 #[test]
 fn busybox_files() {
-    let layers: Vec<Image> = busybox().iter().map(|l| Image::new(l)).collect();
+    let (_index, layers) = busybox().split_last().unwrap();
+    let layers: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
     // The image's top directories, and /proc, which the kernel adds.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -116,6 +120,21 @@ fn busybox_files() {
     let passwd = img.data(&img.child(&etc, b"passwd").unwrap());
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
+}
+
+/// An image's inode numbers are its index's entries, plus one (a hard
+/// link's, its first entry's), whichever layer a file is in (/etc/hosts is
+/// in the one every image gets on top): small, where git keeps 32 bits of
+/// them, and the same whatever a run looked up first.
+#[test]
+fn inode_numbers_are_index_entries() {
+    let (index, _) = busybox().split_last().unwrap();
+    let index = Image::new(index);
+    let at = |dir, name: &str| index.child(&dir, name.as_bytes()).unwrap();
+    let (bin, etc) = (at(index.root(), "bin"), at(index.root(), "etc"));
+    let inos = [at(etc, "hosts"), at(bin, "sh"), bin].map(|e| e.ino + 1);
+    let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
+    assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
 }
 
 /// The design's first promise: a program run twice runs the same, though

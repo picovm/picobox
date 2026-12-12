@@ -91,8 +91,9 @@ extern "C" fn kmain() -> ! {
     let boot = boot();
     *vmm::LOGGING.get() = boot.log;
     time::init(boot.boot_time_ns);
-    frame::init(boot.memory, boot.image_len);
-    fs::init();
+    let index = unsafe { kernook_image::Image::at(phys(kernook_abi::DISK + boot.index)) };
+    frame::init(boot.memory, boot.index + index.span() as u64);
+    fs::init(index);
     proc::init(fd::init(boot.stdin));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.

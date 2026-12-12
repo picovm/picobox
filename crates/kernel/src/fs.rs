@@ -1,10 +1,9 @@
-//! The file system: one in-memory tree that starts as the image (its
-//! layers, one after another from the start of the disk, DISK) and is
-//! filled in lazily. A directory's entries are read the first time it is
-//! listed or changed, merged across the layers that have it
-//! (`kernook_image::merge`), and a lookup before then makes only the node
-//! it finds (`child`); a file's data is
-//! its pages on the disk, a layer's written in place (`Data`). Deleting just
+//! The file system: one in-memory tree that starts as the image (the
+//! image's index, which merges its layers, after them on the disk, DISK)
+//! and is filled in lazily. A directory's entries are read from the index the first time
+//! it is listed or changed, and a lookup before then makes only the node
+//! it finds (`child`); a file's data is its pages on the disk, a layer's
+//! written in place (`Data`). Deleting just
 //! removes the node, so the guest writes no whiteouts, and since the tree
 //! lives in guest memory, a fork of the VM copies it too.
 
@@ -19,7 +18,7 @@ use core::cell::{RefCell, RefMut};
 use core::hash::BuildHasherDefault;
 use core::ops::Range;
 use kernook_abi::{STDERR, STDOUT, WRITE};
-use kernook_image::{At, Image, Merged};
+use kernook_image::{Entry, Image};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -30,7 +29,8 @@ pub const MAX_SYMLINKS: u32 = 40;
 
 pub struct Node {
     pub ino: u64,
-    /// Names of a file or symlink (hard links); directories count theirs.
+    /// Names of a file or symlink (hard links); a directory's, as the
+    /// index counts them, until it is read (then `stat` counts them).
     pub nlink: u32,
     /// File type and permissions, as in `st_mode`.
     pub mode: u32,
@@ -47,11 +47,11 @@ pub struct Node {
 pub enum Kind {
     File(Data),
     Symlink(Vec<u8>),
-    /// `unread`: the directory's entry in each layer whose entries under
-    /// it aren't in `entries` yet (`Merged::sources`), none once read.
+    /// `unread`: the directory's entry in the index until its entries
+    /// there are all in `entries`.
     Dir {
         entries: Entries,
-        unread: Vec<At>,
+        unread: Option<u32>,
     },
     Dev(Dev),
     /// A pipe's end.
@@ -238,33 +238,24 @@ impl Dev {
     }
 }
 
-/// The image's layers, oldest first, as the boot block gives them.
-pub fn layers() -> &'static [Image<'static>] {
-    LAYERS.get()
-}
-
-static LAYERS: Global<Vec<Image<'static>>> = Global::new(Vec::new());
+/// The image's index, where the boot block says.
+static INDEX: Global<Image<'static>> = Global::new(Image::new(&[]));
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// Layers' files with hard links, by layer and inode (its first entry):
-/// their names share one node.
-static LINKED: Global<BTreeMap<At, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
+/// The image's files with hard links, by inode (their first entry): their
+/// names share one node.
+static LINKED: Global<BTreeMap<u32, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
 
 pub fn tree_root() -> NodeRef {
     ROOT.get().clone().unwrap()
 }
 
-pub fn init() {
-    let mut at = kernook_abi::DISK;
-    while at < kernook_abi::DISK + crate::boot().image_len {
-        let img = unsafe { Image::at(crate::phys(at)) };
-        at += img.span() as u64;
-        LAYERS.get().push(img);
-    }
-    // A layer's entries are inodes layer << 32 + 1 on (`from_image`); then
-    // the kernel's own.
-    *NEXT_INO.get() = (layers().len() as u64) << 32;
-    *ROOT.get() = Some(from_image(kernook_image::root(layers()), Weak::new()));
+/// The tree of the image's `index`, and the kernel's own files.
+pub fn init(index: Image<'static>) {
+    *INDEX.get() = index;
+    // The index's entries are inodes 1 on (`from_image`); then the kernel's.
+    *NEXT_INO.get() = index.entries() as u64;
+    *ROOT.get() = Some(from_image(index.root(), Weak::new()));
     let dev_dir = mkdir_p(b"/dev", 0o755);
     mkdir_p(b"/dev/shm", 0o1777); // POSIX shared memory and semaphores (multiprocessing)
     let chr = |dev| (S_IFCHR | 0o666, Kind::Dev(dev));
@@ -293,31 +284,31 @@ pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     }
 }
 
-/// The node of a name in the layers, `merged` (`kernook_image::merge`'s).
-fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
-    let Merged { layer, entry: e, sources, .. } = merged;
-    let img = layers()[layer];
+/// The node of the index's entry `e`.
+fn from_image(e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
     let linked = e.nlink > 1 && !e.is_dir();
-    if linked && let Some(node) = LINKED.get().get(&(layer, e.ino)).and_then(Weak::upgrade) {
+    if linked && let Some(node) = LINKED.get().get(&e.ino).and_then(Weak::upgrade) {
         return node;
     }
+    // A file's or symlink's data is on the disk, in its layer.
+    let image = kernook_abi::DISK + e.off;
     let kind = match e.mode & S_IFMT {
-        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: sources },
-        S_IFLNK => Kind::Symlink(img.data(&e).to_vec()),
-        _ => {
-            let data = img.data(&e);
-            let len = data.len() as u64;
-            Kind::File(Data {
-                image: data.as_ptr() as u64 - kernook_abi::DIRECT_MAP,
-                image_pages: len.div_ceil(PAGE),
-                frames: BTreeMap::new(),
-                len,
-                ram: false,
-            })
+        S_IFDIR => Kind::Dir { entries: Entries::default(), unread: Some(e.index) },
+        S_IFLNK => {
+            let target =
+                unsafe { core::slice::from_raw_parts(crate::phys(image), e.size as usize) };
+            Kind::Symlink(target.to_vec())
         }
+        _ => Kind::File(Data {
+            image,
+            image_pages: e.size.div_ceil(PAGE),
+            frames: BTreeMap::new(),
+            len: e.size,
+            ram: false,
+        }),
     };
     let node = Rc::new(RefCell::new(Node {
-        ino: ((layer as u64) << 32) + e.ino as u64 + 1,
+        ino: e.ino as u64 + 1,
         nlink: e.nlink,
         mode: e.mode,
         uid: e.uid,
@@ -327,13 +318,13 @@ fn from_image(merged: Merged, parent: Weak<RefCell<Node>>) -> NodeRef {
         kind,
     }));
     if linked {
-        LINKED.get().insert((layer, e.ino), Rc::downgrade(&node));
+        LINKED.get().insert(e.ino, Rc::downgrade(&node));
     }
     node
 }
 
 pub fn empty_dir() -> Kind {
-    Kind::Dir { entries: Entries::default(), unread: Vec::new() }
+    Kind::Dir { entries: Entries::default(), unread: None }
 }
 
 /// A node not (yet) in the tree.
@@ -356,25 +347,25 @@ pub fn is_dir(node: &NodeRef) -> bool {
     matches!(node.borrow().kind, Kind::Dir { .. } | Kind::Proc(ProcFile::Fd | ProcFile::Task))
 }
 
-/// A directory's entries, merged from the layers the first time it is
-/// listed or changed (a lookup alone uses `child`), the nodes lookups made
-/// kept.
+/// A directory's entries, read from the index the first time it is listed
+/// or changed (a lookup alone uses `child`), the nodes lookups made kept.
 pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, Entries>> {
     listing(dir, &mut Vec::new())
 }
 
-/// The same, and if they are merged now, their names in `sorted`, in the
-/// order the merge gives them, so a listing needn't sort them.
+/// The same, and if they are read now, their names in `sorted`, in the
+/// index's order, so a listing needn't sort them.
 pub fn listing<'a>(dir: &'a NodeRef, sorted: &mut Vec<Rc<[u8]>>) -> Result<RefMut<'a, Entries>> {
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
-    if !unread.is_empty() {
+    if let Some(at) = unread.take() {
+        let index = *INDEX.get();
         // Names looked up already keep their nodes.
-        kernook_image::merge(layers(), &core::mem::take(unread), |name, merged| {
-            let name: Rc<[u8]> = name.into();
-            entries.entry(name.clone()).or_insert_with(|| from_image(merged, Rc::downgrade(dir)));
+        for e in index.children(&index.entry(at)) {
+            let name: Rc<[u8]> = index.name(&e).into();
+            entries.entry(name.clone()).or_insert_with(|| from_image(e, Rc::downgrade(dir)));
             sorted.push(name);
-        });
+        }
     }
     Ok(RefMut::map(node, |n| match &mut n.kind {
         Kind::Dir { entries, .. } => entries,
@@ -382,18 +373,19 @@ pub fn listing<'a>(dir: &'a NodeRef, sorted: &mut Vec<Rc<[u8]>>) -> Result<RefMu
     }))
 }
 
-/// `dir`'s entry `name`. Unread, the directory gives that one alone, from
-/// the layers (`kernook_image::find`): a lookup makes no nodes for the
-/// names beside it. What changes a directory reads it all first
-/// (`entries`), so its unread names are the layers' as they were.
+/// `dir`'s entry `name`. Unread, the directory gives that one alone, by
+/// binary search in the index: a lookup makes no nodes for the names
+/// beside it. What changes a directory reads it all first (`entries`), so
+/// its unread names are the index's as they were.
 pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
     let mut node = dir.borrow_mut();
     let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
     if let Some(child) = entries.get(name) {
         return Ok(child.clone());
     }
-    let merged = kernook_image::find(layers(), unread, name).ok_or(ENOENT)?;
-    let child = from_image(merged, Rc::downgrade(dir));
+    let index = *INDEX.get();
+    let e = unread.and_then(|at| index.child(&index.entry(at), name)).ok_or(ENOENT)?;
+    let child = from_image(e, Rc::downgrade(dir));
     entries.insert(name.into(), child.clone());
     Ok(child)
 }

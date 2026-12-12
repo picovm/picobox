@@ -1,11 +1,12 @@
 # Images
 
 An OCI image (layers of tarballs) is pulled once and each of its layers
-converted to our own format, once whatever images share it; a VM maps
-an image's layers privately, one after another, as its disk, and the
-kernel merges them as it reads each directory: no unpacking per run,
-and VMs share one copy of a layer in the host's page cache, whatever
-image they run.
+converted to our own format, once whatever images share it, and the
+layers merged once into the image's index; a VM maps an image's layers
+and its index privately, one after another, as its disk, and the kernel
+reads the index for names and metadata and the layers for files' data:
+no unpacking per run, and VMs share one copy of a layer in the host's
+page cache, whatever image they run.
 
 ## How images work
 
@@ -15,7 +16,7 @@ directory `nook` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept as an OCI image layout
 (`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our layers are a
-cache, one per layer blob, versioned by `LAYER` in their file names. The layout is in
+cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -65,36 +66,54 @@ Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
 and opaque directories as entries; every image gets one more layer on
 top, ours, with docker's `/etc/hosts` and `/etc/resolv.conf`
-(`import::etc`, `network.md`). The VMM never parses a layer. The format
-(`crates/image/src/lib.rs`, which describes its bytes) is the contract
-between converter and kernel, which are one build, so it has no magic or
-version, and the merge is there with it (`kernook_image::merge`), which
-the kernel and the importer's tests both use: a name is the newest
-layer's, a whiteout hides it in the layers below, and a directory's
-entries are those of every layer down to one that hides what is below
-(an opaque directory, or one made again after a whiteout). A directory a
-layer only implies, holding entries of its own under it, keeps a lower
-layer's metadata, so a layer adding to /tmp leaves it 1777. A hard link
-to a lower layer's file fails the conversion (docker writes none: its
-layers' links are within the layer). Directories' children are sorted by
-name, so a directory lists in the same order everywhere, and the kernel
-finds one name by binary search in each layer, reading them all into its
-tree only when the directory is first listed or changed (`files.md`). Every file
-starts on a page boundary and has its pages to itself (zeros after it),
-so its pages map straight into programs and the guest writes the file in
-place (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a SWE-bench
-image 2.79 to 2.86 GiB). The entries come last, so the writer can stream data as the layer
-is read and add the entries once its tree is final; the kernel finds
-each layer after the one before by them.
+(`import::etc`, `network.md`). The VMM never parses a layer, nor an
+index. The format (`crates/image/src/lib.rs`, which describes its bytes)
+is the contract between converter and kernel, which are one build, so it
+has no magic or version. Every file starts on a page boundary and has
+its pages to itself (zeros after it), so its pages map straight into
+programs and the guest writes the file in place (+3 to 6% of an image:
+python:3-slim 117 to 124 MiB, a SWE-bench image 2.79 to 2.86 GiB). The
+entries come last, so the writer can stream data as the layer is read
+and add the entries once its tree is final.
+
+Once an image's layers are converted, `store::layers` merges them into
+its index (`kernook_image::index`, `merge.rs`), cached beside the layers
+by the manifest's digest (and `LAYER`), so every way an image comes in
+(a pull, an adopted layout, a build loaded by `nook load`) gets its
+index before its first run; the importer's tests check the index against
+the merge. A cached index points into its layers' files, so it holds as
+long as converting a layer again gives the same bytes (it does: the
+importer's tests convert one twice). The
+merge is the OCI image spec's (`kernook_image::merge`): a name is the
+newest layer's, a whiteout hides it in the layers below, and a
+directory's entries are those of every layer down to one that hides what
+is below (an opaque directory, or one made again after a whiteout). A
+directory a layer only implies, holding entries of its own under it,
+keeps a lower layer's metadata, so a layer adding to /tmp leaves it
+1777. A hard link to a lower layer's file fails the conversion (docker
+writes none: its layers' links are within the layer). The index is the
+merged tree, breadth first, in the layers' entry format with no
+whiteouts or flags: a directory's children contiguous and sorted by name,
+so the kernel finds one name by binary search and lists a directory in
+the same order everywhere (`files.md`); a directory's link count
+counted (2 and one per subdirectory), so `stat` of one needs no listing;
+a file's or symlink's data where it is on the disk, in its layer (the
+layers are one after another, each from a page boundary, and the index
+after them, so a layer's place is the sum of the spans before it); and
+an inode number of each entry, its index (a hard link's, its first
+entry's). Merging at import, once, replaced the kernel merging each
+directory of several layers as it first read it (a design choice,
+2026-11-06): git's and startup's cost of an image in layers went
+(the measurements), and the inode numbers became small and stable.
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
 Nothing is deleted on its own. `store::remove` deletes an image, under
-index.json's lock: its names in index.json, its manifest, and its config
-and layers, as pulled and as converted, that no other manifest there
-names (images share layers; a VM running one keeps its mapping: the file
+index.json's lock: its names in index.json, its manifest and our index
+of it, and its config and layers, as pulled and as converted, that no
+other manifest there names (images share layers; a VM running one keeps its mapping: the file
 is gone, not its pages; a run opening it at that very moment fails). A
 pull names its manifest under the same lock, and only once all it names
 is here, else it fetches again: a layer it found here may have been

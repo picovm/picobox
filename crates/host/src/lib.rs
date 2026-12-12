@@ -22,8 +22,9 @@ pub const KERNEL: &[u8] = include_bytes!(env!("KERNOOK_KERNEL"));
 /// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 
-/// A fresh VM, with our kernel, to do `run` on an image's `layers` (oldest
-/// first); the kernel sends its log if `log`.
+/// A fresh VM, with our kernel, to do `run` on an image's files `layers`
+/// (its layers, oldest first, then its index); the kernel sends its log if
+/// `log`.
 pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
 }

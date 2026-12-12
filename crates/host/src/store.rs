@@ -1,7 +1,8 @@
 //! The data directory (`data_dir`): images pulled from their registries,
 //! each file as the registry serves it and named by its digest (the source
 //! of truth: compressed, layers stored once), and our layers converted from
-//! them (a cache, each layer once, whatever images share it).
+//! them (a cache, each layer once, whatever images share it), with each
+//! image's index, which merges its layers.
 //!
 //! ```text
 //! oci/                   an OCI image layout, which other tools read too
@@ -13,6 +14,8 @@
 //!                        version <v> (`LAYER`) writes it: a cache,
 //!                        rebuilt when it changes
 //! layers/etc.<v>         the layer every image gets on top (`import::etc`)
+//! layers/<hex>.index.<v> the index of the image of manifest <hex>: its
+//!                        layers merged (`kernook_image::index`)
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -20,7 +23,8 @@
 //! index.json, which every pull changes, is changed under a lock
 //! (index.lock), held only for that and for `remove`.
 
-use crate::{RAM_SIZE, Run, import};
+use crate::{Mmap, RAM_SIZE, Run, import};
+use kernook_image::Image;
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -524,8 +528,8 @@ fn unix_ns(time: &str) -> Option<u64> {
     Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
 }
 
-/// The manifest digest of `reference` and our layers of it: pulled and
-/// converted on first use.
+/// The manifest digest of `reference` and our files of it (`layers`):
+/// pulled and converted on first use.
 pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<PathBuf>), Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
@@ -544,8 +548,14 @@ fn converted(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.{LAYER}"))
 }
 
-/// Our layers of manifest `hex`, oldest first, then the one every image
-/// gets on top (`import::etc`): each converted unless already there.
+/// The index of the image of manifest `hex`.
+fn indexed(data: &Path, hex: &str) -> PathBuf {
+    data.join("layers").join(format!("{hex}.index.{LAYER}"))
+}
+
+/// Our files of the image of manifest `hex`, as a VM's disk has them: its
+/// layers, oldest first, then the one every image gets on top
+/// (`import::etc`), then its index; each made unless already there.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_reader(File::open(blob(data, hex))?)?;
     fs::create_dir_all(data.join("layers"))?;
@@ -569,6 +579,13 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
         })?;
     }
     paths.push(etc);
+    let index = indexed(data, hex);
+    if !index.exists() {
+        let layers = paths.iter().map(|p| Mmap::layer(p)).collect::<io::Result<Vec<_>>>()?;
+        let layers: Vec<Image> = layers.iter().map(|l| Image::new(l)).collect();
+        write_aside(&index, |f| Ok(kernook_image::index(&layers, BufWriter::new(f))?))?;
+    }
+    paths.push(index);
     Ok(paths)
 }
 
@@ -586,6 +603,7 @@ pub fn remove(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
         others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
     })?;
     let ours = named(data, hex)?.unwrap_or_default();
+    remove_if_there(&indexed(data, hex))?;
     remove_if_there(&blob(data, hex))?;
     let mut kept = HashSet::new();
     for other in &others {
@@ -705,6 +723,7 @@ mod tests {
             let hex = sha256(bytes);
             fs::write(blob(&data, &hex), bytes).unwrap();
             fs::write(converted(&data, &hex), b"").unwrap();
+            fs::write(indexed(&data, &hex), b"").unwrap();
             hex
         };
         let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
@@ -724,6 +743,8 @@ mod tests {
             assert!(!blob(&data, hex).exists());
         }
         assert!(!converted(&data, &own).exists());
+        assert!(!indexed(&data, &gone).exists());
+        assert!(indexed(&data, &kept).exists());
         assert!(converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
