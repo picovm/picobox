@@ -26,7 +26,7 @@
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or picobox's respond.rs. Harbor's trials of a
+# touches socket.rs, net.rs, or picobox-host's respond.rs. Harbor's trials of a
 # task built by docker (one cancelled in its build, one evicted as it stops)
 # run on the host's docker and its load: `cargo test --release -p
 # <benchmark crate> --lib -- --ignored an_image_whose an_evicted_image`,

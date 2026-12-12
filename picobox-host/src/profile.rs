@@ -86,7 +86,7 @@ pub enum Tracing {
     Summary,
 }
 
-/// A trace under way (`picobox::run_with`'s): a line to `out` for each syscall:
+/// A trace under way (`picobox_host::run_with`'s): a line to `out` for each syscall:
 /// the journal's index at its entry (the events before it: its
 /// first response, if it has one, is the journal's at that index, and
 /// `pbox replay --at` it stops just before it), virtual time (ns), the
@@ -280,7 +280,7 @@ impl<'a> Profile<'a> {
     }
 
     /// Write the samples to the file: the line `pbox <commit> kernel
-    /// <digest>`, this build's (`picobox::KERNEL_DIGEST`: its kernel's names
+    /// <digest>`, this build's (`picobox_host::KERNEL_DIGEST`: its kernel's names
     /// alone are the samples'), then each sample's rip, a little-endian
     /// u64. By instructions, warn if they are fewer than the instructions
     /// counted give: perf stops a counter that interrupts more often than
@@ -349,7 +349,7 @@ pub fn flat(file: &str, commit: &str) -> Result<String, Box<dyn Error>> {
     Ok(flat)
 }
 
-/// The kernel's symbols, from those pbox embeds (`picobox::KERNEL_SYMTAB`),
+/// The kernel's symbols, from those pbox embeds (`picobox_host::KERNEL_SYMTAB`),
 /// in its half: not the linker's constants (absolute, at small values).
 fn kernel_symbols() -> Vec<Symbol> {
     let symbols = symbols::symbols(crate::KERNEL_SYMTAB, crate::KERNEL_STRTAB);

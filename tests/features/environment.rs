@@ -1,13 +1,13 @@
 //! A live environment, as `pbox run -d`, `pbox exec`, and `pbox branch` make one,
-//! served in-process by `picobox::env::serve`. Its own binary, and its tests
+//! served in-process by `picobox_host::env::serve`. Its own binary, and its tests
 //! one at a time (`FORKING`): a branch forks the process, and no other
 //! test's threads may be running then.
 
-use picobox::Run;
-use picobox::checkpoint;
-use picobox::env::{Env, Server, Snapshot};
-use picobox::journal::{Header, Record};
-use picobox::oci::DEFAULT_PATH;
+use picobox_host::Run;
+use picobox_host::checkpoint;
+use picobox_host::env::{Env, Server, Snapshot};
+use picobox_host::journal::{Header, Record};
+use picobox_host::oci::DEFAULT_PATH;
 use picobox_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
@@ -165,7 +165,7 @@ fn a_malformed_exec_fails_alone() {
     // An EXEC (b'x') of no arguments, its strings the directory alone, its
     // arguments' count (past the head, 5, and the flags, 1) made five; and
     // an EXEC of three bytes, short of its flags and counts' nine.
-    let mut counted = picobox::exec_message(0, "", &[], &[]);
+    let mut counted = picobox_host::exec_message(0, "", &[], &[]);
     counted[6] = 5;
     let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
     for ask in [counted, short] {
@@ -195,7 +195,7 @@ fn stdin_streams_as_it_comes() {
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
     let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
     let mut s = connected(&served);
-    s.write_all(&picobox::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&picobox_host::exec_message(0, "", &argv, &[])).unwrap();
     s.write_all(&stdin(b"a\n")).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
     s.write_all(&stdin(b"b\n")).unwrap();
@@ -204,7 +204,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
-    s.write_all(&picobox::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&picobox_host::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
     s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
@@ -291,7 +291,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     // Its sleeps' clock jumps, so it ends only when killed; its stdin
     // held open.
     let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
-    s.write_all(&picobox::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&picobox_host::exec_message(0, "", &argv, &[])).unwrap();
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
@@ -580,7 +580,12 @@ impl Served {
     }
 
     /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
-    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<picobox::Frozen>) -> Served {
+    fn serve(
+        dir: &Path,
+        name: &str,
+        header: Header,
+        snapshot: Option<picobox_host::Frozen>,
+    ) -> Served {
         let socket = dir.join(format!("{name}.sock"));
         let record =
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
@@ -593,16 +598,16 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let env = picobox::Live::new(
+                let env = picobox_host::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => picobox::boot(image(&header.image), &header.run, true).unwrap(),
+                    None => picobox_host::boot(image(&header.image), &header.run, true).unwrap(),
                 };
-                picobox::env::serve(vm, host, Some(record)).unwrap();
+                picobox_host::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }
@@ -620,7 +625,7 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output, each ended by its code (`= <code>`).
 fn replay(file: &str) -> String {
-    let journal = picobox::journal::read(file.as_ref()).unwrap();
+    let journal = picobox_host::journal::read(file.as_ref()).unwrap();
     picobox_tests::replay(image(&reference("busybox")), &journal, true).0.output
 }
 

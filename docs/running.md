@@ -34,7 +34,7 @@ gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them (`pbox gc --dry-run` to list them
 first; `images.md`).
 
-## A run's counts (`--stat`, `picobox/src/stat.rs`)
+## A run's counts (`--stat`, `picobox-host/src/stat.rs`)
 
 `pbox run --stat` and `pbox replay --stat` print, once the run is over,
 what the host saw of it, on stderr (stdout is the program's), a line a
@@ -103,7 +103,7 @@ sent beside the journal index, a change to the reply a later change rewrites
 (a known gap). A branch's server, a fork, would open its own counter, so
 its count would start at the branch.
 
-## Live environments (`picobox/src/env/`)
+## Live environments (`picobox-host/src/env/`)
 
 In six files: `env/mod.rs` (the module comment, and what the others
 export), `protocol.rs` (the API socket's bytes, below), `server.rs`
@@ -114,10 +114,10 @@ export), `protocol.rs` (the API socket's bytes, below), `server.rs`
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `pbox` takes the same arguments
 (`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`). `pbox run -d`
-(`picobox::env::start`, of the run `picobox::env::plan` makes, as `pbox run`'s)
+(`picobox_host::env::start`, of the run `picobox_host::env::plan` makes, as `pbox run`'s)
 forks a process that boots the VM, listens on its API socket,
 `run/<name>.sock` in the data directory (below, "The API socket"),
-and serves the environment (`picobox::env::serve`); `pbox` prints the name
+and serves the environment (`picobox_host::env::serve`); `pbox` prints the name
 once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
 Python binding's start, below) it doesn't fork: the `pbox` its starter
 `<pid>` spawned serves the environment itself, its parent's child to
@@ -150,7 +150,7 @@ Our init serves the commands (`picobox-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
 process and the default variables, `sys.rs` its syscalls, `dump.rs`
 its tool mode, below in "An image of an environment"): a small static
-program of ours (`picobox::INIT`, built for the bare-metal target as
+program of ours (`picobox_host::INIT`, built for the bare-metal target as
 the kernel is), a file of our layer over every image, `/pbox-init`
 (`images.md`; an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
@@ -237,7 +237,7 @@ gave the image's command after a SIGTERM made a stop wait whenever that
 command ignored it (one spinning on syscalls, its virtual clock never
 reaching the deadline, kept the stop waiting for good). What would
 bring the grace back is keeping a stopped environment's files, such as
-an image made at the stop. The client side is `picobox::env`'s: an `Env`
+an image made at the stop. The client side is `picobox_host::env`'s: an `Env`
 (`Env::open`, `<name>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), and stops, a request on the API
 socket each, and checkpoints (through a snapshot of it); a `Snapshot`
@@ -346,7 +346,7 @@ What it speaks is **the VM API**, the second of the three interfaces
 (`design.md`): a client to the environment's server; the third, **the
 exec protocol**, is the server's to init on CONTROL (above), and the
 first, the hypercalls, `vmm.md`'s.
-The clients are `picobox::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
+The clients are `picobox_host::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
 branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
 `pbox.py` among its users). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
@@ -399,7 +399,7 @@ environment replayed `--at` or restored has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
 start fails, the process that wrote the record removes it and the
 socket (the starter doesn't: the name may be another start's that won
-it). `picobox::env::list` (`pbox ps`, `picobox.list()`) reads them from
+it). `picobox_host::env::list` (`pbox ps`, `picobox.list()`) reads them from
 /proc alone: one is listed if its pid is a process that started at its
 `pid_start` (a pid reused since has another) and isn't a zombie, its
 VmRSS read as `memory` (guest RAM touched, what copies share counted
@@ -596,7 +596,7 @@ guest address (the benchmark harness diffs successive checkpoints by them).
 
 Costs: the measurements ("Checkpoints").
 
-## Restore (`picobox::env::restore`, `pbox restore <file>`)
+## Restore (`picobox_host::env::restore`, `pbox restore <file>`)
 
 `pbox restore <file>` makes a snapshot of a checkpoint, its image
 already pulled, and prints its name. It reads the stream eagerly into a
@@ -610,7 +610,7 @@ from the checkpoint's journal, a branch of it in `<journal>.<name>`
 beside it, so it replays from boot (`journals.md`). The snapshot has no
 owner (no `--end-with`): it lives until it is stopped.
 
-## Replay to an index (`picobox::env::replay`, `pbox replay <journal> --at <index>`)
+## Replay to an index (`picobox_host::env::replay`, `pbox replay <journal> --at <index>`)
 
 A recorded environment is had again at any event of its journal, even
 once it is gone: `pbox replay <journal> --at <index>` replays the events
@@ -625,7 +625,7 @@ Without `--at`, `pbox replay` runs the journal offline instead
 
 ## Python (`picobox-py`)
 
-`picobox` is a Python module over `picobox::env` (PyO3, the stable
+`picobox` is a Python module over `picobox_host::env` (PyO3, the stable
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
@@ -680,7 +680,7 @@ the measurements'.
 
 Built for Python with `uv tool run maturin build --release -m
 picobox-py/Cargo.toml` (its pyproject.toml names the module `picobox`, the
-Rust lib being picobox_py beside the crate `picobox`; a wheel in
+Rust lib being picobox_py beside the crate `picobox-host`; a wheel in
 target/wheels; `uv pip install` it
 into the harness's environment: Harbor's is the benchmarks'); the benchmark harness
 builds it as an artifact of its own build instead and puts it on
@@ -704,7 +704,7 @@ is dropped, so the next request is read where it starts. A missing path fails wi
 stderr. What goes in is input, so the journal keeps it (a large upload,
 a large journal); what comes out is output, not kept.
 
-## An image of an environment, and copies out (`Env::image`, `pbox image`; `Env::cp`, `pbox cp`: `picobox/src/env/dump.rs`)
+## An image of an environment, and copies out (`Env::image`, `pbox image`; `Env::cp`, `pbox cp`: `picobox-host/src/env/dump.rs`)
 
 Both run our init's tool mode, `/pbox-init dump [--changed] <path>`,
 as an ordinary command (an EXEC), which writes a tar of the path on its
@@ -756,7 +756,7 @@ in it. A directory's mode is set once all in it is written; nothing goes
 outside `<dest>` (an entry through a symlink the tar made, or with `..`,
 fails the copy).
 
-## Building an image (`pbox build`, `picobox/src/build.rs`)
+## Building an image (`pbox build`, `picobox-host/src/build.rs`)
 
 `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
 [--no-cache] <context>` makes an image from a Dockerfile as `docker

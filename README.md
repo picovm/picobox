@@ -255,7 +255,7 @@ the related work.
 | `picobox-vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given (with the host's `respond`, answering its calls: ~700) | ~400 |
 | `picobox-abi` | the memory map, the hypercall's nine calls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
 | `picobox-image` | a layer's blocks (its files' data) and changeset, and an image's metadata, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
-| `picobox` | the host's side but for the VMM: images, journals, live environments, and the kernel a VM boots | ~2,200 |
+| `picobox-host` | the host's side but for the VMM: images, journals, live environments, and the kernel a VM boots | ~2,200 |
 | `picobox-cli` | the `pbox` command over them | ~300 |
 | `picobox-py` | the Python binding, `picobox.Env` and `picobox.Snapshot` over `picobox`'s client (`docs/running.md`, "Python") | ~300 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against what they give natively, `tests/syscalls/expected`; host checks those files still are the host's), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), pbox's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,300, and ~7,500 of test programs |

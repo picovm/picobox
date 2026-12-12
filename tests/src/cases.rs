@@ -9,7 +9,7 @@
 //! too: `PBOX_CASE=golang cargo test --release --test commands`.
 
 use crate::{Outcome, image, root, vm_console};
-use picobox::Exit;
+use picobox_host::Exit;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

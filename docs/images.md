@@ -44,14 +44,14 @@ their directories. The layout is in
 logs go in `run/` beside it (`running.md`).
 
 The code is in two halves. The OCI image format's is `oci`
-(picobox/src/oci/): the names and blobs under `oci/`, manifests, a pull
+(picobox-host/src/oci/): the names and blobs under `oci/`, manifests, a pull
 (`oci/registry.rs`) and a load, the conversion of a layer's blob to our
 format (`oci/import.rs`), the image config (`oci/config.rs`), and an
 environment's changes as a layer of a new image (`oci/layer.rs`). Our own
 store's is `store` (store.rs): our layers, the metadata, our layer over
 every image, and `gc`.
 
-`oci` (picobox/src/oci/) pulls and resolves references with its own client
+`oci` (picobox-host/src/oci/) pulls and resolves references with its own client
 (`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
 where most images the benchmarks use are, GitHub's (`ghcr.io`, which
 has AppWorld's), and
@@ -269,7 +269,7 @@ listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
-(`picobox::kernel`; 381 of them, 143 MiB, on the user's store on
+(`picobox_host::kernel`; 381 of them, 143 MiB, on the user's store on
 2026-11-16). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file

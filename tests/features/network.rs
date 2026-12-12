@@ -2,8 +2,8 @@
 //! and replayed; the internet's (DNS upstream, PyPI) in `the_internet`,
 //! which ./test.sh leaves out (its header says when to run it).
 
-use picobox::Exit;
-use picobox::journal::Header;
+use picobox_host::Exit;
+use picobox_host::journal::Header;
 use picobox_tests::{
     Captured, LISTEN_AT, Outcome, host_address, image, record, reference, replay, run_on, vm,
 };
@@ -150,8 +150,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     });
     use picobox_abi::{Channel, Hypercall, Response};
     /// Counts the POLLs a run makes, and its DIALs.
-    struct Waits<'a>(picobox::Live<Captured>, &'a mut [usize; 2]);
-    impl picobox::Host for Waits<'_> {
+    struct Waits<'a>(picobox_host::Live<Captured>, &'a mut [usize; 2]);
+    impl picobox_host::Host for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -159,7 +159,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             &mut self,
             call: Hypercall,
             data: &mut [u8],
-        ) -> std::io::Result<(Response, usize, picobox::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
             self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data)
@@ -171,7 +171,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     let reference = reference("python");
     let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
     let mut counts = [0; 2];
-    let counting = Waits(picobox::Live::new(Captured::default()), &mut counts);
+    let counting = Waits(picobox_host::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -225,7 +225,7 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
     let (got, log) = got;
     let want = "False\nFalse\nTrue\nTrue b'x'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let shown = picobox::journal::show(&journal, true).unwrap();
+    let shown = picobox_host::journal::show(&journal, true).unwrap();
     let polls = shown.lines().filter(|line| line.contains("POLL on"));
     let answered = polls.filter(|line| !line.contains("timeout")).count();
     assert!(answered < 50, "{answered} POLLs not their own timeouts");
@@ -238,8 +238,8 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
     use picobox_abi::{Channel, Hypercall, Response};
-    struct Undialed(picobox::Live<Captured>);
-    impl picobox::Host for Undialed {
+    struct Undialed(picobox_host::Live<Captured>);
+    impl picobox_host::Host for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -247,9 +247,11 @@ fn a_connect_whose_channel_is_gone_fails() {
             &mut self,
             call: Hypercall,
             data: &mut [u8],
-        ) -> std::io::Result<(Response, usize, picobox::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox_host::Then)> {
             match call {
-                Hypercall::Dial { .. } => Ok((Response::to(&call, 0, 0), 0, picobox::Then::Run)),
+                Hypercall::Dial { .. } => {
+                    Ok((Response::to(&call, 0, 0), 0, picobox_host::Then::Run))
+                }
                 _ => self.0.respond(call, data),
             }
         }
@@ -265,7 +267,7 @@ except OSError as e: print(type(e).__name__)",
     );
     let reference = reference("python");
     let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
-    let host = Undialed(picobox::Live::new(Captured::default()));
+    let host = Undialed(picobox_host::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -1196,7 +1198,7 @@ c.sendall(b'inside')
 print(a.recv(6).decode())"
         )
     };
-    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
@@ -1277,7 +1279,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) =
         picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
@@ -1329,7 +1331,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) =
         picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);

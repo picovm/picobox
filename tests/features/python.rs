@@ -197,7 +197,7 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = picobox::store::data_dir().join("run");
+        let run = picobox_host::store::data_dir().join("run");
         for name in names {
             let mut exec = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
             let said = exec.args(["exec", name, "true"]).output().unwrap();

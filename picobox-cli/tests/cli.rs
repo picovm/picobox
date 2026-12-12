@@ -264,7 +264,7 @@ fn stat_branches_repeat_exactly() {
     };
     let (first, second) = (run(), run());
     assert!(first.0.is_null() || first.0.as_u64().unwrap() > 0, "{first:?}");
-    let known = picobox::profile::conditional_branches().is_some();
+    let known = picobox_host::profile::conditional_branches().is_some();
     if known && !first.0.is_null() {
         assert!(first.1.as_u64().unwrap() > 0, "{first:?}");
     }
@@ -310,7 +310,7 @@ fn sample_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--sample", &file], every) == plain, "every {every} instructions");
-        let samples = picobox::profile::read(&file, env!("PICOBOX_COMMIT")).unwrap();
+        let samples = picobox_host::profile::read(&file, env!("PICOBOX_COMMIT")).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
@@ -374,17 +374,17 @@ fn pbox_alone_names_the_kernels_functions() {
     // Samples are keyed on the kernel's digest, not the commit: another
     // commit's, of this kernel, are read; this commit's, of another
     // kernel, are refused.
-    let ours = format!("pbox {} kernel {}\n", env!("PICOBOX_COMMIT"), picobox::KERNEL_DIGEST);
+    let ours = format!("pbox {} kernel {}\n", env!("PICOBOX_COMMIT"), picobox_host::KERNEL_DIGEST);
     let rips = std::fs::read(&samples).unwrap().split_off(ours.len());
     let with_header = |header: &str| [header.as_bytes(), &rips].concat();
-    let other_commit = format!("pbox 0123-dirty kernel {}\n", picobox::KERNEL_DIGEST);
+    let other_commit = format!("pbox 0123-dirty kernel {}\n", picobox_host::KERNEL_DIGEST);
     std::fs::write(&samples, with_header(&other_commit)).unwrap();
     assert_eq!(String::from_utf8(alone(&["report", &samples]).stdout).unwrap(), flat);
     let other_kernel = format!("pbox {} kernel 0123456789abcdef\n", env!("PICOBOX_COMMIT"));
     std::fs::write(&samples, with_header(&other_kernel)).unwrap();
     let refused = alone(&["report", &samples]);
     let why = String::from_utf8(refused.stderr).unwrap();
-    let (commit, digest) = (env!("PICOBOX_COMMIT"), picobox::KERNEL_DIGEST);
+    let (commit, digest) = (env!("PICOBOX_COMMIT"), picobox_host::KERNEL_DIGEST);
     let expected = format!(
         "pbox: profiled on kernel 0123456789abcdef (pbox {commit}); this is {digest} (pbox {commit})\n"
     );
@@ -529,7 +529,7 @@ fn stop_a_busy_environment() {
     // exits after, in KVM's teardown (15-20 ms; running.md), so within a
     // second. Under B a busy step is cancelled once its client goes, so
     // its stop is an idle one.
-    let socket = picobox::store::data_dir().join(format!("run/{}.sock", id.0));
+    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, ours.
@@ -561,7 +561,7 @@ fn a_stop_waits_for_no_entrypoint() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(stopped.success(), "pbox stop: {stopped}");
-    let socket = picobox::store::data_dir().join(format!("run/{}.sock", name.0));
+    let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", name.0));
     assert!(!socket.exists(), "{} is left", socket.display());
 }
 
@@ -788,7 +788,7 @@ fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let none_yet = -libc::EAGAIN as i64;
     let reads_before_the_wait = 2;
     let waiting = |journal: &[u8]| {
-        picobox::journal::parse(journal).is_ok_and(|(_, events)| {
+        picobox_host::journal::parse(journal).is_ok_and(|(_, events)| {
             let responses = events_of(events);
             let empty_reads = responses.iter().filter(|(result, _)| *result == none_yet).count();
             empty_reads >= reads_before_the_wait
@@ -831,7 +831,7 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     let _env = Stopping::start(&["run", "-d", "--name", &id, &pinned("busybox")]);
-    let socket = picobox::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = picobox_host::store::data_dir().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
@@ -902,7 +902,8 @@ if os.fork() == 0:
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ = std::fs::remove_file(picobox::store::data_dir().join(format!("run/{id}.sock")));
+        let _ =
+            std::fs::remove_file(picobox_host::store::data_dir().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
@@ -1227,7 +1228,7 @@ fn an_unknown_option_is_no_image() {
 
 /// A VM's RAM below 64 MiB, or a command past the boot block's 512 KiB
 /// (the call area, HYPERCALL_AREA), fails before the VM is made, saying
-/// why (`picobox::boot`).
+/// why (`picobox_host::boot`).
 #[test]
 fn ram_and_command_must_fit() {
     let fails = |args: &[&str]| {
@@ -1326,8 +1327,8 @@ fn out_of_memory() {
 /// command; a stopped snapshot is gone, and so is a stopped environment.
 #[test]
 fn snapshot_and_branch() {
-    use picobox::env::Env;
-    let data = picobox::store::data_dir();
+    use picobox_host::env::Env;
+    let data = picobox_host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_pbox"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
     let _env = Stopping(env.name().to_owned());
@@ -1365,7 +1366,10 @@ fn snapshot_and_branch() {
     cli.stop().unwrap();
 
     snapshot.stop().unwrap();
-    assert!(picobox::env::Snapshot::open(&data, snapshot.name()).is_err(), "the snapshot is left");
+    assert!(
+        picobox_host::env::Snapshot::open(&data, snapshot.name()).is_err(),
+        "the snapshot is left"
+    );
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
@@ -1378,7 +1382,7 @@ fn snapshot_and_branch() {
 /// branch is answered once fds are there again.
 #[test]
 fn a_snapshot_out_of_fds_waits_idle() {
-    let data = picobox::store::data_dir();
+    let data = picobox_host::store::data_dir();
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_pbox"));
     let env = start(bin, &[&pinned("busybox")]).unwrap();
     let _env = Stopping(env.name().to_owned());
@@ -1407,7 +1411,7 @@ fn a_snapshot_out_of_fds_waits_idle() {
         let tick = |n: usize| fields[n - 3].parse::<u64>().unwrap();
         tick(14) + tick(15)
     };
-    let again = picobox::env::Snapshot::open(&data, snapshot.name()).unwrap();
+    let again = picobox_host::env::Snapshot::open(&data, snapshot.name()).unwrap();
     let branching = std::thread::spawn(move || again.branch());
     std::thread::sleep(std::time::Duration::from_millis(200));
     let before = cpu();
@@ -1674,7 +1678,7 @@ fn a_snapshots_checkpoint_is_its_environments() {
 
 /// The data directory's `run/`, where the records and API sockets are.
 fn run_dir() -> std::path::PathBuf {
-    picobox::store::data_dir().join("run")
+    picobox_host::store::data_dir().join("run")
 }
 
 /// The record of environment or snapshot `name` (read, not listed: a
@@ -1694,8 +1698,8 @@ fn fresh(path: &str) -> &str {
 /// The events `journal` holds so far: an index after the commands that
 /// have returned.
 fn index(journal: &str) -> usize {
-    let bytes = picobox::journal::read(journal.as_ref()).unwrap();
-    picobox::journal::events(picobox::journal::parse(&bytes).unwrap().1).count()
+    let bytes = picobox_host::journal::read(journal.as_ref()).unwrap();
+    picobox_host::journal::events(picobox_host::journal::parse(&bytes).unwrap().1).count()
 }
 
 /// `cmd` run in environment `name`, by `pbox exec --index`: the index it
@@ -1923,7 +1927,7 @@ fn stdin_read_ahead() {
 /// The responses after a journal's header, each from outside (here a read
 /// of the host's stdin): its result and its data, past the response's head.
 fn events(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    events_of(picobox::journal::parse(journal).unwrap().1)
+    events_of(picobox_host::journal::parse(journal).unwrap().1)
 }
 
 /// `events`' responses in a journal's responses, the whole ones.
@@ -2024,7 +2028,7 @@ fn remove_an_image() {
     // The blobs as pulled, unconverted, in a store of the test's own: the
     // shared store's converted layers' blobs go with `pbox gc --blobs`.
     let pulled = home.join("pulled");
-    picobox::oci::pull(&pulled, &pinned).unwrap();
+    picobox_host::oci::pull(&pulled, &pinned).unwrap();
     let blobs = pulled.join("oci/blobs/sha256");
     let manifest = std::fs::read(blobs.join(hex)).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
@@ -2068,17 +2072,17 @@ fn remove_an_image() {
         left
     };
     assert_eq!(
-        left(picobox::store::converted(&store, "")),
+        left(picobox_host::store::converted(&store, "")),
         Vec::<String>::new(),
         "a layer is left"
     );
     // Our layer, which every image gets, stays: no image names it.
     // Kept by its init's digest, pbox's (this test's build of init may
     // differ).
-    let made = left(picobox::store::meta_path(&store, ""));
+    let made = left(picobox_host::store::meta_path(&store, ""));
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
-    assert_eq!(left(picobox::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
+    assert_eq!(left(picobox_host::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!pbox(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
     assert!(!pbox(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(pbox(&["gc"]).status.success());
@@ -2124,7 +2128,7 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
 fn a_bad_manifest_fails_the_load() {
     let home = std::env::temp_dir().join(format!("pbox-bad-manifest-{}", std::process::id()));
     let manifest = b"{}";
-    let hex = picobox::oci::sha256(manifest);
+    let hex = picobox_host::oci::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
@@ -2132,7 +2136,7 @@ fn a_bad_manifest_fails_the_load() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
     let store = home.join(".local/share/picobox");
-    assert_eq!(picobox::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
+    assert_eq!(picobox_host::oci::resolve(&store, "localhost/bad").unwrap(), None, "named");
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -2141,7 +2145,7 @@ fn a_bad_manifest_fails_the_load() {
 #[test]
 fn a_pinned_load_is_of_its_digest() {
     let home = std::env::temp_dir().join(format!("pbox-pinned-load-{}", std::process::id()));
-    let sha256 = picobox::oci::sha256;
+    let sha256 = picobox_host::oci::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
     let hex = sha256(manifest.as_bytes());
@@ -2157,11 +2161,11 @@ fn a_pinned_load_is_of_its_digest() {
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains(&format!("what was loaded is sha256:{hex}")), "{why}");
     let store = home.join(".local/share/picobox");
-    assert_eq!(picobox::oci::resolve(&store, &other).unwrap(), None, "named");
+    assert_eq!(picobox_host::oci::resolve(&store, &other).unwrap(), None, "named");
     let own = format!("localhost/pinned@sha256:{hex}");
     let loaded = load(&home, &own, &save);
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
-    assert_eq!(picobox::oci::resolve(&store, &own).unwrap(), Some(hex));
+    assert_eq!(picobox_host::oci::resolve(&store, &own).unwrap(), Some(hex));
     std::fs::remove_dir_all(&home).unwrap();
 }
 
@@ -2210,7 +2214,7 @@ fn a_killed_servers_socket_is_removed() {
     while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let run = picobox::store::data_dir().join("run");
+    let run = picobox_host::store::data_dir().join("run");
     let socket = run.join(format!("{name}.sock"));
     assert!(socket.exists(), "the killed server removed its socket after all");
     let record = run.join(format!("{name}.json"));
@@ -2232,13 +2236,13 @@ fn a_killed_servers_socket_is_removed() {
 }
 
 /// `pbox run -d args`, with the `pbox` at `pbox`: a new environment.
-fn start(pbox: &std::path::Path, args: &[&str]) -> io::Result<picobox::env::Env> {
+fn start(pbox: &std::path::Path, args: &[&str]) -> io::Result<picobox_host::env::Env> {
     let run = Command::new(pbox).args(["run", "-d"]).args(args).output()?;
     if !run.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
     }
-    picobox::env::Env::open(
-        &picobox::store::data_dir(),
+    picobox_host::env::Env::open(
+        &picobox_host::store::data_dir(),
         String::from_utf8_lossy(&run.stdout).trim(),
     )
 }

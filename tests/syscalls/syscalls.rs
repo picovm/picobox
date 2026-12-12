@@ -5,8 +5,8 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use picobox::journal::{Header, Record};
-use picobox::{Exit, Input, Layer, Live, Source, Tracing};
+use picobox_host::journal::{Header, Record};
+use picobox_host::{Exit, Input, Layer, Live, Source, Tracing};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
@@ -149,7 +149,7 @@ fn expected_is_the_hosts() {
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
-    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
@@ -268,14 +268,14 @@ fn a_trace_changes_nothing() {
         let mut journal = Vec::new();
         let mut record =
             Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-        let mut vm = picobox::boot(image, &header.run, false).unwrap();
+        let mut vm = picobox_host::boot(image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            picobox::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
+            picobox_host::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
         } else {
-            picobox::run(&mut vm, &mut record)
+            picobox_host::run(&mut vm, &mut record)
         };
-        let picobox::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let picobox_host::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;
         (journal, output, exit, String::from_utf8(trace).unwrap())
     };
@@ -293,12 +293,12 @@ fn a_trace_changes_nothing() {
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
-    let mut vm = picobox::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
-    picobox::profile::probe(&vm, &[picobox::profile::HANDLE_SYSCALL]).unwrap();
+    let mut vm = picobox_host::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    picobox_host::profile::probe(&vm, &[picobox_host::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
-    let at = picobox::profile::HANDLE_SYSCALL;
-    assert_eq!(vm.run(&mut host).unwrap(), picobox::Ran::Probe(at));
-    let report = picobox::profile::report(&vm).unwrap();
+    let at = picobox_host::profile::HANDLE_SYSCALL;
+    assert_eq!(vm.run(&mut host).unwrap(), picobox_host::Ran::Probe(at));
+    let report = picobox_host::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");
     assert!(report.contains(&named), "{report}");

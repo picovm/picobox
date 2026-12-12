@@ -28,7 +28,7 @@
 //!                          our init's digest <i> (`INIT_DIGEST`), whose
 //!                          bytes alone change no metadata (`INIT_ROOM`)
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
-//!                          which VMs map (`picobox::kernel`)
+//!                          which VMs map (`picobox_host::kernel`)
 //! builds/<hex>/            `pbox build`'s record of the image of manifest
 //!                          <hex>: its RUNs' journals and the images they
 //!                          ran on (`build.rs`)
@@ -224,7 +224,7 @@ fn ours_path(data: &Path) -> PathBuf {
     meta_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
 }
 
-/// Where this build's kernel is kept (`picobox::kernel`), by its digest.
+/// Where this build's kernel is kept (`picobox_host::kernel`), by its digest.
 pub(crate) fn kernel_path(data: &Path) -> PathBuf {
     data.join("kernel").join(crate::KERNEL_DIGEST)
 }
@@ -632,6 +632,6 @@ mod tests {
             include_str!("oci/import.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "cdfce730a846f6a1"));
-        assert_eq!((META, digest(&meta).as_str()), (37, "37f58fc238125ba3"));
+        assert_eq!((META, digest(&meta).as_str()), (37, "880ed424f5185849"));
     }
 }

@@ -3,7 +3,7 @@
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
 
-use picobox::{Exit, Ran, Vm};
+use picobox_host::{Exit, Ran, Vm};
 use picobox_tests::{
     Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
 };
@@ -28,7 +28,7 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 /// socket.
 fn fork_copy(
     mut vm: Vm,
-    host: &mut picobox::Live<Captured>,
+    host: &mut picobox_host::Live<Captured>,
     input: &str,
 ) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
@@ -36,9 +36,9 @@ fn fork_copy(
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         let mut vm = vm.freeze(state).resume().unwrap();
-        host.net = picobox::Net::default(); // the original's sockets are not the copy's
+        host.net = picobox_host::Net::default(); // the original's sockets are not the copy's
         host.source.input.push_back(Some(input.as_bytes().to_vec()));
-        let code = match picobox::run(&mut vm, host) {
+        let code = match picobox_host::run(&mut vm, host) {
             Ok(Ran::Exited(Exit::Code(code))) => code.into(),
             _ => 255,
         };
@@ -65,14 +65,14 @@ fn fork() {
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["before\n"]);
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
     host.source.output.clear();
     let start = Instant::now();
     let (mut vm, _, mut from_copy) = fork_copy(vm, &mut host, "child\n");
     let forked = start.elapsed();
     host.source.input.push_back(Some(b"parent\n".to_vec()));
-    let exit = picobox::run(&mut vm, &mut host).unwrap();
+    let exit = picobox_host::run(&mut vm, &mut host).unwrap();
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
@@ -141,9 +141,9 @@ for _ in range(3):
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
     let run = config(&python).run(cmd);
-    let mut vm = picobox::boot(image(&python), &run, true).unwrap();
+    let mut vm = picobox_host::boot(image(&python), &run, true).unwrap();
     let mut host = Captured::lines(&[]);
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
@@ -164,7 +164,7 @@ for _ in range(3):
         conn.read_exact(&mut buf).unwrap();
         conn.write_all(&buf).unwrap();
     });
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     echoing.join().unwrap();
     drop(talking.join().unwrap());
     assert_eq!(String::from_utf8_lossy(&host.source.output), "False []\nFalse 0\nb'x'\nb'b'\n");
@@ -179,7 +179,7 @@ fn fork_keeps_the_pinned_cpuid() {
     let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
 
     let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
     let mut theirs = Vec::new();

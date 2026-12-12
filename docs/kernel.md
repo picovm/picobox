@@ -139,7 +139,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox/src/profile.rs`) | boot |
+| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
@@ -308,7 +308,7 @@ it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`picobox/src/profile.rs`, `vmm.md`), so the
+reads the line from guest memory (`picobox-host/src/profile.rs`, `vmm.md`), so the
 kernel runs and allocates the same traced or not (`debugging.md`).
 
 

@@ -4,15 +4,15 @@
 //! at once, -EAGAIN for none yet); only responses that bring something from
 //! outside carry the host's time.
 
-use picobox::{Host, Live, Source, Then};
 use picobox_abi::*;
+use picobox_host::{Host, Live, Source, Then};
 use picobox_vmm::{Memory, Mmap, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-use picobox::respond;
+use picobox_host::respond;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its

@@ -94,7 +94,7 @@ pub trait Host {
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
-    /// RELEASE, and the end): a live host's (the picobox crate's `respond`),
+    /// RELEASE, and the end): a live host's (the picobox-host crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check_response`) and
@@ -125,9 +125,9 @@ pub enum Ran {
     Exited(Exit),
     Stopped,
     /// The guest is about to run the instruction at this address, one of
-    /// the host's probes (`picobox::profile::probe`); `run` goes on from there.
+    /// the host's probes (`picobox_host::profile::probe`); `run` goes on from there.
     Probe(u64),
-    /// A signal interrupted the guest (the profiler's: picobox's `profile::signal_mask`;
+    /// A signal interrupted the guest (the profiler's: picobox-host's `profile::signal_mask`;
     /// a wall limit's); `run` goes on from there.
     Signal,
 }
@@ -160,7 +160,7 @@ impl Vm {
     /// system (picobox-image format, which the VMM doesn't
     /// read), handing it `boot`, the boot block as abi encodes it (what to
     /// run, and RAM's size, which the VM takes from it). Neither is checked
-    /// here: the host checks both fit (`picobox::boot`).
+    /// here: the host checks both fit (`picobox_host::boot`).
     pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
@@ -181,7 +181,7 @@ impl Vm {
         &self.memory.map
     }
 
-    /// The vCPU: the host's profiler and trace (`picobox/src/profile.rs`)
+    /// The vCPU: the host's profiler and trace (`picobox-host/src/profile.rs`)
     /// arm its probes, set its signal mask, and read its registers where
     /// `run` returned.
     pub fn vcpu(&self) -> &VcpuFd {
@@ -330,7 +330,7 @@ impl Vm {
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
-    /// CLI's copy lets go of its own (`picobox/src/env/server.rs`'s `disown`).
+    /// CLI's copy lets go of its own (`picobox-host/src/env/server.rs`'s `disown`).
     pub fn freeze(self, cpu: Cpu) -> Frozen {
         Frozen { memory: self.memory, cpu }
     }

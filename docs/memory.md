@@ -99,7 +99,7 @@ a doubling would need a new buffer while the old is held, when a process
 frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
 bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
 the host reads from the metadata's header for `small_pages_end`
-(`picobox::image`), which it hands the VMM. Left as the
+(`picobox_host::image`), which it hands the VMM. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).

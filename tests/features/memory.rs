@@ -2,7 +2,7 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use picobox::{Exit, Ran, Run, Vm};
+use picobox_host::{Exit, Ran, Run, Vm};
 use picobox_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
@@ -409,7 +409,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
-        assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
@@ -463,7 +463,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.source.input.is_empty() {
-        assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -483,7 +483,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
@@ -522,7 +522,7 @@ fn a_hard_linked_image_file_is_freed() {
     use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
-        picobox::store::image(&picobox::store::data_dir(), &reference("python")).unwrap();
+        picobox_host::store::image(&picobox_host::store::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
@@ -561,7 +561,8 @@ print(mapped, same, free() - before)";
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
-    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let env =
+        [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
     let out = vm_console(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
@@ -596,10 +597,10 @@ fn refused(code: &[u8]) -> String {
     std::fs::remove_file(&path).unwrap();
     let len = code.len().next_multiple_of(4096);
     std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
-    let mut image = picobox::image(image(&reference("busybox")), memory).unwrap();
+    let mut image = picobox_host::image(image(&reference("busybox")), memory).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match picobox::run(&mut vm, &mut picobox::Live::new(Captured::default())).unwrap() {
+    match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Refused(why)) => why,
         ran => panic!("{ran:?}"),
     }
@@ -743,7 +744,7 @@ fn mappings_are_its_own(vm: &Vm) {
 fn the_kernel_is_mapped_not_copied() {
     let mut vm = boot(image(&reference("busybox")), &["/bin/true"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     let smaps = smaps(&vm);
     let mut lines = smaps.lines().skip_while(|l| !kernel_file(l));
     assert!(lines.next().is_some(), "no mapping of the kernel's file:\n{smaps}");
@@ -760,7 +761,7 @@ fn the_kernel_is_mapped_not_copied() {
 
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
 /// memory in its mappings of the image's files (smaps' header lines with
-/// a path), not the kernel's (`picobox::kernel`), whose writes are RAM's.
+/// a path), not the kernel's (`picobox_host::kernel`), whose writes are RAM's.
 fn image_copies(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     let mut file = false;
@@ -789,7 +790,7 @@ fn the_console_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = picobox::journal::Header { image: String::new(), run };
+    let header = picobox_host::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
     for console in [false, true] {
@@ -799,7 +800,7 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 }
 
 /// Whether `line` (an smaps header's, or its path) ends in the kernel's
-/// file (`picobox::kernel`), mapped into its slot.
+/// file (`picobox_host::kernel`), mapped into its slot.
 fn kernel_file(line: &str) -> bool {
-    line.ends_with(&format!("/kernel/{}", picobox::KERNEL_DIGEST))
+    line.ends_with(&format!("/kernel/{}", picobox_host::KERNEL_DIGEST))
 }

@@ -321,7 +321,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "picobox"
+name = "picobox-abi"
+version = "0.1.0"
+
+[[package]]
+name = "picobox-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "flate2",
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "picobox-py",
+ "picobox-tests",
+ "serde",
+ "serde_json",
+ "tar",
+ "toml",
+]
+
+[[package]]
+name = "picobox-cli"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "serde_json",
+ "tar",
+]
+
+[[package]]
+name = "picobox-host"
 version = "0.1.0"
 dependencies = [
  "flate2",
@@ -338,38 +370,6 @@ dependencies = [
  "serde_json",
  "tar",
  "ureq",
-]
-
-[[package]]
-name = "picobox-abi"
-version = "0.1.0"
-
-[[package]]
-name = "picobox-bench"
-version = "0.1.0"
-dependencies = [
- "clap",
- "flate2",
- "libc",
- "picobox",
- "picobox-abi",
- "picobox-py",
- "picobox-tests",
- "serde",
- "serde_json",
- "tar",
- "toml",
-]
-
-[[package]]
-name = "picobox-cli"
-version = "0.1.0"
-dependencies = [
- "libc",
- "picobox",
- "picobox-abi",
- "serde_json",
- "tar",
 ]
 
 [[package]]
@@ -400,7 +400,7 @@ dependencies = [
 name = "picobox-py"
 version = "0.1.0"
 dependencies = [
- "picobox",
+ "picobox-host",
  "pyo3",
 ]
 
@@ -416,9 +416,9 @@ name = "picobox-tests"
 version = "0.1.0"
 dependencies = [
  "libc",
- "picobox",
  "picobox-abi",
  "picobox-cli",
+ "picobox-host",
  "picobox-image",
  "picobox-py",
  "picobox-syscall-programs",

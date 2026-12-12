@@ -29,7 +29,7 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 pub const SEC: u64 = 1_000_000_000;
 
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
-#[repr(C)] // `monotonic` first: the host's trace reads it (picobox/src/profile.rs)
+#[repr(C)] // `monotonic` first: the host's trace reads it (picobox-host/src/profile.rs)
 struct Clock {
     /// Time since boot: it advances 1 µs per read, so loops waiting for
     /// time to pass still finish, and jumps to the end of a sleep or

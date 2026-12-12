@@ -73,7 +73,7 @@ static FRAMES: Global<Frames> =
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
 /// The frames handed out so far, counted in debug builds only (0 in
-/// release), for the host's syscall trace (`picobox/src/profile.rs`),
+/// release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
 pub static FRAMES_TAKEN: Global<u64> = Global::new(0);

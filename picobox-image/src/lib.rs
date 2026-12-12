@@ -26,7 +26,7 @@
 //! converted again.
 //!
 //! The formats have no magic or version: the host's cache names them
-//! (picobox/src/store.rs), and only this build writes and reads them.
+//! (picobox-host/src/store.rs), and only this build writes and reads them.
 //!
 //! A layer's metadata (`layer`, made from its changeset, in memory, for `merge`)
 //! is an image's (meta.rs), but for what only layers have: a file's `off`

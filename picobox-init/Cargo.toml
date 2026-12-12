@@ -5,9 +5,9 @@ edition.workspace = true
 
 # The guest's init, /pbox-init (docs/running.md, "init"): a static
 # program built for the bare-metal target, as the test programs are, which
-# picobox embeds (its Cargo.toml's artifact dependency) as a file of our
+# picobox-host embeds (its Cargo.toml's artifact dependency) as a file of our
 # layer, and the kernel boots as pid 1. Its library is the control
-# protocol's format, which picobox's host side writes and reads too.
+# protocol's format, which picobox-host's host side writes and reads too.
 
 [dependencies]
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["errno", "general", "ioctl", "no_std"] }

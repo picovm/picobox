@@ -1,5 +1,5 @@
 [package]
-name = "picobox"
+name = "picobox-host"
 version.workspace = true
 edition.workspace = true
 

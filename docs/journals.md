@@ -155,7 +155,7 @@ files), so a parent found shorter than the end is "cut short".
 
 A journal is never written over: `pbox run --journal FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name",
-`picobox::env::plan`; a FIFO can be recorded to, as it holds nothing to point
+`picobox_host::env::plan`; a FIFO can be recorded to, as it holds nothing to point
 at, but a journal recorded to one can't be branched), and a branch's journal takes a new name. So what points at a
 journal, a branch beside it or a checkpoint anywhere, finds its prefix
 as it was for as long as the journal is there
@@ -173,7 +173,7 @@ A live environment's journal is named in full (from `pbox run -d
 An index in a journal is a count of its events: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `pbox replay <journal> --at
-<index>` (`picobox::env::replay`) makes a snapshot of the recorded
+<index>` (`picobox_host::env::replay`) makes a snapshot of the recorded
 environment as it was after that many events: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of

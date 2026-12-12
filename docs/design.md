@@ -47,7 +47,7 @@ Three interfaces cross the boundaries, each named for what it is:
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
-  (`picobox::env`, `running.md`);
+  (`picobox_host::env`, `running.md`);
 - **the exec protocol**: the server to our init, on CONTROL, for what
   runs (`picobox-init`, `running.md`).
 
@@ -312,7 +312,7 @@ the code; restore and replay each give back a snapshot: the one a
 checkpoint was written from, or the state a recording passed at the
 index:
 
-| Pair | Keep | Use | Host (`picobox/src/env/`) | VMM |
+| Pair | Keep | Use | Host (`picobox-host/src/env/`) | VMM |
 |---|---|---|---|---|
 | snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
 | checkpoint & restore | `pbox checkpoint`: a snapshot (or a live environment) → bytes | `pbox restore`: bytes → a snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | the same `Frozen`, written and read |
@@ -386,17 +386,17 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox/src/respond.rs` |
+| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox-host/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox/src/respond.rs` |
-| `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox/src/{store,import}.rs` |
-| `journals.md` | record and replay | `picobox/src/journal.rs` |
-| `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox/src/profile.rs`, `picobox/src/symbols.rs` |
-| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; the Python binding, seeing a GUI program | `picobox`, `picobox-cli`, `picobox-py` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox-host/src/respond.rs` |
+| `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
+| `journals.md` | record and replay | `picobox-host/src/journal.rs` |
+| `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
+| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; the Python binding, seeing a GUI program | `picobox-host`, `picobox-cli`, `picobox-py` |
 | `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |

@@ -1,12 +1,12 @@
-//! All a guest hands the VMM, from any bytes (picobox/tests/fuzz), and
-//! picobox's responses to it (picobox/src/respond.rs, by path: the fuzz can't
-//! depend on the picobox crate, whose build.rs refuses a RUSTFLAGS such as
+//! All a guest hands the VMM, from any bytes (picobox-host/tests/fuzz), and
+//! picobox-host's responses to it (picobox-host/src/respond.rs, by path: the fuzz can't
+//! depend on the picobox-host crate, whose build.rs refuses a RUSTFLAGS such as
 //! the sanitizer's), its sockets all closed once the VM is gone.
 #![no_main]
 
-#[path = "../../picobox/src/respond.rs"]
+#[path = "../../picobox-host/src/respond.rs"]
 mod respond;
-#[path = "../../picobox/tests/fuzz/mod.rs"]
+#[path = "../../picobox-host/tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {

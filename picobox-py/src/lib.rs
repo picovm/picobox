@@ -1,11 +1,11 @@
 //! picobox's Python binding: `picobox.Env` and `picobox.Snapshot`
-//! over `picobox::env`, the client `pbox` itself is (docs/running.md,
+//! over `picobox_host::env`, the client `pbox` itself is (docs/running.md,
 //! "Python"). A start spawns `pbox` (a fork inside a Python process of
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's API socket; everything else
 //! is a request on that socket, in this process.
 
-use picobox::env;
+use picobox_host::env;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -74,7 +74,7 @@ struct Ran {
 #[pyfunction]
 fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
     let loads = py.import("json")?.getattr("loads")?;
-    let all = env::list(&picobox::store::data_dir())?;
+    let all = env::list(&picobox_host::store::data_dir())?;
     all.iter().map(|status| loads.call1((status.json().to_string(),))).collect()
 }
 
@@ -83,7 +83,7 @@ impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
     #[staticmethod]
     fn open(name: &str) -> PyResult<Env> {
-        Ok(Env::of(env::Env::open(&picobox::store::data_dir(), name).map_err(ended)?))
+        Ok(Env::of(env::Env::open(&picobox_host::store::data_dir(), name).map_err(ended)?))
     }
 
     #[getter]
@@ -317,7 +317,7 @@ fn kept(py: Python<'_>, args: &[std::ffi::OsString]) -> PyResult<Snapshot> {
             return Err(Error::new_err(String::from_utf8_lossy(&made.stderr).trim().to_owned()));
         }
         let name = String::from_utf8_lossy(&made.stdout);
-        let snapshot = env::Snapshot::open(&picobox::store::data_dir(), name.trim());
+        let snapshot = env::Snapshot::open(&picobox_host::store::data_dir(), name.trim());
         Ok(Snapshot { snapshot: snapshot.map_err(ended)? })
     })
 }
@@ -364,7 +364,7 @@ fn started(
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env = env::Env::open(&picobox::store::data_dir(), name.trim()).map_err(ended)?;
+        let env = env::Env::open(&picobox_host::store::data_dir(), name.trim()).map_err(ended)?;
         if detach {
             server.wait()?; // `pbox run -d` exits once the environment is up
             return Ok(Env::of(env));
