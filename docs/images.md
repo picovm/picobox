@@ -64,7 +64,7 @@ registries that let anyone pull without a token (Microsoft's,
 reads a reference as docker does (`busybox` is
 `docker.io/library/busybox:latest`; a first part with a `.` or `:`, or
 `localhost`, is a registry; a tag follows the last `:` after the last
-`/`), takes a pull token from Docker Hub (or an anonymous one from GitHub), and fetches the linux/amd64 manifest (from a multi-platform index), stored as
+`/`, and is dropped beside a digest, `name:tag@sha256:...`), takes a pull token from Docker Hub (or an anonymous one from GitHub), and fetches the linux/amd64 manifest (from a multi-platform index), stored as
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and

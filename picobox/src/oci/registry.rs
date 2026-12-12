@@ -46,7 +46,11 @@ impl Reference {
         // A tag follows the last `:` after the last `/` (`localhost:5000/x`'s is a port).
         let tagged = reference.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
         let (name, version) = match reference.split_once('@') {
-            Some(pinned) => pinned,
+            // A tag beside the digest (`name:tag@digest`) is dropped, as docker's.
+            Some((name, digest)) => {
+                let untagged = name.rsplit_once(':').filter(|(_, tag)| !tag.contains('/'));
+                (untagged.map_or(name, |(name, _)| name), digest)
+            }
             None => tagged.unwrap_or((reference, "latest")),
         };
         let (registry, name) = match name.split_once('/') {
@@ -271,6 +275,12 @@ mod tests {
             full(&format!("busybox@{digest}")),
             format!("docker.io/library/busybox@{digest}")
         );
+        // A tag beside a digest, as Polyglot's pinned FROMs have it: the digest
+        // names it, as docker's.
+        let pinned = format!("docker.io/library/buildpack-deps@{digest}");
+        assert_eq!(full(&format!("buildpack-deps:jammy@{digest}")), pinned);
+        let port = format!("localhost:5000/x@{digest}");
+        assert_eq!(full(&format!("localhost:5000/x:v1@{digest}")), port);
         for bad in ["", "../x", "x/../y", "x/.y", "x:", "x:a b", "x@sha256:ab", "x@sha256:AB"] {
             assert!(qualified(bad).is_err(), "{bad}");
         }
