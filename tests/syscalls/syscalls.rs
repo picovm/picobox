@@ -1035,6 +1035,15 @@ fn a_terminal_removes_only_its_own_name() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// /dev/ptmx opened with /dev/pts a link to it is ENOTDIR (20): see
+/// ptmxlink.rs.
+#[test]
+fn ptmx_with_pts_a_link_to_it_is_enotdir() {
+    let out = run_in_vm(&program("ptmxlink"));
+    let expected = "/dev/ptmx, /dev/pts a link to it: -20\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// A chain of 20,000 socketpairs, each passed inside the next, drops
 /// with its last close without overflowing the kernel's stack: see
 /// scmchain.rs.

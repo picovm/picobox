@@ -366,10 +366,15 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
+    // /dev/ptmx opens with no borrow of it held: its walk to the new
+    // /dev/pts/N may lead back to it (a link a program made there).
+    if matches!(inode.borrow().body, Body::Dev(DEV_PTMX)) {
+        let master = Target::Pty(crate::pty::open_master()?);
+        return install(open_file(master, kept), 0, cloexec);
+    }
     let object = match &mut inode.borrow_mut().body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags))),
-        Body::Dev(DEV_PTMX) => Some(Target::Pty(crate::pty::open_master()?)),
         Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
         Body::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens

@@ -344,7 +344,8 @@ Pseudo-terminals (`pty.rs`): opening /dev/ptmx (5:2) makes one, its
 terminal /dev/pts/N (136:N), named until both ends close (then
 removed if that path still names it: a program may have put a file
 there, or moved /dev away; with /dev/pts gone, opening /dev/ptmx is
-`ENOENT`, and one that finds a file at its name is `EEXIST`). A
+`ENOENT`, with /dev/pts a file or a link to one (/dev/ptmx) `ENOTDIR`,
+and one that finds a file at its name is `EEXIST`). A
 pseudo-terminal is two pipes, what is typed and what is shown, each end
 an object (`Target::Pty`) holding a pipe's ends to read and poll, its
 fstat a character device's (the master /dev/ptmx's number, the terminal
