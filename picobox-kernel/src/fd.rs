@@ -334,7 +334,7 @@ impl Drop for Fd {
         let pid = process::process().pid;
         let run = run_of(locks, ino);
         if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
-            sched::wake(Key::Object(ino));
+            sched::wake(Key::Object(ino), sched::Wake::Sync);
         }
     }
 }
@@ -431,7 +431,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             if l_type != F_UNLCK {
                 locks.insert(run.start, Lock { ino, pid, start, end, write });
             }
-            sched::wake(Key::Object(ino)); // one let go, or made a read lock
+            sched::wake(Key::Object(ino), sched::Wake::Sync); // one let go, or made a read lock
             Ok(0)
         }
     }

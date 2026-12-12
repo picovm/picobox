@@ -137,9 +137,26 @@ from its own frame; with the FPU, SSE, and AVX state
 `arch_prctl` keeps them there as it sets them, so a switch only writes
 them back), that is all of its CPU state, kept with a copy of its
 registers while it is off the CPU (`arch::Context`, the thread's
-`context`). After each syscall, if
-the current thread can't go on (blocked, parked, exited, or it
-yielded), the next one that can runs, round robin: the threads that
+`context`). After each syscall, a thread goes on unless it has a reason
+to switch. The six reasons are this document's grouping; the code keeps
+one flag for the first three, that the thread gave way (`Sched.yielded`),
+beside its `Run`, the slice's count, and the signal and alarm check
+(`sched::syscall_done`):
+
+| Reason | When | Then |
+|---|---|---|
+| Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle`) for the host channels others await, that time passing |
+| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_to_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
+| Handoff | it woke a futex waiter (`FUTEX_WAKE`: `sched::Wake::Handoff`; every other wake is `Wake::Sync`, named after Linux's `WF_SYNC`, which never preempts) | as Yield, the woken first, as Linux's wakeup preemption: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
+| Block | it can't go on: blocked, parked, or exited | the next that can, or `idle` until one can |
+| Slice | 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp, which moves time as one does, counts as one: `rdtsc_done`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
+| Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
+
+Giving way (the first three) takes the yielded path even if the thread
+also can't go on (an exit wakes its `clear_child_tid` waiter); and the
+slice's look is taken whenever the count is up, a thread that gave way
+at its slice's end looking too. The next thread is chosen round robin:
+the threads that
 can run, but the running one, wait in a run queue (`Sched.queue`, as Linux's
 runqueue), joining its end as they come to (made, woken by a change
 or an unpark, sent a signal, past their deadline, or switched from while
@@ -149,32 +166,13 @@ one that can't any more by its turn (it exited, or another thread took
 its signal) is passed over, and an exited thread's slot is free only
 once out of the queue. Switching to
 a thread in another address space loads its page tables. Nearly always
-nothing is due, and the exit path (`sched::syscall_done`, the thread
-found once) sees that in a few tests (the thread ready, no signal it
-doesn't block pending, no alarm due, no yield, the slice not up);
-otherwise it calls `reschedule`, kept out of line so the common case
+there is no reason, and the exit path (`sched::syscall_done`, the thread
+found once) sees that in a few tests; otherwise it calls `reschedule`,
+kept out of line so the common case
 needs none of its frame, and then `signal::deliver`, which goes on to
-the next thread whenever a signal kills the current one, in a loop. A
-thread that
-wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
-does: without it, a waker that computes on without syscalls kept them
-waiting, and node ran twice the instructions, its optimizing compiler's
-thread never getting to run. A `poll`, `select` or `epoll_wait` (and
-their `p` forms) with a zero timeout that finds nothing ready yields
-too, if another thread is queued (`sched::yield_to_others`). A pipe
-write doesn't yield to the reader it wakes, so a poller spinning for
-another's write ran out its slice each handoff: LMbench's `benchmp`
-child, polling its pipe for its parent's bytes, reran its setup 263
-times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`:
-up to 995 polls a handoff before, one after). A lone poller goes on
-without yielding, as a yield with nothing else to run would wait
-`YIELD_WAIT` (`handoff.rs` times 100 such polls). A thread queued may
-no longer be able to run (it exited); then the poller waits it once.
-And a thread that doesn't block lets the
-others run after 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp,
-which moves time as one does, counts as one: `rdtsc_done`), as Linux would preempt it,
-and there the scheduler looks, without waiting, at the host channels
-blocked threads await (`sched::poll_blocked`):
+the next thread whenever a signal kills the current one, in a loop.
+
+The slice is what lets a stuck reader's writer run:
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
 (SWE-bench's sphinx tasks run their tests through tox). The look is

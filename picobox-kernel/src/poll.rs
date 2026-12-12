@@ -289,7 +289,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(Key::Object(ino));
+    sched::wake(Key::Object(ino), sched::Wake::Sync);
     Ok(0)
 }
 
@@ -400,7 +400,7 @@ impl EventFd {
         let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
-        sched::wake(Key::Object(self.ino));
+        sched::wake(Key::Object(self.ino), sched::Wake::Sync);
         Ok(bytes.len())
     }
 

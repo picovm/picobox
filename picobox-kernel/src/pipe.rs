@@ -210,13 +210,13 @@ impl Drop for PipeEnds {
     fn drop(&mut self) {
         if let Some(rx) = &self.rx {
             *rx.borrow_mut().readers.as_mut().unwrap() -= 1;
-            sched::wake(rx.borrow().write_side());
-            sched::wake(rx.borrow().read_side());
+            sched::wake(rx.borrow().write_side(), sched::Wake::Sync);
+            sched::wake(rx.borrow().read_side(), sched::Wake::Sync);
         }
         if let Some(tx) = &self.tx {
             *tx.borrow_mut().writers.as_mut().unwrap() -= 1;
-            sched::wake(tx.borrow().read_side());
-            sched::wake(tx.borrow().write_side());
+            sched::wake(tx.borrow().read_side(), sched::Wake::Sync);
+            sched::wake(tx.borrow().write_side(), sched::Wake::Sync);
         }
     }
 }
@@ -346,7 +346,7 @@ impl PipeEnds {
         }
         if writer_may_wait {
             pipe.reads += 1;
-            sched::wake(room);
+            sched::wake(room, sched::Wake::Sync);
         }
         Ok((said, passed))
     }
@@ -442,6 +442,6 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
         messages.push_back(Message { len: n, files, cred: process::ucred() });
     }
     pipe.writes += 1;
-    sched::wake(pipe.read_side());
+    sched::wake(pipe.read_side(), sched::Wake::Sync);
     Ok(n)
 }

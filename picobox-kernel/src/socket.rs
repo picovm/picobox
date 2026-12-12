@@ -281,7 +281,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             Rc::new(RefCell::new(conn))
         }
     };
-    sched::wake(sched::Key::PipeRoom(s.ino)); // room for a connect
+    sched::wake(sched::Key::PipeRoom(s.ino), sched::Wake::Sync); // room for a connect
     if addr != 0 {
         user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
@@ -708,7 +708,7 @@ impl Drop for Socket {
     fn drop(&mut self) {
         // A connect waiting for room finds no listener now: refused.
         if matches!(self.state, State::Listening { .. }) {
-            sched::wake(sched::Key::PipeRoom(self.ino));
+            sched::wake(sched::Key::PipeRoom(self.ino), sched::Wake::Sync);
         }
         let Some(Addr::Inet(at)) = &self.local else { return };
         let bound = BOUND.get();
@@ -875,7 +875,7 @@ fn connect_inside(
     *connections += 1;
     let client_ends = PipeEnds::open(Some(&to_client), Some(&to_server));
     s.state = State::Connected { ends: client_ends, peer, cred: *cred };
-    sched::wake(sched::Key::Object(l.ino));
+    sched::wake(sched::Key::Object(l.ino), sched::Wake::Sync);
     Ok(())
 }
 

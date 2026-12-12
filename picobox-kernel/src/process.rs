@@ -15,7 +15,7 @@
 
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
-use crate::sched::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, unpark};
+use crate::sched::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
@@ -413,7 +413,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.context = Context::default();
     t.context.restore_fpu_and_bases();
-    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64));
+    unpark(Key::Vfork(p.pid), 1, Ok(p.pid as u64), Wake::Sync);
 }
 
 /// The wait status of a process that exited with `code`.
@@ -450,7 +450,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     p.state = State::Zombie(status);
     // Before `processes()`, which takes `p` again.
     let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
-    unpark(Key::Vfork(pid), 1, Ok(pid as u64));
+    unpark(Key::Vfork(pid), 1, Ok(pid as u64), Wake::Sync);
     // Its children go to pid 1, which hears of those ended already, as
     // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
     // it waits for); then its parent hears of it. Each child is reaped now
@@ -464,7 +464,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         if signal::sigchld(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
-        sched::wake(Key::Process(parent));
+        sched::wake(Key::Process(parent), sched::Wake::Sync);
     }
     Ok(0)
 }

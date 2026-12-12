@@ -48,7 +48,9 @@ struct Sched {
     last_wait: Cell<u32> = Cell::new(0),
     /// Bumped by anything that may unblock a thread (`wake`).
     wakes: Cell<u64> = Cell::new(0),
-    /// The running thread gave the CPU away (sched_yield): others go first.
+    /// The running thread gave the CPU away (sched_yield, an idle poll's
+    /// `yield_to_others`, a `Wake::Handoff` that woke someone): others go
+    /// first.
     yielded: Cell<bool> = Cell::new(false),
     /// Syscalls since the host channels were last looked at (`poll_blocked`),
     /// whichever threads made them (see `SLICE`).
@@ -219,9 +221,23 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 /// What `key` names changed (a pipe written, or read where a writer may
 /// lack room, an eventfd written, a host channel ready, an epoll's set):
 /// the blocked threads waiting on it look again.
-pub fn wake(key: Key) {
+pub fn wake(key: Key, how: Wake) {
     SCHED.wakes.update(|n| n + 1);
-    wake_waiters(key, u64::MAX, rouse);
+    wake_waiters(key, u64::MAX, how, rouse);
+}
+
+/// What a wake asks of the waker. Named after Linux's: there a pipe's or
+/// a socket's wake is a sync one (WF_SYNC: the waker sleeps soon, so the
+/// woken don't preempt it), a futex's not, and in no version has a sync
+/// wake preempted at once.
+#[derive(Clone, Copy)]
+pub enum Wake {
+    /// The woken join the queue; the waker goes on.
+    Sync,
+    /// The woken go first, if any (`Sched.yielded`), as with Linux's
+    /// wakeup preemption: a waker that computes without syscalls would
+    /// otherwise starve them (V8's compiler threads).
+    Handoff,
 }
 
 /// Thread `i` may run now: it joins the run queue's end, unless it is
@@ -253,7 +269,7 @@ fn rouse(i: usize) -> bool {
 /// `woken` is called for up to `n` threads waiting on `key`, the first to
 /// wait first, each then out of the list: how many it took (it says
 /// whether it did). The list's stale waiters go as it is walked.
-fn wake_waiters(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
+fn wake_waiters(key: Key, n: u64, how: Wake, mut woken: impl FnMut(usize) -> bool) -> u64 {
     let mut count = 0;
     SCHED.waiters.get()[bucket(key)].retain(|w| {
         let live = live(&TASKS.get().threads, w);
@@ -263,6 +279,11 @@ fn wake_waiters(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
         }
         live && !wake
     });
+    if let Wake::Handoff = how
+        && count > 0
+    {
+        SCHED.yielded.set(true);
+    }
     count
 }
 
@@ -662,19 +683,14 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
 
 /// Wake up to `n` threads waiting on `futex`.
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
-    let woken = unpark(Key::Futex(futex), n, Ok(0));
-    // The woken go first, as with Linux's wakeup preemption: a waker that
-    // computes without syscalls would otherwise starve them (V8's compiler
-    // threads).
-    SCHED.yielded.update(|yielded| yielded || woken > 0);
-    woken
+    unpark(Key::Futex(futex), n, Ok(0), Wake::Handoff)
 }
 
 /// Wake up to `n` threads parked on `what`, the first to park first, their
 /// syscall returning `ret`: how many. One waiting is never the running
 /// thread, as no other runs before it is switched from.
-pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
-    wake_waiters(what, n, |i| {
+pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>, how: Wake) -> u64 {
+    wake_waiters(what, n, how, |i| {
         let t = &mut TASKS.get().threads[i];
         // An entry whose number matches after `Thread.wait_id` wrapped may be
         // an older wait's: only a thread parked on `what` is its waiter.
