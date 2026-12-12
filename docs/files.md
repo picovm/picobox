@@ -356,7 +356,20 @@ place of a table of 64-byte slots; a proposal, not built):
 1. **The image** has a 64-byte `Dinode`, the struct the kernel uses too,
    holding a directory's parent (+24 bytes an inode: python's index +135
    KB on 442 KB). The kernel's own /dev and an empty /proc are a layer
-   beneath the image's (the importer's, as `import::etc` is).
+   beneath the image's (approved, 2026-11-12): a base layer, converted
+   once as `import::etc` is (which stays on top), the oldest layer, so an
+   image's own /dev entries and whiteouts win. It holds /dev's null,
+   zero, random, and urandom as character devices (0666, numbers 1:3,
+   1:5, 1:8, 1:9), shm (01777), the fd, stdin, stdout, and stderr links
+   into /proc/self/fd, and /proc, empty. A device inode is S_IFCHR with
+   its number in `off` (`st_rdev`); `from_image` makes `Kind::Dev` of a
+   known number, and an unknown one is ENXIO at open, logged as missing.
+   `fs::init` records /proc's inode number, where step (4)'s one router
+   for /proc takes over the walk. An image whose /dev is opaque
+   hides ours (docker mounts over it): a known difference then. Boot names
+   nothing: `dev::init`, `procfs::init`, `name_all`, and `proc::started`
+   go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
+   about -35 lines, the host about +20.
 2. **`SLOT`**: one u32 per inode number at a fixed address, host-zeroed
    (as `frame::REFS` is): 0 is "the image's record" (or, for a number
    the run made, dead); anything else an index into `UPPER`. Numbers the
