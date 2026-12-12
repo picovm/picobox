@@ -5,11 +5,11 @@
 //! Each case's run goes to target/tmp/<tier>/<image>-<name>.out (its
 //! output, exit, and what the kernel lacked; and .want beside it, what it
 //! expected, if it failed), and the tier's table to target/tmp/<tier>.md.
-//! `NOOK_CASE=<part of image/name>` runs only the cases it names, slow ones
-//! too: `NOOK_CASE=golang cargo test --release --test commands`.
+//! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
+//! too: `PBOX_CASE=golang cargo test --release --test commands`.
 
 use crate::{Outcome, image, root, vm_console};
-use kernook::Exit;
+use picobox::Exit;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,13 +61,13 @@ fn cases(tier: &str, json: &str) -> Vec<Case> {
     cases
 }
 
-/// A case's name, as NOOK_CASE matches it and its output file is named.
+/// A case's name, as PBOX_CASE matches it and its output file is named.
 fn full_name(case: &Case) -> String {
     format!("{}/{}", case.image, case.name)
 }
 
 /// A tier's test: its cases (all but the slow, or with `slow` the slow
-/// ones; or those NOOK_CASE names), all at once, each named uniquely.
+/// ones; or those PBOX_CASE names), all at once, each named uniquely.
 pub fn check(tier: &str, json: &str, slow: bool) {
     let cases = cases(tier, json);
     let mut names: Vec<String> = cases.iter().map(full_name).collect();
@@ -75,7 +75,7 @@ pub fn check(tier: &str, json: &str, slow: bool) {
     let all = names.len();
     names.dedup();
     assert_eq!(names.len(), all, "two cases share a name");
-    match (std::env::var("NOOK_CASE"), slow) {
+    match (std::env::var("PBOX_CASE"), slow) {
         (Ok(only), false) => run(tier, cases, |c| full_name(c).contains(&only)),
         (Ok(_), true) => {} // the named cases ran in the other
         (Err(_), slow) => run(tier, cases, |c| c.slow == slow),

@@ -1,0 +1,10 @@
+[package]
+name = "picobox-abi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

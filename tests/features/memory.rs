@@ -2,8 +2,8 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use kernook::{Exit, Ran, Run, Vm};
-use kernook_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
+use picobox::{Exit, Ran, Run, Vm};
+use picobox_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -409,7 +409,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.source.input.is_empty() {
-        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
@@ -463,7 +463,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.source.input.is_empty() {
-        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+        assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -483,7 +483,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
@@ -519,10 +519,10 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 /// host's disk.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use kernook_tests::{Content::*, layer_of, vm_console, with_meta};
+    use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),
@@ -561,7 +561,7 @@ print(mapped, same, free() - before)";
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
     let out = vm_console(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
@@ -585,7 +585,7 @@ fn refused(code: &[u8]) -> String {
     let boot = run.boot_block(0, false);
     // The "kernel" in a file, page-padded, as a VM maps it (`Vm::new`).
     let thread = std::thread::current().id();
-    let path = std::env::temp_dir().join(format!("nook-refused-{}-{thread:?}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pbox-refused-{}-{thread:?}", std::process::id()));
     let mut file = std::fs::File::options()
         .read(true)
         .write(true)
@@ -596,10 +596,10 @@ fn refused(code: &[u8]) -> String {
     std::fs::remove_file(&path).unwrap();
     let len = code.len().next_multiple_of(4096);
     std::io::Write::write_all(&mut file, &[code, &vec![0; len - code.len()]].concat()).unwrap();
-    let mut image = kernook::image(image(&reference("busybox")), memory).unwrap();
+    let mut image = picobox::image(image(&reference("busybox")), memory).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match kernook::run(&mut vm, &mut kernook::Live::new(Captured::default())).unwrap() {
+    match picobox::run(&mut vm, &mut picobox::Live::new(Captured::default())).unwrap() {
         Ran::Exited(Exit::Refused(why)) => why,
         ran => panic!("{ran:?}"),
     }
@@ -614,7 +614,7 @@ fn refused(code: &[u8]) -> String {
 #[test]
 fn a_write_to_the_image_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
-    code.extend((kernook_abi::DIRECT_MAP + (64 << 20)).to_le_bytes());
+    code.extend((picobox_abi::DIRECT_MAP + (64 << 20)).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let why = refused(&code);
     assert!(why.contains("an exit no guest of ours makes: MmioWrite"), "{why}");
@@ -630,7 +630,7 @@ fn an_msr_not_the_guests_is_refused() {
     let rdmsr = |msr: u32| [&[0xb9][..], &msr.to_le_bytes(), &[0x0f, 0x32, 0xf4]].concat(); // mov ecx; rdmsr; hlt
     let why = refused(&rdmsr(0x1b));
     assert!(why.contains("X86Rdmsr"), "{why}");
-    let why = refused(&rdmsr(kernook_abi::MSR_LSTAR));
+    let why = refused(&rdmsr(picobox_abi::MSR_LSTAR));
     assert!(why.contains("Hlt"), "{why}");
     const EFER: u32 = 0xc000_0080;
     let mut wrmsr = [&[0xb9][..], &EFER.to_le_bytes()].concat(); // mov ecx, EFER
@@ -645,7 +645,7 @@ fn an_msr_not_the_guests_is_refused() {
 #[test]
 fn a_request_the_kernel_never_makes_is_refused() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the request's op, in the direct map
-    code.extend((kernook_abi::DIRECT_MAP + kernook_abi::HYPERCALL_AREA.0).to_le_bytes());
+    code.extend((picobox_abi::DIRECT_MAP + picobox_abi::HYPERCALL_AREA.0).to_le_bytes());
     code.extend([0xc7, 0x00, 99, 0, 0, 0]); // mov dword [rax], 99
     code.extend([0xba, 0x10, 0, 0, 0, 0xb8, 16, 0, 0, 0]); // mov edx, the port; mov eax, a head's length
     code.extend([0xef, 0xf4]); // out dx, eax; hlt
@@ -658,7 +658,7 @@ fn a_request_the_kernel_never_makes_is_refused() {
 /// trip between two takes 24% fewer guest cycles.
 #[test]
 fn kernel_pages_are_global() {
-    use kernook_abi::*;
+    use picobox_abi::*;
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
@@ -743,7 +743,7 @@ fn mappings_are_its_own(vm: &Vm) {
 fn the_kernel_is_mapped_not_copied() {
     let mut vm = boot(image(&reference("busybox")), &["/bin/true"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
+    assert_eq!(picobox::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     let smaps = smaps(&vm);
     let mut lines = smaps.lines().skip_while(|l| !kernel_file(l));
     assert!(lines.next().is_some(), "no mapping of the kernel's file:\n{smaps}");
@@ -760,7 +760,7 @@ fn the_kernel_is_mapped_not_copied() {
 
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
 /// memory in its mappings of the image's files (smaps' header lines with
-/// a path), not the kernel's (`kernook::kernel`), whose writes are RAM's.
+/// a path), not the kernel's (`picobox::kernel`), whose writes are RAM's.
 fn image_copies(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     let mut file = false;
@@ -789,7 +789,7 @@ fn the_console_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = kernook::journal::Header { image: String::new(), run };
+    let header = picobox::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
     for console in [false, true] {
@@ -799,7 +799,7 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 }
 
 /// Whether `line` (an smaps header's, or its path) ends in the kernel's
-/// file (`kernook::kernel`), mapped into its slot.
+/// file (`picobox::kernel`), mapped into its slot.
 fn kernel_file(line: &str) -> bool {
-    line.ends_with(&format!("/kernel/{}", kernook::KERNEL_DIGEST))
+    line.ends_with(&format!("/kernel/{}", picobox::KERNEL_DIGEST))
 }

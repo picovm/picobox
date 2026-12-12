@@ -1,10 +1,10 @@
 # The kernel
 
-`kernook-kernel` is a small Linux-compatible kernel, `no_std` Rust, that
+`picobox-kernel` is a small Linux-compatible kernel, `no_std` Rust, that
 runs unmodified Linux programs: it implements the syscalls real programs
 use, as they use them, and nothing else. It trusts the program (it is not
 the boundary: see `vmm.md`), which keeps it simple. Its files, in
-`kernook-kernel/src`, each with its job and the document that explains it:
+`picobox-kernel/src`, each with its job and the document that explains it:
 
 | File | Job | Document |
 |---|---|---|
@@ -43,7 +43,7 @@ is called through its module (`fs::lookup`), except a few small helpers
 functions (abi's `read_head`), and the state
 accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
-(`use kernook_abi::*`); and an inline path (`crate::fs::Inode` written
+(`use picobox_abi::*`); and an inline path (`crate::fs::Inode` written
 in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet (a known gap: imports not yet by the rule).
 
@@ -139,7 +139,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook/src/profile.rs`) | boot |
+| Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox/src/profile.rs`) | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
@@ -300,15 +300,15 @@ protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel writes its console only
 when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
-for `nook run --console`, the benchmark runners, and the tests; otherwise
+for `pbox run --console`, the benchmark runners, and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The console
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,
 and past them logs each line every time it comes), so
 it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
-is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
+is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`kernook/src/profile.rs`, `vmm.md`), so the
+reads the line from guest memory (`picobox/src/profile.rs`, `vmm.md`), so the
 kernel runs and allocates the same traced or not (`debugging.md`).
 
 

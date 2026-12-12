@@ -13,7 +13,7 @@ jobs:
       # flattening them again is quick.
       - uses: actions/cache@v6
         with:
-          path: ~/.local/share/kernook/oci
+          path: ~/.local/share/picobox/oci
           key: oci-${{ hashFiles('tests/commands/commands.json', 'tests/apps/apps.json', 'tests/features/images.rs') }}
           restore-keys: oci-
       # test.sh's tiers, a step each, each run even if one before failed

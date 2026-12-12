@@ -1,0 +1,13 @@
+[package]
+name = "picobox-guest"
+version.workspace = true
+edition.workspace = true
+
+# The guest's init, /kernook-init (docs/running.md, "init"): a static
+# program built for the bare-metal target, as the test programs are, which
+# picobox embeds (its Cargo.toml's artifact dependency) as a file of our
+# layer, and the kernel boots as pid 1. Its library is the control
+# protocol's format, which picobox's host side writes and reads too.
+
+[dependencies]
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["errno", "general", "ioctl", "no_std"] }

@@ -1,0 +1,40 @@
+[package]
+name = "picobox"
+version.workspace = true
+edition.workspace = true
+
+# The host's side but for the VMM: images (pulling them and converting their layers,
+# src/oci/ and src/store.rs), journals, live environments, and the
+# kernel a VM boots; the `pbox` command (picobox-cli) and the Python
+# binding (picobox-py) over them. Unit tests sit with the code; tests/ has
+# calls.rs, its calls answered by a live host, and the fuzz cases it replays.
+[lib]
+doctest = false
+
+[dependencies]
+flate2 = "1.1.10"
+libc = "0.2"
+ring = "0.17"
+# The kernel's names (src/symbols.rs: pbox report, a panic's report).
+rustc-demangle = "0.1.28"
+serde_json = "1.0.154"
+tar = { version = "0.4.46", default-features = false }
+ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
+picobox-abi.workspace = true
+picobox-image = { workspace = true, features = ["std"] }
+picobox-vmm = { path = "../picobox-vmm" }
+# The vCPU's debug registers (profile.rs), through `Vm::vcpu`.
+kvm-bindings.workspace = true
+# Our init (/kernook-init), a file of our layer (`INIT`), built for the
+# bare-metal target as the kernel is; its library the control protocol.
+picobox-guest = { path = "../picobox-guest", artifact = "bin", target = "x86_64-unknown-none", lib = true }
+
+[build-dependencies]
+# The kernel's symbols by their paths (build.rs's copy of src/symbols.rs).
+rustc-demangle = "0.1.28"
+picobox-kernel = { path = "../picobox-kernel", artifact = "bin", target = "x86_64-unknown-none" }
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["elf_uapi", "no_std"] }
+
+# The syscall names' check against the numbers (profile.rs).
+[dev-dependencies]
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }

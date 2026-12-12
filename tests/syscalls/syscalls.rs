@@ -1,14 +1,14 @@
 //! Runs the test programs (tests/syscalls/programs/src/bin/, built for their own
-//! target: `kernook_tests::guest`) in the VM, against what they give natively.
+//! target: `picobox_tests::guest`) in the VM, against what they give natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use kernook::journal::{Header, Record};
-use kernook::{Exit, Input, Layer, Live, Source, Tracing};
-use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
-use kernook_tests::{vm, vm_console, vm_instructions, vm_trace};
+use picobox::journal::{Header, Record};
+use picobox::{Exit, Input, Layer, Live, Source, Tracing};
+use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
+use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
@@ -21,7 +21,7 @@ use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program("files")`.
 fn program(name: &str) -> String {
-    kernook_tests::guest(name).to_str().unwrap().to_owned()
+    picobox_tests::guest(name).to_str().unwrap().to_owned()
 }
 
 /// inner.txt comes first, so that the image has its two directories only
@@ -124,12 +124,12 @@ const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected")
 /// the host's file system's). `./test.sh host`, in test.sh's full run; a
 /// binary of its own, so no VM's fds are beside the native runs
 /// (manychannels' 16,000 made select.rs's fd table that large). With
-/// NOOK_BLESS=1 it writes the files instead (a new program's: an empty
+/// PBOX_BLESS=1 it writes the files instead (a new program's: an empty
 /// file first).
 #[test]
 #[ignore]
 fn expected_is_the_hosts() {
-    let bless = std::env::var_os("NOOK_BLESS").is_some();
+    let bless = std::env::var_os("PBOX_BLESS").is_some();
     for file in fs::read_dir(EXPECTED).unwrap() {
         let path = file.unwrap().path();
         let program = program(path.file_stem().unwrap().to_str().unwrap());
@@ -149,7 +149,7 @@ fn expected_is_the_hosts() {
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
@@ -267,14 +267,14 @@ fn a_trace_changes_nothing() {
         let mut journal = Vec::new();
         let mut record =
             Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-        let mut vm = kernook::boot(image, &header.run, false).unwrap();
+        let mut vm = picobox::boot(image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            kernook::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
+            picobox::run_with(&mut vm, &mut record, Some((Tracing::Lines, &mut trace)), None)
         } else {
-            kernook::run(&mut vm, &mut record)
+            picobox::run(&mut vm, &mut record)
         };
-        let kernook::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let picobox::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
         let output = record.finish().unwrap().source.output;
         (journal, output, exit, String::from_utf8(trace).unwrap())
     };
@@ -287,21 +287,21 @@ fn a_trace_changes_nothing() {
 
 /// A panic's report says where the guest is: stopped at `handle_syscall`
 /// (a probe there), its registers (the rip that address), the rip named
-/// as that function by nook's own symbols, and the stack's top word (the
+/// as that function by pbox's own symbols, and the stack's top word (the
 /// return address into `syscall_entry`).
 #[test]
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
-    let mut vm = kernook::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
-    kernook::profile::probe(&vm, &[kernook::profile::HANDLE_SYSCALL]).unwrap();
+    let mut vm = picobox::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
+    picobox::profile::probe(&vm, &[picobox::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
-    let at = kernook::profile::HANDLE_SYSCALL;
-    assert_eq!(vm.run(&mut host).unwrap(), kernook::Ran::Probe(at));
-    let report = kernook::profile::report(&vm).unwrap();
+    let at = picobox::profile::HANDLE_SYSCALL;
+    assert_eq!(vm.run(&mut host).unwrap(), picobox::Ran::Probe(at));
+    let report = picobox::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
-    let named = format!("rip {at:#x} is in kernook_kernel::handle_syscall\n");
+    let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");
     assert!(report.contains(&named), "{report}");
-    assert!(report.ends_with(" is in kernook_kernel::arch::syscall_entry\n"), "{report}");
+    assert!(report.ends_with(" is in picobox_kernel::arch::syscall_entry\n"), "{report}");
 }
 
 /// A trace's line shows the result of its own thread's syscall, when the
@@ -506,7 +506,7 @@ fn a_fault_absorbed_mid_copy_out() {
     // Between them, one SEND of zeros (the mapped page's, then the gap's).
     let zeros = before.trim_end_matches('\0');
     assert!(zeros.ends_with(first), "{out:?}");
-    let send = kernook_abi::MAX_SEND;
+    let send = picobox_abi::MAX_SEND;
     assert_eq!(before.len() - zeros.len(), send, "{out:?}");
     assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 3, "{log}");
 }
@@ -725,7 +725,7 @@ fn rdrand_is_sigill() {
 #[test]
 fn cpuid_is_pinned() {
     let out = run_in_vm(&program("cpuid"));
-    assert_eq!((out.output.as_str(), out.exit), (kernook_tests::PINNED_CPUID, Exit::Code(0)));
+    assert_eq!((out.output.as_str(), out.exit), (picobox_tests::PINNED_CPUID, Exit::Code(0)));
 }
 
 /// Programs whose output and exit must be the same in the VM as natively.
@@ -747,7 +747,7 @@ same_as_host!(bounds busy regs faultctx bigwrite files locks paths tls writes mm
 /// it to a set another thread waits on.
 #[test]
 fn epoll() {
-    let host = kernook_tests::host_address();
+    let host = picobox_tests::host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
     thread::spawn(move || {
@@ -769,10 +769,10 @@ fn epoll() {
 /// host is (`host_address`, as for epoll.rs).
 #[test]
 fn inet() {
-    let host = kernook_tests::host_address();
+    let host = picobox_tests::host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
-    let (_held, closed) = kernook_tests::refusing_port();
+    let (_held, closed) = picobox_tests::refusing_port();
     let (port, closed) = (&*port, &*closed.to_string());
     let program = program("inet");
     let host = &*host.to_string();
@@ -791,7 +791,7 @@ struct NothingYet {
 }
 
 impl Source for NothingYet {
-    fn output(&mut self, channel: kernook_abi::Channel, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
         self.captured.output(channel, bytes)
     }
     fn stdin(&mut self, _: &mut [u8]) -> io::Result<Input> {

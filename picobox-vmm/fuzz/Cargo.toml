@@ -1,0 +1,41 @@
+# The VMM's fuzz targets (cargo-fuzz, on the tree's pinned nightly), outside
+# the workspace: `cargo fuzz run calls`, `decode`, and `vmm` from
+# picobox-vmm. What `calls` finds is kept in picobox/tests/fuzz/found and
+# replayed by picobox/tests/calls.rs's `found_by_fuzzing`.
+[package]
+name = "picobox-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+picobox-abi = { path = "../../picobox-abi" }
+libc = "0.2"
+picobox-vmm = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "calls"
+path = "calls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode"
+path = "decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vmm"
+path = "vmm.rs"
+test = false
+doc = false
+bench = false

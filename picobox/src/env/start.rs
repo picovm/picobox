@@ -1,0 +1,427 @@
+//! Starting an environment: booted, replayed to a point of its journal,
+//! or restored from a checkpoint, in a process of its own.
+
+use super::client::Env;
+use super::list::{listed, published, unpublish};
+use super::server::{Served, Server, serve};
+use crate::checkpoint;
+use crate::journal::{self, Header, Record, Replay};
+use crate::oci;
+use crate::respond::{Live, Source};
+use crate::store;
+use crate::{Frozen, Layer};
+use picobox_abi::{Channel, HUGE_PAGE_SIZE};
+use picobox_vmm::{Ran, Vm};
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Write};
+use std::net::{Ipv4Addr, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process;
+
+/// A new file at `path` (emptied if there) that only its owner reads,
+/// whatever the umask: a journal or checkpoint, which holds all that came
+/// in (a password written through `pbox exec -i` too).
+pub(super) fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
+}
+
+/// `pbox run -d --addr`'s address held for one environment: in 127/8,
+/// not in 127.0.0.0/24 (127.0.0.1, where the host's services are, a
+/// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
+/// environment's. A UDP socket bound at
+/// its port 65535 holds it (a guest's listeners are TCP), freed when the
+/// environment's process ends: the address and its socket.
+fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
+    let [a, b, c, _] = address.octets();
+    if a != 127 || (b, c) == (0, 0) {
+        let why = format!("--addr {address}: not in 127/8 outside 127.0.0.0/24");
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+    }
+    let taken = |_| io::Error::other(format!("--addr {address}: another environment's"));
+    Ok((address, UdpSocket::bind((address, 65535)).map_err(taken)?))
+}
+
+/// Random hex, for ids.
+pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0; bytes];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// How an environment is started (`pbox run -d`'s flags but `-d`): its
+/// run's (`header`) and its server's (`start`).
+#[derive(Default)]
+pub struct Options<'a> {
+    /// `--journal`: its journal.
+    pub journal: Option<&'a str>,
+    pub entrypoint: Option<&'a str>,
+    /// `--addr`: where the guest's servers are on the host (none: its own
+    /// only).
+    pub addr: Option<Ipv4Addr>,
+    /// `--name`: its name (none: a random one).
+    pub name: Option<&'a str>,
+    pub workdir: Option<&'a str>,
+    /// `-m`: RAM's size, in bytes.
+    pub memory: Option<u64>,
+    /// `--seed`: the random stream's seed (`time.md`), 0 by default.
+    pub seed: u32,
+    /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
+    pub console: bool,
+    /// `--end-with`: the starter's pid, this process's parent. This process
+    /// serves the environment itself (no fork), printing its name on stdout
+    /// once it is up and never returning, and it, its branches, and its
+    /// snapshots end when the starter, their owner, does (`end_with`, and
+    /// `Server::owner` for the copies, which outlive what they were copied
+    /// from): a Python program's environments end with it.
+    pub end_with: Option<u32>,
+}
+
+/// A run planned: its image's layers, and its header.
+pub(super) type Planned = (Vec<Layer>, Header);
+
+/// As `docker run`: the image's layers and a run of it, whose config
+/// decides the command (with `args` and `--entrypoint` overriding it), the
+/// environment, and the directory. None if there is no command.
+pub fn plan(
+    data: &Path,
+    image: &str,
+    args: &[&str],
+    opts: &Options,
+) -> Result<Option<Planned>, Box<dyn Error>> {
+    let (hex, image) = store::image(data, image)?;
+    let config = oci::config(data, &hex)?;
+    let cmd = config.argv(args, opts.entrypoint);
+    if cmd.is_empty() {
+        return Ok(None);
+    }
+    let mut run = config.run(cmd);
+    if let Some(dir) = opts.workdir {
+        run.cwd = dir.into();
+    }
+    if let Some(memory) = opts.memory {
+        // Whole 2 MiB pages, so the image's files after it start on 2 MiB
+        // boundaries of guest memory (`Memory::new`).
+        run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
+    }
+    run.seed = opts.seed;
+    // A journal is never written over, so what points at one (a branch,
+    // a checkpoint anywhere) finds its prefix as it was. A FIFO holds
+    // nothing to point at.
+    if let Some(file) = opts.journal
+        && Path::new(file).is_file()
+    {
+        return Err(format!("{file} exists: a journal is recorded to a new name").into());
+    }
+    Ok(Some((image, Header { image: hex, run })))
+}
+
+/// `pbox run -d`: a new environment of the run `header` (`plan`'s of
+/// `reference`), its command run in the background and the commands
+/// asked of it served by its kernel (`Run::serve`), its VM served by a
+/// process of its own until it is stopped. As `replay` and
+/// `restore`, it forks: the caller must have one thread.
+pub fn start(
+    data: &Path,
+    reference: &str,
+    image: &[Layer],
+    mut header: Header,
+    opts: &Options,
+) -> Result<Env, Box<dyn Error>> {
+    header.run.serve = true;
+    detach(data, image, &header, opts, Start::Boot { reference })
+}
+
+/// `pbox replay <journal> --at <index>`: the recorded environment as it was
+/// after its first n events (an index: `journal::events`), whatever the
+/// guest was doing, live: a new environment's VM starts from the nearest
+/// checkpoint of the journal at or before there (a file beside it named
+/// `<journal>.<anything>.checkpoint` pointing at this journal), or
+/// boots, replays the journal on to there, then serves as `start`'s do,
+/// journaling to `<journal>.<name>`, a branch of the recording there (a
+/// fork, as `start`'s).
+pub fn replay(
+    data: &Path,
+    file: &str,
+    n: usize,
+    end_with: Option<u32>,
+) -> Result<Env, Box<dyn Error>> {
+    let journal = journal::read(file.as_ref())?;
+    let (header, _) = journal::parse(&journal)?;
+    let image = store::layers(data, &header.image)?;
+    let mut nearest = None;
+    let dir = Path::new(file).parent().unwrap();
+    let name = format!("{}.", Path::new(file).file_name().unwrap().to_string_lossy());
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let found = path.file_name().unwrap().to_string_lossy();
+        if !(found.starts_with(&name) && found.ends_with(".checkpoint")) {
+            continue;
+        }
+        let mut input = BufReader::new(File::open(&path)?);
+        // One of another journal (a branch's, named so) is passed over.
+        let Ok((_, parent)) = checkpoint::header(&mut input) else { continue };
+        if parent.name != full(file)? {
+            continue;
+        }
+        let Some(prefix) = journal.get(..parent.end as usize) else { continue };
+        let Ok((_, responses)) = journal::parse(prefix) else { continue };
+        let at = journal::events(responses);
+        if at <= n && nearest.as_ref().is_none_or(|(_, near)| at > *near) {
+            nearest = Some((input, at));
+        }
+    }
+    let state = match nearest {
+        Some((mut input, at)) => {
+            Some((Box::new(checkpoint::read(&mut input, &header, &image)?), at))
+        }
+        None => None,
+    };
+    let start = Start::Replay { file, journal: &journal, n, state };
+    detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
+}
+
+/// `path` in full: an environment's journal is named so, as a checkpoint
+/// of it, written anywhere, points at it by that name.
+fn full(path: &str) -> io::Result<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
+}
+
+/// `pbox restore <file>`: a new environment from the checkpoint `file`, in
+/// the image it names (which must be in the store: it names only the
+/// digest), recorded on from the checkpoint's journal, a branch of it
+/// there in `<journal>.<name>`; a fork, as `start`'s.
+pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Box<dyn Error>> {
+    let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
+    let (header, parent) = checkpoint::header(&mut input)?;
+    let image = store::layers(data, &header.image)
+        .map_err(|e| format!("image sha256:{} (pbox pull it): {e}", header.image))?;
+    let state = Box::new(checkpoint::read(&mut input, &header, &image)?);
+    let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
+    let n = journal::events(journal::parse(&journal)?.1);
+    let start = Start::Replay { file: &parent.name, journal: &journal, n, state: Some((state, n)) };
+    detach(data, &image, &header, &Options { end_with, ..Options::default() }, start)
+}
+
+/// How `detach`'s VM begins: booted (`start`, of the image `reference`);
+/// or a journal (its file and bytes, as `journal::read` gives them)
+/// replayed to index `n`, from a boot or from a checkpoint's
+/// `state` at its index, and recorded on in `<file>.<name>`, a branch of
+/// it there (`replay`, and `restore` with nothing to replay).
+enum Start<'a> {
+    Boot { reference: &'a str },
+    Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<Frozen>, usize)> },
+}
+
+/// A child process boots the VM (or replays to `start`'s point) and serves
+/// the environment (`serve`); the environment once it is up. The child
+/// lets go of our stdout and stderr at once: a harness reads them until
+/// they close.
+fn detach(
+    data: &Path,
+    image: &[Layer],
+    header: &Header,
+    opts: &Options,
+    start: Start,
+) -> Result<Env, Box<dyn Error>> {
+    if !header.run.serve {
+        return Err("not a live environment's journal".into());
+    }
+    let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    let dir = data.join("run");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.sock"));
+    let json = path.with_extension("json");
+    if json.exists() && listed(&json).is_none() {
+        let _ = unpublish(&path); // a gone server's, as `list` removes it
+    }
+    if path.exists() || json.exists() {
+        return Err(format!("{name} exists (pbox rm -f {name})").into());
+    }
+    let journal = match start {
+        Start::Replay { file, .. } => Some(full(&format!("{file}.{name}"))?),
+        Start::Boot { .. } => opts.journal.map(full).transpose()?,
+    };
+    // A replay's or a restore's image by its digest, all its journal or
+    // checkpoint names, and no parent: neither names an environment.
+    let image_named = match start {
+        Start::Boot { reference } => reference.to_owned(),
+        Start::Replay { .. } => format!("sha256:{}", header.image),
+    };
+    // Held here, so a taken address fails before the fork; the child keeps it.
+    let address = opts.addr.map(hold_address).transpose()?;
+    // The environment ready to serve: its VM booted (or replayed to its
+    // point), its socket bound (so the socket names this process as its
+    // peer: `pbox stop` kills it by that pid if it is too busy to answer),
+    // and its recording begun.
+    let ready = || -> Result<(Vm, Served), Box<dyn Error>> {
+        close_inherited()?;
+        let out = self::journal(journal.as_deref())?;
+        let owner = opts.end_with.map(pidfd).transpose()?;
+        // From its record on, what is made here is removed by this process
+        // if the start fails (by `Server`'s drop once there is one), never
+        // by the starter, which may find a name another start took.
+        let listener = published(&path, &image_named, None)?;
+        let console =
+            opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
+        let server = Server::new(listener, path.clone(), console, owner, image_named)?;
+        let boot = || crate::boot(image, &header.run, opts.console);
+        let mut env = Live::new(server);
+        env.net.listen_at = address;
+        let (file, bytes, n, state) = match start {
+            Start::Boot { .. } => return Ok((boot()?, Record::new(env, out, header)?)),
+            Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
+        };
+        let (mut vm, at) = match state {
+            Some((state, at)) => (state.resume()?, at),
+            None => (boot()?, 0),
+        };
+        let mut replay = Replay::new(Quiet, bytes)?.from(at)?.until(n);
+        if n > at {
+            match crate::run(&mut vm, &mut replay) {
+                Ok(Ran::Stopped) => {}
+                Ok(_) => return Err(format!("the journal has no event {n}").into()),
+                Err(e) => return Err(format!("replaying to event {n}: {e}").into()),
+            }
+        }
+        // A replay's recording goes on from what its VM was given.
+        env.source.at = n as u64; // its responses so far, replayed
+        Ok((vm, replay.record(env, out, file)?))
+    };
+    if let Some(starter) = opts.end_with {
+        end_with(starter)?;
+        let (vm, host) = match ready() {
+            Ok(ready) => ready,
+            Err(e) => {
+                // A journal begun for a start that failed (a replay's).
+                let _ = journal.as_deref().map(fs::remove_file);
+                return Err(format!("the environment didn't start: {e}").into());
+            }
+        };
+        println!("{name}");
+        io::stdout().flush()?;
+        if let_go().is_err() {
+            process::exit(1);
+        }
+        serve_alone(vm, host, journal)
+    }
+    let (mut from_child, mut to_parent) = UnixStream::pair()?;
+    // SAFETY: one thread runs here (any scoped ones joined), so the child
+    // has every lock and allocator state as it was.
+    match unsafe { libc::fork() } {
+        -1 => return Err(io::Error::last_os_error().into()),
+        0 => {
+            drop(from_child);
+            // Its terminal let go before the starter returns.
+            let ready = ready().and_then(|ready| {
+                let_go()?;
+                Ok(ready)
+            });
+            let (vm, host) = match ready {
+                Ok(ready) => ready,
+                Err(e) => {
+                    let _ = write!(to_parent, "{e}");
+                    let _ = journal.as_deref().map(fs::remove_file);
+                    process::exit(1);
+                }
+            };
+            let _ = to_parent.write_all(b"up");
+            drop(to_parent);
+            serve_alone(vm, host, journal)
+        }
+        _ => {}
+    }
+    drop(to_parent);
+    let mut status = String::new();
+    from_child.read_to_string(&mut status)?;
+    match status.as_str() {
+        "up" => Ok(Env { socket: path }),
+        why => Err(format!("the environment didn't start: {why}").into()),
+    }
+}
+
+/// A server lets go of its starter's terminal: a session of its own, so
+/// nothing sent to the starter's process group reaches it, and stdio
+/// /dev/null (a harness reads its starter's output until it closes).
+fn let_go() -> io::Result<()> {
+    // SAFETY: no memory involved; this process's own session.
+    unsafe { libc::setsid() };
+    let null = File::options().read(true).write(true).open("/dev/null")?;
+    for fd in 0..3 {
+        // SAFETY: stdio's fds, which std's handles go on using: now
+        // /dev/null, a file as good as the terminal they replace.
+        unsafe { libc::dup2(null.as_raw_fd(), fd) };
+    }
+    Ok(())
+}
+
+/// Serve the environment `host` is, in this process, until it is stopped,
+/// then exit: never returning into the caller's code.
+fn serve_alone(vm: Vm, host: Served, journal: Option<String>) -> ! {
+    process::exit(if serve(vm, host, journal).is_err() { 1 } else { 0 })
+}
+
+/// End this process when `starter`, its parent, ends (`Options::end_with`):
+/// the kernel kills it then (PR_SET_PDEATHSIG), mid-command too. Set before
+/// the check, so a starter that ended in between is seen. Its copies, which
+/// a fork clears it in, watch the starter instead (`Server::owner`).
+fn end_with(starter: u32) -> io::Result<()> {
+    // SAFETY: no memory involved.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    if std::os::unix::process::parent_id() != starter {
+        return Err(io::Error::other("its starter has ended"));
+    }
+    Ok(())
+}
+
+/// A pidfd of process `pid`: readable once it has ended.
+fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: no memory involved.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new fd, owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// The fds our caller left open (a launcher's flock'd build lock was one),
+/// which an environment would otherwise hold for as long as it lives, as
+/// Firecracker's jailer closes them. Inherited fds are the ones without
+/// close-on-exec: every fd we open has it (std's, and KVM's own).
+fn close_inherited() -> io::Result<()> {
+    let fds: Vec<i32> = fs::read_dir("/proc/self/fd")?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    for fd in fds.into_iter().filter(|&fd| fd > 2) {
+        // SAFETY: a query on an fd number, open or not.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0 {
+            // SAFETY: inherited (no close-on-exec, which all of ours have),
+            // so nothing of ours owns it.
+            unsafe { libc::close(fd) };
+        }
+    }
+    Ok(())
+}
+
+/// A replay's host to its point (`replay`): output dropped, no stdin.
+struct Quiet;
+
+impl Source for Quiet {
+    fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where an environment's journal goes: `--journal`'s file, or nowhere
+/// (one is recorded either way, so both run the same code).
+pub fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
+    match file {
+        Some(file) => Ok(Box::new(private_file(file)?)),
+        None => Ok(Box::new(io::sink())),
+    }
+}

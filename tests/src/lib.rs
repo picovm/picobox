@@ -1,16 +1,16 @@
 //! What the tests share, and the benchmarks take their images and the repo's root
 //! from: the images (commands.json's, apps.json's, and the few a features
-//! test pins itself, pulled and mapped as `nook run` does), running a VM in-process with a host that feeds it
+//! test pins itself, pulled and mapped as `pbox run` does), running a VM in-process with a host that feeds it
 //! input and keeps its output (`Captured`), and running a tier's cases
 //! (`cases`).
 
 pub mod cases;
 
-use kernook::journal::{self, Header, Record, Replay};
-use kernook::oci::EARLIEST;
-use kernook::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
-use kernook_abi::*;
-use kernook_image::{Builder, Changeset, Kind, Node};
+use picobox::journal::{self, Header, Record, Replay};
+use picobox::oci::EARLIEST;
+use picobox::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
+use picobox_abi::*;
+use picobox_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -32,20 +32,20 @@ pub fn root() -> PathBuf {
 }
 
 /// The config of `reference`, which must have been pulled.
-pub fn config(reference: &str) -> kernook::oci::Config {
-    let hex = kernook::oci::resolve(&kernook::store::data_dir(), reference).unwrap().unwrap();
-    kernook::oci::config(&kernook::store::data_dir(), &hex).unwrap()
+pub fn config(reference: &str) -> picobox::oci::Config {
+    let hex = picobox::oci::resolve(&picobox::store::data_dir(), reference).unwrap().unwrap();
+    picobox::oci::config(&picobox::store::data_dir(), &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into data/ on first use, its layers
-/// converted and merged into its metadata, and mapped, as `nook run`
+/// converted and merged into its metadata, and mapped, as `pbox run`
 /// does (its layers, then its metadata); once per process.
 pub fn image(reference: &str) -> &'static [Layer] {
     static CACHE: Mutex<BTreeMap<String, &'static [Layer]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        kernook::store::image(&kernook::store::data_dir(), reference).unwrap().1.leak()
+        picobox::store::image(&picobox::store::data_dir(), reference).unwrap().1.leak()
     })
 }
 
@@ -82,7 +82,7 @@ impl Source for Captured {
             Channel::STDERR => &mut self.errors,
             // A served command's end (init's EXITED message, b'e', its
             // code last), shown in the output as a line of its own (the
-            // real host's is out of band: `kernook::env`); init's other
+            // real host's is out of band: `picobox::env`); init's other
             // messages (a STDIN taken) and a run's program's writes to its
             // fd 0 dropped.
             Channel::CONTROL => {
@@ -122,7 +122,7 @@ impl Source for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's console (tests read it).
 pub fn boot(image: &[Layer], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
-    kernook::boot(image, &test_run(cmd, env, cwd), true).unwrap()
+    picobox::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -135,7 +135,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         cwd: cwd.into(),
         boot_time_ns: EARLIEST,
         seed: 0,
-        ram: kernook::RAM_SIZE,
+        ram: picobox::RAM_SIZE,
         serve: false,
     }
 }
@@ -144,7 +144,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
 pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     vm_console(image, cmd, &env, "/", None).0
 }
 
@@ -171,14 +171,14 @@ pub fn vm_console(
     first
 }
 
-/// Run `cmd` on `image` once, with the host's trace (`kernook::Tracing`): a line per
+/// Run `cmd` on `image` once, with the host's trace (`picobox::Tracing`): a line per
 /// syscall after the kernel's console: the outcome, and the console.
 pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
-    let mut vm = kernook::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
+    let mut vm = picobox::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
-    let trace_to = Some((kernook::Tracing::Lines, &mut trace as &mut dyn io::Write));
-    let exit = exited(kernook::run_with(&mut vm, &mut host, trace_to, None).unwrap());
+    let trace_to = Some((picobox::Tracing::Lines, &mut trace as &mut dyn io::Write));
+    let exit = exited(picobox::run_with(&mut vm, &mut host, trace_to, None).unwrap());
     let (outcome, log) = outcome(host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
@@ -187,12 +187,12 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
 /// instructions (perf's `instructions:G`, as the benchmarks count them),
 /// the same every run.
 pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
-    let mut vm = kernook::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
-    let counter = kernook::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
-    let exit = exited(kernook::run(&mut vm, &mut host).unwrap());
-    (outcome(host.source, exit).0, kernook::profile::count(&counter).unwrap())
+    let mut vm = picobox::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
+    let counter = picobox::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
+    let exit = exited(picobox::run(&mut vm, &mut host).unwrap());
+    (outcome(host.source, exit).0, picobox::profile::count(&counter).unwrap())
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
@@ -205,8 +205,8 @@ pub fn run_on<H: Host>(
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = kernook::boot(image, run, console).unwrap();
-    let exit = exited(kernook::run(&mut vm, &mut host).unwrap());
+    let mut vm = picobox::boot(image, run, console).unwrap();
+    let exit = exited(picobox::run(&mut vm, &mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
 }
 
@@ -239,7 +239,7 @@ pub fn record(
     (run_on(image, &header.run, console, record, finish), journal)
 }
 
-/// Where the tests' VMs' servers are on the host (as `nook run -d --addr`
+/// Where the tests' VMs' servers are on the host (as `pbox run -d --addr`
 /// gives an environment one).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
@@ -247,8 +247,8 @@ pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = kernook::boot(image, &header.run, console).unwrap();
-    let exit = exited(kernook::run(&mut vm, &mut replay).unwrap());
+    let mut vm = picobox::boot(image, &header.run, console).unwrap();
+    let exit = exited(picobox::run(&mut vm, &mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }
 
@@ -287,7 +287,7 @@ pub const PINNED_CPUID: &str = "\
 /// A test program of tests/syscalls/programs/src/bin (files, threads, ...): its path.
 /// Cargo builds them for the bare-metal target; build.rs links them by name.
 pub fn guest(name: &str) -> PathBuf {
-    PathBuf::from(env!("KERNOOK_GUEST")).join(name)
+    PathBuf::from(env!("PICOBOX_GUEST")).join(name)
 }
 
 /// What a file of an image made by `image_of` (or a layer by `layer_of`)
@@ -319,7 +319,7 @@ fn images() -> PathBuf {
 }
 
 /// A layer of `files` (each its path, and what it is), its blocks at
-/// target/images/<BUILD>/<name>.layer (mapped as `nook run` maps a layer)
+/// target/images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
 /// and its changeset beside them, as the store keeps them.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
@@ -342,21 +342,21 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
         builder.insert(at, node);
     }
     let changeset = serde_json::to_vec(&builder.finish().unwrap()).unwrap();
-    fs::write(kernook::store::changeset(&path), changeset).unwrap();
+    fs::write(picobox::store::changeset(&path), changeset).unwrap();
     Layer::open(&path).unwrap()
 }
 
 /// The changesets of `layers` (blocks), from beside each one's file, as
 /// the store and `layer_of` keep them.
 pub fn changesets(layers: &[Layer]) -> Vec<Changeset> {
-    let read = |l: &Layer| fs::read(kernook::store::changeset(&l.path)).unwrap();
+    let read = |l: &Layer| fs::read(picobox::store::changeset(&l.path)).unwrap();
     layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap()).collect()
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
-    let ours = kernook::store::ours(&kernook::store::data_dir()).unwrap();
+    let ours = picobox::store::ours(&picobox::store::data_dir()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
@@ -364,7 +364,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
-    kernook::store::write_meta(&path, &layers).unwrap();
+    picobox::store::write_meta(&path, &layers).unwrap();
     layers.push(Layer::open(&path).unwrap());
     layers
 }

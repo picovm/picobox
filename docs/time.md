@@ -52,7 +52,7 @@ virtual time passes over it: a test timing one reads near zero. What comes from 
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
 Input brings it too: a RECV on CONTROL on a host that keeps real time
-(`nook run -i`, a live environment's commands) carries the host's time,
+(`pbox run -i`, a live environment's commands) carries the host's time,
 so between an agent's commands the clock moves on as real time did
 (seconds of the model's thinking), and file times, `date`, and Python's
 cached bytecode behave across steps as under docker. Hosts that keep no
@@ -74,7 +74,7 @@ one seed:
 
 - `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
   (`pseudo::random`, beside the devices it answers) from a fixed state XORed with the boot block's seed
-  (`nook run --seed N`, a u32, 0 by default) times the golden ratio, so
+  (`pbox run --seed N`, a u32, 0 by default) times the golden ratio, so
   nearby seeds give unrelated streams and none gives xorshift's stuck
   state 0. The journal's header records the seed, so a replay draws the
   same stream.

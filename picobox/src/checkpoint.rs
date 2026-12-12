@@ -1,0 +1,199 @@
+//! Checkpoints: a recorded environment's snapshot (`picobox_vmm::Frozen`)
+//! as a file, written in one pass and read in one, to take a VM to
+//! another machine. In order: the environment's journal header (a journal's
+//! first frame, a u32 length and its bytes, `Header`: the image's digest and
+//! the run's boot block, RAM's size among it, and as its parent, as a
+//! branch's journal's header has, the journal so far: `Parent`, its full
+//! path and its end), the vCPU's state (`Cpu`'s bytes), then extents of
+//! guest memory, each its guest physical address and page count (u64s)
+//! and those pages' bytes, ended by `END`, an extent of no pages at an
+//! address no extent has, so that a client sees a stream cut short. The
+//! extents are RAM's present pages but those all zeros (a restored VM's
+//! RAM starts zeroed) outside the kernel's slot (which starts as the
+//! kernel's file, `picobox::kernel`: its pages never touched aren't in it).
+//! The image isn't in it (the guest never writes it, `files.md`'s I1):
+//! the target maps its own copy, by digest; nor its journal, which must be at its path there
+//! (`pbox journal --flatten` to move one alone). A branch of it records
+//! on from that journal, and
+//! `pbox replay <journal> --at` starts from the nearest one at or before
+//! its index.
+//! Nothing checks a checkpoint came from this build: one from another may
+//! misbehave, its untouched kernel pages this build's (by design,
+//! 2026-11-09).
+
+use crate::journal::{self, Header, Parent};
+use picobox_abi::*;
+use picobox_vmm::{Cpu, Frozen, Memory};
+use std::error::Error;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::ops::Range;
+use std::os::fd::AsRawFd;
+
+const PAGE: usize = PAGE_SIZE as usize;
+
+/// A checkpoint's last 16 bytes: address `u64::MAX`, no pages.
+pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Write `snapshot`, of a run of `header` and its `journal` so far, to
+/// `out`. The pages are found before anything is written.
+pub(crate) fn write(
+    out: &mut dyn Write,
+    header: &Header,
+    journal: &Parent,
+    snapshot: &Frozen,
+) -> io::Result<()> {
+    let ram = snapshot.memory.ram();
+    let extents = extents(ram)?;
+    let mut out = io::BufWriter::new(out);
+    out.write_all(&journal::header_frame(header, Some(journal)))?;
+    out.write_all(bytes(&snapshot.cpu))?;
+    for extent in extents {
+        out.write_all(&(extent.start as u64).to_le_bytes())?;
+        out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
+        out.write_all(&ram[extent])?;
+    }
+    out.write_all(&END)?;
+    out.flush()
+}
+
+/// A checkpoint's header and its journal so far, its first part. Next,
+/// with the image mapped, the snapshot (`read`).
+pub fn header(input: &mut dyn Read) -> Result<(Header, Parent), Box<dyn Error>> {
+    let (header, parent) = journal::header(&read_field(input)?)?;
+    Ok((header, parent.ok_or("not a checkpoint")?))
+}
+
+/// The rest of a checkpoint (after its `header`): the snapshot, in fresh
+/// memory over `image`, of the size `header` gives, read in eagerly
+/// (pages mapped from the stream would split RAM's 2 MiB pages on the
+/// guest's next writes).
+pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<Frozen> {
+    let ram = header.run.ram;
+    let mut cpu = [0; size_of::<Cpu>()];
+    input.read_exact(&mut cpu)?;
+    let cpu = from_bytes(&cpu);
+    let mut memory = Memory::new(ram, &crate::image(image, ram)?)?;
+    loop {
+        let at = u64_of(input)? as usize;
+        let pages = u64_of(input)? as usize;
+        if pages == 0 {
+            break;
+        }
+        let guest = memory.ram_mut();
+        input.read_exact(&mut guest[at..][..pages * PAGE])?;
+    }
+    Ok(Frozen { memory, cpu })
+}
+
+/// The vCPU's state as bytes: plain ones, its fields KVM's structs with
+/// no padding (picobox-vmm's lib.rs).
+fn bytes(cpu: &Cpu) -> &[u8] {
+    // SAFETY: `cpu`'s bytes, borrowed as long as it is; no padding, so all
+    // are set.
+    unsafe { std::slice::from_raw_parts((cpu as *const Cpu).cast(), size_of::<Cpu>()) }
+}
+
+/// The state `bytes` (`bytes`'s) hold.
+fn from_bytes(bytes: &[u8; size_of::<Cpu>()]) -> Cpu {
+    // SAFETY: a Cpu's size, read unaligned; integers alone, so any bytes
+    // are one.
+    unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
+}
+
+fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
+    let mut word = [0; 8];
+    input.read_exact(&mut word)?;
+    Ok(u64::from_le_bytes(word))
+}
+
+fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut len = [0; 4];
+    input.read_exact(&mut len)?;
+    let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The pages of guest `ram` (in this process) a checkpoint holds, as
+/// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
+/// out, not the shared zero page; then not those all zeros, as RAM's 2 MiB
+/// pages are mostly.
+fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
+    let pagemap = File::open("/proc/self/pagemap")?;
+    let base = ram.as_ptr() as u64;
+    let end = base + ram.len() as u64;
+    let mut regions = vec![PageRegion::default(); 1024];
+    let mut scanned = Vec::new();
+    let mut start = base;
+    while start < end {
+        let mut arg = PmScanArg {
+            size: size_of::<PmScanArg>() as u64,
+            start,
+            end,
+            vec: regions.as_mut_ptr() as u64,
+            vec_len: regions.len() as u64,
+            category_inverted: PAGE_IS_PFNZERO,
+            category_mask: PAGE_IS_PFNZERO,
+            category_anyof_mask: PAGE_IS_PRESENT | PAGE_IS_SWAPPED,
+            ..PmScanArg::default()
+        };
+        // SAFETY: the kernel reads `arg` and writes at most `vec_len` of
+        // `regions`, both live; it only reads the scanned range's page table.
+        let n = unsafe { libc::ioctl(pagemap.as_raw_fd(), PAGEMAP_SCAN, &mut arg) };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let offset = |address: u64| (address - base) as usize;
+        let found = regions[..n as usize].iter();
+        scanned.extend(found.map(|r| offset(r.start)..offset(r.end)));
+        start = arg.walk_end;
+    }
+    let mut extents: Vec<Range<usize>> = Vec::new();
+    for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
+        // The kernel's slot starts as its file, not zeros (`Memory::new`).
+        let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
+        if !kernel && ram[page..][..PAGE] == [0; PAGE] {
+            continue;
+        }
+        match extents.last_mut() {
+            Some(last) if last.end == page => last.end += PAGE,
+            _ => extents.push(page..page + PAGE),
+        }
+    }
+    Ok(extents)
+}
+
+/// Linux's `PAGEMAP_SCAN` (`<linux/fs.h>`), not in libc yet: an ioctl on
+/// /proc/<pid>/pagemap filling `vec` with the ranges in `start..end`
+/// whose pages match the categories, `walk_end` where it stopped.
+const PAGEMAP_SCAN: libc::c_ulong = 0xc060_6610; // _IOWR('f', 16, struct pm_scan_arg)
+const PAGE_IS_PRESENT: u64 = 1 << 3;
+const PAGE_IS_SWAPPED: u64 = 1 << 4;
+const PAGE_IS_PFNZERO: u64 = 1 << 5;
+
+#[repr(C)]
+#[derive(Default)]
+struct PmScanArg {
+    size: u64,
+    flags: u64,
+    start: u64,
+    end: u64,
+    walk_end: u64,
+    vec: u64,
+    vec_len: u64,
+    max_pages: u64,
+    category_inverted: u64,
+    category_mask: u64,
+    category_anyof_mask: u64,
+    return_mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Default)]
+struct PageRegion {
+    start: u64,
+    end: u64,
+    categories: u64,
+}
+const _: () = assert!(size_of::<PmScanArg>() == 96);

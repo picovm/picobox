@@ -8,9 +8,9 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     for (key, path) in std::env::vars() {
-        if let Some(name) = key.strip_prefix("CARGO_BIN_FILE_KERNOOK_SYSCALL_PROGRAMS_") {
+        if let Some(name) = key.strip_prefix("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_") {
             std::os::unix::fs::symlink(path, dir.join(name)).unwrap();
         }
     }
-    println!("cargo:rustc-env=KERNOOK_GUEST={}", dir.display());
+    println!("cargo:rustc-env=PICOBOX_GUEST={}", dir.display());
 }

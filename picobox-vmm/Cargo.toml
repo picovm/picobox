@@ -1,0 +1,17 @@
+[package]
+name = "picobox-vmm"
+version.workspace = true
+edition.workspace = true
+
+# The VMM: the whole boundary between the guest and the host.
+[lib]
+doctest = false
+
+[dependencies]
+kvm-bindings.workspace = true
+kvm-ioctls = "0.25.1"
+libc = "0.2"
+picobox-abi.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

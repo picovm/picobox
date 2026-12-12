@@ -1,12 +1,12 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, Ubuntu 26.04's uutils coreutils, and an environment's changes
-//! made an image (`nook image`).
+//! made an image (`pbox image`).
 
-use kernook::{Exit, Layer};
-use kernook_image::meta::{Meta, ROOT, Tables};
-use kernook_image::{layer, merge, root};
-use kernook_tests::{Outcome, changesets, image, reference, vm, vm_console, with_meta};
+use picobox::{Exit, Layer};
+use picobox_image::meta::{Meta, ROOT, Tables};
+use picobox_image::{layer, merge, root};
+use picobox_tests::{Outcome, changesets, image, reference, vm, vm_console, with_meta};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -28,9 +28,9 @@ fn busybox() -> &'static [Layer] {
 /// across layers.
 #[test]
 fn layers_in_the_kernel() {
-    use kernook_tests::{Content::*, layer_of};
+    use picobox_tests::{Content::*, layer_of};
     let (_, image) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("busybox")).unwrap();
     // Its one layer and ours (not its metadata): the test's go between.
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
@@ -124,10 +124,10 @@ fn a_name_s_key_is_its_first_eight_bytes() {
         let mut padded = [0; 8];
         let n = len.min(8);
         padded[..n].copy_from_slice(&name[..n]);
-        let key = kernook_image::meta::key(&name[..len]);
+        let key = picobox_image::meta::key(&name[..len]);
         assert_eq!(key, u64::from_be_bytes(padded), "a name of {len} bytes");
     }
-    assert!(kernook_image::meta::key(b"a") < kernook_image::meta::key(b"a\x01"));
+    assert!(picobox_image::meta::key(b"a") < picobox_image::meta::key(b"a\x01"));
 }
 
 #[test]
@@ -258,9 +258,9 @@ fn directories_list_by_name() {
 /// /proc/net's two files name eth0 (its device; its two routes).
 #[test]
 fn boot_files() {
-    use kernook_tests::{Content::*, layer_of};
+    use picobox_tests::{Content::*, layer_of};
     let (_, image) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("busybox")).unwrap();
     let mut files = image.into_iter();
     let [busybox, ours] = [(); 2].map(|_| files.next().unwrap());
     let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
@@ -309,9 +309,9 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// mapped as `a_mapped_file_s_path_is_not_searched_for` says: the same
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
-    use kernook_tests::{Content::File, layer_of, vm_instructions};
+    use picobox_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
@@ -344,9 +344,9 @@ print(lines)";
 /// between each step.
 #[test]
 fn an_ancestor_s_kept_name_follows_its_renames() {
-    use kernook_tests::{Content::File, layer_of};
+    use picobox_tests::{Content::File, layer_of};
     let (_, mut layers) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
     let layers = with_meta("ancestor-renames", layers);
@@ -372,7 +372,7 @@ link()";
 /// 200 of /proc/version do; and read after 10 more mappings, it has them.
 #[test]
 fn an_unread_listing_is_never_made() {
-    use kernook_tests::vm_instructions;
+    use picobox_tests::vm_instructions;
     let script = "import mmap, sys
 maps = [mmap.mmap(-1, 4096) for _ in range(500)]
 for _ in range(200):
@@ -408,16 +408,16 @@ fn command_found_on_path() {
 /// even empty, is kept.
 #[test]
 fn init_adds_docker_s_defaults() {
-    use kernook_tests::{Content::*, layer_of};
+    use picobox_tests::{Content::*, layer_of};
     let env_with = |name: &str, passwd: &[u8], env: &[&str]| {
         let (_, mut layers) =
-            kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
+            picobox::store::image(&picobox::store::data_dir(), &reference("busybox")).unwrap();
         layers.pop(); // its metadata, for one with the file too
         layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
         let layers = with_meta(name, layers);
         vm_console(&layers, &["/bin/env"], env, "/", None).0.output
     };
-    let path = format!("PATH={}\n", kernook::oci::DEFAULT_PATH);
+    let path = format!("PATH={}\n", picobox::oci::DEFAULT_PATH);
     let second =
         b"nobody:x:65534:65534::/nonexistent:/bin/false\nadmin:x:0:0::/home/admin:/bin/sh\n";
     let all = format!("A=1\n{path}HOME=/home/admin\nHOSTNAME=kernook\n");
@@ -438,9 +438,9 @@ fn init_adds_docker_s_defaults() {
 /// found nowhere 127.
 #[test]
 fn path_search_rules() {
-    use kernook_tests::{Content::*, layer_of};
+    use picobox_tests::{Content::*, layer_of};
     let (_, mut layers) =
-        kernook::store::image(&kernook::store::data_dir(), &reference("busybox")).unwrap();
+        picobox::store::image(&picobox::store::data_dir(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     let files = [
         ("first/hello", File(b"#!/bin/sh\necho first $0\n", 0o755)),
@@ -487,12 +487,12 @@ fn uutils_coreutils() {
 /// `script` run by the python image's python3 from its stdin (`vm_console`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     vm_console(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
 
-/// A seed per run (`nook run --seed`): the same seed gives the same run
+/// A seed per run (`pbox run --seed`): the same seed gives the same run
 /// and replays, from the journal's header alone; another gives other
 /// random bytes; and the default's are pinned (the bytes below: the
 /// stream before `--seed`).
@@ -500,11 +500,11 @@ fn python_stdin(script: &str) -> Outcome {
 fn a_seed_per_run() {
     let urandom = |seed| {
         let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
-        let path = format!("PATH={}", kernook::oci::DEFAULT_PATH);
-        let run = kernook::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
-        let header = kernook::journal::Header { image: String::new(), run };
-        let (first, journal) = kernook_tests::record(busybox(), &header, Default::default(), true);
-        assert_eq!(kernook_tests::replay(busybox(), &journal, true), first, "a replay differs");
+        let path = format!("PATH={}", picobox::oci::DEFAULT_PATH);
+        let run = picobox::Run { seed, ..picobox_tests::test_run(&cmd, &[&path], "/") };
+        let header = picobox::journal::Header { image: String::new(), run };
+        let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
+        assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output
     };
     assert_eq!(urandom(0), " 66 d4 6d 1b 8f a2 a9 88\n"); // after init's exec drew its AT_RANDOM
@@ -513,15 +513,15 @@ fn a_seed_per_run() {
     assert_ne!(urandom(2), urandom(1));
 }
 
-/// An image made of a run's changes (`nook image`) runs: over
+/// An image made of a run's changes (`pbox image`) runs: over
 /// busybox, a dump (fixtures, as `dump --changed /` writes them) of a
 /// file made, /etc/group deleted, and /etc/passwd renamed. In the new
-/// image, found by its name as `nook run` finds it, the file is there,
+/// image, found by its name as `pbox run` finds it, the file is there,
 /// the deleted one gone, and the renamed one's data at its new name,
 /// from the image (the dump has none of it).
 #[test]
 fn an_image_of_a_runs_changes_runs() {
-    let data = kernook::store::data_dir();
+    let data = picobox::store::data_dir();
     let meta = Meta::new(busybox().last().unwrap());
     let ino = |path: &str| meta.walk(ROOT, path.as_bytes()).unwrap();
     let mut listing = b"/\0".to_vec();
@@ -551,41 +551,41 @@ fn an_image_of_a_runs_changes_runs() {
     dump.append_data(&mut h, "etc/", std::io::empty()).unwrap();
     let dump = dump.into_inner().unwrap();
 
-    let base = kernook::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
-    let name = "localhost/nook-test-commit:images";
-    kernook::oci::manifest(&data, &base, name, &dump[..], &listing).unwrap();
-    let (_, image) = kernook::store::image(&data, name).unwrap();
+    let base = picobox::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
+    let name = "localhost/pbox-test-commit:images";
+    picobox::oci::manifest(&data, &base, name, &dump[..], &listing).unwrap();
+    let (_, image) = picobox::store::image(&data, name).unwrap();
     let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
         head -c 5 /etc/passwd2";
     let out = vm(&image, &["sh", "-c", script]);
     assert_eq!((out.output.as_str(), out.exit), ("hello\ngone\nmoved\nroot:", Exit::Code(0)));
 }
 
-/// An environment's changes as an image (`nook image`), all through
-/// `nook`: in an environment of busybox, a file made, one written, one
+/// An environment's changes as an image (`pbox image`), all through
+/// `pbox`: in an environment of busybox, a file made, one written, one
 /// chmodded, an image file and an image directory deleted, an image file
 /// renamed, an image directory moved (a file then made in it), a symlink,
 /// a hard link, an empty directory and a file past the dump's 64 KiB
-/// buffer added. The new image runs with each change; and `nook cp` of
+/// buffer added. The new image runs with each change; and `pbox cp` of
 /// the whole tree out of the environment and out of one of the new image
 /// gives the same trees: each path's type, mode, contents, link target,
 /// and hard links' shared inode.
 #[test]
 fn an_environment_round_trips_through_an_image() {
-    let image = format!("localhost/nook-test-roundtrip:{}", std::process::id());
-    let dir = std::env::temp_dir().join(format!("nook-roundtrip-{}", std::process::id()));
+    let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-roundtrip-{}", std::process::id()));
     remove(&dir);
     let mut owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
     let busybox = reference("busybox");
-    let id = nook(&["run", "-d", &busybox]).trim().to_owned();
+    let id = pbox(&["run", "-d", &busybox]).trim().to_owned();
     owned.envs.push(id.clone());
     let change = "mkdir /new && echo made > /new/file && echo more >> /etc/group \
         && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
         && mv /etc/localtime /root/zone && mv /etc/network /network \
         && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
         && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big";
-    nook(&["exec", &id, "sh", "-c", change]);
-    nook(&["image", &id, &image]);
+    pbox(&["exec", &id, "sh", "-c", change]);
+    pbox(&["image", &id, &image]);
 
     let check = "cat /new/file; tail -n 1 /etc/group; stat -c %a /etc/passwd; \
         for p in /etc/shadow /var/spool /etc/localtime /etc/network; do \
@@ -595,14 +595,14 @@ fn an_environment_round_trips_through_an_image() {
     let want = "made\nmore\n600\nno /etc/shadow\nno /var/spool\nno /etc/localtime\n\
         no /etc/network\nTZif\nif-down.d\nif-post-down.d\nif-pre-up.d\nif-up.d\nhook\n\
         ../etc/passwd\nlinked\nempty\n168894\n";
-    assert_eq!(nook(&["exec", &id, "sh", "-c", check]), want, "the environment");
-    assert_eq!(nook(&["run", &image, "sh", "-c", check]), want, "the new image");
+    assert_eq!(pbox(&["exec", &id, "sh", "-c", check]), want, "the environment");
+    assert_eq!(pbox(&["run", &image, "sh", "-c", check]), want, "the new image");
 
-    let copy = nook(&["run", "-d", &image]).trim().to_owned();
+    let copy = pbox(&["run", "-d", &image]).trim().to_owned();
     owned.envs.push(copy.clone());
     let [env, new] = [(&id, dir.join("env")), (&copy, dir.join("image"))].map(|(id, at)| {
         fs::create_dir_all(&at).unwrap();
-        nook(&["cp", &format!("{id}:/"), at.to_str().unwrap()]);
+        pbox(&["cp", &format!("{id}:/"), at.to_str().unwrap()]);
         described(&at)
     });
     assert!(env.contains(&"new/hard file 644 = new/file".to_owned()), "{env:?}");
@@ -612,14 +612,14 @@ fn an_environment_round_trips_through_an_image() {
     };
     assert_eq!((only(&env, &new), only(&new, &env)), (vec![], vec![]));
     drop(owned);
-    let data = kernook::store::data_dir();
-    assert_eq!(kernook::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
+    let data = picobox::store::data_dir();
+    assert_eq!(picobox::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
 }
 
-/// `nook`'s output, once it has succeeded.
-fn nook(args: &[&str]) -> String {
-    let ran = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook")).args(args).output().unwrap();
-    assert!(ran.status.success(), "nook {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+/// `pbox`'s output, once it has succeeded.
+fn pbox(args: &[&str]) -> String {
+    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(args).output().unwrap();
+    assert!(ran.status.success(), "pbox {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
     String::from_utf8(ran.stdout).unwrap()
 }
 
@@ -634,20 +634,20 @@ struct Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        let nook = env!("CARGO_BIN_FILE_KERNOOK_CLI_nook");
+        let pbox = env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox");
         for id in &self.envs {
-            if !Command::new(nook).args(["stop", id]).status().is_ok_and(|s| s.success()) {
+            if !Command::new(pbox).args(["stop", id]).status().is_ok_and(|s| s.success()) {
                 eprintln!("{id}: not stopped");
             }
         }
-        if let Err(e) = kernook::oci::forget(&kernook::store::data_dir(), &self.image) {
+        if let Err(e) = picobox::oci::forget(&picobox::store::data_dir(), &self.image) {
             eprintln!("{}: not forgotten: {e}", self.image);
         }
         remove(&self.dir);
     }
 }
 
-/// Remove `dir`, its directories made writable first (a tree `nook cp`
+/// Remove `dir`, its directories made writable first (a tree `pbox cp`
 /// unpacked keeps their modes).
 fn remove(dir: &Path) {
     if dir.exists() {
@@ -683,7 +683,7 @@ fn described(root: &Path) -> Vec<String> {
         } else {
             first.insert(meta.ino(), name.clone());
             let data = fs::read(&path).unwrap();
-            format!("{name} file {mode} {}", kernook::oci::sha256(&data))
+            format!("{name} file {mode} {}", picobox::oci::sha256(&data))
         };
         lines.push(line);
     }

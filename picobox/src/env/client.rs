@@ -1,0 +1,311 @@
+//! The client: requests on an environment's or a snapshot's API
+//! socket.
+
+use super::list::unpublish;
+use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
+use super::server::readable;
+use super::start::private_file;
+use crate::checkpoint;
+use picobox_guest::{HEAD, STDIN, head};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+/// A live environment, what `pbox exec`, `pbox branch`, `pbox snapshot`,
+/// `pbox checkpoint`, and `pbox stop` take: requests on its API
+/// socket, `<name>.sock`.
+#[derive(Clone)]
+pub struct Env {
+    pub socket: PathBuf,
+}
+
+/// A snapshot of a live environment (`Env::snapshot`): it runs nothing,
+/// and makes environments in its state (`branch`) until it is stopped.
+/// Its API socket is `<name>.snap`.
+pub struct Snapshot {
+    pub socket: PathBuf,
+}
+
+impl Env {
+    /// The live environment `name`, in the data directory `data` (a
+    /// snapshot's name is none).
+    pub fn open(data: &Path, name: &str) -> io::Result<Env> {
+        Ok(Env { socket: socket(data, name, "sock")? })
+    }
+
+    pub fn name(&self) -> &str {
+        name_of(&self.socket)
+    }
+
+    /// Run `argv` in directory `cwd` (empty: the environment's), with `env`
+    /// added to the environment's variables, `stdin` its input, sent as it
+    /// is read, writing its output to `out` and its errors to `err` as they
+    /// come; returns its exit code and the journal
+    /// index after it (`Server::at`). With `terminal`, it runs on a
+    /// terminal (`pbox exec -t`): `stdin` is typed there, and what it
+    /// shows, its output and errors, is `out`'s.
+    #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
+    pub fn exec(
+        &self,
+        cwd: &str,
+        argv: &[String],
+        env: &[String],
+        terminal: bool,
+        mut stdin: Box<dyn Read + Send>,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> io::Result<(i32, u64)> {
+        let mut s = connect(&self.socket)?;
+        s.write_all(&protocol::exec(cwd, argv, env, terminal)?)?;
+        // Its stdin, on a thread of its own, so its output never waits for
+        // it, in STDIN messages, an empty one last; it ends early once the
+        // connection does (the command ended without reading it all).
+        let mut to = s.try_clone()?;
+        std::thread::spawn(move || {
+            let mut buf = vec![0; HEAD + MOST_STDIN];
+            loop {
+                // A read that fails ends the input, as its end does.
+                let n = loop {
+                    match stdin.read(&mut buf[HEAD..]) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        read => break read.unwrap_or(0),
+                    }
+                };
+                buf[..HEAD].copy_from_slice(&head(STDIN, n));
+                if to.write_all(&buf[..HEAD + n]).is_err() || n == 0 {
+                    break;
+                }
+            }
+        });
+        let ran = replies(&mut s, out, err);
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        ran
+    }
+
+    /// A new environment beside this one, in its state between commands.
+    pub fn branch(&self) -> io::Result<Env> {
+        branch(&self.socket)
+    }
+
+    /// A snapshot of the environment, which makes environments in this
+    /// state: it can be branched or stopped, and runs no command.
+    pub fn snapshot(&self) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: copy_of(&self.socket, Ask::Snapshot)? })
+    }
+
+    /// Write the environment's state, between commands (it goes on once
+    /// the state is read), to `out` as a checkpoint (`checkpoint`); one
+    /// that doesn't end in `checkpoint::END` was cut short (the writer
+    /// failed, or was killed) or refused (an unrecorded environment's).
+    pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
+        let mut s = ask(&self.socket, Ask::Checkpoint)?;
+        let mut buf = vec![0; 1 << 16];
+        let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
+        loop {
+            let n = s.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            tail.extend(&buf[..n]);
+            tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
+        }
+        if tail != checkpoint::END {
+            let why = "the checkpoint failed (only a recorded environment has one)";
+            return Err(io::Error::other(why));
+        }
+        out.flush()
+    }
+
+    /// `checkpoint` to `file`, a new one as a journal is (it may be one):
+    /// `pbox checkpoint`'s. A file left by a failure is removed. One there
+    /// already is an error of kind Other (not AlreadyExists, which the
+    /// binding would raise as FileExistsError, not picobox.Error).
+    pub fn checkpoint_to(&self, file: &Path) -> io::Result<()> {
+        if file.exists() {
+            let exists =
+                format!("{} exists: a checkpoint is written to a new name", file.display());
+            return Err(io::Error::other(exists));
+        }
+        let written = self.checkpoint(&mut private_file(file)?);
+        if written.is_err() {
+            let _ = fs::remove_file(file);
+        }
+        written
+    }
+
+    /// End the environment (`stop`).
+    pub fn stop(&self) -> io::Result<()> {
+        stop(&self.socket)
+    }
+}
+
+impl Snapshot {
+    /// The snapshot `name`, in the data directory `data`.
+    pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: socket(data, name, "snap")? })
+    }
+
+    pub fn name(&self) -> &str {
+        name_of(&self.socket)
+    }
+
+    /// A new environment in the snapshot's state.
+    pub fn branch(&self) -> io::Result<Env> {
+        branch(&self.socket)
+    }
+
+    /// End the snapshot, freeing its memory (`stop`).
+    pub fn stop(&self) -> io::Result<()> {
+        stop(&self.socket)
+    }
+}
+
+/// The name of the environment or snapshot whose API socket is `socket`.
+pub(super) fn name_of(socket: &Path) -> &str {
+    socket.file_stem().unwrap().to_str().unwrap()
+}
+
+/// A new environment from the one or the snapshot at `socket`.
+fn branch(socket: &Path) -> io::Result<Env> {
+    Ok(Env { socket: copy_of(socket, Ask::Branch)? })
+}
+
+/// `ask`'s answer from the server at `socket` (a branch or a snapshot),
+/// the name of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
+/// copy failed).
+fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
+    let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
+    let mut name = String::new();
+    self::ask(socket, ask)?.read_to_string(&mut name)?;
+    if name.is_empty() {
+        return Err(io::Error::other(format!("the {what} failed")));
+    }
+    Ok(socket.with_file_name(format!("{name}.{kind}")))
+}
+
+/// A command's replies on `s`, its output to `out` and its errors to `err`
+/// as they come, until its exit code and journal index.
+fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<(i32, u64)> {
+    loop {
+        let ended = || io::Error::other("the command ended unfinished");
+        let (kind, payload) = read_message(s).map_err(|_| ended())?;
+        let to: &mut dyn Write = match Reply::from(kind) {
+            Some(Reply::Exited) => {
+                let (code, index) = payload.split_first_chunk().ok_or_else(ended)?;
+                let index = index.try_into().map_err(|_| ended())?;
+                return Ok((i32::from_le_bytes(*code), u64::from_le_bytes(index)));
+            }
+            Some(Reply::Stderr) => err,
+            _ => out,
+        };
+        to.write_all(&payload)?;
+        to.flush()?;
+    }
+}
+
+/// End the environment or snapshot at `socket` (`Env::stop`,
+/// `Snapshot::stop`), returning once its journal is whole and its socket
+/// gone (its VM torn down after), or the snapshot's memory freed. An
+/// environment busy with a command that never ends (a harness gave up on
+/// it) never takes the request: after a second without `Taken`, its
+/// process is killed. One that took it is waited for however long it
+/// takes (its journal's end slow to write), and fails if it ends without
+/// `Stopped` (that end not written).
+fn stop(socket: &Path) -> io::Result<()> {
+    let mut s = ask(socket, Ask::Stop)?;
+    let server = peer(&s)?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    match read_message(&mut s) {
+        Ok(_) => {
+            s.set_read_timeout(None)?;
+            let stopped = read_message(&mut s).ok().and_then(|(kind, _)| Reply::from(kind));
+            if stopped != Some(Reply::Stopped) {
+                let why = format!(
+                    "{} failed as it stopped: its journal, if any, is cut short",
+                    name_of(socket)
+                );
+                return Err(io::Error::other(why));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            kill(&server);
+            // A pidfd reads as ready once its process has exited.
+            readable(server.as_raw_fd(), -1);
+            unpublish(socket)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
+fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
+    let socket = data.join("run").join(format!("{name}.{kind}"));
+    if !socket.exists() {
+        let missing = format!("no such environment: {name}");
+        return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+    }
+    Ok(socket)
+}
+
+/// Send `ask` (no payload) to the server at `socket`; the connection, for
+/// the answer.
+fn ask(socket: &Path, ask: Ask) -> io::Result<UnixStream> {
+    let mut s = connect(socket)?;
+    s.write_all(&message(ask as u8, &[]))?;
+    s.shutdown(std::net::Shutdown::Write)?;
+    Ok(s)
+}
+
+/// A connection to the server at `socket`.
+fn connect(socket: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(socket).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::NotFound => {} // stopped since it was opened
+            // No server listens on it: its server was killed (SIGKILL,
+            // as `end_with`'s), so it couldn't remove the socket.
+            io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
+            _ => return e,
+        }
+        let missing = format!("no such environment: {}", name_of(socket));
+        io::Error::new(io::ErrorKind::NotFound, missing)
+    })
+}
+
+/// Whether `socket`, an environment's or a snapshot's, is one no server
+/// listens on any more (`pbox gc` sweeps those; `ask` removes one it
+/// meets).
+pub fn stale(socket: &Path) -> bool {
+    let refused = UnixStream::connect(socket).err().map(|e| e.kind());
+    refused == Some(io::ErrorKind::ConnectionRefused)
+}
+
+/// Linux's since 6.5; not in libc yet.
+const SO_PEERPIDFD: i32 = 77;
+
+/// The process listening on `s`'s other end, as a pidfd: a signal through
+/// it reaches that process or none, never another that took its pid after
+/// it exited.
+fn peer(s: &UnixStream) -> io::Result<OwnedFd> {
+    let mut pidfd: i32 = -1;
+    let mut len = size_of::<i32>() as libc::socklen_t;
+    let fd = s.as_raw_fd();
+    let opt = (&raw mut pidfd).cast();
+    // SAFETY: the kernel writes at most `len` bytes, `pidfd`'s.
+    match unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, opt, &mut len) } {
+        // SAFETY: a new fd, owned by nothing else.
+        0 => Ok(unsafe { OwnedFd::from_raw_fd(pidfd) }),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// SIGKILL the process `pidfd` is (if it still runs).
+fn kill(pidfd: &OwnedFd) {
+    let no_info = std::ptr::null::<libc::siginfo_t>();
+    let fd = pidfd.as_raw_fd();
+    // SAFETY: no memory involved (no siginfo).
+    unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
+}

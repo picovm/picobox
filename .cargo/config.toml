@@ -1,5 +1,5 @@
 [unstable]
-# kernook and tests depend on the kernel and the guest programs as
+# picobox and tests depend on the kernel and the guest programs as
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
 
@@ -20,7 +20,7 @@ rustflags = ["-Zthreads=8"]
 [target.x86_64-unknown-none]
 rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes", "-Zthreads=8"]
 
-# The Python binding (kernook-py) as an extension module: Python's own
+# The Python binding (picobox-py) as an extension module: Python's own
 # symbols come from the interpreter that loads it, not libpython linked
 # in (PyO3's build reads this; maturin sets it too).
 [env]

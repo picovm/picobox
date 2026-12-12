@@ -11,7 +11,7 @@ reach. The guest reaches wherever the host's sockets do, unfiltered
 too, as `docker run -p 127.x.y.z:P:P` would make it for each
 port; without `--addr`, none.
 
-## How it works (`socket.rs`, `net.rs`; the host's `kernook/src/respond.rs`)
+## How it works (`socket.rs`, `net.rs`; the host's `picobox/src/respond.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -70,7 +70,7 @@ ICMPv6 for IPv6: Wine's and iputils' `ping`), which is a UDP socket's
 twin: dialed (a DIAL of the ICMP `Kind`) at its first send, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
-`net.ipv4.ping_group_range` must take nook's user, as for a `ping` run
+`net.ipv4.ping_group_range` must take pbox's user, as for a `ping` run
 on the host; if not, that first send is `EACCES`, where
 Linux's `socket` would be. Another protocol is
 `EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
@@ -79,7 +79,7 @@ A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not
 passed on: Wine and iputils print TTL 0. Every address a request names
 is an internet one (`decode` refuses another), which the host passes to
 its calls as a sockaddr again, and a datagram's sender comes back as the
-host's recvfrom wrote it. `nook` gives every run
+host's recvfrom wrote it. `pbox` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
@@ -249,7 +249,7 @@ Linux, and a loopback TCP one whose SYN is dropped. A non-blocking Unix
 connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway
 (a known gap).
 
-In an environment started with `nook run -d --addr 127.x.y.z`, a listen
+In an environment started with `pbox run -d --addr 127.x.y.z`, a listen
 of an internet stream is also the host's, so a server in the guest is
 reached from the host (a GUI through noVNC, a dev server, Jupyter):
 `listen` LISTENs on a channel at the guest's port (the port alone
@@ -369,7 +369,7 @@ Netlink is route sockets alone (`socket.rs`'s socket and its answers, `route`), 
 pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
 each ended by NLMSG_DONE, are bytes captured once from a container on
-Docker's network (kernook-kernel/data's `rtm_getlink.bin`,
+Docker's network (picobox-kernel/data's `rtm_getlink.bin`,
 `rtm_getaddr.bin`, and `rtm_getroute.bin`; `data/make.sh` captures them
 again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`

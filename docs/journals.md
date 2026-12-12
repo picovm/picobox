@@ -8,7 +8,7 @@ deterministic, that is enough to run it again, offline.
 ## How journals work
 
 A journal is the abi's messages to the guest, in order, and nothing from
-it. `nook run --journal FILE` writes one (`journal.rs`, whose module
+it. `pbox run --journal FILE` writes one (`journal.rs`, whose module
 comment has the bytes): a header of what ran, a length and the bytes:
 the image's manifest digest, then the boot block the guest is handed
 first, in abi's encoding (`vmm.md`: the command and environment as
@@ -30,12 +30,12 @@ run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input
 records only its header, a few hundred bytes however much it prints.
-Without `--journal`, `nook` records the run to nowhere, so both run the
+Without `--journal`, `pbox` records the run to nowhere, so both run the
 same code. Journals (`--journal`'s, a branch's, a replay's recording) and
 checkpoints are created for their owner alone (0600, whatever the umask:
 env/start.rs's `private_file`), as they hold all that came in.
 
-`nook replay FILE` boots the same image and command at the same time,
+`pbox replay FILE` boots the same image and command at the same time,
 responds to each such call from the journal in order, whatever it asks,
 dialing and sending nothing (so it runs offline), and checks what the
 journal can (`Replay`): that the guest asks for exactly the responses
@@ -58,8 +58,8 @@ recorded, then exits by itself:
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 
-The exit code is the replay's own result (`nook replay` exits with it,
-as `nook run` does); nothing in the journal is compared with it. Who
+The exit code is the replay's own result (`pbox replay` exits with it,
+as `pbox run` does); nothing in the journal is compared with it. Who
 needs the original's outcome compares it outside: the tests' `vm`
 compares the replay's output, exit, and console with the run's, and the benchmark harness
 replay` the trial's. A journal the harness ended (the run killed) looks
@@ -80,7 +80,7 @@ compared it).
 A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
 replayed a journal yet).
-The table is fixed per `nook` build, so the journal doesn't name it.
+The table is fixed per `pbox` build, so the journal doesn't name it.
 
 The tests hold every run in the VM to more: each is recorded and
 replayed, and the two must match, output, exit, and kernel console (`vm` in
@@ -127,17 +127,17 @@ chain that comes back to a journal being read, its own name or one
 moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
-`branches_point_at_their_parents`). `nook replay`, `--at`, a
-restore, `nook journal`, the benchmark harness's replay, and its steps
-read through it. `nook journal --flatten FILE` writes it out, a journal
+`branches_point_at_their_parents`). `pbox replay`, `--at`, a
+restore, `pbox journal`, the benchmark harness's replay, and its steps
+read through it. `pbox journal --flatten FILE` writes it out, a journal
 needing no other (to move a branch alone, or a checkpoint's journal to
 another machine). A parent missing fails at the read, naming its path;
 nothing compares the files (the repository's rules: no validation between our own
 files), so a parent found shorter than the end is "cut short".
 
-A journal is never written over: `nook run --journal FILE` refuses a
+A journal is never written over: `pbox run --journal FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name",
-`kernook::env::plan`; a FIFO can be recorded to, as it holds nothing to point
+`picobox::env::plan`; a FIFO can be recorded to, as it holds nothing to point
 at, but a journal recorded to one can't be branched), and a branch's journal takes a new name. So what points at a
 journal, a branch beside it or a checkpoint anywhere, finds its prefix
 as it was for as long as the journal is there
@@ -146,16 +146,16 @@ checkpoints no longer read, so whoever removes a journal removes its
 branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
 task's directory whole, and Harbor's trial directories (`nook.journal`
 and, in earlier jobs, its branches' `nook.journal.<name>`) go whole as jobs are
-cleaned; nook removes no journal but a branch's own whose start failed.
-A live environment's journal is named in full (from `nook run -d
+cleaned; pbox removes no journal but a branch's own whose start failed.
+A live environment's journal is named in full (from `pbox run -d
 --journal`'s and `--at`'s paths), as a checkpoint names it.
 
 ## Indexes, and replaying to one
 
 An index in a journal is a count of its events: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
-whatever call that was, mid-command too. `nook replay <journal> --at
-<index>` (`kernook::env::replay`) starts a new environment as the
+whatever call that was, mid-command too. `pbox replay <journal> --at
+<index>` (`picobox::env::replay`) starts a new environment as the
 recorded one was after that many events: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of
@@ -167,7 +167,7 @@ then its own events (`Replay::record`, which points as far as the
 VM was given it: a recording can't go on from events its VM wasn't
 given), so it replays from the start and can be replayed `--at` in
 turn. At 0 it boots and replays nothing.
-`nook exec --index <file>` reports the index after its command
+`pbox exec --index <file>` reports the index after its command
 (the events the VM had been given when the kernel sent the command's
 exit code on CONTROL: `running.md`),
 which a harness keeps for `--at` (the benchmark harness, the `cli` test); a
@@ -188,9 +188,9 @@ state ids either).
 
 ## Reading a journal
 
-`nook journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
+`pbox journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
 line per thing a person recognizes, each at its index (the
-events before it, what `--at` takes, so `nook replay FILE --at` that
+events before it, what `--at` takes, so `pbox replay FILE --at` that
 index starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
 came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of

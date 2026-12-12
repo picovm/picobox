@@ -4,7 +4,7 @@
 //! indexes rising, a replay at an index), and an environment's end
 //! with the Python process that started it.
 
-use kernook_tests::reference;
+use picobox_tests::reference;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -19,10 +19,10 @@ const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 #[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
-import errno, os, sys, time, kernook
+import errno, os, sys, time, picobox
 image, dir, forged = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-env = kernook.run(image, journal=journal)
+env = picobox.run(image, journal=journal)
 at = []
 def ran(argv, **kw):
     r = env.exec(argv, **kw)
@@ -60,9 +60,9 @@ env.checkpoint(checkpoint)
 try:
     env.checkpoint(checkpoint)
     raise AssertionError("a checkpoint written over")
-except kernook.Error as e:
+except picobox.Error as e:
     assert "exists" in str(e), e
-with kernook.restore(checkpoint) as restored:
+with picobox.restore(checkpoint) as restored:
     assert restored.exec(["test", "-f", "/made"]).exit_code == 1
 r = env.exec(["sh", "-c", forged])
 assert (r.stdout, r.exit_code) == (b"/kernook-init 0\n", 4), r
@@ -70,39 +70,39 @@ env.stop()
 
 # Back to the end of `cat` (before /made) and of `touch`.
 for index, made in [(at[0], 1), (at[1], 0)]:
-    with kernook.replay(journal, at=index) as back:
+    with picobox.replay(journal, at=index) as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
 
-with kernook.run(image) as env:
+with picobox.run(image) as env:
     try:
         env.exec(["sh", "-c", "echo out; echo err >&2; while :; do :; done"], timeout=1)
         raise AssertionError("no timeout")
-    except kernook.Timeout as e:
+    except picobox.Timeout as e:
         assert (e.stdout, e.stderr) == (b"out\n", b"err\n"), (e.stdout, e.stderr)
     try:
         env.exec(["true"])
         raise AssertionError("ran after its timeout")
-    except kernook.Error as e:
+    except picobox.Error as e:
         assert "no such environment" in str(e), e
 
-# memory: bytes, or a size as `nook run -m` takes it.
+# memory: bytes, or a size as `pbox run -m` takes it.
 for memory in [256 << 20, "256m"]:
-    with kernook.run(image, memory=memory) as env:
+    with picobox.run(image, memory=memory) as env:
         assert env.exec(["true"]).exit_code == 0
 try:
-    kernook.run(image, memory="lots")
+    picobox.run(image, memory="lots")
     raise AssertionError("ran with memory='lots'")
-except kernook.Error as e:
+except picobox.Error as e:
     assert "not a size" in str(e), e
 try:
-    kernook.run(image, detach=True, timeout=1)  # a kill would miss its forked server
+    picobox.run(image, detach=True, timeout=1)  # a kill would miss its forked server
     raise AssertionError("a detached start with a timeout")
 except ValueError:
     pass
 
 # Not ending with this process: `with` stops it, a failed assert too.
-with kernook.run(image, detach=True) as detached:
-    same = kernook.Env.open(detached.name)
+with picobox.run(image, detach=True) as detached:
+    same = picobox.Env.open(detached.name)
     assert same.exec(["true"]).exit_code == 0
     same.stop()
 
@@ -110,7 +110,7 @@ with kernook.run(image, detach=True) as detached:
 # its starter, this process, does.
 import threading
 started = []
-starter = threading.Thread(target=lambda: started.append(kernook.run(image)))
+starter = threading.Thread(target=lambda: started.append(picobox.run(image)))
 starter.start()
 starter.join()
 with started[0] as env:
@@ -118,9 +118,9 @@ with started[0] as env:
 
 # Copies outlive what they were copied from: the step back (branch the
 # snapshot, stop the old environment) with no `detach`.
-env = kernook.run(image)
+env = picobox.run(image)
 copy, snapshot = env.branch(), env.snapshot()
-listed = {status["name"]: status for status in kernook.list()}
+listed = {status["name"]: status for status in picobox.list()}
 ours = listed[env.name]
 assert ours["parent"] is None and ours["memory"] > 0, ours
 assert 0 <= time.time() - ours["started"] < 600, ours
@@ -146,18 +146,18 @@ print("ok")
 }
 
 /// A Python process that started an environment and is killed leaves no
-/// `nook` running: its server ends with it (PR_SET_PDEATHSIG), mid-command
+/// `pbox` running: its server ends with it (PR_SET_PDEATHSIG), mid-command
 /// too (a loop with no syscalls, which no wait between requests sees; a
 /// `sleep` would end at once, the guest's time jumping), and so do
 /// copies of it, here a branch and a snapshot whose environment was
 /// stopped first (each watching its owner). A socket and record the killed
-/// server couldn't remove go at the next request (`nook exec`'s "no such
+/// server couldn't remove go at the next request (`pbox exec`'s "no such
 /// environment").
 #[test]
 fn an_environment_ends_with_its_starter() {
     let script = r#"
-import os, sys, time, kernook
-env = kernook.run(sys.argv[1])
+import os, sys, time, picobox
+env = picobox.run(sys.argv[1])
 names = [env.name]
 if sys.argv[2] == "copies":
     copies = [env.branch(), env.snapshot()]
@@ -187,9 +187,9 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = kernook::store::data_dir().join("run");
+        let run = picobox::store::data_dir().join("run");
         for name in names {
-            let mut exec = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
+            let mut exec = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
             let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{name}: {why}");
@@ -236,29 +236,29 @@ fn running(pid: &str) -> bool {
 }
 
 /// Host Python (uv's 3.12, the oldest the tests run; the module is abi3,
-/// from 3.9) with the built module importable and this tree's `nook`.
+/// from 3.9) with the built module importable and this tree's `pbox`.
 fn python() -> Command {
     let found = Command::new("uv").args(["python", "find", "3.12"]).output().unwrap();
     assert!(found.status.success(), "no Python 3.12 (uv python install 3.12)");
     let interpreter = String::from_utf8(found.stdout).unwrap().trim().to_owned();
-    // Built as libkernook_py.so; Python imports it as kernook.so (copied
+    // Built as libpicobox_py.so; Python imports it as picobox.so (copied
     // once: the tests run at once).
     static MODULE: OnceLock<PathBuf> = OnceLock::new();
     let module = MODULE.get_or_init(|| {
         let module = scratch("module");
-        fs::copy(env!("CARGO_CDYLIB_FILE_KERNOOK_PY_kernook_py"), module.join("kernook.so"))
+        fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
             .unwrap();
         module
     });
     let mut python = Command::new(interpreter);
-    python.env("PYTHONPATH", module).env("KERNOOK_NOOK", env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
+    python.env("PYTHONPATH", module).env("PICOBOX_PBOX", env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox"));
     python
 }
 
 /// An empty directory for `name`, this run's.
 fn scratch(name: &str) -> PathBuf {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let dir = tmp.join(format!("kernook-py-{name}-{}", std::process::id()));
+    let dir = tmp.join(format!("picobox-py-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

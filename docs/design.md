@@ -1,6 +1,6 @@
 # Design
 
-What Kernook is, how it differs from what exists, and the ideas that
+What Picobox is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
 to use it; the rest is left for later; `use-cases.md` has what it is for.
 
@@ -24,16 +24,16 @@ needs, containers don't give:
 And it has to run the images and harnesses as they are: SWE-bench's
 images, mini-swe-agent's `docker run -d` and `docker exec`.
 
-## What Kernook is
+## What Picobox is
 
-`nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
+`pbox run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
 hypercall: bytes on numbered channels, by nine synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of them, its events, replays the run
-exactly. What `nook run` starts is an environment, the VM and its
+exactly. What `pbox run` starts is an environment, the VM and its
 host process: a live one (`-d`) serves commands until it is stopped,
 and one without `-d` is a short one, ending with its program; the
 journal is the environment's. A live environment can be
@@ -42,14 +42,14 @@ branched: the whole VM, copy-on-write, in milliseconds.
 Three interfaces cross the boundaries, each named for what it is:
 
 - **the hypercalls**: the guest kernel to the VMM, the machine's
-  boundary (`kernook-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
+  boundary (`picobox-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
   numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
-  (`kernook::env`, `running.md`);
+  (`picobox::env`, `running.md`);
 - **the exec protocol**: the server to our init, on CONTROL, for what
-  runs (`kernook-init`, `running.md`).
+  runs (`picobox-guest`, `running.md`).
 
 The VM API and the exec protocol share one message format (a type
 byte, a u32 length, the payload), and an exec's messages go through the
@@ -57,7 +57,7 @@ server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
 ## The one cut
 
-Most of what Kernook does follows from one decision: **all of an
+Most of what Picobox does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
 everything else crosses one hypercall.** Processes, files, sockets'
 guest side, the clock: all live in guest memory, in our kernel's data
@@ -92,7 +92,7 @@ nothing else is runnable, where a container waits it out.
 
 ## How it differs
 
-| | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Kernook |
+| | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 hypercall (an I/O port write), synchronous requests |
@@ -175,7 +175,7 @@ interception.
   readiness, the host's time (when the guest gives memory back follows from
   them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV on CONTROL; `nook run -i`'s
+  asks the host for the next input (a RECV on CONTROL; `pbox run -i`'s
   host responds when input comes, the VM waiting); with none yet in a
   live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
@@ -257,7 +257,7 @@ full, and costs nothing per syscall.
 ### Branch the whole environment
 
 An environment stops between commands (after its read of the next one), and
-`nook branch` copies the VMM process with `fork(2)`: guest RAM becomes the
+`pbox branch` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
 in guest RAM, nothing else needs copying, and each side pays only for
@@ -268,7 +268,7 @@ but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new name: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
-goes on from any event after the fact, even once it is gone: `nook
+goes on from any event after the fact, even once it is gone: `pbox
 replay <journal> --at <index>` replays its events up to the index and goes on live,
 mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
@@ -278,15 +278,15 @@ its memory's own pages and the vCPU but not the image or the journal
 (it outlives the host and moves to another machine, which maps the
 image from its own store, `running.md`); and a **recording**, a
 journal and an index in it (any event, at the cost of replaying to it). A verb
-names each source a live environment is made from: `nook branch` of a
-live one or a snapshot, `nook restore` of a checkpoint, `nook replay
---at` of a recording; `nook snapshot` makes a snapshot, `nook
+names each source a live environment is made from: `pbox branch` of a
+live one or a snapshot, `pbox restore` of a checkpoint, `pbox replay
+--at` of a recording; `pbox snapshot` makes a snapshot, `pbox
 checkpoint` a checkpoint, and `--journal` a recording. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
 branched, then holds its own responses,
-and so does a checkpoint, so an environment branched from it records on, and `nook replay <journal> --at
+and so does a checkpoint, so an environment branched from it records on, and `pbox replay <journal> --at
 <index>` starts from the nearest checkpoint at or before the index beside the journal
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come
@@ -318,20 +318,20 @@ Docker's memory cgroup counts tmpfs and the page cache (decided,
 start on Linux 6.8). Hard links are common: a SWE-bench task makes
 about 6,766 at the median, as the uv Harbor's adapter adds links
 packages from its cache, so `link` must be cheap; how often a task
-renames a directory of the image, the costly case for a later `nook image`,
+renames a directory of the image, the costly case for a later `pbox image`,
 is unmeasured.
 
 ### Docker's interface, kept outside the kernel
 
-Harnesses call `docker run -d` and `docker exec`; `nook` takes the same
+Harnesses call `docker run -d` and `docker exec`; `pbox` takes the same
 arguments. A live environment's program is a small shell script that
-reads commands on stdin and runs them; `nook exec` feeds it over a socket.
+reads commands on stdin and runs them; `pbox exec` feeds it over a socket.
 So the kernel knows nothing of environments, and a whole agent session is
 one run: journaled, replayable, and branchable like any other. Commands
 are the interface, as `docker exec`'s: each one a request, its output
 and exit code the answer, so a step is one
 request with a clear end, where branches, snapshots, and a journal's
-steps fall. An interactive terminal (`nook exec -t`, a user's
+steps fall. An interactive terminal (`pbox exec -t`, a user's
 "let's try", 2026-11-15) is a command too, one request ending with its
 command: what is typed comes as its stdin, what the terminal shows as
 its output, its size fixed at its start.
@@ -356,19 +356,19 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook/src/respond.rs` |
-| `kernel.md` | how syscalls are answered; starting programs | `kernook-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
+| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox/src/respond.rs` |
+| `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `kernook/src/respond.rs` |
-| `images.md` | pulling, converting layers, the image format | `kernook-image`, `kernook/src/{store,import}.rs` |
-| `journals.md` | record and replay | `kernook/src/journal.rs` |
-| `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report, call chains once | `kernook/src/profile.rs`, `kernook/src/symbols.rs` |
-| `running.md` | `nook run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; the Python binding, seeing a GUI program | `kernook`, `kernook-cli`, `kernook-py` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox/src/respond.rs` |
+| `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox/src/{store,import}.rs` |
+| `journals.md` | record and replay | `picobox/src/journal.rs` |
+| `debugging.md` | tracing a run's syscalls, two traces compared, a panic's report, call chains once | `picobox/src/profile.rs`, `picobox/src/symbols.rs` |
+| `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; the Python binding, seeing a GUI program | `picobox`, `picobox-cli`, `picobox-py` |
 | `plans/` | open proposals, numbered, a page each | |
-| `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
+| `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |
 
@@ -430,7 +430,7 @@ of which the guest sees a fixed model (agents' images are amd64 first,
 SWE-bench's amd64 only; the
 arm64 port the prototype began on is in git history). The host runs Linux
 6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
-6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `nook
+6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `pbox
 run --console` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against docker say
 which come next.
@@ -448,11 +448,11 @@ Decided (moved from the known gaps, 2026-11-14):
   place, state ids, a kernel digest in journals, a differential
   file-system test against docker; a recorded branch of a checkpoint
   (2026-11-12); SpreadsheetBench-Verified after its 40 of 40
-  under nook: Python and spreadsheet
+  under pbox: Python and spreadsheet
   libraries, with no system surface the other suites lack.
 - **A guest's network is the host's, unfiltered**:
   the VMM dials every address a guest
-  names as it is, on the host's own sockets, as nook's user. What the
+  names as it is, on the host's own sockets, as pbox's user. What the
   host does for a guest is those socket calls (`respond.rs`, trusted
   host code behind the VMM's checks), its stdin and output, and its
   clock; never a file or a command of the host's. So a guest reaches the
@@ -465,7 +465,7 @@ Decided (moved from the known gaps, 2026-11-14):
   guest's loopback is its own, which its kernel answers and never sends
   out; a kernel taken over could still ask the VMM for the host's
   loopback, which nothing refuses now. A host that runs untrusted code
-  firewalls what it must (a network namespace, egress rules for nook's
+  firewalls what it must (a network namespace, egress rules for pbox's
   user).
 - **A command's output can be forged** by a process an earlier command
   left behind: a leftover job holding stdout writes into later commands'

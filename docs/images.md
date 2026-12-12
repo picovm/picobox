@@ -12,9 +12,9 @@ of a layer's blocks in the host's page cache, whatever image they run.
 
 ## How images work
 
-`nook pull` fetches an image from its registry into the data directory,
-`~/.local/share/kernook` (`store::data_dir`, the same whatever
-directory `nook` runs in), and converts its layers to our format there.
+`pbox pull` fetches an image from its registry into the data directory,
+`~/.local/share/picobox` (`store::data_dir`, the same whatever
+directory `pbox` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
@@ -38,20 +38,20 @@ conversion. Our layers are kept in a directory per `CHANGESET`,
 `layers/<c>/` (blocks `<hex>`, changeset `<hex>.json`), and the metadata,
 one per image (per manifest), with our layer over every image, in one
 per `CHANGESET` and `META`, `meta/<c>.<t>/`, so a bump's files are made
-on first use and the old ones are left until `nook gc` (below) removes
+on first use and the old ones are left until `pbox gc` (below) removes
 their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
 logs go in `run/` beside it (`running.md`).
 
 The code is in two halves. The OCI image format's is `oci`
-(kernook/src/oci/): the names and blobs under `oci/`, manifests, a pull
+(picobox/src/oci/): the names and blobs under `oci/`, manifests, a pull
 (`oci/registry.rs`) and a load, the conversion of a layer's blob to our
 format (`oci/import.rs`), the image config (`oci/config.rs`), and an
 environment's changes as a layer of a new image (`oci/layer.rs`). Our own
 store's is `store` (store.rs): our layers, the metadata, our layer over
 every image, and `gc`.
 
-`oci` (kernook/src/oci/) pulls and resolves references with its own client
+`oci` (picobox/src/oci/) pulls and resolves references with its own client
 (`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
 where most images the benchmarks use are, GitHub's (`ghcr.io`, which
 has AppWorld's), and
@@ -64,18 +64,18 @@ reads a reference as docker does (`busybox` is
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
-renamed into place, so pulls at once (every `nook` shares the store) see
-whole files; `names`, which every pull and load (and `nook gc <image>`) changes, is changed
-under a lock held for that alone, and for `nook gc` (readers need none). A test
+renamed into place, so pulls at once (every `pbox` shares the store) see
+whole files; `names`, which every pull and load (and `pbox gc <image>`) changes, is changed
+under a lock held for that alone, and for `pbox gc` (readers need none). A test
 forgets the image it named by `oci::forget`, under the same lock, its files left
-for a `nook gc`. Docker, the
+for a `pbox gc`. Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
 manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
 an image docker built, which conversion reads as they are), which
-`oci::load` (`nook load <image>`, on its stdin, as `docker load`)
+`oci::load` (`pbox load <image>`, on its stdin, as `docker load`)
 reads as a stream, its blobs not here written into the store's as they
 come, each checked against its digest as a pull's are (a stream cut
 short ends in a short entry, not an error), and its manifest named as a
@@ -86,7 +86,7 @@ Harbor environment's builds); nothing is unpacked on the way. Its
 manifest is checked where it is read, as a pull's is (`oci::digest`):
 one without layers, a config, or a descriptor's digest (a `docker save`
 whose `manifests[0]` is an index, as containerd's image store writes)
-fails `nook load` with a message. Other registries, and logins to
+fails `pbox load` with a message. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
@@ -100,7 +100,7 @@ auth. Without docker, write that file by hand:
 (`credsStore`, `credHelpers`), or saved by `podman login` (in its own
 `auth.json`), isn't read: the pull is anonymous. One Docker Hub rejects (revoked, expired)
 fails the pull with Docker Hub's 401: log in again, or remove it.
-`nook` never logs or stores the login.
+`pbox` never logs or stores the login.
 
 Conversion (`oci/import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the blocks as the files come and
@@ -123,7 +123,7 @@ our layer's blocks alone are kept per init, by its digest (`store.rs`)
 (`import::ours`, kept under `META`'s version, so a change to
 it converts no image's layer). An image's own devices (and FIFOs) aren't
 converted. The VMM never parses a layer, nor the metadata. The formats
-(`kernook-image/src/lib.rs`, which describes them) are the contract
+(`picobox-image/src/lib.rs`, which describes them) are the contract
 between converter and kernel, which are one build, so they have no magic
 or version. Every file starts on a page boundary of the blocks and has
 its pages to itself (zeros after it), so its pages map straight into
@@ -150,18 +150,18 @@ its layer's blob, checking again once it holds it whether another
 converted it meanwhile: runs at once of an image not
 yet converted (trials of a new image) convert each layer once.
 Once an image's layers are converted, `store::layers` merges their
-changesets into its metadata (`kernook_image::write_meta`, `merge.rs`): each
-changeset made a layer's metadata in memory (`kernook_image::layer`, in the
+changesets into its metadata (`picobox_image::write_meta`, `merge.rs`): each
+changeset made a layer's metadata in memory (`picobox_image::layer`, in the
 metadata's format, with what only layers have: whiteouts, an inode of mode
 0, and a directory's flags, opaque and implied, as bits above a mode's),
 then merged, cached by the manifest's digest (and the two versions, `CHANGESET` and
 `META`), so
-every way an image comes in (a pull, a build loaded by `nook load`) gets
+every way an image comes in (a pull, a build loaded by `pbox load`) gets
 its metadata before its first run; the importer's tests check the metadata
 against the merge. Cached metadata points into its layers' blocks, so it
 holds as long as converting a layer again gives the same blocks (it
 does: the importer's tests convert one twice). The merge is the OCI image
-spec's (`kernook_image::merge`): a name is the newest layer's, a
+spec's (`picobox_image::merge`): a name is the newest layer's, a
 whiteout hides it in the layers below, and a directory's entries are
 those of every layer down to one that hides what is below (an opaque
 directory, or one made again after a whiteout). A directory a layer only
@@ -171,7 +171,7 @@ an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer), as does a GNU sparse file (docker writes
 none either; GNU tar's `-S` does). The metadata is the layers' metadata merged, breadth
 first, with no whiteouts or flags, in the format
-`kernook-image/src/meta.rs` describes, which the kernel reads where it
+`picobox-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `meta::Dentry`) apart
 from inodes, a dentry 16 bytes (a page holds 256,
@@ -213,7 +213,7 @@ has: its layers add nothing to git's or
 startup's cost (the measurements), and its inode numbers are small and
 stable.
 
-An image made of an environment (`nook image`, `running.md`) is the
+An image made of an environment (`pbox image`, `running.md`) is the
 base image with one layer more, made on the host (`oci/layer.rs`'s
 `manifest`) as a tar that conversion reads as it reads a pulled layer:
 the names the image has elsewhere now (a rename or a move, by inode
@@ -239,29 +239,29 @@ a dangling symlink (a known difference from Linux), ends the run before the comm
 Docker's refusal does: exit 125, `working directory <path>: not a
 directory` (or `no such file or directory`) on stderr.
 
-`nook gc` (`store::gc`) is the one way anything in the store is
+`pbox gc` (`store::gc`) is the one way anything in the store is
 deleted (the Nix
-way). With images (`nook gc <image>...`) it first forgets those names
+way). With images (`pbox gc <image>...`) it first forgets those names
 (any not there fails it, before anything changes), as `docker rmi`
 does; Harbor's environment and the benchmark harness
 remove the images they built so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
 layers as pulled, our layers of them, its metadata, and our layer for this
-nook's init: another init's is swept, and made again at its next run) and
+pbox's init: another init's is swept, and made again at its next run) and
 sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
 their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
 stays). Older versions' directories, and `tree/` (the older metadata),
-go whole only with a bare `nook gc`: they are every image's (a
+go whole only with a bare `pbox gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 2026-11-14), and neither Harbor's environment nor `--evict` runs one;
-a bare `nook gc` also removes the API sockets in `run/` no server
+a bare `pbox gc` also removes the API sockets in `run/` no server
 listens on any more, and the records (`<name>.json`) whose servers have gone
 (a server killed by SIGKILL, as `--end-with`'s are, can't remove its
 own; `running.md`), and every kernel in `kernel/` but its own build's.
-Each nook build that runs writes its kernel there once, about 360 KB
-(`kernook::kernel`; 381 of them, 143 MiB, on the user's store on
+Each pbox build that runs writes its kernel there once, about 360 KB
+(`picobox::kernel`; 381 of them, 143 MiB, on the user's store on
 2026-11-16). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file
@@ -276,7 +276,7 @@ never converting from a blob that goes under it. `--blobs` sweeps too the blobs 
 layers already converted: a changeset holds all the metadata needs, so
 only a `CHANGESET` bump needs them again, and pulls them; a config's
 blob and an unconverted layer's stay; with images too
-(`nook gc --blobs <image>`), the names left's, at once. It holds the names' lock, so
+(`pbox gc --blobs <image>`), the names left's, at once. It holds the names' lock, so
 nothing it takes is named meanwhile (a pull at once fetches again, a
 load fails, to be run again), and writes the names before it removes a
 file; an older version's directory goes whole, so a run of an older
@@ -284,7 +284,7 @@ build (another worktree's) converting into it then fails, and its later
 runs convert again. A VM running an image keeps its mapping (the file
 is gone, not its pages); a run opening it at that very moment fails.
 Each file it removes is printed with its size, since every agent's test
-tiers and Harbor runs share the store. `nook gc --dry-run` prints what
+tiers and Harbor runs share the store. `pbox gc --dry-run` prints what
 would go, and its size on disk, forgetting and removing nothing (with
 images, as that gc would, older versions' files left out): on
 the user's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:

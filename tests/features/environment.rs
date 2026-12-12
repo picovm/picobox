@@ -1,14 +1,14 @@
-//! A live environment, as `nook run -d`, `nook exec`, and `nook branch` make one,
-//! served in-process by `kernook::env::serve`. Its own binary, and its tests
+//! A live environment, as `pbox run -d`, `pbox exec`, and `pbox branch` make one,
+//! served in-process by `picobox::env::serve`. Its own binary, and its tests
 //! one at a time (`FORKING`): a branch forks the process, and no other
 //! test's threads may be running then.
 
-use kernook::Run;
-use kernook::checkpoint;
-use kernook::env::{Env, Server};
-use kernook::journal::{Header, Record};
-use kernook::oci::DEFAULT_PATH;
-use kernook_tests::{image, reference, test_run};
+use picobox::Run;
+use picobox::checkpoint;
+use picobox::env::{Env, Server};
+use picobox::journal::{Header, Record};
+use picobox::oci::DEFAULT_PATH;
+use picobox_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -165,7 +165,7 @@ fn a_malformed_exec_fails_alone() {
     // An EXEC (b'x') of no arguments, its strings the directory alone, its
     // arguments' count (past the head, 5, and the flags, 1) made five; and
     // an EXEC of three bytes, short of its flags and counts' nine.
-    let mut counted = kernook::exec_message(0, "", &[], &[]);
+    let mut counted = picobox::exec_message(0, "", &[], &[]);
     counted[6] = 5;
     let short = [b'x', 3, 0, 0, 0, 0, 0, 0].to_vec();
     for ask in [counted, short] {
@@ -195,7 +195,7 @@ fn stdin_streams_as_it_comes() {
     let script = r#"read l; echo "got $l"; read m; echo "got $m"; cat; echo end"#;
     let argv = ["sh".to_owned(), "-c".to_owned(), script.to_owned()];
     let mut s = connected(&served);
-    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&picobox::exec_message(0, "", &argv, &[])).unwrap();
     s.write_all(&stdin(b"a\n")).unwrap();
     assert_eq!(next_reply(&mut s), (b'o', b"got a\n".to_vec()));
     s.write_all(&stdin(b"b\n")).unwrap();
@@ -204,7 +204,7 @@ fn stdin_streams_as_it_comes() {
     assert_eq!(next_reply(&mut s), (b'o', b"end\n".to_vec()));
     assert_eq!(next_reply(&mut s).0, b'x');
     let mut s = connected(&served);
-    s.write_all(&kernook::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
+    s.write_all(&picobox::exec_message(0, "", &["cat".to_owned()], &[])).unwrap();
     s.write_all(&head(b'i', (64 << 10) + 1)).unwrap();
     let mut rest = Vec::new();
     s.read_to_end(&mut rest).unwrap(); // the server lets the client go
@@ -223,7 +223,7 @@ fn stdin(bytes: &[u8]) -> Vec<u8> {
     [head(b'i', bytes.len()), bytes.to_vec()].concat()
 }
 
-/// A message's head (kernook-init's): its type (b'i', STDIN), its
+/// A message's head (picobox-guest's): its type (b'i', STDIN), its
 /// length.
 fn head(kind: u8, len: usize) -> Vec<u8> {
     [&[kind][..], &(len as u32).to_le_bytes()].concat()
@@ -238,7 +238,7 @@ fn next_reply(s: &mut impl Read) -> (u8, Vec<u8>) {
     (head[0], payload)
 }
 
-/// A command's variables (`nook exec -e`'s) are added to the
+/// A command's variables (`pbox exec -e`'s) are added to the
 /// environment's, the image's Config Env that the entrypoint's EXEC
 /// brought, and override one of the same name.
 #[test]
@@ -291,7 +291,7 @@ fn a_hung_up_client_kills_a_command_that_reads_nothing() {
     // Its sleeps' clock jumps, so it ends only when killed; its stdin
     // held open.
     let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
-    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    s.write_all(&picobox::exec_message(0, "", &argv, &[])).unwrap();
     let mut to = s.try_clone().unwrap();
     // 8 MiB, more than any pipe and buffer between holds: the writes block.
     let sending = thread::spawn(move || {
@@ -507,7 +507,7 @@ fn checkpoints() {
 fn a_failed_branch_leaves_no_journal() {
     // `<dir>/env.sock` 100 bytes, so `<dir>/<name>.sock` is 109: past the 107
     // a socket's path may have.
-    let prefix = format!("/tmp/nook-env-{}-", process::id());
+    let prefix = format!("/tmp/pbox-env-{}-", process::id());
     let served = Served::start(&"x".repeat(100 - "/env.sock".len() - prefix.len()));
     let env = &served.env;
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
@@ -526,7 +526,7 @@ fn a_failed_branch_leaves_no_journal() {
 /// bytes came: it lacks the stream's end.
 #[test]
 fn a_checkpoint_cut_short_fails() {
-    let dir = PathBuf::from(format!("/tmp/nook-env-{}-cut", process::id()));
+    let dir = PathBuf::from(format!("/tmp/pbox-env-{}-cut", process::id()));
     fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("cut.snap");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -555,7 +555,7 @@ impl Served {
     fn start(name: &str) -> Served {
         let one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
         // Short: a socket's path has at most 107 bytes.
-        let dir = PathBuf::from(format!("/tmp/nook-env-{}-{name}", process::id()));
+        let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let header = Header {
@@ -578,7 +578,7 @@ impl Served {
     }
 
     /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
-    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<kernook::Frozen>) -> Served {
+    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<picobox::Frozen>) -> Served {
         let socket = dir.join(format!("{name}.sock"));
         let record =
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
@@ -591,16 +591,16 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let env = kernook::Live::new(
+                let env = picobox::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => kernook::boot(image(&header.image), &header.run, true).unwrap(),
+                    None => picobox::boot(image(&header.image), &header.run, true).unwrap(),
                 };
-                kernook::env::serve(vm, host, Some(record)).unwrap();
+                picobox::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }
@@ -618,8 +618,8 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output, each ended by its code (`= <code>`).
 fn replay(file: &str) -> String {
-    let journal = kernook::journal::read(file.as_ref()).unwrap();
-    kernook_tests::replay(image(&reference("busybox")), &journal, true).0.output
+    let journal = picobox::journal::read(file.as_ref()).unwrap();
+    picobox_tests::replay(image(&reference("busybox")), &journal, true).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.
@@ -692,7 +692,7 @@ fn dump_writes_a_tar() {
     assert_eq!((String::from_utf8(errors).unwrap(), code), (String::new(), 0));
     served.stop();
 
-    let dir = std::env::temp_dir().join(format!("nook-dump-{}", process::id()));
+    let dir = std::env::temp_dir().join(format!("pbox-dump-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let tar_file = dir.join("d.tar");
@@ -768,7 +768,7 @@ fn dump_changed_writes_the_changes() {
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&listing));
     served.stop();
 
-    let tar_file = std::env::temp_dir().join(format!("nook-dump-changed-{}.tar", process::id()));
+    let tar_file = std::env::temp_dir().join(format!("pbox-dump-changed-{}.tar", process::id()));
     fs::write(&tar_file, &tar).unwrap();
     let listed = host(Command::new("tar").arg("-tf").arg(&tar_file));
     fs::remove_file(&tar_file).unwrap();

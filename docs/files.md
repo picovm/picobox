@@ -290,7 +290,7 @@ and a poll asks the host whether it is readable (its channel is
 CONTROL). What came is all a journal needs, the guest asking the same
 in replay. Init's writes to 0, and 1 and 2, are WRITEs on the VMM's
 `CONTROL`, `STDOUT`, and `STDERR`, all taken, kept apart as `docker run` keeps stdout and stderr,
-as without `-t`. A program run by `nook run` has 0 to 2 as init left
+as without `-t`. A program run by `pbox run` has 0 to 2 as init left
 them (0 the rest of CONTROL: its stdin); a live environment's command,
 1 and 2, and 0 a pipe of its own. /proc/self/fd/1 and 2 (`/dev/stdout`,
 `/dev/stderr`) and 0 (`/dev/stdin`) open as the same socket again
@@ -455,7 +455,7 @@ nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form, and marks an image inode never made upper (`Found::unchanged`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
-for `nook image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
+for `pbox image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
 as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or
@@ -761,7 +761,7 @@ a new inode whose lower range is empty. What is shared between the
 layers is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
 packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
-from the upper (not built: `nook image` dumps the guest's files instead) would derive what it needs at the walk:
+from the upper (not built: `pbox image` dumps the guest's files instead) would derive what it needs at the walk:
 two entries to one inode are a hard link (the builder already keeps
 node to inode), and an entry naming a lower-backed inode elsewhere (a
 lower file renamed or linked) is copied up. A checkpoint needs none of

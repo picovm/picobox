@@ -1,8 +1,8 @@
 #!/bin/sh
 # It changes the host (sudo): agents run it only with the user's yes.
-# Install what's missing to build, run, test, and measure nook (Ubuntu host
+# Install what's missing to build, run, test, and measure pbox (Ubuntu host
 # with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
-# `cargo install --locked --path kernook-cli` installs it. What only the
+# `cargo install --locked --path picobox-cli` installs it. What only the
 # benchmarks need (docker and the other runtimes, Harbor) is in the benchmarks' own setup.
 set -e
 cd "$(dirname "$0")"
@@ -39,16 +39,16 @@ if ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
 	echo "setup: /dev/kvm opened to all until it is next made (module reload, reboot)"
 fi
 
-# nook may count the guest's instructions (--stat, --sample, --trace,
-# the instruction count: nook's own counter, perf_event_open; until the next
+# pbox may count the guest's instructions (--stat, --sample, --trace,
+# the instruction count: pbox's own counter, perf_event_open; until the next
 # reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
-# Images live in ~/.local/share/kernook; data/, where the benchmark keeps
+# Images live in ~/.local/share/picobox; data/, where the benchmark keeps
 # its results, links to it.
-mkdir -p ~/.local/share/kernook
-ln -sfn ~/.local/share/kernook data
+mkdir -p ~/.local/share/picobox
+ln -sfn ~/.local/share/picobox data
 
-# --- state: the host as nook sees it (reads only)
+# --- state: the host as pbox sees it (reads only)
 atleast() { [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
 answer() { if "$@"; then echo yes; else echo no; fi; }
 rw() { [ -r "$1" ] && [ -w "$1" ]; }
@@ -56,7 +56,7 @@ kernel=$(uname -r)
 kernel=${kernel%%-*}
 cat <<EOF
 setup: state
-  kernel               $kernel (at least 6.8, for nook: $(answer atleast 6.8 "$kernel"))
+  kernel               $kernel (at least 6.8, for pbox: $(answer atleast 6.8 "$kernel"))
   /dev/kvm rw now      $(answer rw /dev/kvm)
   docker socket rw     $(answer rw /var/run/docker.sock) (the suites need it)
 EOF

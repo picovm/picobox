@@ -2,9 +2,9 @@
 //! and replayed; the internet's (DNS upstream, PyPI) in `the_internet`,
 //! which ./test.sh leaves out (its header says when to run it).
 
-use kernook::Exit;
-use kernook::journal::Header;
-use kernook_tests::{
+use picobox::Exit;
+use picobox::journal::Header;
+use picobox_tests::{
     Captured, LISTEN_AT, Outcome, host_address, image, record, reference, replay, run_on, vm,
 };
 use std::io::{Read, Write};
@@ -148,10 +148,10 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             .collect();
         talked
     });
-    use kernook_abi::{Channel, Hypercall, Response};
+    use picobox_abi::{Channel, Hypercall, Response};
     /// Counts the POLLs a run makes, and its DIALs.
-    struct Waits<'a>(kernook::Live<Captured>, &'a mut [usize; 2]);
-    impl kernook::Host for Waits<'_> {
+    struct Waits<'a>(picobox::Live<Captured>, &'a mut [usize; 2]);
+    impl picobox::Host for Waits<'_> {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -159,7 +159,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             &mut self,
             call: Hypercall,
             data: &mut [u8],
-        ) -> std::io::Result<(Response, usize, kernook::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox::Then)> {
             self.1[0] += matches!(call, Hypercall::Poll { .. }) as usize;
             self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data)
@@ -169,9 +169,9 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         }
     }
     let reference = reference("python");
-    let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
     let mut counts = [0; 2];
-    let counting = Waits(kernook::Live::new(Captured::default()), &mut counts);
+    let counting = Waits(picobox::Live::new(Captured::default()), &mut counts);
     let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -191,9 +191,9 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
 /// Here a host that answers every DIAL without dialing it.
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
-    use kernook_abi::{Channel, Hypercall, Response};
-    struct Undialed(kernook::Live<Captured>);
-    impl kernook::Host for Undialed {
+    use picobox_abi::{Channel, Hypercall, Response};
+    struct Undialed(picobox::Live<Captured>);
+    impl picobox::Host for Undialed {
         fn output(&mut self, channel: Channel, bytes: &[u8]) -> std::io::Result<()> {
             self.0.output(channel, bytes)
         }
@@ -201,9 +201,9 @@ fn a_connect_whose_channel_is_gone_fails() {
             &mut self,
             call: Hypercall,
             data: &mut [u8],
-        ) -> std::io::Result<(Response, usize, kernook::Then)> {
+        ) -> std::io::Result<(Response, usize, picobox::Then)> {
             match call {
-                Hypercall::Dial { .. } => Ok((Response::to(&call, 0, 0), 0, kernook::Then::Run)),
+                Hypercall::Dial { .. } => Ok((Response::to(&call, 0, 0), 0, picobox::Then::Run)),
                 _ => self.0.respond(call, data),
             }
         }
@@ -218,8 +218,8 @@ except OSError as e: print(type(e).__name__)",
         host_address()
     );
     let reference = reference("python");
-    let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
-    let host = Undialed(kernook::Live::new(Captured::default()));
+    let run = picobox_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
+    let host = Undialed(picobox::Live::new(Captured::default()));
     let (got, log) = run_on(image(&reference), &run, true, host, |host, _| Ok(host.0.source));
     let want = "ConnectionResetError\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -282,7 +282,7 @@ fn an_edge_on_a_sockets_next_channel_is_news() {
     let host = host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let quiet = TcpListener::bind((host, 0)).unwrap();
-    let (_held, closed) = kernook_tests::refusing_port();
+    let (_held, closed) = picobox_tests::refusing_port();
     let script = format!(
         "import select, socket
 s = socket.socket(); s.setblocking(False)
@@ -450,7 +450,7 @@ fn a_ping_socket_gets_the_hosts_reply() {
     let script = format!(
         "import ctypes, socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
-s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 1]) + b'kernook', ('{host}', 0))
+s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 1]) + b'picobox', ('{host}', 0))
 reply, (host, _) = s.recvfrom(100)
 print(reply[0], reply[6:], host)
 s.connect(('{host}', 0))
@@ -808,7 +808,7 @@ done = True; t.join()",
     });
     // A refused non-blocking connect: poll says it is done, SO_ERROR says
     // how, once, and then it is not connected; a blocking one is refused.
-    let (_held, closed) = kernook_tests::refusing_port();
+    let (_held, closed) = picobox_tests::refusing_port();
     let refused = format!(
         "import socket, select, errno
 s = socket.socket(); s.setblocking(False)
@@ -982,7 +982,7 @@ fn record_all<const N: usize>(
                     let want = Outcome { output: output.into(), exit: Exit::Code(0) };
                     let reference = reference(name);
                     image(&reference); // pulled first
-                    let config = kernook_tests::config(&reference);
+                    let config = picobox_tests::config(&reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =
@@ -1126,20 +1126,20 @@ c.sendall(b'inside')
 print(a.recv(6).decode())"
         )
     };
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
-    let (got, log) = kernook_tests::vm_console(python, &["python3", "-c", &free], &env, "/", None);
+    let (got, log) = picobox_tests::vm_console(python, &["python3", "-c", &free], &env, "/", None);
     assert_eq!(got, want, "{log}");
     let taken = TcpListener::bind((LISTEN_AT, 0)).unwrap();
     let script = inside(taken.local_addr().unwrap().port());
     let (got, log) =
-        kernook_tests::vm_console(python, &["python3", "-c", &script], &env, "/", None);
+        picobox_tests::vm_console(python, &["python3", "-c", &script], &env, "/", None);
     assert_eq!(got, want, "{log}");
     taken.set_nonblocking(true).unwrap();
     assert!(taken.accept().is_err(), "the guest's connect reached the host's listener");
-    let missing = kernook_tests::missing(&log);
+    let missing = picobox_tests::missing(&log);
     assert!(missing.iter().any(|m| m.contains("listen")), "{missing:?}");
 }
 
@@ -1207,14 +1207,14 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) =
-        kernook_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
+        picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Too many open files\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let missing = kernook_tests::missing(&log);
+    let missing = picobox_tests::missing(&log);
     assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
 }
 
@@ -1259,14 +1259,14 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", picobox::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) =
-        kernook_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
+        picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Cannot assign requested address\nToo many open files in system\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let missing = kernook_tests::missing(&log);
+    let missing = picobox_tests::missing(&log);
     assert!(missing.iter().any(|m| m.contains("host channels at once")), "{missing:?}");
 }
 

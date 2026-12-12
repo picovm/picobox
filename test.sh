@@ -6,12 +6,12 @@
 #             they give natively, kept in tests/syscalls/expected (in release
 #             and in debug, for overflow and UB checks)
 #   host      checks those files are still the host's, the programs run
-#             natively: before a push that touches them (NOOK_BLESS=1 rewrites
+#             natively: before a push that touches them (PBOX_BLESS=1 rewrites
 #             the files; a new program's, an empty one, first)
 #   commands  base images' commands (tests/commands/commands.json)
 #   apps      applications (tests/apps/apps.json)
-#   features  nook's own: images' files and layers, live environments, forks,
-#             memory, the network, the `nook` command, and the Python binding
+#   features  pbox's own: images' files and layers, live environments, forks,
+#             memory, the network, the `pbox` command, and the Python binding
 # The lints and (for unit and syscalls) the debug build run as jobs beside
 # the release build; then the tests, as jobs (a binary each, unit's
 # together), all at once in two waves: the rest, then those whose cases
@@ -20,16 +20,16 @@
 # whether it passed and in how long, and a failed one's log follows at
 # the end.
 # A case's run goes to target/tmp/<tier>/<image>-<name>.out, the tier's table to
-# target/tmp/<tier>.md; NOOK_CASE=<name> runs one, slow ones too. It touches no
+# target/tmp/<tier>.md; PBOX_CASE=<name> runs one, slow ones too. It touches no
 # docker: a case's expected output is in its json. The slow cases (a browser,
 # LibreOffice, a Go build) run with `cargo test --release --test apps -- --ignored`.
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or kernook's respond.rs. Harbor's trials of a
+# touches socket.rs, net.rs, or picobox's respond.rs. Harbor's trials of a
 # task built by docker (two sharing its image, one cancelled in its build)
 # run on the host's docker and its load: `cargo test --release -p
-# kernook-bench --lib -- --ignored attempts_at_one_task an_image_whose`,
+# <benchmark crate> --lib -- --ignored attempts_at_one_task an_image_whose`,
 # before a push that touches the benchmark harness or how nook.py tags its images.
 # the benchmark harness's trace comparison against docker's strace (`--ignored a_program_differs`,
 # the same way) before a push that touches it or the trace's line.
@@ -100,7 +100,7 @@ trap 'exit 143' TERM
 # and test programs of its own, in target/clippy.)
 lints() {
 	cargo clippy --target-dir target/clippy --release --all-targets -- -D warnings &&
-		cargo clippy --target-dir target/clippy -p kernook-kernel -p kernook-syscall-programs \
+		cargo clippy --target-dir target/clippy -p picobox-kernel -p picobox-syscall-programs \
 			--target x86_64-unknown-none -- -D warnings
 }
 job clippy lints
@@ -108,7 +108,7 @@ job clippy lints
 if on unit || on syscalls; then
 	job build-debug cargo test --no-run --lib --test syscalls
 fi
-cargo build --release --bin nook # the benchmarks' live.rs tests drive it
+cargo build --release --bin pbox # the benchmarks' live.rs tests drive it
 cargo test --release --no-run
 if on syscalls; then
 	job syscalls cargo test --release --test syscalls
@@ -129,7 +129,7 @@ if on features; then
 fi
 finish
 # Then these, with little beside them: their cases race real time (the
-# network's servers, `nook`'s teardown, the benchmark's spin), which load loses
+# network's servers, `pbox`'s teardown, the benchmark's spin), which load loses
 # more often: network's cases still flake (a known gap in
 # the evaluation and tests).
 if on unit; then

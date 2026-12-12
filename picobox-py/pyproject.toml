@@ -1,0 +1,8 @@
+[build-system]
+requires = ["maturin>=1,<2"]
+build-backend = "maturin"
+
+# The Python module is `picobox`; the Rust lib is picobox_py, as the
+# library it binds is the crate `picobox` (Cargo.toml).
+[tool.maturin]
+module-name = "picobox"

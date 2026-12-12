@@ -29,8 +29,8 @@ reason: the next VM's memory, placed just below and one writable mapping
 until its image goes in, merged with it otherwise. On a host whose THP
 mode is "always", it also keeps the head off huge pages, as intended.
 
-The first 2 MiB are the layout table in kernook-abi's
-[memory.rs](../kernook-abi/src/memory.rs) ((start, end) pairs whose
+The first 2 MiB are the layout table in picobox-abi's
+[memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose
 order a const assert checks), the one source
 of truth for them: the boot page tables (`BOOT_PAGE_TABLES`), the
 kernel's stack (`KERNEL_STACK`, all the room below the kernel), the
@@ -44,7 +44,7 @@ all of RAM, and the table of the image's inodes (`fs::Fs.inodes`), then
 files' pages and the kernel heap's frames (and the kernel's own page
 tables), growing up; programs' pages and their page tables are handed
 out from the top of RAM down (RAM's size comes in the boot block: 2 GiB,
-or `nook run -m`). The caller says which (`frame::Pool`). Files' pages,
+or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages,
 not the heap, are what kept 2 MiB pages from going back: the files a
 step writes outlive the programs that wrote them, and from the same end
 they sat among the programs' freed pages (an allocation trace, since
@@ -99,7 +99,7 @@ a doubling would need a new buffer while the old is held, when a process
 frees GBs at once. The inode table (`fs::Fs.inodes`) is outside too: 8
 bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes, whose count
 the host reads from the metadata's header for `small_pages_end`
-(`kernook::image`), which it hands the VMM. Left as the
+(`picobox::image`), which it hands the VMM. Left as the
 host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
@@ -249,9 +249,9 @@ it is in, and the next step pays an EPT fault for each 4 KiB of it (a
 300 MiB toucher's second run 70,000 of them, 352 ms against 167,
 the measurements); a page given back whole costs one. A run whose stdin
 is a terminal or a file
-(`nook run -i`, a one-shot run) waits for its input in the host, not
+(`pbox run -i`, a one-shot run) waits for its input in the host, not
 in a POLL, so it never gives back: left idle it keeps its memory
-(`nook run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
+(`pbox run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
 call of its own, `hypercall::give_back`: a list of 2 MiB pages' addresses,
 found by counting each page's free frames in the room between the two
 free lists; the lists themselves, and what is allocated from them, stay as they
