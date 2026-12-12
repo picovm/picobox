@@ -183,11 +183,14 @@ set, or waits for one (EAGAIN at its timeout). A write with no reader left
 sends SIGPIPE to the writer (`files.md`).
 
 A handler that comes while its thread is blocked in a syscall ends the
-syscall, EINTR (a sleep writing what was left), as Linux does, after the
+syscall, EINTR, as Linux does, after the
 syscall has looked once more (a child's exit both ends `wait4` and sends
 SIGCHLD: `wait4` returns the child), unless the handler asks it
-restarted (`SA_RESTART`) and it isn't `pause`, `rt_sigsuspend`, a poll,
-or a sleep, which run again otherwise and would wait on. Timers:
+restarted (`SA_RESTART`) and the wait restarts. The blocked thread says
+which: a wait `block` marked (a read, `wait4`) and a futex wait restart;
+a sleep and a wait through `sched::wait_until` (a poll, `select`,
+`epoll_wait`, `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as
+Linux's -ERESTARTNOHAND, and would wait on otherwise. Timers:
 `setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
 time per process, firing once (an interval is logged as missing;
 `sched::fire_timers` sends SIGALRM; the scheduler jumps time to the

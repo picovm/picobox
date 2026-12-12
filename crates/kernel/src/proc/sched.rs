@@ -16,7 +16,9 @@ pub(super) enum Run {
     /// Its frame is at a syscall that blocked, to run again once the event
     /// count has moved past `since` (none: at once, as when switched to or
     /// its deadline passed). A retried wait keeps its first `deadline`.
-    Blocked { since: Option<u64>, deadline: Option<u64> },
+    /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
+    /// wait for an event (`wait_until`'s) ends, EINTR.
+    Blocked { since: Option<u64>, deadline: Option<u64>, restarts: bool },
     /// In FUTEX_WAIT: until a FUTEX_WAKE on the futex, its deadline
     /// (ETIMEDOUT), or a signal.
     Futex { futex: Futex, deadline: Option<u64> },
@@ -86,7 +88,7 @@ pub fn block(frame: &mut TrapFrame) {
     match &mut cur().run {
         Run::Blocked { since: s, .. } => *s = since,
         Run::Futex { .. } | Run::Sleep { .. } => {} // until woken
-        run => *run = Run::Blocked { since, deadline: None },
+        run => *run = Run::Blocked { since, deadline: None, restarts: true },
     }
 }
 
@@ -119,7 +121,7 @@ pub fn wait_until(timeout: Option<u64>) -> Result<()> {
         return Ok(());
     }
     let deadline = first.or(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
-    t.run = Run::Blocked { since: None, deadline };
+    t.run = Run::Blocked { since: None, deadline, restarts: false };
     Err(BLOCK)
 }
 

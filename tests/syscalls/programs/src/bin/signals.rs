@@ -452,6 +452,41 @@ fn main() -> u64 {
         -eintr == EINTR as i64,
         -slept == EINTR as i64,
     );
+    // With SA_RESTART, a read the handler interrupted runs again, and
+    // gets what is written after; a poll and a sleep don't: EINTR.
+    let act = [count as *const () as u64, (SA_RESTART | SA_RESTORER) as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
+    let restarted = |wait: &str| {
+        unsafe { CAUGHT = 0 };
+        let (r, w) = guest::pipe(0);
+        let pid = guest::fork();
+        if pid == 0 {
+            nap();
+            syscall6(__NR_kill, me, SIGUSR1 as u64, 0, 0, 0, 0);
+            nap();
+            guest::write(w, b"x");
+            guest::exit(0);
+        }
+        let pfd = [r | (POLLIN as u64) << 32]; // struct pollfd: fd, events
+        let one = [1u64, 0];
+        let got = match wait {
+            "read" => guest::read(r, &mut [0u8; 1]),
+            "poll" => syscall6(__NR_poll, pfd.as_ptr() as u64, 1, u64::MAX, 0, 0, 0),
+            _ => syscall6(__NR_nanosleep, one.as_ptr() as u64, 0, 0, 0, 0, 0),
+        };
+        let caught = unsafe { CAUGHT } > 0;
+        guest::wait(pid);
+        guest::close(r);
+        guest::close(w);
+        (got, caught)
+    };
+    println!(
+        "SA_RESTART: read {:?}, poll {:?}, sleep {:?}",
+        restarted("read"),
+        restarted("poll"),
+        restarted("sleep")
+    );
 
     // Process groups (dune puts each job in its own and kills it whole),
     // and sigtimedwait (OCaml's Thread.wait_signal).

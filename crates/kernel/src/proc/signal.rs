@@ -114,7 +114,7 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     let t = cur();
     let mask = mask.unwrap_or(t.sigmask) & !UNBLOCKABLE;
     if t.pending & !mask == 0 {
-        return Err(BLOCK);
+        wait_until(None)?; // no deadline (a poll's has not passed): it waits
     }
     t.suspend_mask = Some(t.sigmask);
     t.sigmask = mask;
@@ -218,26 +218,18 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
         return;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
-    // unless the handler asks it restarted (SA_RESTART) and it isn't a wait
-    // for a signal, a poll, or a sleep (pause would wait on forever).
-    if let Run::Blocked { .. } | Run::Futex { .. } | Run::Sleep { .. } = t.run {
+    // unless the handler asks it restarted (SA_RESTART) and it restarts: a
+    // futex wait does, a sleep or a wait for an event (`wait_until`'s: a
+    // poll, a wait for a signal) doesn't.
+    let restarts = match t.run {
+        Run::Blocked { restarts, .. } => Some(restarts),
+        Run::Futex { .. } => Some(true),
+        Run::Sleep { .. } => Some(false),
+        _ => None,
+    };
+    if let Some(restarts) = restarts {
         t.run = Run::Ready;
-        let nr = frame.rax as u32;
-        let waits = matches!(
-            nr,
-            __NR_pause
-                | __NR_rt_sigsuspend
-                | __NR_rt_sigtimedwait
-                | __NR_poll
-                | __NR_ppoll
-                | __NR_select
-                | __NR_pselect6
-                | __NR_epoll_wait
-                | __NR_epoll_pwait
-                | __NR_nanosleep
-                | __NR_clock_nanosleep
-        );
-        if flags & SA_RESTART as u64 == 0 || waits {
+        if flags & SA_RESTART as u64 == 0 || !restarts {
             frame.finish_syscall(Err(EINTR));
         }
     }
@@ -371,7 +363,7 @@ pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     // A futex wait or sleep ends for the handler: the syscall gives EINTR
     // or restarts (`act_on`). A blocked thread looks again.
     if wakes && let Run::Futex { .. } | Run::Sleep { .. } = t.run {
-        t.run = Run::Blocked { since: None, deadline: t.deadline() };
+        t.run = Run::Blocked { since: None, deadline: t.deadline(), restarts: false };
     }
     notify();
     Some(i)
