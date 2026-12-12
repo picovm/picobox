@@ -265,7 +265,9 @@ no time to wait), a receive or send that would block marks the socket not
 ready, and the VMM's answer to a wait marks it ready again. Options are
 accepted and ignored; the local address reads as any address, port 0, and
 binding is only to that. Clients only so far: no `listen` or `accept`.
-Without `--net` there are no internet sockets (`EAFNOSUPPORT`).
+Without `--net` there are no internet sockets (`EAFNOSUPPORT`), and not
+only because the kernel says so: the VMM opens none either, since a
+program could take over the kernel.
 
 The VMM is the boundary, so it decides where the guest may go: the
 internet only. The host's own addresses (loopback, any address) answer

@@ -270,6 +270,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tar",
+ "worldline-abi",
  "worldline-guest-tests",
  "worldline-image",
  "worldline-vmm",

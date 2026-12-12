@@ -14,9 +14,11 @@ use worldline_abi::{
 };
 
 /// A guest's host sockets, by the number the guest knows them by, and
-/// where it may connect and send.
+/// where it may connect and send. `Net::default()` is no network: the
+/// guest may not open a socket, whatever its kernel thinks.
 #[derive(Default)]
 pub struct Net {
+    on: bool,
     sockets: Vec<Option<OwnedFd>>,
     /// The nameservers its /etc/resolv.conf names: reachable on port 53.
     nameservers: Vec<IpAddr>,
@@ -59,6 +61,7 @@ impl Net {
             .filter_map(|l| l.strip_prefix("nameserver")?.trim().parse().ok())
             .collect();
         Net {
+            on: true,
             nameservers,
             host,
             ..Net::default()
@@ -135,7 +138,8 @@ impl Net {
     /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.
     fn socket(&mut self, ty: u32, family: Option<u32>) -> i64 {
         let (ty, family) = (ty as i32, family.unwrap_or(0) as i32);
-        let ok = matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
+        let ok = self.on
+            && matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
             && matches!(family, libc::AF_INET | libc::AF_INET6);
         if !ok {
             return -libc::EAFNOSUPPORT as i64;
