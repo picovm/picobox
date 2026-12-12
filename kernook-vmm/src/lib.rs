@@ -838,6 +838,28 @@ mod tests {
         assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));
     }
 
+    /// An accept answered with 0 is refused: channel 0 is STDIN, never
+    /// one an accept names.
+    #[test]
+    fn an_accept_never_answers_stdin() {
+        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        let accept = Hypercall::Accept { listener, into };
+        assert!(check_response(&accept, &Response::to(&accept, 0, 0), 28).is_err());
+    }
+
+    /// The port write is 4 bytes, a length from REQUEST_HEAD to REQUEST_HEAD
+    /// plus MAX_WRITE; anything else is refused.
+    #[test]
+    fn a_request_len_within_its_bounds() {
+        let len = |len: usize| request_len(&(len as u32).to_le_bytes());
+        let most = REQUEST_HEAD + MAX_WRITE;
+        assert_eq!((len(REQUEST_HEAD), len(most)), (Ok(REQUEST_HEAD), Ok(most)));
+        assert!(len(REQUEST_HEAD - 1).is_err() && len(most + 1).is_err());
+        let head = (REQUEST_HEAD as u32).to_le_bytes();
+        let (short, long) = (&head[..3], [head, [0; 4]].concat());
+        assert!(request_len(short).is_err() && request_len(&long).is_err());
+    }
+
     /// Every run of 1 to 4 2 MiB pages, from 4 pages below 2^64 to past
     /// the end of 4 pages of guest RAM: its pages in RAM, and nothing else,
     /// even where the run's end wraps past 2^64 to 0 (which would free the
