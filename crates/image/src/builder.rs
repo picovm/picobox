@@ -263,7 +263,6 @@ impl<W: Write + Seek> Builder<W> {
     }
 }
 
-/// Write `bytes` at `end`, unless already written; return their offset.
 /// Zeros from `end` to the next page boundary, where a file starts: each
 /// file's pages are its own, so the kernel maps them in place and writes
 /// the file there (the rest of its last page is zeros, as a file's page
@@ -274,6 +273,7 @@ fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
     Ok(to)
 }
 
+/// Write `bytes` at `end`, unless already written; return their offset.
 fn push<'a>(
     stored: &mut HashMap<&'a [u8], u64>,
     out: &mut impl Write,

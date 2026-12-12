@@ -22,7 +22,7 @@ use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 /// not): all of them count.
 pub fn resident(vm: &Vm) -> usize {
     let mut kb = 0;
-    for line in ram_smaps(vm).lines() {
+    for line in smaps(vm).lines() {
         let mut fields = line.split_whitespace();
         match (fields.next(), fields.next().map(|v| v.parse::<usize>())) {
             (Some("Anonymous:"), Some(Ok(v))) => kb += v,
@@ -35,7 +35,7 @@ pub fn resident(vm: &Vm) -> usize {
 
 /// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
 /// mappings, and what the host holds of it.
-pub fn ram_smaps(vm: &Vm) -> String {
+pub fn smaps(vm: &Vm) -> String {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
     let memory = vm.memory();
     let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
@@ -43,7 +43,8 @@ pub fn ram_smaps(vm: &Vm) -> String {
     let mut inside = false;
     for line in smaps.lines() {
         let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
-        if let Some((from, to)) = range.filter(|(f, _)| f.chars().all(|c| c.is_ascii_hexdigit())) {
+        // Only a mapping's first line has a '-' in its first word.
+        if let Some((from, to)) = range {
             inside = memory.iter().any(|m| parse(from) < m.end && parse(to) > m.start);
         }
         if inside {
