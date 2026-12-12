@@ -282,8 +282,11 @@ impl Inode {
     }
 
     /// Cut or grow it to `len` (ENOSPC if what a lower file keeps doesn't
-    /// fit in RAM).
+    /// fit in RAM; EINVAL, as Linux's, for a length negative as a signed one).
     pub fn truncate(&mut self, len: u64) -> Result<()> {
+        if (len as i64) < 0 {
+            return Err(EINVAL);
+        }
         let frames = self.copy_up(len).ok_or(ENOSPC)?;
         if let Some(&frame) = frames.get((len / PAGE) as usize).filter(|&&f| f != 0) {
             frame::bytes(frame)[(len % PAGE) as usize..].fill(0);

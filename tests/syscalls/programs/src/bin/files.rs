@@ -675,6 +675,7 @@ fn main() -> u64 {
     let (b2, f) = (there(c"lower/b2") && !there(c"lower/b"), there(c"lower/sub/f"));
     println!("rename within {within} ({b2}), between {between} ({f})");
     links_through_proc();
+    negative_lengths();
     0
 }
 
@@ -703,4 +704,17 @@ fn links_through_proc() {
     println!(
         "linked through /proc: a pipe {pipe}, then its read {eof}; /proc/self/stat {stat}; a file {tree}, its link itself {unfollowed}"
     );
+}
+
+/// A negative length to truncate or ftruncate is EINVAL, the size kept.
+fn negative_lengths() {
+    let flags = (O_RDWR | O_CREAT) as u64;
+    let path = c"data/sized";
+    let fd = guest::syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, 0o644);
+    guest::write(fd as u64, b"abc");
+    let f = guest::syscall3(__NR_ftruncate, fd as u64, -1i64 as u64, 0);
+    let t = guest::syscall3(__NR_truncate, path.as_ptr() as u64, -1i64 as u64, 0);
+    let size = guest::stat(path, 0).map_or(-1, |st| st.st_size);
+    guest::close(fd as u64);
+    println!("truncate to -1: ftruncate {f}, truncate {t}, size {size}");
 }
