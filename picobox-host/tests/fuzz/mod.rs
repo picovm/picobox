@@ -98,8 +98,8 @@ pub fn steps(mut bytes: &[u8]) {
                 libc::AF_INET6 => (v4.to_ipv6_mapped(), *peer).into(),
                 _ => (v4, *peer).into(),
             };
-            let at = sockaddr(at);
-            data[..at.len()].copy_from_slice(&at);
+            let (at, len) = sockaddr(at);
+            data[..len].copy_from_slice(&at[..len]);
         }
         if op == POLL {
             let timeout = u64::from_le_bytes(data[..8].try_into().unwrap());

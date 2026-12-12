@@ -1295,7 +1295,10 @@ impl Addr {
             // An abstract name has no NUL after it: its length is the name's.
             Addr::Unix(name) if is_abstract(name) => [&UNNAMED_UNIX[..], name].concat(),
             Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
-            Addr::Inet(at) => sockaddr(*at),
+            Addr::Inet(at) => {
+                let (sa, len) = sockaddr(*at);
+                sa[..len].to_vec()
+            }
             // struct sockaddr_nl: family, padding, port id, groups.
             Addr::Netlink => [&(AF_NETLINK as u16).to_le_bytes()[..], &[0; 10]].concat(),
         }

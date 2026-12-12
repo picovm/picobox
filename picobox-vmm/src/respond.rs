@@ -222,15 +222,15 @@ impl Net {
     /// TIME_WAIT.
     pub fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
         let ListenAt::At(address, _) = self.listen_at else { return Err(-libc::EACCES as i64) };
-        let at = sockaddr(SocketAddr::new(address.into(), port));
+        let (at, len) = sockaddr(SocketAddr::new(address.into(), port));
         if self.listeners().len() == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
         }
         let socket = socket(libc::AF_INET, libc::SOCK_STREAM, 0)?;
         let fd = socket.as_raw_fd();
         set_int(fd, (libc::SOL_SOCKET, libc::SO_REUSEADDR), 1)?;
-        // SAFETY: the kernel reads the sockaddr `at` is, its length.
-        os(unsafe { libc::bind(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) })?;
+        // SAFETY: the kernel reads the sockaddr in `at`, `len` bytes.
+        os(unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) })?;
         // SAFETY: no memory involved.
         os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
         self.watch(channel, socket, Socket::Listener { port })
@@ -492,9 +492,9 @@ fn result(ret: isize) -> i64 {
 /// Connect `fd` to `at`, or ask again how its connect goes: Linux's
 /// answer, as the program's own repeated connect would get it.
 fn connect(fd: i32, at: SocketAddr) -> i64 {
-    let at = sockaddr(at);
-    // SAFETY: the kernel reads the sockaddr `at` is, its length.
-    result(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
+    let (at, len) = sockaddr(at);
+    // SAFETY: the kernel reads the sockaddr in `at`, `len` bytes.
+    result(unsafe { libc::connect(fd, at.as_ptr().cast(), len as libc::socklen_t) } as _)
 }
 
 /// Linux's TCP state of a socket closed (include/net/tcp_states.h).
@@ -524,7 +524,7 @@ fn connect_again(fd: i32, at: SocketAddr) -> i64 {
 fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
     let to = to.map(sockaddr);
     let none = (std::ptr::null(), 0);
-    let (to, to_len) = to.as_ref().map_or(none, |to| (to.as_ptr(), to.len()));
+    let (to, to_len) = to.as_ref().map_or(none, |(to, len)| (to.as_ptr(), *len));
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by
     // their lengths.

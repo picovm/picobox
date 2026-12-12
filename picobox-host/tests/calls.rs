@@ -386,7 +386,7 @@ fn a_listener_accepts_onto_a_new_channel() {
     let mut client = std::net::TcpStream::connect((address, port)).unwrap();
     let (result, time, peer) = call(&mut host, accept);
     let local = client.local_addr().unwrap();
-    assert_eq!((result, &peer[..16]), (6, &sockaddr(local)[..]));
+    assert_eq!((result, &peer[..16]), (6, &sockaddr(local).0[..16]));
     assert!(time > 0);
     assert_eq!(call(&mut host, Hypercall::Send { channel: ch(6), to: None, bytes: b"hi" }).0, 2);
     let mut hi = [0; 2];

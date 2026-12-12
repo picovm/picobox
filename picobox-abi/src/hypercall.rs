@@ -193,9 +193,9 @@ impl Hypercall<'_> {
                 size_of::<u64>()
             }
             Fixed::Address(at) => {
-                let at = sockaddr(at);
-                data[..at.len()].copy_from_slice(&at);
-                at.len()
+                let (at, len) = sockaddr(at);
+                data[..len].copy_from_slice(&at[..len]);
+                len
             }
         };
         data[n..][..bytes.len()].copy_from_slice(bytes);
@@ -275,7 +275,8 @@ impl Hypercall<'_> {
                     0 => Send { channel: channel?, to: None, bytes: data },
                     TO => {
                         let to = inet_addr(data)?;
-                        let bytes = data.strip_prefix(&sockaddr(to)[..])?;
+                        let (at, len) = sockaddr(to);
+                        let bytes = data.strip_prefix(&at[..len])?;
                         Send { channel: dialed(number)?, to: Some(to), bytes }
                     }
                     _ => return None,
@@ -495,7 +496,8 @@ mod tests {
         assert!(request(HANGUP, d, 0, 4, &[]) && request(RECV, d, 0, 2, &[]));
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, CONTROL, 0, &[]));
         assert!(request(RECV, CONTROL, 0, 1, &[]) && request(RECV, STDOUT, 0, 0, &[]));
-        let to = sockaddr("10.0.0.1:53".parse().unwrap());
+        let (to, len) = sockaddr("10.0.0.1:53".parse().unwrap());
+        let to = to[..len].to_vec();
         assert!(request(SEND, CONTROL, 0, TO, &to) && request(SEND, STDOUT, 0, TO, &to));
         assert!(request(SEND, d, 0, TO, &to[..15]) && request(SEND, d, 0, 2, b"x"));
         assert!(request(SEND, STDERR, 0, TO, &to) && request(SEND, CONSOLE, 0, TO, &to));

@@ -373,7 +373,8 @@ impl Dialed {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !stream {
-                        let from = picobox_abi::sockaddr(inet_addr(from).unwrap());
+                        let (from, from_len) = picobox_abi::sockaddr(inet_addr(from).unwrap());
+                        let from = from[..from_len].to_vec();
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
                     n

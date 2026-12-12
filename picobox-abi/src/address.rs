@@ -1,6 +1,6 @@
 //! Internet addresses, as sockaddrs.
 
-use alloc::vec::Vec;
+use crate::SOCKADDR_IN6_SIZE;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// A sockaddr's family (its first two bytes), and where an internet one's
@@ -28,16 +28,31 @@ pub fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
 
 /// `sa` as `sockaddr` writes it, or None: the only addresses a request holds.
 pub(crate) fn inet_addr_exactly(sa: &[u8]) -> Option<SocketAddr> {
-    inet_addr(sa).filter(|at| sockaddr(*at) == sa)
+    let written = |at: &SocketAddr| {
+        let (bytes, len) = sockaddr(*at);
+        bytes[..len] == *sa
+    };
+    inet_addr(sa).filter(written)
 }
 
-/// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0).
-pub fn sockaddr(at: SocketAddr) -> Vec<u8> {
-    let head = |family: u16| [family.to_le_bytes(), at.port().to_be_bytes()].concat();
-    match at.ip() {
-        IpAddr::V4(ip) => [&head(AF_INET)[..], &ip.octets(), &[0; 8]].concat(),
-        IpAddr::V6(ip) => [&head(AF_INET6)[..], &[0; 4], &ip.octets(), &[0; 4]].concat(),
-    }
+/// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0), in the
+/// first bytes of the array, as many as the length (no allocation: a
+/// datagram's SEND makes one on each side).
+pub fn sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
+    let mut sa = [0; SOCKADDR_IN6_SIZE];
+    sa[SIN_PORT..SIN_ADDR].copy_from_slice(&at.port().to_be_bytes());
+    let (family, len) = match at.ip() {
+        IpAddr::V4(ip) => {
+            sa[SIN_ADDR..][..4].copy_from_slice(&ip.octets());
+            (AF_INET, SOCKADDR_IN_SIZE)
+        }
+        IpAddr::V6(ip) => {
+            sa[SIN6_ADDR..][..16].copy_from_slice(&ip.octets());
+            (AF_INET6, SOCKADDR_IN6_SIZE)
+        }
+    };
+    sa[..FAMILY_LEN].copy_from_slice(&family.to_le_bytes());
+    (sa, len)
 }
 
 /// Every sockaddr starts with its family, in this many bytes.
