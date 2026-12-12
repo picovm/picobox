@@ -56,6 +56,9 @@ into `data/` on first use.
 ./wl.sh run ruby:3-slim ruby -e 'puts "ruby #{RUBY_VERSION}"'
 ./wl.sh run golang:1.23 sh -c 'cd /tmp && echo "package main; import \"fmt\"; func main() { fmt.Println(\"hello from go\") }" > m.go && go run m.go'
 ./wl.sh run gcc:14 sh -c 'echo "int main(){puts(\"hello from C\");}" | gcc -x c -include stdio.h - -o /tmp/a && /tmp/a'
+./wl.sh run rust:1 sh -c 'echo "fn main() { println!(\"hello from rust\"); }" > /tmp/m.rs && rustc -o /tmp/m /tmp/m.rs && /tmp/m'
+./wl.sh run php:8-cli php -r 'echo "php ", PHP_VERSION, "\n";'
+./wl.sh run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hello; redis-cli get k'   # OK, hello
 ```
 
 ### The same every time
