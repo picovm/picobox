@@ -10,7 +10,9 @@ order, so the same run gets the same addresses.
 
 The host backs guest RAM with 2 MiB pages (but below `small_pages`,
 24 MiB with 8 GiB, where the kernel, the frame lists, and the start of
-the heap touch little) and zeroes each the
+the heap touch little, and in the top 2 MiB, where programs' frames
+start: an idle shell's few hundred KB would take a whole 2 MiB page)
+and zeroes each the
 first time it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
 and `IO_BUF`; the kernel gets 512 KiB, which the VMM checks at compile

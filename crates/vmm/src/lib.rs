@@ -85,12 +85,16 @@ impl Mmap {
     /// Zeroed memory of at least `len` bytes for guest RAM, in 2 MiB host
     /// pages where possible: shorter EPT walks make memory-heavy programs
     /// up to 20% faster. Not below `small_pages`, where the kernel touches
-    /// little and whole 2 MiB pages would cost each VM MBs for nothing.
+    /// little, nor in the top `SMALL_TOP`, where program pages start (frames
+    /// go from the top down) and an idle shell holds a few hundred KB:
+    /// whole 2 MiB pages there would cost each VM MBs for nothing.
     fn anon(len: usize) -> io::Result<Self> {
+        const SMALL_TOP: usize = 2 << 20;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?;
         let low = worldline_abi::small_pages(len as u64) as usize;
-        unsafe { libc::madvise(m.ptr.add(low).cast(), m.len - low, libc::MADV_HUGEPAGE) };
+        let high = m.len - SMALL_TOP;
+        unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         Ok(m)
     }
 
@@ -193,15 +197,25 @@ impl<'a> Vm<'a> {
 
     /// How much guest RAM the host holds now and can't take back, in
     /// bytes: resident, less what was freed lazily (`release`).
+    /// RAM is several mappings (huge pages or not, `Mmap::anon`): all of
+    /// them count.
     pub fn resident(&self) -> usize {
         let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-        let start = format!("{:x}-", self.ram.ptr as usize);
-        let (_, ram) = smaps.split_once(&start).unwrap();
-        let kb = |field: &str| -> usize {
-            let line = ram.lines().find(|l| l.starts_with(field)).unwrap();
-            line.split_whitespace().nth(1).unwrap().parse().unwrap()
-        };
-        (kb("Rss:") - kb("LazyFree:")) << 10
+        let ram = self.ram.ptr as usize..self.ram.ptr as usize + self.ram.len;
+        let mut kb = 0;
+        let mut inside = false;
+        for line in smaps.lines() {
+            let mut fields = line.split_whitespace();
+            let (name, value) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+            let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
+            match name.split_once('-') {
+                Some((from, to)) => inside = parse(from) < ram.end && parse(to) > ram.start,
+                None if inside && name == "Rss:" => kb += value.parse::<usize>().unwrap(),
+                None if inside && name == "LazyFree:" => kb -= value.parse::<usize>().unwrap(),
+                None => {}
+            }
+        }
+        kb << 10
     }
 
     /// A copy of this paused VM in a new process: `fork` returns true

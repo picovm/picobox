@@ -39,8 +39,9 @@ fn reused_memory_reads_zero() {
     assert_eq!(String::from_utf8_lossy(&host.output), "-1\n");
 }
 
-/// A shell waiting for its first command holds little: the low 2 MiB host
-/// pages, where the kernel and its heap start, would hold most of it.
+/// A shell waiting for its first command holds little: 2 MiB host pages
+/// where the kernel and its heap start, or at the top of RAM where its
+/// pages start, would hold most of it.
 #[test]
 fn an_idle_shell_is_small() {
     let busybox = image(&reference("busybox"));
@@ -49,5 +50,5 @@ fn an_idle_shell_is_small() {
             .unwrap();
     assert_eq!(vm.run(&mut Script::lines(&[])).unwrap(), Exit::Paused);
     let held = vm.resident() >> 10;
-    assert!(held < 4 << 10, "the host holds {held} KiB");
+    assert!(held < 1 << 10, "the host holds {held} KiB");
 }
