@@ -67,7 +67,7 @@ pub fn steps(mut bytes: &[u8]) {
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
     let mut memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let guard = unsafe { memory.as_mut_slice().as_mut_ptr().add(RAM) };
+    let guard = memory.ram_mut(RAM).as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
     // Giving back within a WAIT's millisecond (below), so it is reached.
@@ -78,9 +78,10 @@ pub fn steps(mut bytes: &[u8]) {
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
         let area = HYPERCALL_AREA.0 as usize;
-        let buf = &mut memory.as_mut_slice()[area..][..size_of::<Shared>()];
+        let buf = &mut memory.ram_mut(RAM)[area..][..size_of::<Shared>()];
         buf[..written.len()].copy_from_slice(written);
-        let Request { op, .. } = read_head(buf);
+        // SAFETY: a Request is integers alone.
+        let Request { op, .. } = unsafe { read_head(buf) };
         let data = &mut buf[REQUEST_HEAD..];
         // A sockaddr is the peers' port at the gateway (v4-mapped for
         // IPv6), so the host's loopback, of the guest's family (an internet
@@ -118,7 +119,8 @@ pub fn steps(mut bytes: &[u8]) {
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }
         let response = area + offset_of!(Shared, response);
-        let Response { result, .. } = read_head(&memory[response..]);
+        // SAFETY: a Response is integers alone.
+        let Response { result, .. } = unsafe { read_head(&memory.ram_mut(RAM)[response..]) };
         assert!(result >= -4095, "{result}");
     }
 }

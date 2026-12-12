@@ -83,7 +83,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 /// as the guest may be handed it, a live host's or a journal's: a read's
 /// count at most what it asked, an accept's channel the one it named, a
 /// WAIT's data a word for each pair, and the host's time only where input
-/// comes (`Hypercall::time`, `Response::to`'s rule, which a journal's bytes
+/// comes (`brings_input`, `Response::to`'s rule, which a journal's bytes
 /// must keep too).
 /// The host and its journals are trusted: one that doesn't fit is our
 /// side's error (a corrupted journal, a bug), which ends the run loudly
@@ -96,7 +96,7 @@ pub fn check(call: &Hypercall, response: &Response, len: usize) -> Result<(), St
         Hypercall::Wait { interests, .. } => result >= 0 && len == 4 * interests.len(),
         _ => true,
     };
-    let timed = response.time == call.time(response.time);
+    let timed = response.time == 0 || call.brings_input();
     if fits && timed {
         return Ok(());
     }
@@ -196,15 +196,16 @@ impl Vm {
     /// run, and RAM's size, which the VM takes from it). Neither is checked
     /// here: the host checks both fit (`cli::boot`).
     pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
-        let ram = read_head::<Boot>(boot).ram;
+        // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+        let ram = unsafe { read_head::<Boot>(boot) }.ram;
         let mut memory = Mmap::memory(ram as usize, image)?;
-        let mem = memory.as_mut_slice();
+        let mem = memory.ram_mut(ram as usize);
         mem[KERNEL_SLOT.0 as usize..][..kernel.len()].copy_from_slice(kernel);
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
         assert!(ram.is_multiple_of(HUGE_PAGE_SIZE), "the image starts on a 2 MiB page");
 
         let vm = kvm_vm(&memory, ram)?;
-        let vcpu = create_vcpu(&vm, memory.as_mut_slice())?;
+        let vcpu = create_vcpu(&vm, memory.ram_mut(ram as usize))?;
         Ok(Vm { vcpu, kvm: vm, memory, ram })
     }
 
@@ -267,8 +268,8 @@ pub fn hypercall(
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     let refused = |why| Ok(Some(Ran::Exited(Exit::Refused(why))));
-    // SAFETY: the call area is in RAM (a VM's, or the fuzzer's past it),
-    // and Shared is bytes alone; the guest is stopped, and no reference of
+    // SAFETY: the call area is within `memory`'s RAM (a VM's; the fuzz
+    // targets map RAM alone), and Shared is bytes alone; the guest is stopped, and no reference of
     // ours to RAM lives across this call.
     let shared = unsafe { &mut *memory.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
@@ -295,7 +296,8 @@ pub fn hypercall(
             (response, then)
         }
     };
-    write_head(&mut shared.response, response);
+    // SAFETY: a Response is integers alone.
+    unsafe { write_head(&mut shared.response, response) };
     Ok((then == Then::Stop).then_some(Ran::Stopped))
 }
 
@@ -428,7 +430,9 @@ pub struct Image {
 
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
-// guest RAM changes only in KVM_RUN, under the `&mut Vm` that owns it.
+// every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
+// response, `release`'s madvise, `new`'s copies) goes through the Vm that
+// owns it, under `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
 unsafe impl Sync for Mmap {}
@@ -500,11 +504,14 @@ impl Mmap {
         Ok(Mmap { ptr: ptr as *mut u8, len })
     }
 
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping, `len` bytes, lives as long as self; `&mut`
-        // borrows it alone. (A write past RAM, to the image's read-only
-        // pages, faults: our callers write RAM.)
-        unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
+    /// The mapping's first `ram` bytes, RAM, to write: an image past it is
+    /// read-only, so no `&mut` reaches it.
+    pub fn ram_mut(&mut self, ram: usize) -> &mut [u8] {
+        assert!(ram <= self.len, "RAM is in the mapping");
+        // SAFETY: the mapping's first `ram` bytes live as long as self and
+        // `&mut` borrows them alone; RAM is mapped read-write (`memory`'s,
+        // or a caller's of `new` with PROT_WRITE).
+        unsafe { slice::from_raw_parts_mut(self.ptr, ram) }
     }
 }
 
@@ -847,9 +854,11 @@ mod tests {
     #[test]
     fn release_only_whole_2_mib_pages() {
         let ram = 4 * HUGE_PAGE_SIZE;
-        let release = |pages: &[u64]| {
+        let decoded_runs = |pages: &[u64]| {
             let mut request = vec![0; REQUEST_HEAD];
-            write_head(&mut request, Request { op: RELEASE, channel: 0, arg: 0, flags: 0 });
+            let head = Request { op: RELEASE, channel: 0, arg: 0, flags: 0 };
+            // SAFETY: a Request is integers alone.
+            unsafe { write_head(&mut request, head) };
             request.extend(pages.iter().flat_map(|page| page.to_le_bytes()));
             match Hypercall::decode(&request) {
                 Ok(Hypercall::Release { pages }) => Some(runs(pages, ram)),
@@ -857,10 +866,10 @@ mod tests {
             }
         };
         for frame in 1..HUGE_PAGE_SIZE / PAGE_SIZE {
-            assert_eq!(release(&[HUGE_PAGE_SIZE + frame * PAGE_SIZE]), None);
+            assert_eq!(decoded_runs(&[HUGE_PAGE_SIZE + frame * PAGE_SIZE]), None);
         }
-        assert_eq!(release(&[HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE]), None);
-        let runs = release(&[HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE]);
+        assert_eq!(decoded_runs(&[HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE]), None);
+        let runs = decoded_runs(&[HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE]);
         assert_eq!(runs, Some(vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]));
     }
 }

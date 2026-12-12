@@ -51,7 +51,8 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
         core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") len as u32,
             options(nostack, preserves_flags));
     }
-    let Response { result, time: now, .. } = kernook_abi::read_head(&shared.response);
+    // SAFETY: a Response is integers alone.
+    let Response { result, time: now, .. } = unsafe { kernook_abi::read_head(&shared.response) };
     if let Hypercall::Wait { .. } = call {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.

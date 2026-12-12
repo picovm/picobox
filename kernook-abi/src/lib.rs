@@ -209,7 +209,8 @@ impl Hypercall<'_> {
     #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
         let (request, fixed, bytes) = self.parts();
-        write_head(buf, request);
+        // SAFETY: a Request is integers alone.
+        unsafe { write_head(buf, request) };
         let data = &mut buf[REQUEST_HEAD..];
         let n = match fixed {
             Fixed::None => 0,
@@ -273,7 +274,8 @@ impl Hypercall<'_> {
     /// a program may have taken it over, so this is the boundary's check,
     /// and the only way to a `Hypercall`.
     pub fn decode(request: &[u8]) -> Result<Hypercall<'_>, alloc::string::String> {
-        let Request { op, channel: number, arg, flags } = read_head(request);
+        // SAFETY: a Request is integers alone.
+        let Request { op, channel: number, arg, flags } = unsafe { read_head(request) };
         let data = &request[REQUEST_HEAD..];
         let channel = Channel::new(number);
         let flag = |n: u32| match n {
@@ -317,7 +319,8 @@ impl Hypercall<'_> {
                     let (timeout, pairs) = data.split_first_chunk()?;
                     let (interests, []) = pairs.as_chunks() else { return None };
                     let awaitable = |pair: &[u8; 8]| {
-                        let [number, events] = read_head::<[u32; 2]>(pair);
+                        // SAFETY: [u32; 2] is integers alone.
+                        let [number, events] = unsafe { read_head::<[u32; 2]>(pair) };
                         let known = number == STDIN || Channel::new(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
@@ -348,14 +351,13 @@ impl Hypercall<'_> {
         })
     }
 
-    /// The time rule, its one place: the host's `time` on a response to
-    /// it kept only if the response may bring input from outside (stdin,
-    /// the network), -errno or not (a live host gives an -errno none:
-    /// respond.rs); no other response carries the host's time (0).
-    pub fn time(&self, time: u64) -> u64 {
-        let brings_input =
-            matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. });
-        if brings_input { time } else { 0 }
+    /// The time rule, its one place: whether its response may bring input
+    /// from outside (stdin, the network), the only responses that may
+    /// carry the host's time, -errno or not (a live host gives an -errno
+    /// none: respond.rs). `Response::to` keeps a time by it, and `check`
+    /// tests one.
+    pub fn brings_input(&self) -> bool {
+        matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })
     }
 }
 
@@ -385,29 +387,33 @@ pub struct Response {
 }
 
 impl Response {
-    /// The response to `call`, its time by the time rule (`Hypercall::time`).
+    /// The response to `call`, its time by the time rule (`brings_input`).
     pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
         let (Request { op, channel, .. }, ..) = call.parts();
-        Response { op, channel, result, time: call.time(time) }
+        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
     }
 }
 
 pub const REQUEST_HEAD: usize = size_of::<Request>();
 pub const RESPONSE_HEAD: usize = size_of::<Response>();
 
-/// The head at the start of `buf`. Every head is integers alone, so any
-/// bytes are one; a `bool` or a reference in a head would make this UB.
-pub fn read_head<T>(buf: &[u8]) -> T {
+/// The head at the start of `buf`.
+///
+/// # Safety
+/// T is integers alone: no padding, bool, or references.
+pub unsafe fn read_head<T>(buf: &[u8]) -> T {
     // SAFETY: the slice is `T`'s size (or the index panics), read
-    // unaligned; each caller's `T` is integers alone (Request, Response,
-    // Boot, [u32; 2], the kernel's pollfd).
+    // unaligned; any bytes are a `T` (the caller's).
     unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
 }
 
 /// Put `head` at the start of `buf`; its data follows.
-pub fn write_head<T>(buf: &mut [u8], head: T) {
+///
+/// # Safety
+/// T is integers alone: no padding, bool, or references.
+pub unsafe fn write_head<T>(buf: &mut [u8], head: T) {
     // SAFETY: the slice is `T`'s size (or the index panics), written
-    // unaligned; each caller's `T` has no padding, so the bytes are all set.
+    // unaligned; with no padding, every byte is set (the caller's).
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
@@ -548,7 +554,8 @@ pub struct Boot {
 /// variable can hold.
 pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Vec<u8> {
     let mut block = alloc::vec![0; size_of::<Boot>()];
-    write_head(&mut block, head);
+    // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+    unsafe { write_head(&mut block, head) };
     strings.into_iter().for_each(|s| block.extend(s.as_ref().iter().chain(&[0])));
     block
 }
@@ -556,7 +563,9 @@ pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>
 /// A boot block's head, and its strings without their NULs (past the
 /// last, the rest of `block`'s bytes as more).
 pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
-    (read_head(block), block[size_of::<Boot>()..].split(|&b| b == 0))
+    // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+    let head = unsafe { read_head(block) };
+    (head, block[size_of::<Boot>()..].split(|&b| b == 0))
 }
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
@@ -666,7 +675,8 @@ mod tests {
     fn hypercalls_out_of_range_are_refused() {
         let request = |op, channel, arg, flags, data: &[u8]| {
             let mut buf = alloc::vec![0; REQUEST_HEAD];
-            write_head(&mut buf, Request { op, channel, arg, flags });
+            // SAFETY: a Request is integers alone.
+            unsafe { write_head(&mut buf, Request { op, channel, arg, flags }) };
             buf.extend(data);
             Hypercall::decode(&buf).is_err()
         };

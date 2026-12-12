@@ -57,7 +57,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let port = take(&mut bytes, port_len).to_vec();
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
-        memory.as_mut_slice()[area..][..written.len()].copy_from_slice(written);
+        memory.ram_mut(RAM)[area..][..written.len()].copy_from_slice(written);
         let len = <[u8; 4]>::try_from(&port[..]).map(u32::from_le_bytes);
         let request = len.ok().map(|len| len as usize).filter(|len| {
             (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len)
@@ -87,7 +87,8 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                let written: Response = read_head(&memory[response.clone()]);
+                // SAFETY: a Response is integers alone.
+                let written: Response = unsafe { read_head(&memory[response.clone()]) };
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check`: a
                 // read's count within what it asked, an accept's the channel
@@ -104,7 +105,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                     }
                     _ => true,
                 };
-                assert!(handed && written.time == call.time(written.time), "{written:?}");
+                assert!(handed && (written.time == 0 || call.brings_input()), "{written:?}");
             }
         }
     }

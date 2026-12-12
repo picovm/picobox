@@ -1228,7 +1228,8 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut responses = Vec::new();
     while let Some((len, rest)) = records.split_first_chunk() {
         let Some(response) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
-        let kernook_abi::Response { result, .. } = kernook_abi::read_head(response);
+        // SAFETY: a Response is integers alone.
+        let kernook_abi::Response { result, .. } = unsafe { kernook_abi::read_head(response) };
         responses.push((result, response[kernook_abi::RESPONSE_HEAD..].to_vec()));
         records = &rest[response.len()..];
     }

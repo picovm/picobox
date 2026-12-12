@@ -37,13 +37,15 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     let len = count as usize * size_of::<pollfd>();
     let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
-        let fd = read_head::<pollfd>(p).fd as u64;
+        // SAFETY: a pollfd is integers alone (an i32 and two i16s).
+        let fd = unsafe { read_head::<pollfd>(p) }.fd as u64;
         fd::get(fd).ok()?.borrow().channel()
     };
     net::ask(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
-        let pollfd { fd, events, .. } = read_head(p);
+        // SAFETY: as above.
+        let pollfd { fd, events, .. } = unsafe { read_head(p) };
         let events = events as u16 as u32;
         let revents = match fd {
             ..0 => 0,

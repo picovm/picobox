@@ -141,7 +141,8 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         let (head, n, then) = self.host.respond(call, data)?;
         let mut response = vec![0; RESPONSE_HEAD];
-        write_head(&mut response, head);
+        // SAFETY: a Response is integers alone.
+        unsafe { write_head(&mut response, head) };
         // One write: a response is in the file whole or not at all.
         let record = framed(&[&response, &data[..n]].concat());
         self.out.write_all(&record)?;
@@ -220,7 +221,9 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, mut records) = parse(journal)?;
     let mut responses = Vec::new();
     while let Ok(bytes) = field(&mut records) {
-        responses.push((read_head::<Response>(bytes), &bytes[RESPONSE_HEAD..]));
+        // SAFETY: a Response is integers alone.
+        let head = unsafe { read_head::<Response>(bytes) };
+        responses.push((head, &bytes[RESPONSE_HEAD..]));
     }
     let times: Vec<u64> = responses.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
     let first = times.first().copied().unwrap_or(0);
@@ -382,7 +385,9 @@ impl<H: Source> Host for Replay<'_, H> {
             return Err(diverged("the program asked for input past its end"));
         }
         let bytes = field(&mut self.records)?;
-        let (asked, got): (Response, Response) = (Response::to(&call, 0, 0), read_head(bytes));
+        // SAFETY: a Response is integers alone.
+        let (asked, got): (Response, Response) =
+            (Response::to(&call, 0, 0), unsafe { read_head(bytes) });
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
                 (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
@@ -486,7 +491,8 @@ mod tests {
     /// at `time`, and `data`.
     fn response(op: u32, channel: u32, result: i64, time: u64, data: &[u8]) -> Vec<u8> {
         let mut response = vec![0; RESPONSE_HEAD];
-        write_head(&mut response, Response { op, channel, result, time });
+        // SAFETY: a Response is integers alone.
+        unsafe { write_head(&mut response, Response { op, channel, result, time }) };
         response.extend(data);
         framed(&response)
     }

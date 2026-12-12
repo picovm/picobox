@@ -78,7 +78,7 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
         if pages == 0 {
             break;
         }
-        input.read_exact(&mut memory.as_mut_slice()[at..][..pages * PAGE])?;
+        input.read_exact(&mut memory.ram_mut(ram as usize)[at..][..pages * PAGE])?;
     }
     Ok(State { memory, ram, cpu })
 }

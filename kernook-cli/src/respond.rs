@@ -202,7 +202,8 @@ impl Net {
     /// On `channel`, a TCP connection to `to`, going on in the background;
     /// and its edges' epoll.
     fn dial(&mut self, channel: u32, to: SocketAddr) -> Result<(), i64> {
-        let socket = socket(to.is_ipv6(), libc::SOCK_STREAM, 0)?;
+        let family = if to.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
+        let socket = socket(family, libc::SOCK_STREAM, 0)?;
         let e = connect(socket.as_raw_fd(), to);
         if e != 0 && e != -libc::EINPROGRESS as i64 {
             return Err(e);
@@ -215,9 +216,11 @@ impl Net {
     /// first); and its edges' epoll. Nothing raw: a ping socket is its
     /// family's ICMP datagram socket.
     fn datagram(&mut self, channel: u32, v6: bool, protocol: Protocol) -> Result<(), i64> {
+        let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
         let icmp = if v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
         let protocol = if protocol == Protocol::Icmp { icmp } else { 0 };
-        self.watch(channel, socket(v6, libc::SOCK_DGRAM, protocol)?, Kind::Datagram)
+        let socket = socket(family, libc::SOCK_DGRAM, protocol)?;
+        self.watch(channel, socket, Kind::Datagram)
     }
 
     /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
@@ -231,7 +234,7 @@ impl Net {
         if listeners == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
         }
-        let socket = socket(false, libc::SOCK_STREAM, 0)?;
+        let socket = socket(libc::AF_INET, libc::SOCK_STREAM, 0)?;
         let fd = socket.as_raw_fd();
         let on: i32 = 1;
         let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
@@ -341,7 +344,8 @@ impl Net {
         let pollfd = |fd, events| libc::pollfd { fd, events, revents: 0 };
         let mut fds: Vec<[libc::pollfd; 2]> = (listed.iter())
             .map(|entry| {
-                let [channel, events] = read_head::<[u32; 2]>(entry);
+                // SAFETY: [u32; 2] is integers alone.
+                let [channel, events] = unsafe { read_head::<[u32; 2]>(entry) };
                 // A channel gone is -1, which poll skips: its response below.
                 let (socket, edges) = if channel == STDIN {
                     (stdin, -1) // no edges
@@ -407,9 +411,8 @@ impl Net {
     }
 }
 
-/// A new non-blocking socket of the family `v6` says, `ty` and `protocol`.
-fn socket(v6: bool, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
-    let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
+/// A new non-blocking socket of `family`, `ty` and `protocol`.
+fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
     let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
     // SAFETY: no memory involved.
     let fd = os(unsafe { libc::socket(family, flags, protocol) })?;

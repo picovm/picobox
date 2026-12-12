@@ -182,7 +182,8 @@ fn a_signal_mid_wait_is_no_answer() {
 /// A request's bytes, `data` after its head, as a guest may write one.
 fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> {
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
-    write_head(&mut request, Request { op, channel, arg, flags });
+    // SAFETY: a Request is integers alone.
+    unsafe { write_head(&mut request, Request { op, channel, arg, flags }) };
     request
 }
 
