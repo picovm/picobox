@@ -233,7 +233,7 @@ compiler update or an inlining change could end, not a guarantee.
   list's buffer. Fixed: those are `Mm`'s methods, on the space the
   syscall holds (`mmap` and `map_fixed` take it once too).
 - The scheduler's waiters held across a wake: `wake_some`'s retain held a
-  list of `Wait.waiters` while a wake queued threads
+  list of `Waiters.waiters` while a wake queued threads
   through `make_runnable`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `make_runnable`,
   which takes it. Fixed: the run queue is an `Unchecked` of its own

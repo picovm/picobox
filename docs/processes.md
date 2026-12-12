@@ -29,7 +29,7 @@ its address: a waiter on an object another thread closed (its wait still
 live) would otherwise be woken by a new object the heap put in its place
 (`reused` in the syscalls tier), and which objects share a place depends
 on the heap's layout. If it blocks, `syscall_done` puts the thread in each key's
-list of 256, by a hash of the key (`Wait.waiters`), under a number for
+list of 256, by a hash of the key (`Waiters.waiters`), under a number for
 this wait (`Thread.wait_id`). A change of the object wakes its key
 (`wait::wake`: a pipe or an eventfd written, a pipe read where a
 writer may lack room, a pipe's end closed, a socket ready, an epoll's
@@ -65,9 +65,9 @@ connect and receive, a send's room, stdin), a datagram socket's
 channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
 `Key::Object` by the file's inode number: `files.md`). Woken (its
-`Run`'s `woke`: `By` the key of a change it waits on, or `Again` at a
+`Run`'s `woke`: `Woken` by a change it waits on, or `Again` at a
 switch to it), or past its deadline, it retries; a futex wait and a
-vfork parent take `By` as their answer (0; the child's tid), not
+vfork parent take `Woken` as their answer (0; the child's tid), not
 looking again (the futex word may not have changed yet). Every
 `wait::wake` (not a futex's or a vfork's `wake_some`) also moves the wake count, which only says whether anything happened, for a
 yield (below); epoll's edges are each file's own count (`files.md`). Waits with a timeout end when virtual time
@@ -126,12 +126,13 @@ is in its wait (`Run`, which only `wait.rs` reads or writes, the
 scheduler asking it): ready; waiting at a syscall to retry once woken
 (`woke`: by a change it waits on, or once switched to) or past its
 deadline, with the deadline its retries keep (a sleep is such a wait,
-with only a deadline), and what a signal it doesn't block does
-(`on_signal`): end it, the syscall run again after a handler with
-SA_RESTART (a read, a futex wait without a timeout); end it with EINTR
-(a wait for an event or a time, `wait_until`'s, and a futex wait with
-a timeout); or nothing (a vfork parent, until its child's exec, the
-exit of the thread clone made, whose tid it returns, or its process's
+with only a deadline), its kind (`wait::Wait`) saying what a signal it
+doesn't block does: `Restartable`, it ends, the syscall run again after
+a handler with SA_RESTART (a read, a futex wait without a timeout);
+`Timed`, with the deadline if any, it ends with EINTR (a wait for an
+event or a time, `wait_until`'s, and a futex wait with a timeout);
+`Vfork`, nothing (a vfork parent, until its child's exec, the exit of
+the thread clone made, whose tid it keeps and returns, or its process's
 end); a futex wait (woken by `wait::wake_some` of its futex, in the
 list of its key as Linux's futex hash table has it, so a wake looks
 only at the threads of its list; a list keeps its room, so a wait
@@ -421,8 +422,8 @@ A handler that comes while its thread waits in a syscall ends the
 syscall, EINTR, as Linux does, after the
 syscall has looked once more (a child's exit both ends `wait4` and sends
 SIGCHLD: `wait4` returns the child), unless the handler asks it
-restarted (`SA_RESTART`) and the wait restarts. Its wait's `on_signal`
-says which (a vfork parent's, `Ignore`, isn't ended at all): a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
+restarted (`SA_RESTART`) and the wait restarts. Its wait's kind
+says which (a vfork parent's, `Vfork`, isn't ended at all): a wait that returned `BLOCK` (a read, `wait4`) and a futex wait without
 a timeout restart; a futex wait with one and a wait through
 `wait::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
 `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and

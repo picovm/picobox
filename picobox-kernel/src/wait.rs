@@ -12,7 +12,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 /// The waits' own state: the waiters' lists and the wait numbers.
-struct Wait {
+struct Waiters {
     /// The waiting threads, in lists by a hash of what they wait
     /// on (`bucket`), each in the order they began to wait: Linux's wait
     /// queues, and its futex hash table. A list keeps its room, so waiting
@@ -27,7 +27,7 @@ struct Wait {
     wakes: Cell<u64> = Cell::new(0),
 }
 
-static WAIT: OneCpu<Wait> = OneCpu(Wait { .. });
+static WAIT: OneCpu<Waiters> = OneCpu(Waiters { .. });
 
 /// How many wakes there have been (`wake`): `reschedule` tells by it
 /// whether something happened while it looked.
@@ -45,24 +45,26 @@ pub(crate) enum Run {
     Ready,
     /// Stopped at a syscall that waits, which it runs again once `woke`
     /// (a `wake` of what it waits on, or a switch to it), once past its
-    /// `deadline` (a retried wait keeps its first deadline), or for a
-    /// signal, as `on_signal` says.
-    Waiting { deadline: Option<u64>, on_signal: OnSignal, woke: Woke },
+    /// deadline (a retried wait keeps its first), or for a signal, as its
+    /// `kind` says.
+    Waiting { kind: Wait, woke: Woke },
     /// Its slot is free once out of the run queue (`Tasks.threads`).
     Exited,
 }
 
-/// What a signal the waiting thread doesn't block does to its wait.
+/// A thread's wait, by what a signal it doesn't block does to it.
 #[derive(Clone, Copy)]
-pub(crate) enum OnSignal {
-    /// It ends; after a handler with SA_RESTART the syscall runs again, as
-    /// a read does (and a futex wait without a timeout).
-    Restart,
-    /// It ends with EINTR, handler or not: a wait for an event or a time
-    /// (`wait_until`'s, and a futex wait with a timeout).
-    Interrupt,
-    /// It goes on: a vfork parent's, until its child's exec or exit.
-    Ignore,
+pub(crate) enum Wait {
+    /// It ends; after a handler with SA_RESTART the syscall runs again: a
+    /// read, `wait4`, a futex wait without a timeout.
+    Restartable,
+    /// It ends with EINTR, handler or not: a wait for an event or a time,
+    /// until its deadline if any (`wait_until`'s: a poll, a sleep, a wait
+    /// for a signal; a futex wait with a timeout).
+    Timed(Option<u64>),
+    /// It goes on: a vfork parent's, until the exec or exit of the child
+    /// it holds, the tid clone made.
+    Vfork(u32),
 }
 
 /// Why a waiting thread runs again.
@@ -70,9 +72,9 @@ pub(crate) enum OnSignal {
 pub(crate) enum Woke {
     /// It hasn't: it still waits.
     No,
-    /// A `wake_some` of `Key`, which a futex wait's or a vfork parent's
-    /// retry takes as its answer.
-    By(Key),
+    /// A `wake_some` of what it waits on, which a futex wait's or a vfork
+    /// parent's retry takes as its answer.
+    Woken,
     /// A switch to it that no `wake_some` caused: for a signal, or past
     /// its deadline, it looks again.
     Again,
@@ -123,7 +125,7 @@ pub(crate) struct Waits {
     pub(crate) keys: alloc::vec::Vec<Key> = alloc::vec::Vec::new(),
 }
 
-/// A thread's entry in a list of `Wait.waiters`: live while the thread is
+/// A thread's entry in a list of `Waiters.waiters`: live while the thread is
 /// still in the wait it was in when listed (`Waiting`, the same `wait_id`),
 /// else stale, and dropped at the list's next walk (`live`).
 struct Waiter {
@@ -155,12 +157,12 @@ impl Thread {
         // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
         // a poll's report of what is ready by now).
         let signal = self.pending() & !self.signals.mask != 0;
-        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
         match self.run {
             Run::Ready => true,
-            Run::Waiting { deadline, on_signal, woke } => {
-                let interrupted = signal && !matches!(on_signal, OnSignal::Ignore);
-                !matches!(woke, Woke::No) || interrupted || past(deadline)
+            Run::Waiting { kind, woke } => {
+                let interrupted = signal && !matches!(kind, Wait::Vfork(_));
+                let past = self.deadline().is_some_and(|w| w <= time::monotonic());
+                !matches!(woke, Woke::No) || interrupted || past
             }
             Run::Exited => false,
         }
@@ -169,7 +171,7 @@ impl Thread {
     /// Just switched to at a syscall that waits, and woken: it runs again
     /// first, before a signal (`signal::deliver`).
     pub(crate) fn retries(&self) -> bool {
-        matches!(self.run, Run::Waiting { woke: Woke::By(_) | Woke::Again, .. })
+        matches!(self.run, Run::Waiting { woke: Woke::Woken | Woke::Again, .. })
     }
 
     /// `Ready` to go on: not in a wait, nor exited.
@@ -188,7 +190,7 @@ impl Thread {
     /// When its wait ends anyway, in virtual time.
     pub(crate) fn deadline(&self) -> Option<u64> {
         match self.run {
-            Run::Waiting { deadline, .. } => deadline,
+            Run::Waiting { kind: Wait::Timed(deadline), .. } => deadline,
             _ => None,
         }
     }
@@ -238,7 +240,7 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     if deadline.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
     }
-    t.run = Run::Waiting { deadline, on_signal: OnSignal::Interrupt, woke: Woke::No };
+    t.run = Run::Waiting { kind: Wait::Timed(deadline), woke: Woke::No };
     Err(BLOCK)
 }
 
@@ -265,7 +267,7 @@ pub enum Wake {
 }
 
 /// Up to `n` threads waiting on `key`, the first to wait first, run again,
-/// `Woke::By` it: how many. Each is out of the list then (one woken
+/// `Woke::Woken`: how many. Each is out of the list then (one woken
 /// already, by another of its keys, is queued or running: `switch`), and
 /// the list's stale entries go as it is walked.
 pub(crate) fn wake_some(key: Key, n: u64, how: Wake) -> u64 {
@@ -283,7 +285,7 @@ pub(crate) fn wake_some(key: Key, n: u64, how: Wake) -> u64 {
         if t.waits_on(key)
             && let Run::Waiting { woke: woke @ Woke::No, .. } = &mut t.run
         {
-            *woke = Woke::By(key);
+            *woke = Woke::Woken;
             count += 1;
             sched::make_runnable(w.slot);
         }
@@ -305,7 +307,7 @@ fn live(threads: &[Thread], w: &Waiter) -> bool {
     t.wait_id == w.wait_id && matches!(t.run, Run::Waiting { .. })
 }
 
-/// The list of `Wait.waiters` the threads waiting on `key` are in, with
+/// The list of `Waiters.waiters` the threads waiting on `key` are in, with
 /// those of any other key of the same hash (`wake_some` matches `key`).
 fn bucket(key: Key) -> usize {
     let n = match key {
@@ -318,7 +320,7 @@ fn bucket(key: Key) -> usize {
     (n.wrapping_mul(GOLDEN) >> (64 - BUCKETS.ilog2())) as usize
 }
 
-/// How many lists the waiters are in (`Wait.waiters`), a power of two:
+/// How many lists the waiters are in (`Waiters.waiters`), a power of two:
 /// `bucket` takes as many of the hash's bits (8). Measured, 16 to 256: 256
 /// the fastest.
 const BUCKETS: usize = 256;
@@ -346,15 +348,16 @@ pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
 
 /// Thread `t`'s wait, if it waits, ends for a signal's handler: true if
 /// its syscall then fails, EINTR, rather than running again, which only a
-/// `restart` (SA_RESTART) of an `OnSignal::Restart` wait does.
+/// `restart` (SA_RESTART) of a `Wait::Restartable` (or a vfork parent's,
+/// which no signal ends) does.
 pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
-    let Run::Waiting { on_signal, .. } = t.run else { return false };
+    let Run::Waiting { kind, .. } = t.run else { return false };
     t.run = Run::Ready;
-    !restart || matches!(on_signal, OnSignal::Interrupt)
+    !restart || matches!(kind, Wait::Timed(_))
 }
 
 /// The current thread's syscall waits (`Err(BLOCK)`, rewound): a new wait,
-/// `OnSignal::Restart`, unless the syscall set its own (`wait_until`, a futex's, a
+/// `Wait::Restartable`, unless the syscall set its own (`wait_until`, a futex's, a
 /// vfork's) or it retries (its wait, not woken now), and in the lists of
 /// what it waits on. The thread, taken again after
 /// `enlist`'s use of the table.
@@ -363,7 +366,7 @@ pub(crate) fn begin() -> &'static mut Thread {
     let slot = tasks.current.get();
     match &mut tasks.threads[slot].run {
         Run::Waiting { woke, .. } => *woke = Woke::No,
-        run => *run = Run::Waiting { deadline: None, on_signal: OnSignal::Restart, woke: Woke::No },
+        run => *run = Run::Waiting { kind: Wait::Restartable, woke: Woke::No },
     }
     enlist(&mut tasks.threads, slot);
     current()
@@ -389,14 +392,14 @@ pub(crate) fn switched_to(t: &mut Thread) {
 /// child's exec or exit), whose answer its retry of clone takes
 /// (`vfork_answered`).
 pub(crate) fn vfork_wait(t: &mut Thread, child: u32) {
-    t.run = Run::Waiting { deadline: None, on_signal: OnSignal::Ignore, woke: Woke::No };
+    t.run = Run::Waiting { kind: Wait::Vfork(child), woke: Woke::No };
     t.waits.keys.push(Key::Vfork(child));
 }
 
 /// A vfork parent run again, its child exec'd or exited: the tid clone
 /// made, its return.
 pub(crate) fn vfork_answered() -> Option<u64> {
-    let Run::Waiting { woke: Woke::By(Key::Vfork(child)), .. } = current().run else {
+    let Run::Waiting { kind: Wait::Vfork(child), woke: Woke::Woken } = current().run else {
         return None;
     };
     Some(child as u64)
@@ -446,7 +449,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // Woken by its futex's wake: done, the word not read again (it
             // may not have changed yet; a waker's count took it).
             let t = current();
-            if let Run::Waiting { woke: Woke::By(_), .. } = t.run {
+            if let Run::Waiting { woke: Woke::Woken, .. } = t.run {
                 return Ok(0);
             }
             // Run again for a signal it ignores, the wait keeps its first
@@ -470,9 +473,8 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
                 first.or(time::deadline(time::timeout(utime)?, cmd != FUTEX_WAIT, clock));
             // Without a timeout a handler with SA_RESTART runs it again; with
             // one, it ends (Linux would restart it with the time left).
-            let on_signal =
-                if deadline.is_none() { OnSignal::Restart } else { OnSignal::Interrupt };
-            t.run = Run::Waiting { deadline, on_signal, woke: Woke::No };
+            let kind = if deadline.is_none() { Wait::Restartable } else { Wait::Timed(deadline) };
+            t.run = Run::Waiting { kind, woke: Woke::No };
             wait_on(Key::Futex(futex_key(addr, op)));
             Err(BLOCK)
         }
