@@ -275,7 +275,8 @@ benchmark runs on a shared host stay apart. Otherwise an environment's
 servers are on the host's loopback, where any local user reaches them: a server
 in the guest without authentication of its own is open to all of them,
 so on a shared machine an environment is started with `--no-addr`
-(a known gap). A branch's copy has an address of its own: the original's
+(a known gap); Harbor's and the soak's are, a harness reaching its guest
+through exec. A branch's copy has an address of its own: the original's
 listeners (`Net::listeners`, a channel and port each) are kept
 (`ListenAt::Copied`, a snapshot's too), and the copy, before its VM
 resumes, takes a free address and listens on each again, on its

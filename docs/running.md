@@ -892,7 +892,8 @@ With `--no-addr` an environment's servers are its own: no host
 listeners, so benchmark runs on a shared host stay apart.
 Otherwise an environment's servers are on the host's loopback, where every
 local user of the host reaches them (below): on a shared machine, start
-environments with `--no-addr`.
+environments with `--no-addr`, as Harbor's and
+the soak's are, a harness reaching its guest through exec.
 the Wine image is such an image, Notepad++ under Wine (the README's
 commands build, load, and run it with `pbox run -d --addr`). Its command starts Xvfb, waits until it takes
 connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
