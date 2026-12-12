@@ -111,7 +111,7 @@ A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
 copied), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
-takes all there is up to its buffer, a RECV per 64 KiB while each came
+takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
 and waits for an edge; uv's downloads timed out so), and a recvmsg's
 too, through its 64 KiB bounce buffer for the iovecs a part at a time
@@ -310,9 +310,9 @@ the rest of 172.17/16 (other containers') are `EPERM` at once, as a
 cgroup connect hook answers, so a kernel taken over reaches no other
 environment's `--addr` listener and no metadata service either (AWS's
 IPv6 one, fd00:ec2::254, unique-local, is refused by name).
-AF_UNSPEC's address is checked as AF_INET's (an IPv4 UDP socket's
-sendto reads it so); another family, or a sockaddr too short to hold an
-address, goes as it is, for the host's call to answer. A datagram's reply from the gateway comes
+Every address it sees is a decoded `SocketAddr` (an IPv4 UDP socket's
+sendto to AF_UNSPEC is read as AF_INET's by the kernel first, as
+Linux's). A datagram's reply from the gateway comes
 from 127.0.0.1, its sender as the host's socket saw it (not written
 back: no benchmark resolves names through the host). What stays
 reachable: services the host binds on 0.0.0.0 are reached at its other

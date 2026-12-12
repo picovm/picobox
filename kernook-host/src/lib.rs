@@ -135,8 +135,9 @@ pub fn run(vm: &mut Vm, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
 
 /// `run`, traced as `trace` says if it is given (profile.rs's `Trace`),
 /// and a sample at each SIGPROF if `profile` is (any other signal run on
-/// from too). If the kernel panics or the run ends in an error (an exit
-/// the VM never makes, a guest's bad request, a replay's divergence),
+/// from too). If the kernel panics, the guest is refused (an exit the VM
+/// never makes, a bad request), or the run ends in an error (a replay's
+/// divergence),
 /// where the guest was goes to stderr first (`profile::report`).
 pub fn run_with(
     vm: &mut Vm,
@@ -148,7 +149,7 @@ pub fn run_with(
     let mut host = Counted { host, responses: 0 };
     loop {
         let ran = vm.run(&mut host);
-        let failed = matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic)));
+        let failed = matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Refused(_))));
         if failed && let Ok(report) = profile::report(vm) {
             eprint!("nook: where the guest was:\n{report}");
         }

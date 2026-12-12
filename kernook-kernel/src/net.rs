@@ -341,19 +341,19 @@ impl Outbound {
         Ok(Received { len: got as u64, ..Default::default() })
     }
 
-    /// A send, to `to` if not empty (a datagram's, the program's sockaddr:
-    /// one not an internet address fails as Linux's sendto does), or else
-    /// to the peer: what the host's socket takes now, of what fits in one
+    /// A send, to `to` if it names an address (a datagram's, the
+    /// program's sockaddr, as `datagram_to` reads it), or else to the
+    /// peer: what the host's socket takes now, of what fits in one
     /// SEND. A datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
         if let Some(e) = self.channel().and_then(|c| known(c.id.number()).error.take()) {
             return Err(e);
         }
-        let not_internet = if family == AF_INET6 { EINVAL } else { EAFNOSUPPORT };
         let to = match self {
-            Outbound::Datagram { peer: Some(peer), .. } if to.is_empty() => Some(*peer),
-            Outbound::Datagram { peer: None, .. } if to.is_empty() => return Err(EDESTADDRREQ),
-            Outbound::Datagram { .. } => Some(inet_addr(to).ok_or(not_internet)?),
+            Outbound::Datagram { peer, .. } => match datagram_to(family, to)? {
+                None => Some((*peer).ok_or(EDESTADDRREQ)?),
+                to => to,
+            },
             _ => None,
         };
         let room = MAX_SEND - if to.is_some() { SOCKADDR_IN6_SIZE } else { 0 };
@@ -403,6 +403,34 @@ impl Outbound {
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 }
+
+/// Where a datagram socket of `family` sends, given the program's sendto
+/// sockaddr `to`, as Linux's UDP reads it (udp_sendmsg, udpv6_sendmsg):
+/// None for the peer (no address, or AF_UNSPEC on IPv6); AF_UNSPEC as
+/// AF_INET on IPv4; a sockaddr too short `EINVAL`; another family
+/// `EAFNOSUPPORT` on IPv4, `EINVAL` on IPv6. No request can carry a
+/// non-internet address, so these are the kernel's to answer.
+fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
+    if to.is_empty() {
+        return Ok(None);
+    }
+    let short = if family == AF_INET { size_of::<sockaddr_in>() } else { FAMILY_LEN };
+    if to.len() < short {
+        return Err(EINVAL);
+    }
+    let mut to = to.to_vec();
+    match (family, u16::from_le_bytes([to[0], to[1]]) as u32) {
+        (AF_INET6, AF_UNSPEC) => return Ok(None),
+        (AF_INET, AF_UNSPEC) => to[..FAMILY_LEN].copy_from_slice(&(AF_INET as u16).to_le_bytes()),
+        (_, AF_INET | AF_INET6) => {}
+        (AF_INET6, _) => return Err(EINVAL),
+        _ => return Err(EAFNOSUPPORT),
+    }
+    inet_addr(&to).map(Some).ok_or(EINVAL)
+}
+
+/// The bytes a sockaddr's family takes.
+const FAMILY_LEN: usize = 2;
 
 /// A datagram socket's channel, dialed at its first send or connect, for
 /// its family only (a sockaddr's first field): its sends name where to.

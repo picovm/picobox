@@ -30,8 +30,9 @@ pub use kvm_bindings::kvm_regs;
 // facts, and never acts: the port write's length (`request_len`), each
 // response against its call before the guest sees it (`check`), RELEASE's
 // pages within RAM (`runs`), where a guest's address goes on the host
-// (`outside`: the host's own addresses only at the gateway), and the MSRs
-// the guest may touch (`GUEST_MSRS`, `msr_filter`'s). A security review
+// (`outside`: the host's own addresses only at the gateway); the MSRs the
+// guest may touch are abi's `GUEST_MSRS`, which the x86 section's
+// `msr_filter` installs. A security review
 // reads abi's `decode` and this section; the fuzzer's `decode` and `vmm`
 // targets drive them.
 
@@ -246,7 +247,8 @@ impl Vm {
 
 /// The guest's hypercall, `port` its port write (the request's length),
 /// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end
-/// (a request or response refused among them). A function of the memory
+/// (a refused request among them; a response `check` refuses is the
+/// host's `Err`). A function of the memory
 /// alone, so fuzz/ drives one with no KVM.
 pub fn hypercall(
     memory: &mut Mmap,

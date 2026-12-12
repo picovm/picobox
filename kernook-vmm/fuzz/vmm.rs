@@ -86,6 +86,22 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
                 let written: Response = read_head(&memory[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
+                // What the guest was handed, judged apart from `check`: a
+                // read's count within what it asked, an accept's the channel
+                // it named, a WAIT's words one a pair, time only on input.
+                let handed = match call {
+                    Hypercall::ReadStdin { most } | Hypercall::Recv { most, .. } => {
+                        written.result <= most as i64
+                    }
+                    Hypercall::Accept { into, .. } => {
+                        written.result < 0 || written.result == i64::from(into.number())
+                    }
+                    Hypercall::Wait { interests, .. } => {
+                        written.result >= 0 && len == size_of::<u32>() * interests.len()
+                    }
+                    _ => true,
+                };
+                assert!(handed && (written.time == 0 || call.brings_input()), "{written:?}");
             }
         }
     }

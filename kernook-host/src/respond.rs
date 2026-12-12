@@ -22,7 +22,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 /// The host's time, in ns since 1970: what responses that bring something
-/// from outside carry (stdin's RECV's by `Source::now`), and what
+/// from outside carry (a READ_STDIN's by `Source::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's time.rs).
 pub fn host_time() -> u64 {
@@ -90,7 +90,7 @@ impl<S: Source> Host for Live<S> {
         self.source.output(stream, bytes)
     }
 
-    /// A RECV of stdin, read by `stdin` (which may stop the VM), with the
+    /// A READ_STDIN, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back.
@@ -139,7 +139,7 @@ pub struct Net {
     channels: BTreeMap<u32, Dialed>,
     /// Where the guest's listeners are on the host, if anywhere: the
     /// address `nook run -d --addr` gave, in 127/8 (none: its servers are
-    /// its own, a listen's DIAL EACCES).
+    /// its own, a LISTEN's EACCES).
     pub listen_at: Option<Ipv4Addr>,
 }
 

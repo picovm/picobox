@@ -14,8 +14,9 @@
 //! is: the gateway in the VM, loopback natively); one given a bad
 //! sockaddr is EFAULT and kept. A connection has no IP options to read.
 //! A UDP socket's sendto to a Unix socket's path is EAFNOSUPPORT on IPv4
-//! and EINVAL on IPv6 (in the VM the kernel's answer: no call to the VMM
-//! can name a non-internet address).
+//! and EINVAL on IPv6, to AF_UNSPEC sends to the address on IPv4 (to the
+//! peer on IPv6), and to an address cut short is EINVAL (in the VM the
+//! kernel's answers: no call to the VMM can name a non-internet address).
 //! A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
 //! error and a hangup (Rust std's connect_timeout looks for either), and
@@ -102,6 +103,28 @@ fn main() -> u64 {
         let sent = syscall6(__NR_sendto, udp, x, 1, 0, unix.as_ptr() as u64, unix.len() as u64);
         println!("sendto a Unix path from UDP of family {family}: {sent}");
     }
+    // The other addresses Linux's UDP reads its own way: on IPv4, AF_UNSPEC
+    // as AF_INET (here the host, its port the third argument's server's)
+    // and one shorter than a sockaddr_in EINVAL; on IPv6, AF_UNSPEC as no
+    // address (unconnected: EDESTADDRREQ) and an AF_INET one as IPv4's.
+    let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
+    let host: core::net::Ipv4Addr =
+        guest::args().nth(3).unwrap().to_str().unwrap().parse().unwrap();
+    let mut v4 = [0u8; 16];
+    v4[2..4].copy_from_slice(&port.to_be_bytes());
+    v4[4..8].copy_from_slice(&host.octets());
+    let [udp4, udp6] = [AF_INET, AF_INET6]
+        .map(|family| syscall4(__NR_socket, family as u64, SOCK_DGRAM as u64, 0, 0) as u64);
+    let sendto =
+        |fd, to: &[u8]| syscall6(__NR_sendto, fd, x, 1, 0, to.as_ptr() as u64, to.len() as u64);
+    let unspec = sendto(udp4, &v4);
+    let short = sendto(udp4, &v4[..8]);
+    let unspec6 = sendto(udp6, &v4);
+    v4[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+    let inet_on_6 = sendto(udp6, &v4);
+    println!(
+        "UDP sendto: IPv4 AF_UNSPEC {unspec}, short {short}; IPv6 AF_UNSPEC {unspec6}, AF_INET {inet_on_6}"
+    );
 
     // Never connected: POLLHUP whatever is asked, and POLLOUT.
     let s = inet();

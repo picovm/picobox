@@ -186,7 +186,7 @@ impl OpenFile {
             Target::File { inode, pos } => (&*inode, pos),
             Target::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
-            // for input (nor, for stdin, a RECV journaled).
+            // for input (nor, for stdin, a READ_STDIN journaled).
             Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
             Target::Stdio(STDIN) => return Ok(hypercall::stdin_read(out)? as u64),
             Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read

@@ -226,7 +226,7 @@ buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
 page at a time), a file's read (`fs::read_pages`, a page; a hole of a
 TiB too) and write (`fs::write`, a page), and a write to stdout or
-stderr (a SEND, 64 KiB); a pipe's or a socket's write, and every read
+stderr (a WRITE_OUTPUT, `MAX_SEND`); a pipe's or a socket's write, and every read
 but those, copy at most a buffer's or a SEND's worth, bounded already.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was

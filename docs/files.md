@@ -283,7 +283,7 @@ finds nothing ahead is a READ_STDIN, the guest asking for its next
 input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
 socket, other threads running (`running.md`), O_NONBLOCK ignored
 since poll says stdin is always readable. The READ_STDIN brings what
-the host read, up to 64 KiB, and the kernel keeps what the read didn't
+the host read, up to `MAX_RECV`, and the kernel keeps what the read didn't
 take for the next (`hypercall::stdin_read`): a shell's `read` takes a byte at
 a time, and a call each cost a live environment's command 17 us a byte
 (a 10 KB argument 67 ms without it, 9 with: the measurements). What came is all a

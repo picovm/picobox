@@ -212,6 +212,10 @@ impl Hypercall<'_> {
     #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
         let (request, fixed, bytes) = self.parts();
+        // An address's bytes made before anything is written: they take
+        // from the heap, which a debug kernel's allocation trace may log
+        // from, a call of its own in this buffer.
+        let address = if let Fixed::Address(at) = fixed { sockaddr(at) } else { Vec::new() };
         write_head(buf, request);
         let data = &mut buf[REQUEST_HEAD..];
         let n = match fixed {
@@ -220,10 +224,9 @@ impl Hypercall<'_> {
                 data[..size_of::<u64>()].copy_from_slice(&ns.to_le_bytes());
                 size_of::<u64>()
             }
-            Fixed::Address(at) => {
-                let at = sockaddr(at);
-                data[..at.len()].copy_from_slice(&at);
-                at.len()
+            Fixed::Address(_) => {
+                data[..address.len()].copy_from_slice(&address);
+                address.len()
             }
         };
         data[n..][..bytes.len()].copy_from_slice(bytes);
@@ -270,9 +273,10 @@ impl Hypercall<'_> {
 
     /// The request in `request` (a head at least), or why it is one the
     /// kernel never makes (a field out of its range, a channel not dialed,
-    /// an address not an internet one, data cut short): the guest's kernel
-    /// is ours, but a program may have taken it over, so this is the
-    /// boundary's check, and the only way to a `Hypercall`.
+    /// an address not an internet one, data cut short; fields and bytes an
+    /// operation doesn't read are ignored): the guest's kernel is ours, but
+    /// a program may have taken it over, so this is the boundary's check,
+    /// and the only way to a `Hypercall`.
     pub fn decode(request: &[u8]) -> Result<Hypercall<'_>, alloc::string::String> {
         let Request { op, channel: number, arg, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
@@ -662,5 +666,36 @@ mod tests {
         assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
         assert!(request(CONNECT, FIRST_DIALED, 0, 0, &[1, 0, 0, 0]));
         assert!(request(17, 0, 0, 0, &[]));
+        let d = FIRST_DIALED;
+        assert!(request(DATAGRAM, d, 2, 0, &[]) && request(DATAGRAM, d, 0, 2, &[]));
+        assert!(request(SHUTDOWN, d, 0, 3, &[]) && request(RECV, d, 0, 2, &[]));
+        assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, STDIN, 0, &[]));
+        assert!(request(READ_STDIN, d, 0, 0, &[]));
+        assert!(request(WRITE_OUTPUT, STDIN, 0, 0, b"x") && request(WRITE_OUTPUT, d, 0, 0, b"x"));
+        assert!(request(SEND_TO, d, 17, 0, &[0; 16]));
+    }
+
+    /// A request's bytes, as the VMM reads them: the head's four words,
+    /// then its data (a datagram's address, then its bytes; a WAIT's
+    /// timeout, then its pairs).
+    #[test]
+    fn hypercalls_on_the_wire() {
+        let words = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let mut buf = [0u8; 64];
+        let channel = Channel::new(FIRST_DIALED).unwrap();
+        let to: SocketAddr = "10.0.0.1:53".parse().unwrap();
+        let len = SendTo { channel, to, bytes: b"q" }.encode(&mut buf);
+        let address = [&[2, 0, 0, 53, 10, 0, 0, 1][..], &[0; 8]].concat();
+        let want = [words(&[SEND_TO, FIRST_DIALED, 16, 0]), address, b"q".to_vec()].concat();
+        assert_eq!(&buf[..len], &want[..]);
+        let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
+        let len = Wait { timeout: 7, freed: 3, interests: &pairs }.encode(&mut buf);
+        let want = [words(&[WAIT, 0, 3, 0, 7, 0, STDIN, 1])].concat();
+        assert_eq!(&buf[..len], &want[..]);
+        let len = WriteOutput { stream: Stream::Stderr, bytes: b"e" }.encode(&mut buf);
+        assert_eq!(
+            &buf[..len],
+            &[words(&[WRITE_OUTPUT, STDERR, 0, 0]), b"e".to_vec()].concat()[..]
+        );
     }
 }
