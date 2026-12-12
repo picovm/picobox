@@ -239,6 +239,15 @@ own, so one trial's `curl localhost:8000` reaches neither the host's
 services nor another environment's server. The host is reached at its
 other addresses (below).
 
+A listener's queue holds listen's backlog and one more, as Linux's (the
+backlog at most somaxconn's 4096; listening again sets a new one), so a
+server that never accepts doesn't keep every connection, two pipes each.
+Past it, a blocking connect waits for an accept to make room, or for the
+listener's close (then `ECONNREFUSED`), as a Unix stream's does on
+Linux, and a loopback TCP one whose SYN is dropped. A non-blocking Unix
+connect is `EAGAIN` then; a non-blocking TCP one joins the queue anyway
+(a known gap).
+
 In an environment started with `nook run -d --addr 127.x.y.z`, a listen
 of an internet stream is also the host's, so a server in the guest is
 reached from the host (a GUI through noVNC, a dev server, Jupyter):

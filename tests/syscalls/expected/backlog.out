@@ -1,0 +1,5 @@
+exit 0
+unix, backlog 1 then 3: ["0", "0", "EAGAIN", "EAGAIN", "0", "0", "EAGAIN"]
+unix, full: a connect waited true, then returned 0
+unix, full: a connect waited true, refused true once the listener closed
+tcp, backlog 0: a connect returned 0, the next waited true, then 0

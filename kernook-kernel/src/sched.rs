@@ -98,7 +98,8 @@ pub(crate) enum Key {
     /// pipe's read side, an eventfd, a datagram socket with no channel yet,
     /// a listener (a connect wakes it).
     Object(u64),
-    /// A pipe's write side, by the pipe's number.
+    /// A pipe's write side, by the pipe's number; a listener's queue's
+    /// room, by the listener's (a connect past its backlog waits on it).
     PipeRoom(u64),
     /// An epoll's set, by its number too: a change of it wakes its waiters,
     /// to look at what they should wait on now (another thread's

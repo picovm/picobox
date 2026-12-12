@@ -58,12 +58,18 @@ enum State {
     /// Inside the guest, neither listening nor connected: where a Unix
     /// socket starts.
     Unconnected,
-    /// Connections from inside the guest waiting for `accept`, and how
-    /// many ever came; and an internet socket's listener on the host's
+    /// Connections from inside the guest waiting for `accept`, how many
+    /// ever came, and listen's backlog (past it a connect waits: see
+    /// `connect_inside`); and an internet socket's listener on the host's
     /// loopback, whose connections `accept` takes once the queue is empty
     /// (none: an environment started without `--addr`, the host's port
     /// taken, or a branch's copy lost it).
-    Listening { queue: VecDeque<SocketRef>, connections: u64, host: Option<HostChannel> },
+    Listening {
+        queue: VecDeque<SocketRef>,
+        connections: u64,
+        backlog: usize,
+        host: Option<HostChannel>,
+    },
     /// A stream connected inside the guest (below), to `peer`.
     Connected { ends: PipeEnd, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
@@ -200,15 +206,22 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
 
 /// Listening is inside the guest, and for an internet socket on the
 /// host's 127.0.0.1 too, at the same port: a host socket is
-/// closed. Listening again keeps the queue.
-pub fn listen(fd: u64) -> Result<u64> {
+/// closed. Listening again keeps the queue, with the new backlog.
+pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     if s.ty != SOCK_STREAM {
         return Err(EOPNOTSUPP);
     }
-    match s.state {
-        State::Listening { .. } => return Ok(0),
+    // At most somaxconn, as Linux's: a negative one, unsigned, too.
+    let most = (backlog as u32).min(SOMAXCONN) as usize;
+    let ino = s.ino;
+    match &mut s.state {
+        State::Listening { backlog, .. } => {
+            *backlog = most;
+            sched::wake(sched::Key::PipeRoom(ino)); // more room, maybe
+            return Ok(0);
+        }
         State::Unconnected | State::Host(_) => {}
         _ => return Err(EINVAL),
     }
@@ -222,7 +235,7 @@ pub fn listen(fd: u64) -> Result<u64> {
         Some(Addr::Inet(at)) => net::listen(at.port())?,
         _ => None,
     };
-    s.state = State::Listening { queue: VecDeque::new(), connections: 0, host };
+    s.state = State::Listening { queue: VecDeque::new(), connections: 0, backlog: most, host };
     Ok(0)
 }
 
@@ -260,6 +273,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             Rc::new(RefCell::new(conn))
         }
     };
+    sched::wake(sched::Key::PipeRoom(s.ino)); // room for a connect
     if addr != 0 {
         user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
@@ -304,7 +318,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // answer for one no one bound, after which libxcb tries the X
         // server's path.
         let listener = unix_bound(addr)?.filter(|l| can_accept(&socket, l)).ok_or(ECONNREFUSED)?;
-        connect_inside(&socket, s, &listener, Addr::Unix(unix_path(addr)?.to_vec()))?;
+        let peer = Addr::Unix(unix_path(addr)?.to_vec());
+        connect_inside(&socket, s, &listener, peer, nonblock)?;
         return Ok(0);
     }
     let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
@@ -312,7 +327,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     // `Outbound::send`).
     if is_own_addr(at) && s.ty == SOCK_STREAM {
         let listener = port_listener(&socket, at).ok_or(ECONNREFUSED)?;
-        connect_inside(&socket, s, &listener, Addr::Inet(at))?;
+        connect_inside(&socket, s, &listener, Addr::Inet(at), nonblock)?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
@@ -630,6 +645,10 @@ type Port = (u32, u32, u16);
 /// as its listener) is the listener's, alive.
 impl Drop for Socket {
     fn drop(&mut self) {
+        // A connect waiting for room finds no listener now: refused.
+        if matches!(self.state, State::Listening { .. }) {
+            sched::wake(sched::Key::PipeRoom(self.ino));
+        }
         let Some(Addr::Inet(at)) = &self.local else { return };
         let bound = BOUND.get();
         let port = (self.family, self.ty, at.port());
@@ -638,6 +657,9 @@ impl Drop for Socket {
         }
     }
 }
+
+/// The most a listen's backlog may be, Linux's net.core.somaxconn.
+const SOMAXCONN: u32 = 4096;
 
 /// Linux's ephemeral ports, which a bind to port 0 picks from.
 const EPHEMERAL: Range<u16> = 32768..61000;
@@ -736,13 +758,24 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
 /// lets only loopback peers in). A Unix socket's pipes carry messages, as
 /// a socketpair's, so files pass (Python's multiprocessing forkserver
 /// passes fds so), and credentials once connected with SO_PASSCRED
-/// (`setsockopt`).
+/// (`setsockopt`). A queue full (`network.md`) takes no more, but a
+/// non-blocking TCP connect's: Linux's is EINPROGRESS until there is room,
+/// a state of its own here (a known gap).
 fn connect_inside(
     socket: &SocketRef,
     s: &mut Socket,
     listener: &SocketRef,
     peer: Addr,
+    nonblock: bool,
 ) -> Result<()> {
+    let mut guard = listener.borrow_mut();
+    let l = &mut *guard;
+    let State::Listening { queue, connections, backlog, .. } = &mut l.state else { unreachable!() };
+    let bounded = s.family == AF_UNIX || !nonblock;
+    if bounded && queue.len() > *backlog {
+        sched::wait_on(sched::Key::PipeRoom(l.ino));
+        return Err(would_block(nonblock));
+    }
     if let Addr::Inet(to) = peer {
         match &mut s.local {
             None => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
@@ -756,13 +789,11 @@ fn connect_inside(
     }
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
-    let mut l = listener.borrow_mut();
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.clone();
-    let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;
     let client_ends = PipeEnd::open(Some(&to_client), Some(&to_server));

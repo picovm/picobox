@@ -446,7 +446,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_socket => socket::socket(a0, a1, a2),
         __NR_socketpair => socket::socketpair(a0, a1, a3),
         __NR_bind => socket::bind(a0, a1, a2),
-        __NR_listen => socket::listen(a0),
+        __NR_listen => socket::listen(a0, a1),
         __NR_accept4 => socket::accept4(a0, a1, a2, a3),
         __NR_accept => socket::accept4(a0, a1, a2, 0),
         __NR_connect => socket::connect(a0, a1, a2),
