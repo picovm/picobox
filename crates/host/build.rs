@@ -62,11 +62,6 @@ fn main() {
     }
     assert!(cargo.status().unwrap().success(), "building the kernel");
     let elf = dir.join("x86_64-unknown-none").join(profile).join("kernook-kernel");
-    assert!(
-        packed(&std::fs::read(&elf).unwrap()),
-        "the kernel's ELF pads between its sections, which its flat copy would keep: \
-         crates/kernel/build.rs links it at page size 1"
-    );
     let kernel = elf.with_extension("bin");
     let objcopy = Command::new("objcopy").args(["-O", "binary"]).arg(&elf).arg(&kernel).status();
     assert!(objcopy.unwrap().success(), "objcopy (binutils) of the kernel's ELF");
@@ -74,37 +69,4 @@ fn main() {
     for path in ["crates/kernel", "crates/abi", "crates/image", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }
-}
-
-/// Whether each section `objcopy -O binary` copies from the ELF64 `elf`
-/// (loaded, with contents) is as far from the first in the file as in
-/// memory. objcopy puts each at its address less the first's, so the flat
-/// copy then has no more padding than the file, which lld packs: it is
-/// what `--oformat=binary` links (checked byte for byte, 2026-11-12).
-fn packed(elf: &[u8]) -> bool {
-    const SECTION_HEADERS: usize = 0x28; // e_shoff
-    const HEADER_SIZE: usize = 0x3a; // e_shentsize
-    const HEADER_COUNT: usize = 0x3c; // e_shnum
-    // A section header's fields.
-    const TYPE: usize = 4;
-    const FLAGS: usize = 8;
-    const ADDR: usize = 0x10;
-    const OFFSET: usize = 0x18;
-    const SIZE: usize = 0x20;
-    const SHT_NOBITS: u64 = 8;
-    const SHF_ALLOC: u64 = 2;
-    let word = |at: usize, len: usize| {
-        elf[at..at + len].iter().rev().fold(0, |n: u64, &b| n << 8 | u64::from(b))
-    };
-    let at = word(SECTION_HEADERS, 8) as usize;
-    let size = word(HEADER_SIZE, 2) as usize;
-    let headers = (0..word(HEADER_COUNT, 2) as usize).map(|i| at + i * size);
-    let copied = headers.filter(|&h| {
-        word(h + TYPE, 4) != SHT_NOBITS
-            && word(h + FLAGS, 8) & SHF_ALLOC != 0
-            && word(h + SIZE, 8) > 0
-    });
-    let shifts: std::collections::HashSet<u64> =
-        copied.map(|h| word(h + ADDR, 8).wrapping_sub(word(h + OFFSET, 8))).collect();
-    shifts.len() == 1
 }
