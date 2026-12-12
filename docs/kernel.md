@@ -94,7 +94,8 @@ own code wouldn't have touched the bad bytes; NULL makes no slice. What
 an absorbed fault changes, the compiler doesn't see (no call reaches
 it), so the record of it is read behind a compiler barrier (`user::seen`):
 without one, clone3 read it before its arguments, and made a child from
-zeros.
+zeros. The same barrier follows the store that starts absorbing
+(`in_syscall`), so that no access moves before it and faults unabsorbed.
 
 A second rule, for waiting: a file's readiness (`ready`, a pipe's
 `room`, a host socket's `await_channel`) names its keys whatever it finds

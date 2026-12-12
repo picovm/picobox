@@ -242,6 +242,7 @@ pub fn put_back(from: usize) -> bool {
 /// and it fails with EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
     ABSORBED.in_syscall.set(true);
+    seen(); // set before the syscall's first access, which may fault
     let ret = syscall();
     seen().in_syscall.set(false);
     if !absorbed() {
@@ -260,6 +261,7 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
 fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.saved.get().len());
     ABSORBED.in_syscall.set(true);
+    seen(); // set before the access, which may fault
     let result = access();
     seen().in_syscall.set(in_syscall);
     if put_back(before) {
@@ -277,7 +279,8 @@ pub fn absorbed() -> bool {
 /// The record, read after every access before this to the program's
 /// memory: an absorbed fault changes it with no call the compiler sees,
 /// so without the barrier it may read the record before the access that
-/// faults.
+/// faults; and called after `in_syscall` is set, so that the access isn't
+/// moved before it.
 fn seen() -> &'static Absorbed {
     // SAFETY: no instructions; not `nomem`, so the compiler takes it as
     // reading and writing any memory (a compiler barrier, Linux's
