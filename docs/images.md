@@ -201,11 +201,14 @@ does; Harbor's environment and the benchmark harness
 remove the images they built so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
 layers as pulled, our layers of them, its tree, and our layer) and
-sweeps the rest of `oci/`, `layers/`, and `tree/`: older versions'
-directories, what no name reaches (an image forgotten, whose files no
-other image names; images share layers), and the files a killed write
-left beside their place (`.tmp<pid>-<n>`, of a process gone; a live
-writer's stays), and `meta/`, whole, the trees from before a later change. A
+sweeps the rest of the current versions' `oci/`, `layers/`, and `tree/`:
+what no name reaches (an image forgotten, whose files no other image
+names; images share layers), and the files a killed write left beside
+their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
+stays). Older versions' directories, and `meta/` (the older trees),
+go whole only with a bare `nook gc`: they are every image's (a
+Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
+2026-11-14), and neither Harbor's environment nor `--evict` runs one. A
 blob whose lock is held, a layer being converted (`layer` holds its
 blob's lock), stays, though no name reaches it (a conversion of an
 image forgotten meanwhile); the sweep takes the lock of each file it
@@ -214,7 +217,8 @@ waited on it finds the blob gone and fails ("pull the image again"),
 never converting from a blob that goes under it. `--blobs` sweeps too the blobs of named
 layers already converted: a changeset holds all a tree needs, so
 only a `CHANGESET` bump needs them again, and pulls them; a config's
-blob and an unconverted layer's stay. It holds the names' lock, so
+blob and an unconverted layer's stay; with images too
+(`nook gc --blobs <image>`), the names left's, at once. It holds the names' lock, so
 nothing it takes is named meanwhile (a pull at once fetches again, a
 load fails, to be run again), and writes the names before it removes a
 file; an older version's directory goes whole, so a run of an older
@@ -223,7 +227,8 @@ runs convert again. A VM running an image keeps its mapping (the file
 is gone, not its pages); a run opening it at that very moment fails.
 Each file it removes is printed with its size, since every agent's test
 tiers and Harbor runs share the store. `nook gc --dry-run` prints what
-would go, and its size on disk, forgetting and removing nothing: on
+would go, and its size on disk, forgetting and removing nothing (with
+images, as that gc would, older versions' files left out): on
 the user's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
 older versions' files, most of it) it took 13-14 ms, five runs
 (2026-11-14, load ~19). A pull names its manifest under the same lock, and only once

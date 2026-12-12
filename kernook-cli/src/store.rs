@@ -652,10 +652,11 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// manifests, configs, and layers as pulled, our layers of them, their
 /// trees, and our layer), but with `blobs` a layer's blob once it is
 /// converted (its changeset holds all a tree needs); all else in
-/// oci/, layers/, and tree/ goes (and meta/, a store's from before a later change,
-/// whole): older versions' directories, what no name reaches (an image
-/// forgotten, a pull killed part way), and the files a killed write left
-/// (`write_aside`'s, of a process gone). Under the names' lock, so nothing
+/// the current versions' oci/, layers/, and tree/ goes: what no name
+/// reaches (an image forgotten, a pull killed part way), and the files a
+/// killed write left (`write_aside`'s, of a process gone). Older versions'
+/// directories, and meta/ (a store's from before a later change), go whole, but only
+/// with no `images`: they are every image's, not those names'. Under the names' lock, so nothing
 /// gc takes is named meanwhile (a pull at once fetches again: `pull`); a
 /// blob a conversion holds the lock of (`layer`) stays. Returns each path
 /// that goes and its size on disk, removed (and the names forgotten)
@@ -698,8 +699,13 @@ pub fn gc(
         }
     }
     let (mut gone, mut locks) = (Vec::new(), Vec::new());
-    for dir in ["oci", "layers", "tree", "meta"] {
-        if let Some(entries) = if_there(fs::read_dir(data.join(dir)))? {
+    let roots = if images.is_empty() {
+        ["oci", "layers", "tree", "meta"].map(|dir| data.join(dir)).to_vec()
+    } else {
+        vec![data.join("oci"), converted(data, ""), tree_path(data, "")]
+    };
+    for root in roots {
+        if let Some(entries) = if_there(fs::read_dir(root))? {
             sweep(entries, &dirs, &keep, &mut gone, &mut locks)?;
         }
     }
