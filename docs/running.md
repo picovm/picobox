@@ -106,9 +106,8 @@ part in it. The fields, in order:
 - `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
   recv, send, hangup, and poll: the calls the host answers or takes
   output from (`stat::Counting`, around the host; a SEND the kernel's
-  console's too, with `--console`; the EXIT
-  and a PANIC are the VMM's alone, so not among them; KVM's `io_exits`
-  has every call).
+  console's too, with `--console`; KVM's `io_exits` has every call,
+  and its `halt_exits` the run's end).
 - `stdin_bytes`, `stdout_bytes`, `stderr_bytes`, `net_sent_bytes`,
   `net_received_bytes`: from the output calls and the responses'
   results (a peek's bytes not counted).

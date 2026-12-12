@@ -99,9 +99,7 @@ fn hypercalls_round_trip() {
             let how = [How::Read, How::Write, How::Both, How::All];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
-        10 => Poll { channels, timeout: kani::any() },
-        11 => Exit { code: kani::any() },
-        _ => Panic,
+        _ => Poll { channels, timeout: kani::any() },
     };
     let mut buf = [0u8; REQUEST_HEAD + SOCKADDR_IN6_SIZE + 8];
     let len = call.encode(&mut buf);
@@ -124,8 +122,8 @@ macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
         per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL, exit = EXIT,
-            unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
+            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL,
+            unknown = kani::any_where(|&op: &u32| op == 0 || op > POLL));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(
         #[kani::proof]

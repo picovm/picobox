@@ -86,8 +86,6 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
             return;
         };
         match (call, ran) {
-            (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
-            (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
             (Hypercall::Send { channel, .. }, Ok(None)) if !channel.is_dialed() => {}
             (_, ran) => {
                 let (head, _) = host.given.expect("the responder was asked");

@@ -122,7 +122,7 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
 
 Picobox's own small kernel (about 7,800 lines of Rust) runs in a KVM VM
 in place of Linux. Everything that crosses to the host (output, input,
-network sockets) goes through eight hypercalls to a VMM of about 800
+network sockets) goes through seven hypercalls to a VMM of about 800
 lines, with no virtual devices.
  An image is mapped into the VM's memory in place, so an
 environment's whole state is guest memory, and a branch is the host's

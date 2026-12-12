@@ -1,10 +1,10 @@
 # The VMM: the boundary
 
 `picobox-vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only after it, and eight hypercalls,
-each a write to one I/O port, through which the guest asks the host for anything. It is the security
-boundary: whatever the guest does, it reaches the host only through that
-hypercall, the first of the three interfaces (`design.md`): **the
+vCPU, guest RAM, the image mapped read-only after it, and seven hypercalls,
+each a write to one I/O port, through which the guest asks the host for anything, and a halt that ends the run. It is the security
+boundary: whatever the guest does, it reaches the host only through those
+hypercalls and that halt, the first of the three interfaces (`design.md`): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
 above them are `running.md`'s and `environments.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
 the tests, and the benchmarks need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`; live.rs's `Live`, `Net`, `HostIo`, `Input`), so the
@@ -60,7 +60,7 @@ At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `pbox run -i`, and in a live environment, where stdin carries
 the commands; the host responds with the end at once for a run with none), and uses the network; the host takes freed memory back by the kernel's counts, with the guest stopped (`memory.md`).
 
-That is the VMM's whole interface: eight hypercalls, each an `out` to the I/O
+That is the VMM's whole interface: seven hypercalls, each an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `CallArea` at
 `HYPERCALL_AREA`'s start in the kernel's first GiB, is a request area (a `Request`
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
@@ -133,7 +133,7 @@ the guest's side has its own list (`kernel.md`, "unsafe").
 
 ## The calls: byte channels
 
-The guest and the host exchange bytes on numbered channels, by eight
+The guest and the host exchange bytes on numbered channels, by seven
 calls, one operation each, each synchronous: the guest stops while the host acts, and a VM
 stops (for a branch, a snapshot, or a replay's end) only after a
 response, so a stopped one has no call in flight; every call is one
@@ -147,8 +147,7 @@ RECV's (stdin's or a dialed channel's) or an ACCEPT's, none an -errno, and a POL
 but one's own timeout, nothing ready (the guest's: `journals.md`);
 0 on the rest, which `Response::to`, the live responder's constructor, keeps so;
 a replay writes the journal's recorded ones back as they were).
-A request is a `Hypercall`, an enum with a variant per operation (and
-`Panic`, an EXIT of `KERNEL_PANIC`), a RECV and SEND taking a channel
+A request is a `Hypercall`, an enum with a variant per operation, a RECV and SEND taking a channel
 from boot as they take a dialed one: the
 kernel writes one only by `encode`, and the VMM reads one only by
 `decode`. Only POLL waits, for time to pass or
@@ -193,7 +192,7 @@ outside (a RECV's, on CONTROL or a dialed channel, or an ACCEPT's, none an
 a channel the host doesn't know (a branch's copy's, one a replay dialed)
 is -ECONNRESET, but a HANGUP's of all of it, 0, and a DIAL's, which dials it. errnos are Linux's, and so are
 sockaddrs in responses (sockaddr_in and sockaddr_in6, from the host's calls as they are). The VMM responds to a SEND on CONTROL, STDOUT, STDERR, or CONSOLE
-itself, and EXIT has no response; a `Responder` responds to the rest.
+itself; a `Responder` responds to the rest.
 
 | op | channel | arg | flags | data | Response |
 |---|---|---|---|---|---|
@@ -204,14 +203,21 @@ itself, and EXIT has no response; a `Responder` responds to the rest.
 | SEND (5) | a dialed one; or one from boot, `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` | - | 1 (TO) for an address first (a dialed one's alone: the kernel's, a datagram's), or 0 | the destination if TO, a sockaddr (its family says its length), then the bytes | how many the socket took, or -errno (-EAGAIN: none fit; a stream's with an address the host socket's own answer, Linux's -EISCONN); on `CONTROL`, `STDOUT`, `STDERR`, or `CONSOLE` their count, all taken (`Responder::output`) |
 | HANGUP (6) | a dialed one | - | 0, 1, 2: a direction, Linux's SHUT_RD, SHUT_WR, SHUT_RDWR, the channel staying; 3: all of it, the channel gone (`How`) | - | a direction: the host's shutdown's 0 or -errno (a listener's, or an unconnected datagram socket's, -ENOTCONN, as Linux's); all of it: 0 |
 | POLL (7) | - | - | - | `Poll { channels, timeout }` (poll(2)'s order); on the wire the timeout first: a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` doesn't check for repeats, harmless to the host), one at least and at most `MAX_CHANNELS`; events: POLLIN, POLLOUT, and `EDGE` | 0, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one POLLNVAL too, and `EDGE` if it awaits one; a host poll that fails (more pollfds, two a pair, than the host's soft RLIMIT_NOFILE: a POLL our kernel never makes) answers its -errno, which the live responder makes its error, ending the VM |
-| EXIT (8) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line on the console before | - | - | none: the VM is done (after a panic `pbox` exits 255) |
+
+The run's end is no call: the kernel halts (`hlt`, interrupts off) with
+its code in rax, the program's exit code, its low byte (at most 255), or
+`KERNEL_PANIC` (256), a kernel panic, its line on the console before.
+With no interrupt controller in KVM, a halt is a VM exit to the VMM, which
+reads rax (`end`, in its Policy section) and ends the VM (after a panic
+`pbox` exits 255); any other rax is refused. A halt needs no port or call
+area, so the end is the one thing outside the call's encoding.
 
 Why these calls: the
 network is at the socket level (`design.md`), so DIAL,
 LISTEN, ACCEPT, RECV, SEND, HANGUP, and POLL are a host
 socket's socket and connect, listen, accept, receive, send or sendto, shutdown or close, and poll, the kernel's sockets each one call from the host's;
 output is a call on a channel from boot, so a program's stdout and a
-connection's bytes cross the same way; and EXIT ends the VM
+connection's bytes cross the same way; and the halt ends the VM
 (a kernel panic's makes `pbox` exit 255, after the registers and the rip's
 function: `debugging.md`). A connection's RECV never waits,
 so the VM waits only in POLL. POLL's `EDGE` is
@@ -223,7 +229,7 @@ the host takes back the pages counted 0, with the vCPU stopped, in a POLL's wait
 `memory.md`).
 
 The responses of all but output (a SEND on CONTROL, STDOUT, STDERR, or CONSOLE)
-and EXIT come from outside the VM: those are the inputs a journal
+come from outside the VM: those are the inputs a journal
 records, one event each, whatever the call. A RECV on CONTROL is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
 yet (-EAGAIN) the reader waits on CONTROL as on a socket, and a POLL
@@ -248,12 +254,12 @@ length short of a head or past the request area (`REQUEST_HEAD` + `MAX_SEND`), e
 Then it decodes the request once, in place, before any `Responder` sees it, so that
 none, a replay's, can skip it: `decode`, abi's, is the only way to a
 `Hypercall` (a plain enum, a
-variant per operation, and `Panic`, an EXIT whose code is `KERNEL_PANIC`; a RECV and a SEND take a channel from boot as a dialed one, `decode` holding the rule of which takes which: of those from boot, CONTROL alone is read, with no peek, and any is written, with no address; every other call takes a dialed one alone; each field in range, which is all a
+variant per operation; a RECV and a SEND take a channel from boot as a dialed one, `decode` holding the rule of which takes which: of those from boot, CONTROL alone is read, with no peek, and any is written, with no address; every other call takes a dialed one alone; each field in range, which is all a
 `Responder` is handed: a live one (`Live`) hands `Net` the `Hypercall`, whose functions
 take its fields and read the bytes no more): an
 op it knows, each channel as its row says (a dialed one a `Channel`), each
 sockaddr an internet one exactly as `sockaddr` writes it (a SEND's at its data's start), a
-most at most `MAX_RECV`, a port within a u16, an exit code within a byte (or `KERNEL_PANIC`), flags within
+most at most `MAX_RECV`, a port within a u16, flags within
 what their row has, a POLL's timeout and whole pairs (one at least and at most `MAX_CHANNELS`, each
 CONTROL or a dialed channel, its events within POLLIN, POLLOUT, and `EDGE`).
 Any other
@@ -360,7 +366,7 @@ of the memory alone (`hypercall`), so the fuzzer drives one with no vCPU
 which turns it into calls on a `Responder`: a SEND on CONTROL, STDOUT, STDERR, or CONSOLE goes to its `output`, with the channel
 (the terminal for `pbox run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM responds to it; every
-other call but EXIT goes to `Responder::respond` as its `Hypercall`,
+other call goes to `Responder::respond` as its `Hypercall`,
 with the response area's data, where the response's data goes, and
 `give_back`, which a live responder's wait calls once idle; the
 responder returns the response's head (`Response::to`'s), its data's length,

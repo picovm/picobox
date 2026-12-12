@@ -126,22 +126,23 @@ pub fn output(channel: Channel, bytes: &[u8]) {
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
 pub fn exit(code: u64) -> ! {
-    end(Hypercall::Exit { code: code as u8 })
+    end(code & 0xff)
 }
 
-/// The run's end (EXIT, a program's or a panic's): the VMM stops the VM, so this never
-/// returns.
-fn end(how: Hypercall) -> ! {
-    let _ = call(&how);
+/// The run's end, a program's or a panic's (`KERNEL_PANIC`): a halt with
+/// `code` in rax, which the VMM ends the VM at, so this never returns.
+fn end(code: u64) -> ! {
     loop {
-        core::hint::spin_loop();
+        // SAFETY: with no interrupts, a halt is a VM exit to the VMM,
+        // which reads rax and touches nothing of ours.
+        unsafe { core::arch::asm!("hlt", in("rax") code, options(nomem, nostack)) };
     }
 }
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    end(Hypercall::Panic)
+    end(picobox_abi::KERNEL_PANIC)
 }
 
 // ## The log

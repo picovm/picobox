@@ -323,7 +323,6 @@ impl Net {
                     (count_or_errno(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
                 })
             }
-            _ => unreachable!("a call `hypercall` or `Live::respond` answers itself"),
         }
     }
 

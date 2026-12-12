@@ -772,6 +772,14 @@ print(mapped, same, free() - before)";
 /// boot block; at most a page, then the real kernel's boot page tables)
 /// ends: refused, why.
 fn refused(code: &[u8]) -> String {
+    match ended(code) {
+        Exit::Violation(why) => why,
+        exit => panic!("{exit:?}"),
+    }
+}
+
+/// How a "kernel" of `code` (as `refused`'s) ends.
+fn ended(code: &[u8]) -> Exit {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(false);
@@ -797,9 +805,20 @@ fn refused(code: &[u8]) -> String {
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
     match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
-        Ran::Exited(Exit::Violation(why)) => why,
+        Ran::Exited(exit) => exit,
         ran => panic!("{ran:?}"),
     }
+}
+
+/// The run's end is a halt with its code in rax: a byte, a program's exit
+/// code; `KERNEL_PANIC`, the kernel's panic; anything else is refused.
+#[test]
+fn a_halt_ends_the_run_by_its_code() {
+    let halt = |rax: u64| [&[0x48, 0xb8][..], &rax.to_le_bytes(), &[0xf4]].concat(); // movabs rax; hlt
+    assert_eq!(ended(&halt(255)), Exit::Code(255));
+    assert_eq!(ended(&halt(picobox_abi::KERNEL_PANIC)), Exit::KernelPanic);
+    let why = refused(&halt(picobox_abi::KERNEL_PANIC + 1));
+    assert!(why.starts_with("a halt the kernel never makes: rax 257"), "{why}");
 }
 
 /// A guest read of the image's slot where no file is (here the room past
@@ -835,15 +854,14 @@ fn a_write_to_the_image_ends_the_run() {
 /// The guest reads and writes its own MSRs only (`GUEST_MSRS`): a read of
 /// another (the APIC base's) is refused at the rdmsr, where KVM would
 /// have answered it, and so a copy's saved state has all the guest set;
-/// one of its own (LSTAR) goes on, to the halt. EFER, which the VMM sets
+/// one of its own (LSTAR, 0 at boot) goes on, to the halt, an exit of 0. EFER, which the VMM sets
 /// and the kernel no longer writes, is refused at a wrmsr too.
 #[test]
 fn an_msr_not_the_guests_is_refused() {
     let rdmsr = |msr: u32| [&[0xb9][..], &msr.to_le_bytes(), &[0x0f, 0x32, 0xf4]].concat(); // mov ecx; rdmsr; hlt
     let why = refused(&rdmsr(0x1b));
     assert!(why.contains("X86Rdmsr"), "{why}");
-    let why = refused(&rdmsr(picobox_abi::MSR_LSTAR));
-    assert!(why.contains("Hlt"), "{why}");
+    assert_eq!(ended(&rdmsr(picobox_abi::MSR_LSTAR)), Exit::Code(0));
     const EFER: u32 = 0xc000_0080;
     let mut wrmsr = [&[0xb9][..], &EFER.to_le_bytes()].concat(); // mov ecx, EFER
     wrmsr.extend([0x31, 0xc0, 0x31, 0xd2, 0x0f, 0x30, 0xf4]); // xor eax; xor edx; wrmsr; hlt

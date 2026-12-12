@@ -28,8 +28,8 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `pbox run` runs an OCI image in a picoVM, a deviceless micro-VM whose
 kernel and VMM are made for each other: a small
-Linux-compatible kernel written for this, kept small, behind a VMM whose whole interface to the guest is eight
-hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
+Linux-compatible kernel written for this, kept small, behind a VMM whose whole interface to the guest is seven
+hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous; a halt ends the run. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, randomness from a fixed state. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of them, its events, replays the run
@@ -42,7 +42,7 @@ branched: the whole VM, copy-on-write, in milliseconds.
 Three interfaces cross the boundaries, each named for what it is:
 
 - **the hypercalls**: the guest kernel to the VMM, the machine's
-  boundary (`picobox-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
+  boundary (`picobox-abi`'s `Hypercall`, `vmm.md`): DIAL to POLL on
   numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
   plain as the dialed ones, as Linux's system calls are a program's;
 - **the VM API**: a client to an environment's server, on its API
@@ -59,7 +59,7 @@ server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
 Most of what Picobox does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
-everything else crosses eight hypercalls.** Processes, files, sockets'
+everything else crosses seven hypercalls.** Processes, files, sockets'
 guest side, the clock: all live in guest memory, in our kernel's data
 structures. So:
 
@@ -76,8 +76,8 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is those hypercalls: the VMM responds to the eight
-  and no other exit, reads each request only as abi's `decode`
+- **The security boundary** is those hypercalls: the VMM responds to the seven
+  and the halt that ends a run, and no other exit, reads each request only as abi's `decode`
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
   makes only internet sockets (every address a request names is an
@@ -95,7 +95,7 @@ nothing else is runnable, where a container waits it out.
 | | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Picobox |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
-| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | eight hypercalls (I/O port writes), synchronous requests |
+| Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | seven hypercalls (I/O port writes), synchronous requests, and a halt to end |
 | Deterministic | no | no | no | yes (by intercepting, at a cost) | yes, by construction |
 | Record and replay | no | no | no | rr: yes, for debugging | yes: inputs only, offline |
 | Branch a live environment | no (CRIU checkpoints) | checkpoint/restore | restore from a snapshot | no | yes, in milliseconds |
@@ -418,7 +418,7 @@ loopback address (none with `--no-publish`).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: the eight hypercalls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi` |
+| `vmm.md` | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |

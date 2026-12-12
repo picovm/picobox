@@ -31,6 +31,7 @@ use std::{mem, ptr, slice};
 // What the guest may ask is a `Hypercall`, which only abi's
 // `Hypercall::decode` makes; this section checks what needs the VM's
 // facts, and never acts: the port write's length (`request_len`); the
+// run's end, a halt's rax (`end`); the
 // MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
 // `msr_filter` installs; and the pages the guest's counts of frames allocated say it
 // gives back (`free_ranges`). (A guest's addresses are not checked: they go
@@ -46,6 +47,17 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
     let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
     let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
     len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
+}
+
+/// How the guest's halt ends the run, by `rax`: a program's exit code (a
+/// byte), or abi's `KERNEL_PANIC`; anything else (a taken-over kernel's)
+/// is refused.
+fn end(rax: u64) -> Exit {
+    match u8::try_from(rax) {
+        Ok(code) => Exit::Code(code),
+        Err(_) if rax == KERNEL_PANIC => Exit::KernelPanic,
+        Err(_) => Exit::Violation(format!("a halt the kernel never makes: rax {rax}")),
+    }
 }
 
 /// The byte ranges, from RAM's start, of adjacent 2 MiB pages whose
@@ -203,6 +215,7 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
+                VcpuExit::Hlt => return Ok(Ran::Exited(end(self.vcpu.get_regs()?.rax))),
                 VcpuExit::Debug(debug) => return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 }),
                 exit => {
                     let why = format!("an exit no guest of ours makes: {exit:?}");
@@ -238,8 +251,6 @@ pub fn hypercall(
             responder.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
-        Hypercall::Exit { code } => return Ok(Some(Ran::Exited(Exit::Code(code)))),
-        Hypercall::Panic => return Ok(Some(Ran::Exited(Exit::KernelPanic))),
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
             let (response, _, then) = responder.respond(call, data, &mut || {

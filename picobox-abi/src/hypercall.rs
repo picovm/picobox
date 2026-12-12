@@ -34,12 +34,12 @@ operations! {
     SEND = 5,
     HANGUP = 6,
     POLL = 7,
-    EXIT = 8,
 }
 
-/// EXIT's code for a kernel panic (its console says why): past any program's,
-/// a byte.
-const KERNEL_PANIC: u32 = 256;
+/// The run's end is no call: the kernel halts (`hlt`) with its code in
+/// rax, a program's exit code (a byte) or this, a kernel panic's (its
+/// console says why), past any program's.
+pub const KERNEL_PANIC: u64 = 256;
 
 /// POLL's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
@@ -161,8 +161,7 @@ enum Fixed {
 /// `Hangup` ends a direction or the channel; a `Poll` lists its channels,
 /// (channel, events) pairs, u32s, each channel once, after its timeout. A RECV and a SEND take a fixed
 /// channel as a dialed one, by `decode`'s rule of which takes which;
-/// every other call, a dialed one alone. `Panic` is an EXIT whose code
-/// is `KERNEL_PANIC`.
+/// every other call, a dialed one alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Dial { channel: Channel, kind: DialKind },
@@ -172,8 +171,6 @@ pub enum Hypercall<'a> {
     Send { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
     Poll { channels: &'a [[u8; PAIR_SIZE]], timeout: u64 },
-    Exit { code: u8 },
-    Panic,
 }
 
 use Hypercall::*;
@@ -228,8 +225,6 @@ impl Hypercall<'_> {
             Poll { channels, timeout } => {
                 (POLL, 0, 0, 0, Fixed::Timeout(timeout), channels.as_flattened())
             }
-            Exit { code } => (EXIT, 0, code.into(), 0, Fixed::None, none),
-            Panic => (EXIT, 0, KERNEL_PANIC, 0, Fixed::None, none),
         };
         (Request { op, channel, arg, flags }, fixed, bytes)
     }
@@ -302,8 +297,6 @@ impl Hypercall<'_> {
                     let timeout = u64::from_le_bytes(*timeout);
                     Poll { channels, timeout }
                 }
-                EXIT if arg == KERNEL_PANIC => Panic,
-                EXIT => Exit { code: arg.try_into().ok()? },
                 _ => return None,
             })
         };
@@ -450,8 +443,6 @@ mod tests {
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
             Poll { channels: &pairs, timeout: FOREVER },
-            Exit { code: 255 },
-            Panic,
         ];
         for call in calls {
             let mut buf = alloc::vec![0; 256];
@@ -472,7 +463,7 @@ mod tests {
     }
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
-    /// RECV past what a response holds, an exit code past a byte, a POLL
+    /// RECV past what a response holds, a POLL
     /// with no pairs, an event no POLL awaits, a fixed channel read,
     /// written, or dialed against its rules, an
     /// address cut short.
@@ -488,7 +479,6 @@ mod tests {
         assert!(request(HANGUP, STDOUT, 0, 3, &[]));
         assert!(request(HANGUP, FIRST_DIALED + MAX_CHANNELS as u32, 0, 3, &[]));
         assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
-        assert!(request(EXIT, 0, KERNEL_PANIC + 1, 0, &[]));
         assert!(request(POLL, 0, 0, 0, &forever));
         assert!(request(POLL, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
         assert!(request(DIAL, FIRST_DIALED, 0, TCP, &[1, 0, 0, 0]));

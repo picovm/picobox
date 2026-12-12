@@ -1,7 +1,7 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by eight
+//! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: the guest's request in
 //! `CallArea::request`, a `Request` head (op, channel, arg, flags: four u32s)
 //! then the op's data; the response in `CallArea::response`, which the VMM

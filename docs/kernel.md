@@ -411,11 +411,11 @@ syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of eight kinds,
+VMM through `hypercall.rs`: a guest makes hypercalls, of seven kinds,
 each written by abi's `encode`,
 one per VM exit, a request and its response
-(`hypercall::call`), and over them output, the run's end, the kernel's console,
-and waits (`hypercall::poll`); CONTROL's reads,
+(`hypercall::call`), and over them output, the kernel's console,
+and waits (`hypercall::poll`); the run's end is a halt (`hypercall::exit`); CONTROL's reads,
 kept ahead of the reader (`inet::read_control`), and the network's calls are `inet.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves

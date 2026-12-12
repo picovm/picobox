@@ -31,7 +31,7 @@ const KVM: [&str; 7] =
     ["exits", "io_exits", "mmio_exits", "halt_exits", "irq_exits", "signal_exits", "pf_taken"];
 
 /// What a responder saw of the guest's calls (`Counting`): each kind's count
-/// by its op (DIAL to POLL: the EXIT and a PANIC are the VMM's alone), the responses (a journal's events), and the bytes of
+/// by its op (DIAL to POLL), the responses (a journal's events), and the bytes of
 /// stdin, stdout, stderr, and the network's each way.
 #[derive(Default)]
 pub struct Calls {
