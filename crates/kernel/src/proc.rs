@@ -63,6 +63,8 @@ struct Thread {
     woken: Option<Result<u64>>,
     /// Gave the CPU away (sched_yield): others go first.
     yielded: bool,
+    /// Syscalls since it was switched to (see `SLICE`).
+    syscalls: u32,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_tid: u64,
     /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
@@ -282,6 +284,11 @@ pub fn block(frame: &mut TrapFrame) {
     cur().blocked = Some(PROCS.get().events);
 }
 
+/// A thread that never blocks lets the others run after this many
+/// syscalls, as Linux would preempt it (tox's output readers spin on a
+/// `select` that returns at once).
+const SLICE: u32 = 1000;
+
 /// After a syscall: if the current thread can't go on (or yielded), switch
 /// to the next one that can, round robin. With none, we wait for the
 /// sockets programs wait on, if any, up to the earliest timeout, and time
@@ -299,6 +306,15 @@ pub fn reschedule(frame: &mut TrapFrame) {
     let me = &mut procs.list[cur];
     let yielded = core::mem::take(&mut me.yielded);
     if me.runnable(events) && !yielded {
+        me.syscalls += 1;
+        if me.syscalls < SLICE {
+            return;
+        }
+        me.syscalls = 0;
+        let mut others = (1..n).map(|i| (cur + i) % n);
+        if let Some(i) = others.find(|&i| procs.list[i].runnable(events)) {
+            switch(frame, i);
+        }
         return;
     }
     let next = loop {
@@ -366,6 +382,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         }
         // Current from here: a fault writing its memory is in its space.
         procs.current = next;
+        t.syscalls = 0;
         if t.set_tid != 0 {
             user_bytes_mut(core::mem::take(&mut t.set_tid), 4)
                 .copy_from_slice(&t.tid.to_le_bytes());

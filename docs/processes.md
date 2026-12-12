@@ -48,7 +48,11 @@ a thread in another address space loads its page tables. A thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
-thread never getting to run.
+thread never getting to run. And a thread that doesn't block lets the
+others run after 1,000 syscalls (`SLICE`), as Linux would preempt it:
+tox's output readers loop on `select` of a pipe at its end, which returns
+at once, and its main thread waited forever to see the command exit
+(SWE-bench's sphinx tasks run their tests through tox).
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's

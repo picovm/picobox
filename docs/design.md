@@ -127,8 +127,9 @@ interception.
   the VMM: stdin and network answers. The guest is a function of the
   image, the command, and those inputs.
 
-What this costs: one core per environment, and no preemption yet (a
-thread that spins without syscalls runs until it stops).
+What this costs: one core per environment, and preemption only at
+syscalls (a thread switches out after 1,000 in a row while another can
+run; one that spins without syscalls runs until it stops).
 
 ### Time: virtual inside, real only through the network
 
@@ -230,7 +231,7 @@ private networks, or cloud metadata.
 
 One vCPU per environment; signals as far as programs have needed
 (handlers, `kill`, faults as SIGSEGV and SIGFPE), but no timers (so no
-pytest `SIGALRM` timeouts), process groups, or SIGPIPE; no preemption, so a spinning thread is stopped only
+pytest `SIGALRM` timeouts), process groups, or SIGPIPE; no preemption between syscalls, so a thread spinning without them is stopped only
 from outside; CPU time not counted; no permission checks inside (it's
 one user's sandbox); x86-64 with KVM only. The syscalls are the ones
 real images have needed: `wl` logs each missing one once, and the
