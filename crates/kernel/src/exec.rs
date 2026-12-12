@@ -2,23 +2,29 @@
 //! stack.
 
 use crate::fs::{Kind, NodeRef};
-use crate::{Result, arch, file, log, mm, sys_exit, user_bytes_mut};
+use crate::{Result, file, mm, user_bytes_mut};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-pub fn exec(argv: &[&[u8]], envp: &[&[u8]]) -> ! {
-    let mut argv: Vec<Vec<u8>> = argv.iter().map(|a| a.to_vec()).collect();
-    let fail = |name: &[u8], e| -> ! {
-        log!("{}: errno {e}", core::str::from_utf8(name).unwrap_or("?"));
-        sys_exit(127) // like a shell's "command not found"
-    };
+/// Replace the current program with `path` (searched on PATH if asked
+/// and it has no slash) and return its entry point and stack pointer.
+/// Errors come before the old program is gone.
+pub fn exec(
+    path: &[u8],
+    mut argv: Vec<Vec<u8>>,
+    envp: Vec<Vec<u8>>,
+    search: bool,
+) -> Result<(u64, u64)> {
+    let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
+    let mut path = path.to_vec();
+    let mut search = search;
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let node = loop {
-        let (node, path) = find_program(&argv[0], envp).unwrap_or_else(|e| fail(&argv[0], e));
+        let (node, found) = find_program(&path, &envp, search)?;
         let Some(line) = bytes(&node).strip_prefix(b"#!") else {
             break node;
         };
@@ -29,28 +35,33 @@ pub fn exec(argv: &[&[u8]], envp: &[&[u8]]) -> ! {
         };
         let mut new = vec![interp.to_vec()];
         new.extend(arg.map(<[u8]>::to_vec));
-        new.push(path);
+        new.push(found);
         new.extend(argv.drain(1..));
-        argv = new;
+        (argv, path, search) = (new, interp.to_vec(), false);
     };
     let elf = bytes(&node);
+    if !elf.starts_with(b"\x7fELF\x02") {
+        return Err(ENOEXEC);
+    }
+    let interp = elf_interp(elf)
+        .map(|path| file::lookup(AT_FDCWD as u64, path, true))
+        .transpose()?;
+
+    mm::reset();
     let program = load_elf(elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries.
-    let (entry, interp_base) = match program.interp.map(|(o, n)| &elf[o..o + n]) {
-        Some(path) => {
-            let path = path.strip_suffix(b"\0").unwrap_or(path);
-            let interp =
-                file::lookup(AT_FDCWD as u64, path, true).unwrap_or_else(|e| fail(path, e));
+    let (entry, interp_base) = match interp {
+        Some(interp) => {
             let ld = load_elf(bytes(&interp), |span| mm::find_gap(span).unwrap());
             (ld.entry, ld.base)
         }
         None => (program.entry, 0),
     };
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-    let sp = build_stack(mm::STACK_TOP, &argv, envp, &program, interp_base);
-    arch::enter_user(entry, sp as *mut u64)
+    let sp = build_stack(mm::STACK_TOP, &argv, &envp, &program, interp_base);
+    Ok((entry, sp))
 }
 
 fn bytes(node: &NodeRef) -> &'static [u8] {
@@ -61,9 +72,9 @@ fn bytes(node: &NodeRef) -> &'static [u8] {
     }
 }
 
-/// The program file for a command and its path, searching PATH if the
-/// command has no slash.
-fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<(NodeRef, Vec<u8>)> {
+/// The program file and its path, searching PATH if asked and the command
+/// has no slash.
+fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let node = file::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().mode;
@@ -72,7 +83,7 @@ fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<(NodeRef, Vec<u8>)> {
             false => Err(EACCES),
         }
     };
-    if cmd.contains(&b'/') {
+    if !search || cmd.contains(&b'/') {
         return is_program(cmd);
     }
     let path = envp
@@ -141,8 +152,6 @@ struct Loaded {
     phdr: u64,
     phnum: u64,
     end: u64,
-    /// PT_INTERP: the offset and length of the interpreter's path.
-    interp: Option<(usize, usize)>,
 }
 
 /// Copy each PT_LOAD segment to its address, zero the rest of it (.bss),
@@ -153,7 +162,6 @@ fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
 
-    assert!(elf.starts_with(b"\x7fELF\x02"), "not a 64-bit ELF file");
     let phoff = u64_at(32) as usize;
     let phentsize = u16_at(54) as usize;
     let phnum = u16_at(56) as usize;
@@ -189,7 +197,6 @@ fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
         mm::mprotect(base + start, end - start, prot as u64).unwrap();
     }
-    let interp = headers().find(|&ph| u32_at(ph) == 3); // PT_INTERP
     Loaded {
         base,
         entry: base + u64_at(24),
@@ -198,6 +205,17 @@ fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         phdr: base + phoff as u64,
         phnum: phnum as u64,
         end: base + hi,
-        interp: interp.map(|ph| (u64_at(ph + 8) as usize, u64_at(ph + 32) as usize)),
     }
+}
+
+/// The path in PT_INTERP, if any.
+fn elf_interp(elf: &[u8]) -> Option<&[u8]> {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
+    let (phoff, phentsize) = (u64_at(32) as usize, u16_at(54) as usize);
+    let ph = (0..u16_at(56) as usize)
+        .map(|i| phoff + i * phentsize)
+        .find(|&ph| u32::from_le_bytes(elf[ph..ph + 4].try_into().unwrap()) == 3)?; // PT_INTERP
+    let path = &elf[u64_at(ph + 8) as usize..][..u64_at(ph + 32) as usize];
+    Some(path.strip_suffix(b"\0").unwrap_or(path))
 }

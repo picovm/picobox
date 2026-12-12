@@ -13,6 +13,7 @@
 
 use crate::fs::{Kind, NodeRef};
 use crate::{Global, Result, arch, phys};
+use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -29,6 +30,7 @@ const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
 const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
 
+#[derive(Clone)]
 struct Vma {
     start: u64,
     end: u64,
@@ -37,41 +39,128 @@ struct Vma {
     file: Option<(NodeRef, u64)>,
 }
 
-struct Mm {
+/// A process's address space.
+pub struct Space {
+    pml4: u64,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
-    /// Free page frames; LIFO, so addresses are the same every run.
-    free: Vec<u64>,
     brk_start: u64,
     brk: u64,
 }
 
-static MM: Global<Mm> = Global::new(Mm {
-    vmas: Vec::new(),
-    free: Vec::new(),
-    brk_start: 0,
-    brk: 0,
-});
+/// The running process's address space; other processes keep theirs.
+static SPACE: Global<Space> = Global::new(Space::EMPTY);
+/// Free page frames; LIFO, so addresses are the same every run.
+static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 
 pub fn init() {
-    let mm = MM.get();
-    mm.free = (FRAMES / PAGE..worldline_abi::RAM_SIZE / PAGE)
+    *FREE.get() = (FRAMES / PAGE..worldline_abi::RAM_SIZE / PAGE)
         .rev()
         .map(|n| n * PAGE)
         .collect();
-    arch::new_address_space(alloc_frame());
-    insert(STACK_TOP - STACK_SIZE, STACK_TOP, RW, None);
+    *SPACE.get() = Space::new();
+    arch::activate(SPACE.get().pml4);
+}
+
+impl Space {
+    /// Stands in for the running process's space in its process slot.
+    pub const EMPTY: Space = Space {
+        pml4: 0,
+        vmas: Vec::new(),
+        brk_start: 0,
+        brk: 0,
+    };
+
+    fn new() -> Space {
+        let stack = Vma {
+            start: STACK_TOP - STACK_SIZE,
+            end: STACK_TOP,
+            prot: RW,
+            file: None,
+        };
+        Space {
+            pml4: arch::new_page_table(),
+            vmas: vec![stack],
+            brk_start: 0,
+            brk: 0,
+        }
+    }
+
+    /// Free its pages (not its page tables, which leak for now).
+    fn free(&mut self) {
+        for v in &self.vmas {
+            for page in (v.start..v.end).step_by(PAGE as usize) {
+                if let Some(frame) = arch::unmap(self.pml4, page) {
+                    FREE.get().push(frame);
+                }
+            }
+        }
+        self.vmas.clear();
+    }
+}
+
+/// Exchange the running process's space with `other`, switching page
+/// tables.
+pub fn swap(other: &mut Space) {
+    core::mem::swap(SPACE.get(), other);
+    if SPACE.get().pml4 != 0 {
+        arch::activate(SPACE.get().pml4);
+    }
+}
+
+/// A copy of the running process's space, for fork. Touched pages are
+/// copied now (copy-on-write would share them until written).
+pub fn fork() -> Space {
+    let cur = SPACE.get();
+    let new = Space {
+        pml4: arch::new_page_table(),
+        vmas: cur.vmas.clone(),
+        ..*cur
+    };
+    for v in &cur.vmas {
+        for page in (v.start..v.end).step_by(PAGE as usize) {
+            if let Some(frame) = arch::frame(cur.pml4, page) {
+                let copy = alloc_frame();
+                unsafe { phys(copy).copy_from_nonoverlapping(phys(frame), PAGE as usize) };
+                arch::map(new.pml4, page, copy, v.prot);
+            }
+        }
+    }
+    new
+}
+
+/// A fresh space for exec, freeing the old one.
+pub fn reset() {
+    let mut old = core::mem::replace(SPACE.get(), Space::new());
+    old.free();
+    arch::activate(SPACE.get().pml4);
+}
+
+/// Free the running process's space, at exit.
+pub fn exit() {
+    let mut old = core::mem::replace(SPACE.get(), Space::EMPTY);
+    old.free();
+}
+
+/// Write to another process's memory (for clone's CLONE_CHILD_SETTID).
+pub fn poke(space: &Space, addr: u64, bytes: &[u8]) {
+    for (i, b) in bytes.iter().enumerate() {
+        let a = addr + i as u64;
+        if let Some(frame) = arch::frame(space.pml4, a & !(PAGE - 1)) {
+            unsafe { *phys(frame + (a & (PAGE - 1))) = *b };
+        }
+    }
 }
 
 /// A zeroed page frame. Running out panics (there is no OOM killer).
 pub fn alloc_frame() -> u64 {
-    let frame = MM.get().free.pop().expect("out of memory");
+    let frame = FREE.get().pop().expect("out of memory");
     unsafe { phys(frame).write_bytes(0, PAGE as usize) };
     frame
 }
 
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
-    let vmas = &mut MM.get().vmas;
+    let vmas = &mut SPACE.get().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     vmas.insert(
         i,
@@ -86,7 +175,7 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
 
 /// Make `addr` a VMA boundary.
 fn split(addr: u64) {
-    let vmas = &mut MM.get().vmas;
+    let vmas = &mut SPACE.get().vmas;
     if let Some(i) = vmas.iter().position(|v| v.start < addr && addr < v.end) {
         let v = &vmas[i];
         let file = v
@@ -108,15 +197,15 @@ fn split(addr: u64) {
 fn unmap(start: u64, end: u64) {
     split(start);
     split(end);
-    let mm = MM.get();
-    let (gone, kept) = core::mem::take(&mut mm.vmas)
+    let space = SPACE.get();
+    let (gone, kept) = core::mem::take(&mut space.vmas)
         .into_iter()
         .partition(|v| start <= v.start && v.end <= end);
-    mm.vmas = kept;
+    space.vmas = kept;
     for v in gone {
         for page in (v.start..v.end).step_by(PAGE as usize) {
-            if let Some(frame) = arch::unmap(page) {
-                mm.free.push(frame);
+            if let Some(frame) = arch::unmap(space.pml4, page) {
+                FREE.get().push(frame);
             }
         }
     }
@@ -125,12 +214,8 @@ fn unmap(start: u64, end: u64) {
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
-    let Some(v) = MM
-        .get()
-        .vmas
-        .iter()
-        .find(|v| v.start <= addr && addr < v.end)
-    else {
+    let space = SPACE.get();
+    let Some(v) = space.vmas.iter().find(|v| v.start <= addr && addr < v.end) else {
         return false;
     };
     let page = addr & !(PAGE - 1);
@@ -139,7 +224,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     } else {
         PROT_READ | PROT_EXEC
     };
-    if v.prot & allowed == 0 || arch::is_mapped(page) {
+    if v.prot & allowed == 0 || arch::frame(space.pml4, page).is_some() {
         return false;
     }
     let frame = alloc_frame();
@@ -151,7 +236,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         let n = (data.len() - from).min(PAGE as usize);
         unsafe { phys(frame).copy_from_nonoverlapping(data[from..].as_ptr(), n) };
     }
-    arch::map(page, frame, v.prot);
+    arch::map(space.pml4, page, frame, v.prot);
     true
 }
 
@@ -182,7 +267,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 
 /// The highest free range of `len` bytes below the stack.
 pub fn find_gap(len: u64) -> Result<u64> {
-    let mm = MM.get();
+    let mm = SPACE.get();
     let mut top = MMAP_TOP;
     for v in mm.vmas.iter().rev() {
         if v.start >= top {
@@ -208,15 +293,15 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let end = addr.saturating_add(len.next_multiple_of(PAGE));
     split(addr);
     split(end);
-    for v in MM
-        .get()
+    let space = SPACE.get();
+    for v in space
         .vmas
         .iter_mut()
         .filter(|v| addr <= v.start && v.end <= end)
     {
         v.prot = prot as u32;
         for page in (v.start..v.end).step_by(PAGE as usize) {
-            arch::protect(page, v.prot);
+            arch::protect(space.pml4, page, v.prot);
         }
     }
     Ok(0)
@@ -230,13 +315,13 @@ pub fn map_fixed(start: u64, end: u64) {
 
 /// The brk heap starts at `end`, after the program.
 pub fn set_brk(end: u64) {
-    let mm = MM.get();
+    let mm = SPACE.get();
     mm.brk_start = end.next_multiple_of(PAGE);
     mm.brk = mm.brk_start;
 }
 
 pub fn brk(addr: u64) -> Result<u64> {
-    let mm = MM.get();
+    let mm = SPACE.get();
     let (old, new) = (mm.brk.next_multiple_of(PAGE), addr.next_multiple_of(PAGE));
     let fits = || !mm.vmas.iter().any(|v| v.start < new && old < v.end);
     if addr >= mm.brk_start && new <= MMAP_TOP && (new <= old || fits()) {

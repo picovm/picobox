@@ -133,3 +133,13 @@ fn rdrand_panics_kernel() {
 fn mmap() {
     assert_same_as_host(program!("mmap"));
 }
+
+#[test]
+fn fork() {
+    assert_same_as_host(program!("fork"));
+}
+
+#[test]
+fn exec() {
+    assert_same_as_host(program!("exec"));
+}

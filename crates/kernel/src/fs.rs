@@ -6,7 +6,7 @@
 //! fork of the VM copies it too.
 
 use crate::{Global, Result};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
@@ -37,6 +37,14 @@ pub enum Kind {
         unread: Option<u32>,
     },
     Dev(Dev),
+    Pipe(Rc<RefCell<Pipe>>),
+}
+
+/// The counts are of open files (shared by dup and fork) on each end.
+pub struct Pipe {
+    pub buf: VecDeque<u8>,
+    pub readers: usize,
+    pub writers: usize,
 }
 
 pub enum Data {

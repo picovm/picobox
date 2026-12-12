@@ -28,15 +28,17 @@ const PANIC: *mut u8 = phys(worldline_abi::PANIC);
 const LOG: *mut u8 = phys(worldline_abi::LOG);
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
-#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64/mod.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod exec;
 mod file;
 mod fs;
 mod mm;
+mod proc;
 mod sys;
 
+use alloc::vec::Vec;
 use arch::TrapFrame;
 
 /// Kernel state. Safe to hand out as `&mut`: one CPU and no preemption, so
@@ -83,6 +85,7 @@ extern "C" fn kmain() -> ! {
     mm::init();
     fs::init();
     file::init();
+    proc::init();
 
     // The boot strings: argc arguments, then envc environment entries.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
@@ -97,7 +100,19 @@ extern "C" fn kmain() -> ! {
         next = next.wrapping_add(s.len() + 1);
         s
     });
-    exec::exec(&strings[..argc], &strings[argc..argc + envc])
+    let argv: Vec<Vec<u8>> = strings[..argc].iter().map(|s| s.to_vec()).collect();
+    let envp = strings[argc..argc + envc]
+        .iter()
+        .map(|s| s.to_vec())
+        .collect();
+    let cmd = argv[0].clone();
+    match exec::exec(&cmd, argv, envp, true) {
+        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
+        Err(e) => {
+            log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
+            sys_exit(127) // like a shell's "command not found"
+        }
+    }
 }
 
 /// Called by the arch code for every syscall.
@@ -128,10 +143,11 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_getcwd => file::getcwd(a0, a1),
         __NR_sendfile => file::sendfile(a0, a1, a2, a3),
         __NR_ioctl => file::ioctl(a0, a1),
-        __NR_ppoll => file::ppoll(a0, a1),
+        __NR_ppoll => file::ppoll(a0, a1, a2),
+        __NR_pipe2 => file::pipe2(a0, a1),
         __NR_fcntl => file::fcntl(a0, a1, a2),
         __NR_dup => file::dup(a0),
-        __NR_dup3 => file::dup2(a0, a1),
+        __NR_dup3 => file::dup3(a0, a1, a2),
         __NR_fsync | __NR_fdatasync => Ok(0), // nothing to persist
         __NR_brk => mm::brk(a0),
         __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
@@ -150,17 +166,27 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_getpeername => Err(ENOTSOCK),
         __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
         __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
-        __NR_set_tid_address | __NR_getpid | __NR_gettid => Ok(1),
-        __NR_getppid => Ok(0),
+        __NR_set_tid_address | __NR_getpid | __NR_gettid => proc::getpid(),
+        __NR_getppid => proc::getppid(),
         __NR_getuid | __NR_geteuid | __NR_getgid | __NR_getegid => Ok(0), // root
-        __NR_exit | __NR_exit_group => sys_exit(a0),
+        __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
+        __NR_execve => proc::execve(frame, a0, a1, a2),
+        __NR_wait4 => proc::wait4(a0, a1, a2),
+        __NR_exit | __NR_exit_group => proc::exit(a0),
         nr => arch::syscall(nr, a).unwrap_or_else(|| {
             log!("unimplemented syscall {nr}");
             Err(ENOSYS)
         }),
     };
-    frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64));
+    match ret {
+        Err(BLOCK) => proc::block(frame),
+        _ => frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64)),
+    }
+    proc::reschedule(frame);
 }
+
+/// Not an errno: the syscall must wait (see proc.rs).
+pub const BLOCK: u32 = u32::MAX;
 
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {

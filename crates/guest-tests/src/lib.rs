@@ -123,11 +123,35 @@ macro_rules! println {
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
+        /// The initial stack pointer points at argc, then argv.
+        #[unsafe(naked)]
         #[unsafe(no_mangle)]
         extern "C" fn _start() -> ! {
+            #[cfg(target_arch = "x86_64")]
+            core::arch::naked_asm!("mov rdi, rsp", "call {}", sym start);
+            #[cfg(target_arch = "aarch64")]
+            core::arch::naked_asm!("mov x0, sp", "b {}", sym start);
+        }
+
+        extern "C" fn start(sp: *const u64) -> ! {
+            $crate::set_args(sp);
             $crate::exit($main())
         }
     };
+}
+
+static mut ARGS: *const u64 = core::ptr::null();
+
+#[doc(hidden)]
+pub fn set_args(sp: *const u64) {
+    unsafe { ARGS = sp };
+}
+
+/// The program's arguments.
+pub fn args() -> impl Iterator<Item = &'static CStr> {
+    let sp = unsafe { ARGS };
+    let argc = unsafe { *sp } as usize;
+    (1..=argc).map(move |i| unsafe { CStr::from_ptr(*sp.add(i) as *const _) })
 }
 
 #[panic_handler]

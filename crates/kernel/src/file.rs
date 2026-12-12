@@ -1,8 +1,9 @@
-//! Open files, the fd table, the cwd, and the file syscalls. As in Linux, a
-//! dup'd fd shares its open file (and offset) with the original.
+//! Open files, the fd table, the cwd, pipes, and the file syscalls. As in
+//! Linux, a dup'd or inherited fd shares its open file (and offset) with
+//! the original.
 
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
-use crate::{Global, Result, console_write, user_bytes, user_bytes_mut, user_cstr};
+use crate::{BLOCK, Global, Result, console_write, user_bytes, user_bytes_mut, user_cstr};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -18,48 +19,110 @@ pub struct OpenFile {
 
 type FileRef = Rc<RefCell<OpenFile>>;
 
-static FDS: Global<Vec<Option<FileRef>>> = Global::new(Vec::new());
-static CWD: Global<Option<NodeRef>> = Global::new(None);
+fn open_file(node: NodeRef, flags: u32) -> FileRef {
+    Rc::new(RefCell::new(OpenFile {
+        node,
+        pos: 0,
+        flags,
+    }))
+}
+
+/// Closing a pipe's last read or write end may unblock a process.
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if let Kind::Pipe(pipe) = &self.node.borrow().kind {
+            let mut pipe = pipe.borrow_mut();
+            match self.flags & O_ACCMODE {
+                O_RDONLY => pipe.readers -= 1,
+                _ => pipe.writers -= 1,
+            }
+            crate::proc::event();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Fd {
+    file: FileRef,
+    cloexec: bool,
+}
+
+/// A process's fd table and cwd.
+#[derive(Clone)]
+pub struct Files {
+    fds: Vec<Option<Fd>>,
+    cwd: Option<NodeRef>,
+}
+
+impl Files {
+    /// Stands in for the running process's files in its process slot.
+    pub const EMPTY: Files = Files {
+        fds: Vec::new(),
+        cwd: None,
+    };
+}
+
+/// The running process's files.
+static FILES: Global<Files> = Global::new(Files::EMPTY);
 static UMASK: Global<u32> = Global::new(0o022);
 
-fn fds() -> &'static mut Vec<Option<FileRef>> {
-    FDS.get()
+fn fds() -> &'static mut Vec<Option<Fd>> {
+    &mut FILES.get().fds
 }
 
 fn cwd() -> NodeRef {
-    CWD.get().clone().unwrap()
+    FILES.get().cwd.clone().unwrap()
 }
 
 /// stdin reads as empty (/dev/null); stdout and stderr share one console.
 pub fn init() {
-    *CWD.get() = Some(fs::root());
-    let open = |node, flags| {
-        Some(Rc::new(RefCell::new(OpenFile {
-            node,
-            pos: 0,
-            flags,
-        })))
-    };
-    let console = open(
+    let console = open_file(
         fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Console)),
         O_WRONLY,
     );
-    *fds() = alloc::vec![
-        open(
-            fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
-            O_RDONLY
-        ),
-        console.clone(),
-        console,
-    ];
+    let null = open_file(
+        fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
+        O_RDONLY,
+    );
+    let fd = |file| {
+        Some(Fd {
+            file,
+            cloexec: false,
+        })
+    };
+    *FILES.get() = Files {
+        fds: alloc::vec![fd(null), fd(console.clone()), fd(console)],
+        cwd: Some(fs::root()),
+    };
+}
+
+pub fn swap(other: &mut Files) {
+    core::mem::swap(FILES.get(), other);
+}
+
+pub fn fork() -> Files {
+    FILES.get().clone()
+}
+
+pub fn exit() {
+    *FILES.get() = Files::EMPTY;
+}
+
+pub fn close_on_exec() {
+    for slot in fds() {
+        if slot.as_ref().is_some_and(|f| f.cloexec) {
+            *slot = None;
+        }
+    }
 }
 
 fn file(fd: u64) -> Result<FileRef> {
-    fds().get(fd as usize).cloned().flatten().ok_or(EBADF)
+    let slot = fds().get(fd as usize).and_then(Option::as_ref);
+    slot.map(|f| f.file.clone()).ok_or(EBADF)
 }
 
-/// Put `f` at the lowest free fd >= `min`.
-fn install(f: FileRef, min: usize) -> Result<u64> {
+/// Put `file` at the lowest free fd >= `min`.
+fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..)
         .find(|&i| fds.get(i).is_none_or(|f| f.is_none()))
@@ -70,7 +133,7 @@ fn install(f: FileRef, min: usize) -> Result<u64> {
     if fd >= fds.len() {
         fds.resize(fd + 1, None);
     }
-    fds[fd] = Some(f);
+    fds[fd] = Some(Fd { file, cloexec });
     Ok(fd as u64)
 }
 
@@ -115,14 +178,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::File(d) if writable && flags & O_TRUNC != 0 => d.owned().clear(),
         _ => {}
     }
-    install(
-        Rc::new(RefCell::new(OpenFile {
-            node,
-            pos: 0,
-            flags,
-        })),
-        0,
-    )
+    install(open_file(node, flags), 0, flags & O_CLOEXEC != 0)
 }
 
 pub fn close(fd: u64) -> Result<u64> {
@@ -149,12 +205,23 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if f.flags & O_ACCMODE == O_WRONLY {
         return Err(EBADF);
     }
-    let n = match &f.node.borrow().kind {
+    let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => {
             let data = d.bytes();
             let data = &data[(off as usize).min(data.len())..];
             let n = data.len().min(out.len());
             out[..n].copy_from_slice(&data[..n]);
+            n
+        }
+        Kind::Pipe(pipe) => {
+            let mut pipe = pipe.borrow_mut();
+            if pipe.buf.is_empty() {
+                return if pipe.writers > 0 { Err(BLOCK) } else { Ok(0) };
+            }
+            let n = pipe.buf.len().min(out.len());
+            for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
+                *o = b;
+            }
             n
         }
         Kind::Dir { .. } => return Err(EISDIR),
@@ -187,6 +254,14 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             data[pos..pos + bytes.len()].copy_from_slice(bytes);
             drop(node);
             f.pos = (pos + bytes.len()) as u64;
+        }
+        Kind::Pipe(pipe) => {
+            let mut pipe = pipe.borrow_mut();
+            if pipe.readers == 0 {
+                return Err(EPIPE); // no SIGPIPE yet
+            }
+            pipe.buf.extend(bytes); // unbounded: writers never block
+            crate::proc::event();
         }
         Kind::Dev(Dev::Console) => console_write(bytes),
         _ => {}
@@ -362,7 +437,7 @@ pub fn chdir(path: u64) -> Result<u64> {
     if !fs::is_dir(&node) {
         return Err(ENOTDIR);
     }
-    *CWD.get() = Some(node);
+    FILES.get().cwd = Some(node);
     Ok(0)
 }
 
@@ -397,31 +472,38 @@ pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
     write_bytes(&out, &buf[..n as usize])
 }
 
-/// Nothing is a terminal; close-on-exec is moot without execve.
 pub fn ioctl(fd: u64, req: u64) -> Result<u64> {
-    file(fd)?;
     match req as u32 {
-        FIOCLEX | FIONCLEX => Ok(0),
-        _ => Err(ENOTTY),
+        FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
+        _ => file(fd).and(Err(ENOTTY)), // nothing is a terminal
     }
+}
+
+fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
+    let slot = fds().get_mut(fd as usize).and_then(Option::as_mut);
+    slot.ok_or(EBADF)?.cloexec = cloexec;
+    Ok(0)
 }
 
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
     let f = file(fd)?;
     match cmd as u32 {
-        F_DUPFD | F_DUPFD_CLOEXEC => install(f, arg as usize),
-        F_GETFD | F_SETFD | F_SETFL => Ok(0),
+        F_DUPFD => install(f, arg as usize, false),
+        F_DUPFD_CLOEXEC => install(f, arg as usize, true),
+        F_GETFD => Ok(fds()[fd as usize].as_ref().unwrap().cloexec as u64),
+        F_SETFD => set_cloexec(fd, arg as u32 & FD_CLOEXEC != 0),
+        F_SETFL => Ok(0),
         F_GETFL => Ok(f.borrow().flags as u64),
         _ => Err(EINVAL),
     }
 }
 
 pub fn dup(fd: u64) -> Result<u64> {
-    install(file(fd)?, 0)
+    install(file(fd)?, 0, false)
 }
 
-pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    let f = file(fd)?;
+pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
+    let file = file(fd)?;
     if new >= 1024 {
         return Err(EBADF);
     }
@@ -429,13 +511,30 @@ pub fn dup2(fd: u64, new: u64) -> Result<u64> {
     if new as usize >= fds.len() {
         fds.resize(new as usize + 1, None);
     }
-    fds[new as usize] = Some(f);
+    let cloexec = flags as u32 & O_CLOEXEC != 0;
+    fds[new as usize] = Some(Fd { file, cloexec });
     Ok(new)
 }
 
-/// Everything is always ready: files, the console, /dev/null. There are no
-/// pipes or sockets yet.
-pub fn ppoll(fds: u64, count: u64) -> Result<u64> {
+pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
+    let pipe = Rc::new(RefCell::new(fs::Pipe {
+        buf: Default::default(),
+        readers: 1,
+        writers: 1,
+    }));
+    let node = fs::new_node(S_IFIFO | 0o600, Kind::Pipe(pipe));
+    let cloexec = flags as u32 & O_CLOEXEC != 0;
+    let r = install(open_file(node.clone(), O_RDONLY), 0, cloexec)?;
+    let w = install(open_file(node, O_WRONLY), 0, cloexec)?;
+    let out = user_bytes_mut(fds, 8);
+    out[..4].copy_from_slice(&(r as u32).to_le_bytes());
+    out[4..].copy_from_slice(&(w as u32).to_le_bytes());
+    Ok(0)
+}
+
+/// Everything but a pipe is always ready. With nothing ready, block unless
+/// the timeout is zero.
+pub fn ppoll(fds: u64, count: u64, timeout: u64) -> Result<u64> {
     let mut ready = 0;
     // struct pollfd: fd (i32), events (i16), revents (i16).
     for p in user_bytes_mut(fds, count as usize * 8).chunks_mut(8) {
@@ -443,13 +542,32 @@ pub fn ppoll(fds: u64, count: u64) -> Result<u64> {
         let events = u16::from_le_bytes(p[4..6].try_into().unwrap());
         let revents = match fd {
             ..0 => 0,
-            _ if file(fd as u64).is_err() => POLLNVAL as u16,
-            _ => events & (POLLIN | POLLOUT) as u16,
+            _ => match file(fd as u64) {
+                Err(_) => POLLNVAL as u16,
+                Ok(f) => match &f.borrow().node.borrow().kind {
+                    Kind::Pipe(pipe) => {
+                        let pipe = pipe.borrow();
+                        let mut ready = 0;
+                        if !pipe.buf.is_empty() || pipe.writers == 0 {
+                            ready |= POLLIN as u16;
+                        }
+                        if pipe.readers > 0 {
+                            ready |= POLLOUT as u16;
+                        }
+                        events & ready
+                    }
+                    _ => events & (POLLIN | POLLOUT) as u16,
+                },
+            },
         };
         p[6..].copy_from_slice(&revents.to_le_bytes());
         ready += (revents != 0) as u64;
     }
-    Ok(ready)
+    let zero_timeout = timeout != 0 && user_bytes(timeout, 16).iter().all(|&b| b == 0);
+    match ready {
+        0 if !zero_timeout => Err(BLOCK),
+        _ => Ok(ready),
+    }
 }
 
 /// The file behind `fd`, for mmap.
