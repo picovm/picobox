@@ -1,5 +1,5 @@
 #!/bin/sh
-# It changes the host (sudo): agents run it only with the user's yes.
+# It changes the host (sudo).
 # Install what's missing to build, run, test, and measure pbox (Ubuntu host
 # with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
 # `cargo install --locked --path picobox-cli` installs it. What only

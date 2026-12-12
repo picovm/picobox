@@ -340,7 +340,7 @@ Each file it removes is printed with its size, since every agent's test
 tiers and Harbor runs share the store. `pbox gc --dry-run` prints what
 would go, and its size on disk, forgetting and removing nothing (with
 images, as that gc would, older versions' files left out): on
-the user's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
+one host's store (204 names, 889 blobs, 116 paths and 21.3 GiB to go:
 older versions' files, most of it) it took 13-14 ms, five runs
 (load ~19). A pull names its manifest under the same lock, and only once
 all it names is here, else it fetches again: a layer it found here may

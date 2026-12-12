@@ -531,8 +531,7 @@ environments.
 
 A failed action answers 500 with `{"error"}` (an unknown action too).
 The page's design, its fonts, type scale, colours, radius and spacing,
-is `picobox-ui/DESIGN.md` (impeccable.style's rules, the user's
-choice).
+is `picobox-ui/DESIGN.md` (impeccable.style's rules).
 The page is the history: every environment and recording a lane of
 its steps on one time axis (left to right, each mark at its time, at
 least 2% after the one before), a branch a lane leaving its source's at

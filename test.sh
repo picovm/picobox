@@ -30,7 +30,7 @@
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
-# a hang fails in 5 minutes ("exit status: 124"), not blocks the agent;
+# a hang fails in 5 minutes ("exit status: 124"), not blocks the caller;
 # and tests/data.sh.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-all}
