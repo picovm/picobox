@@ -295,8 +295,9 @@ pbox's init: another init's is swept, and made again at its next run) and
 sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
-their place (`.tmp<pid>-<n>`, once old: a live write keeps its file
-young). Older versions' directories, and `tree/` (the metadata's in an
+their place (`.tmp<pid>-<n>`, once old and not locked: a write keeps its
+file young, and a pull's or conversion's holds its file's lock however
+long it stalls). Older versions' directories, and `tree/` (the metadata's in an
 older layout), go whole only with a bare `pbox gc`: they are every image's (a
 harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
 harness's per-image eviction never runs one;

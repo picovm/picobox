@@ -15,7 +15,7 @@ pub(crate) use layer::{Hashing, Manifest, host_files, image_files, join, name_st
 pub use layer::{changes, layered};
 pub use picobox_init::DEFAULT_PATH;
 
-use crate::store::{aside, convert, if_there, install, layer_path};
+use crate::store::{aside, convert, create_aside, if_there, install, layer_path};
 use registry::{Reference, Version, fetch};
 use ring::digest::SHA256;
 use serde_json::Value;
@@ -181,8 +181,10 @@ pub(crate) fn store_blob(
     fs::create_dir_all(blocks.parent().unwrap())?;
     // The blob is written aside as it is read, and put in place
     // unless it is a layer converted.
-    let raw = aside(&blob(data, hex));
-    let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: File::create(&raw)? };
+    let (raw, file) = create_aside(&blob(data, hex))?;
+    // Its lock held until it is installed or removed, though `read` goes first.
+    let _locked = file.try_clone()?;
+    let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: file };
     let keep = if gzip || tar {
         // Set once the whole blob is read and is its digest's: an error
         // after it (the converter's, or a write of our layer) keeps the blob.

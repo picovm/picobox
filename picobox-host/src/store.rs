@@ -83,7 +83,8 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
-/// `gc` leaves while it is young (`GRACE`: each write keeps it so).
+/// `gc` leaves while it is young (`GRACE`: each write keeps it so) or
+/// locked (`create_aside`).
 pub(crate) fn aside(path: &Path) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
@@ -91,16 +92,26 @@ pub(crate) fn aside(path: &Path) -> PathBuf {
     tmp.into()
 }
 
+/// A new file beside `path` of this writer's alone (`aside`), locked as
+/// long as it is open, so `gc` leaves it however long since its last
+/// write (a pull stalled on its registry).
+pub(crate) fn create_aside(path: &Path) -> io::Result<(PathBuf, File)> {
+    let tmp = aside(path);
+    let file = File::create(&tmp)?;
+    file.lock()?;
+    Ok((tmp, file))
+}
+
 /// Write `path` with `write`, into a file of this writer's alone beside it
-/// and then put in place (`install`).
+/// (`create_aside`) and then put in place (`install`).
 pub(crate) fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
-    let tmp = aside(path);
+    let (tmp, mut file) = create_aside(path)?;
     // A write that fails part way (a layer that can't be converted)
     // leaves no file beside its place.
-    if let Err(e) = write(&mut File::create(&tmp)?) {
+    if let Err(e) = write(&mut file) {
         fs::remove_file(&tmp)?;
         return Err(e);
     }
@@ -546,6 +557,28 @@ mod tests {
     fn aged(path: &Path) {
         let then = SystemTime::now() - GRACE - Duration::from_secs(60);
         File::open(path).unwrap().set_modified(then).unwrap();
+    }
+
+    /// A write aside that has written nothing for longer than `GRACE` (a
+    /// pull stalled on its registry) is still its writer's: a gc meanwhile
+    /// leaves its file, and the write then goes in place.
+    #[test]
+    fn gc_leaves_a_write_in_progress() {
+        let data = std::env::temp_dir().join(format!("pbox-stalled-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        ours(&data).unwrap();
+        let path = blob(&data, &sha256(b"stalled"));
+        write_aside(&path, |f| {
+            f.write_all(b"stalled")?;
+            let tmp = fs::read_dir(path.parent().unwrap())?.next().unwrap()?.path();
+            aged(&tmp);
+            let gone = gc(&data, &[], false, false)?;
+            assert!(gone.iter().all(|(gone, _)| *gone != tmp), "gc took {}", tmp.display());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"stalled");
+        fs::remove_dir_all(&data).unwrap();
     }
 
     /// A file written again where one is (two runs storing the kernel at
