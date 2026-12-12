@@ -66,6 +66,7 @@ mod process;
 mod pseudo;
 mod pty;
 mod sched;
+mod serve;
 mod signal;
 mod socket;
 mod user;
@@ -185,16 +186,13 @@ extern "C" fn kmain() -> ! {
     let program = argv.pop().unwrap();
     let cwd = argv.pop().unwrap();
     if let Err(e) = fd::set_cwd(&cwd) {
-        let why = match e {
-            ENOTDIR => "not a directory".into(),
-            ENOENT => "no such file or directory".into(),
-            _ => alloc::format!("errno {e}"),
-        };
-        let line = [b"working directory ", &cwd[..], b": ", why.as_bytes(), b"\n"].concat();
-        hypercall::output(Stream::Stderr, &line);
+        hypercall::output(Stream::Stderr, &[&no_directory(&cwd, e)[..], b"\n"].concat());
         hypercall::exit(125) // as Docker's run refusing a bad workdir
     }
     let envp = argv.split_off(argc);
+    if boot.serve != 0 {
+        serve::start(argv, envp, cwd, program);
+    }
     let cmd = argv[0].clone();
     match exec::exec(&program, argv, envp).and_then(|loaded| loaded.ok_or(ENOEXEC)) {
         Ok((entry, sp)) => arch::enter_user(&Regs::new(entry, sp)),
@@ -203,6 +201,16 @@ extern "C" fn kmain() -> ! {
             hypercall::exit(127) // like a shell's "command not found"
         }
     }
+}
+
+/// Why the working directory `cwd` can't be one (`fd::set_cwd`'s error `e`).
+fn no_directory(cwd: &[u8], e: u32) -> Vec<u8> {
+    let why = match e {
+        ENOTDIR => "not a directory".into(),
+        ENOENT => "no such file or directory".into(),
+        _ => alloc::format!("errno {e}"),
+    };
+    [b"working directory ", cwd, b": ", why.as_bytes()].concat()
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
@@ -246,6 +254,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => process::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
+        serve::SERVE => serve::serve(regs),
         __NR_exit => process::exit(a0),
         __NR_exit_group => process::end_process(process::exited_with(a0)), // every thread
         __NR_wait4 => process::wait4(a0, a1, a2, a3),

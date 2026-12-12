@@ -176,7 +176,7 @@ impl OpenFile {
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input (nor, for stdin, a READ on STDIN journaled).
             Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Stdio(STDIN) => return Ok(hypercall::stdin_read(out)? as u64),
+            Target::Stdio(STDIN) => return Ok(crate::serve::stdin_read(out)? as u64),
             Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),

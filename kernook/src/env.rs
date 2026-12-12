@@ -1,17 +1,15 @@
-//! Live environments, as `docker run -d` / `docker exec` make them: the VM
-//! runs a small command server, a shell script, which reads commands on
-//! its stdin and runs them one at a time, their output (stderr merged) and
-//! exit code going out on its console. So the commands and their output
-//! are the VM's stdin and output, journaled like any, and the kernel knows
-//! nothing of them.
+//! Live environments, as `docker run -d` / `docker exec` make them: the
+//! kernel serves them (its serve.rs, `Run::serve`), running the image's
+//! command in the background, then each command that comes on its stdin,
+//! one at a time, its output and errors going out on stdout and stderr and
+//! its exit code on STATUS (`Stream::Status`), out of band. So the
+//! commands and their output are the VM's stdin and output, journaled
+//! like any.
 //!
-//! A command goes to the guest as lines: the directory (empty for the
-//! server's), the argument count, the arguments, each with `\` and
-//! newline escaped as `\\` and `\n`, and its stdin's byte count; then
-//! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
-//! is random per environment, so output doesn't fake it, and split in the
-//! script (`command`), so the server's own argv, which `ps auxww` prints,
-//! doesn't hold it whole. Clients (`Env`) reach the environment's
+//! A command goes to the guest as `request` makes it: a head (its stdin's
+//! length, the argument count, the strings' length), the directory (empty
+//! for the environment's) and the arguments, each NUL-ended, then its
+//! stdin. Clients (`Env`) reach the environment's
 //! `Server` over its control socket, `run/<id>.sock`: a request is an
 //! `Ask`'s byte (and for a command, a length and the command; one cut
 //! short is dropped), and the answer `ExecReply`'s chunks, or a copy's id, or
@@ -47,64 +45,20 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The server: the environment's own command (as `docker run -d`'s) runs in
-/// the background with its output dropped, then each command in a
-/// subshell, its stdin the bytes that came with it (none: empty, with no
-/// process to feed it). POSIX sh (and `head -c`, which busybox and
-/// coreutils have), so it runs on any image. `IFS=` keeps a line's
-/// leading and trailing blanks. busybox's `head -c` reads past its count
-/// on a pipe: harmless here, since `Server::stdin` gives no byte past the
-/// command's. The command is `exec`'d in a subshell of its own, so a
-/// builtin (`exit`) can't skip the drain.
-const SERVER: &str = r#""$@" </dev/null >/dev/null 2>&1 &
-unescape() { case $1 in *\\*) v=$(printf '%bx' "$1"); v=${v%x} ;; *) v=$1 ;; esac; }
-while IFS= read -r cwd && IFS= read -r n; do
-  set --
-  while [ "$n" -gt 0 ]; do IFS= read -r a; unescape "$a"; set -- "$@" "$v"; n=$((n - 1)); done
-  IFS= read -r len
-  unescape "$cwd"
-  if [ "$len" -gt 0 ]; then
-    # All of stdin read, whatever the command takes: the next command follows.
-    head -c "$len" | (cd "${v:-.}" && (exec "$@"); s=$?; cat > /dev/null; exit $s)
-  else
-    (if [ -n "$v" ]; then cd "$v" || exit; fi; exec "$@") </dev/null
-  fi
-  echo "NONCE $?"
-done
-"#;
-
-/// The guest's command for an environment running `cmd`: the nonce goes
-/// in its script as two halves, `ab""cd`, which the shell joins.
-pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
-    let (first, second) = nonce.split_at(nonce.len() / 2);
-    let script = SERVER.replace("NONCE", &format!("{first}\"\"{second}"));
-    let head = ["/bin/sh", "-c", &script, "sh"].map(String::from);
-    head.into_iter().chain(cmd.iter().cloned()).collect()
-}
-
-/// The nonce of an environment's guest command (`command`'s): in its
-/// script where the template has `NONCE`, up to the space after it, its
-/// halves joined; None if `cmd` is no environment's (a journal of `nook
-/// run` without `-d`).
-pub fn nonce(cmd: &[String]) -> Option<String> {
-    let at = SERVER.find("NONCE").unwrap();
-    let script = cmd.get(2).filter(|s| s.starts_with(&SERVER[..at]))?;
-    let split = script[at..].split(' ').next()?;
-    Some(split.replace("\"\"", ""))
-}
-
-fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\n', "\\n")
-}
-
-/// A command's request: its length (a u64), its lines for the server,
-/// then its stdin. The length tells a request whole from one cut short
-/// (its client killed while writing it), which the server drops.
+/// A command's request: its length (a u64), then the kernel's request
+/// (its serve.rs: a head of the stdin's length, a u64, the argument count
+/// and the strings' length, u32s; the directory and the arguments, each
+/// NUL-ended; the stdin). The length tells a request whole from one cut
+/// short (its client killed while writing it), which the server drops.
 fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
-    let mut lines = vec![escape(cwd), argv.len().to_string()];
-    lines.extend(argv.iter().map(|a| escape(a)));
-    lines.push(stdin.len().to_string());
-    let body = [(lines.join("\n") + "\n").as_bytes(), stdin].concat();
+    let strings: Vec<u8> = [cwd].into_iter().chain(argv.iter().map(String::as_str)).flat_map(|s| [s.as_bytes(), &[0]].concat()).collect();
+    let head = [
+        &(stdin.len() as u64).to_le_bytes()[..],
+        &(argv.len() as u32).to_le_bytes(),
+        &(strings.len() as u32).to_le_bytes(),
+    ]
+    .concat();
+    let body = [&head[..], &strings, stdin].concat();
     [&[Ask::Exec.byte()][..], &(body.len() as u64).to_le_bytes(), &body].concat()
 }
 
@@ -204,13 +158,10 @@ pub struct Server {
     listener: UnixListener,
     /// The control socket's path, removed when the environment is gone.
     path: PathBuf,
-    marker: Vec<u8>,
     /// What the guest hasn't read yet of the current command.
     request: Vec<u8>,
     /// The client of the command running, if it is still there.
     client: Option<UnixStream>,
-    /// Output not yet sent: it may end in part of the marker.
-    out: Vec<u8>,
     /// The client that asked to stop, told `Stopped` once the journal is
     /// whole.
     stopper: Option<UnixStream>,
@@ -241,7 +192,6 @@ impl Server {
     pub fn new(
         listener: UnixListener,
         path: PathBuf,
-        nonce: &str,
         log: Option<File>,
         owner: Option<OwnedFd>,
         image: String,
@@ -252,10 +202,8 @@ impl Server {
             owner,
             listener,
             path,
-            marker: format!("{nonce} ").into_bytes(),
             request: Vec::new(),
             client: None,
-            out: Vec::new(),
             stopper: None,
             paused_by: None,
             log,
@@ -282,54 +230,23 @@ impl Server {
         }
     }
 
-    /// The command's output, up to the marker that ends it: then its
-    /// exit code goes to the client.
-    fn output(&mut self, bytes: &[u8]) {
-        self.out.extend(bytes);
-        let found = self.out.windows(self.marker.len()).position(|w| w == self.marker);
-        let Some(at) = found else {
-            // Keep what could be the start of a marker.
-            let keep = self.out.len().min(self.marker.len() - 1);
-            let sent: Vec<u8> = self.out.drain(..self.out.len() - keep).collect();
-            if !sent.is_empty() {
-                self.send(ExecReply::Stdout, &sent);
-            }
-            return;
-        };
-        let rest = &self.out[at + self.marker.len()..];
-        let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
-            return; // the exit code is still coming
-        };
-        let code: i32 = String::from_utf8_lossy(&rest[..nl]).parse().unwrap_or(-1);
-        let output: Vec<u8> = self.out[..at].to_vec();
-        self.out.clear();
-        if !output.is_empty() {
-            self.send(ExecReply::Stdout, &output);
-        }
+    /// The command's exit code (`Stream::Status`'s i32), after its output:
+    /// its client's answer ends.
+    fn exited(&mut self, code: &[u8]) {
         if let Some(mut c) = self.client.take() {
             let _ = c.write_all(&[ExecReply::Exited.byte()]);
-            let _ = c.write_all(&code.to_le_bytes());
+            let _ = c.write_all(code);
             let _ = c.write_all(&self.at.to_le_bytes());
         }
-    }
-
-    /// The command's errors, after what it wrote before them: the output
-    /// kept back in case it began the marker can't (the marker comes only
-    /// once the command is done).
-    fn errors(&mut self, bytes: &[u8]) {
-        let kept = std::mem::take(&mut self.out);
-        if !kept.is_empty() {
-            self.send(ExecReply::Stdout, &kept);
-        }
-        self.send(ExecReply::Stderr, bytes);
     }
 }
 
 impl Source for Server {
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
         match (stream, &mut self.log) {
-            (Stream::Stdout, _) => self.output(bytes),
-            (Stream::Stderr, _) => self.errors(bytes),
+            (Stream::Stdout, _) => self.send(ExecReply::Stdout, bytes),
+            (Stream::Stderr, _) => self.send(ExecReply::Stderr, bytes),
+            (Stream::Status, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
         }
@@ -624,7 +541,7 @@ fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
     UdpSocket::bind((address, 65535)).map_err(taken)
 }
 
-/// Random hex, for ids and nonces.
+/// Random hex, for ids.
 fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0; bytes];
     File::open("/dev/urandom")?.read_exact(&mut buf)?;
@@ -699,8 +616,9 @@ pub fn plan(
 }
 
 /// `nook run -d`: a new environment of the run `header` (`plan`'s of
-/// `reference`), its command under the command server (`command`), served
-/// by a process of its own until it is stopped. As `replay_at` and
+/// `reference`), its command run in the background and the commands
+/// asked of it served by its kernel (`Run::serve`), its VM served by a
+/// process of its own until it is stopped. As `replay_at` and
 /// `restore`, it forks: the caller must have one thread.
 pub fn start(
     data: &Path,
@@ -709,8 +627,7 @@ pub fn start(
     mut header: Header,
     opts: &Options,
 ) -> Result<Env, Box<dyn Error>> {
-    // The command server's marker, random per environment.
-    header.run.cmd = command(&random_hex(8)?, &header.run.cmd);
+    header.run.serve = true;
     detach(data, image, &header, opts, Start::Boot { reference })
 }
 
@@ -806,7 +723,9 @@ fn detach(
     opts: &Options,
     start: Start,
 ) -> Result<Env, Box<dyn Error>> {
-    let nonce = nonce(&header.run.cmd).ok_or("not a live environment's journal")?;
+    if !header.run.serve {
+        return Err("not a live environment's journal".into());
+    }
     let id = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
@@ -844,7 +763,7 @@ fn detach(
         publish(&path, &image_named, None)?;
         let json = path.with_extension("json");
         let listener = listen(&path).inspect_err(|_| _ = fs::remove_file(&json))?;
-        let mut server = Server::new(listener, path.clone(), &nonce, None, owner, image_named)?;
+        let mut server = Server::new(listener, path.clone(), None, owner, image_named)?;
         if opts.log {
             server.log = Some(File::create(path.with_extension("log"))?);
         }

@@ -412,18 +412,23 @@ pub(crate) fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 
+/// The exit code a shell reports for wait `status`: the code, or 128 +
+/// the signal that killed it.
+pub(crate) fn code_of(status: u32) -> u32 {
+    match status & TERMSIG {
+        0 => status >> EXIT_SHIFT,
+        sig => 128 + sig,
+    }
+}
+
 /// The current process ends, all its threads, with wait `status`: an exit
-/// code, or the signal that killed it. When pid 1 ends, the VM does (128 +
-/// the signal, as a shell reports it).
+/// code, or the signal that killed it. When pid 1 ends, the VM does
+/// (`code_of` its status).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
     user::put_all_back(); // what a syscall absorbed, before its space goes
     let p = process();
     if p.pid == 1 {
-        let code = match status & TERMSIG {
-            0 => status >> EXIT_SHIFT,
-            sig => 128 + sig,
-        };
-        hypercall::exit(code as u64);
+        hypercall::exit(code_of(status) as u64);
     }
     sched::set_alarm(0);
     threads_of(p.pid).for_each(|t| t.run = Run::Exited); // their waits stale
@@ -458,7 +463,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
 
 /// A child that has ended (`pid`, or any if it is 0 or less), reaped
 /// unless WNOWAIT; None if WNOHANG finds none.
-fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
+pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let me = process().pid;
     let table = &mut TASKS.get().processes;
     let wanted = |p: &ProcessRef| {

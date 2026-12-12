@@ -212,6 +212,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
         ram: boot.ram,
+        serve: boot.serve != 0,
     };
     take(1)?; // the program's path, empty
     let name = take(1)?.concat();
@@ -484,6 +485,7 @@ mod tests {
             boot_time_ns: 7,
             seed: 3,
             ram: 1 << 30,
+            serve: true,
         };
         Header { image: "ab".into(), run }
     }

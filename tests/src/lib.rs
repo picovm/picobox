@@ -81,6 +81,13 @@ impl Source for Captured {
             Stream::Stdout => &mut self.output,
             Stream::Stderr => &mut self.errors,
             Stream::Log => &mut self.log,
+            // A served command's end, shown in the output as a line of its
+            // own (the real host's is out of band: `kernook::env`).
+            Stream::Status => {
+                let code = i32::from_le_bytes(bytes.try_into().unwrap());
+                self.output.extend(format!("= {code}\n").as_bytes());
+                return Ok(());
+            }
         };
         to.extend(bytes);
         Ok(())
@@ -122,6 +129,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         boot_time_ns: EARLIEST,
         seed: 0,
         ram: kernook::RAM_SIZE,
+        serve: false,
     }
 }
 

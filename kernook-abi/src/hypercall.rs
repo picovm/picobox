@@ -69,7 +69,9 @@ pub const STDIN: u32 = 0;
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
-pub const FIRST_DIALED: u32 = 4;
+/// A live environment's commands' exit codes (`Stream::Status`).
+pub const STATUS: u32 = 4;
+pub const FIRST_DIALED: u32 = 5;
 pub const POLL_ROOM: usize = (MAX_WRITE - size_of::<u64>()) / PAIR_SIZE;
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
@@ -121,6 +123,10 @@ pub enum Stream {
     Stdout = STDOUT as isize,
     Stderr = STDERR as isize,
     Log = LOG as isize,
+    /// A served command's exit code, an i32 (its own, or 128 + the signal
+    /// that killed it), after its output: out of band, so no output can
+    /// forge it.
+    Status = STATUS as isize,
 }
 
 /// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
@@ -271,6 +277,7 @@ impl Hypercall<'_> {
                     (STDOUT, 0) => WriteOutput { stream: Stream::Stdout, bytes: data },
                     (STDERR, 0) => WriteOutput { stream: Stream::Stderr, bytes: data },
                     (LOG, 0) => WriteOutput { stream: Stream::Log, bytes: data },
+                    (STATUS, 0) => WriteOutput { stream: Stream::Status, bytes: data },
                     (_, 0) => Write { channel: channel?, to: None, bytes: data },
                     (_, TO) => {
                         let to = inet_addr(data)?;

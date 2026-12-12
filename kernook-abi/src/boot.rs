@@ -33,6 +33,11 @@ pub struct Boot {
     /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
     /// back from a journal's bytes, where a bool's other values are UB.
     pub log: u8,
+    /// Whether the kernel serves a live environment's commands (`nook run
+    /// -d`): its pid 1 runs the command in the background, then each
+    /// command a request on stdin brings (the kernel's serve.rs). A byte,
+    /// as `log`.
+    pub serve: u8,
     /// RAM, in bytes.
     pub ram: u64,
 }

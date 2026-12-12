@@ -66,6 +66,9 @@ pub struct Run {
     pub seed: u32,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
+    /// A live environment's (`nook run -d`): the kernel runs `cmd` in the
+    /// background and serves commands on stdin (`env.rs`).
+    pub serve: bool,
 }
 
 impl Run {
@@ -80,6 +83,7 @@ impl Run {
             argc: self.cmd.len() as u32,
             envc: self.env.len() as u32,
             log: log as u8,
+            serve: self.serve as u8,
             ram: self.ram,
         };
         let strings = self.cmd.iter().chain(&self.env).chain([&self.cwd]).map(String::as_str);

@@ -21,7 +21,8 @@ use std::thread::{self, JoinHandle};
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
 
-/// What the server marks each command's end with in its output.
+/// A line as the sh command server once ended a command's output with:
+/// its nonce and the exit code.
 const NONCE: &str = "5eb7c0de";
 
 /// Commands run one at a time in one VM, each seeing what the last left,
@@ -156,8 +157,8 @@ fn the_background_runs_between_commands() {
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
-    let next = format!("{NONCE} 0\nnext\n{NONCE} 0\n"); // a job started, then echo
-    let want = format!("{NONCE} 0\n1\n2\n3\n{NONCE} 0\n{next}{next}");
+    let next = "= 0\nnext\n= 0\n"; // a job started, then echo
+    let want = format!("= 0\n1\n2\n3\n= 0\n{next}{next}");
     assert_eq!(replay(&record), want);
 }
 
@@ -224,11 +225,11 @@ fn branches() {
     let original = replay(&record);
     let copied = replay(&format!("{record}.{id}"));
     assert_eq!(replay(&format!("{record}.{id}.{id2}")), copied);
-    let first = format!("out\n{NONCE} 3\n"); // stdout: the errors went apart
-    assert!(original.starts_with(&first), "{original}");
-    assert!(original.ends_with(&format!("kept\n{NONCE} 0\n")), "{original}");
-    assert!(copied.starts_with(&first), "{copied}");
-    assert!(copied.ends_with(&format!("copy\n{NONCE} 0\n")), "{copied}");
+    let first = "out\n= 3\n"; // stdout: the errors went apart
+    assert!(original.starts_with(first), "{original}");
+    assert!(original.ends_with("kept\n= 0\n"), "{original}");
+    assert!(copied.starts_with(first), "{copied}");
+    assert!(copied.ends_with("copy\n= 0\n"), "{copied}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -328,7 +329,8 @@ impl Served {
             image: reference("busybox"),
             run: Run {
                 // Its own command ends at once; the environment lives on.
-                cmd: kernook::env::command(NONCE, &["true".into()]),
+                cmd: vec!["true".into()],
+                serve: true,
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
         };
@@ -357,7 +359,7 @@ impl Served {
                 let log = File::create(socket.with_extension("log")).unwrap();
                 let digest = format!("sha256:{}", header.image);
                 let env = kernook::Live::new(
-                    Server::new(listener, socket, NONCE, Some(log), None, digest).unwrap(),
+                    Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
@@ -381,7 +383,7 @@ impl Served {
 }
 
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
-/// prints: the commands' output and the server's markers.
+/// prints: the commands' output, each ended by its code (`= <code>`).
 fn replay(file: &str) -> String {
     let journal = kernook::journal::read(file.as_ref()).unwrap();
     kernook_tests::replay(image(&reference("busybox")), &journal, true).0.output
