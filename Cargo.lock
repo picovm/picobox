@@ -740,6 +740,7 @@ dependencies = [
  "flate2",
  "libc",
  "ring",
+ "serde",
  "serde_json",
  "tar",
  "ureq",

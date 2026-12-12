@@ -21,6 +21,7 @@
 
 use crate::import;
 use ring::digest::{Context, SHA256};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;
@@ -270,21 +271,33 @@ fn write_aside(
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// The manifest digest of `reference`, if pulled.
+/// The manifest digest of `reference`, if pulled. Every run asks, so only
+/// names and digests are read out of index.json (parsed whole, its 350
+/// images took a tenth of a start).
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
+    #[derive(Deserialize)]
+    struct Index {
+        manifests: Vec<Named>,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        digest: String,
+        annotations: Option<Annotations>,
+    }
+    #[derive(Deserialize)]
+    struct Annotations {
+        #[serde(rename = "org.opencontainers.image.ref.name")]
+        name: Option<String>,
+    }
     let name = Reference::parse(reference)?.qualified();
-    let index: Value = match fs::read(data.join("oci/index.json")) {
+    let index: Index = match fs::read(data.join("oci/index.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let manifests =
-        index.get("manifests").and_then(Value::as_array).ok_or("index.json without manifests")?;
-    let Some(manifest) = manifests.iter().find(|m| m["annotations"][REF_NAME] == name) else {
-        return Ok(None);
-    };
-    let digest = manifest["digest"].as_str().ok_or("a manifest without a digest")?;
-    Ok(Some(sha256_hex(digest)?.to_owned()))
+    let named = |m: &&Named| m.annotations.as_ref().and_then(|a| a.name.as_ref()) == Some(&name);
+    let Some(manifest) = index.manifests.iter().find(named) else { return Ok(None) };
+    Ok(Some(sha256_hex(&manifest.digest)?.to_owned()))
 }
 
 /// How an image says to start it (the OCI image config).
