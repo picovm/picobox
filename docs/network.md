@@ -54,7 +54,7 @@ listener); abstract names, datagrams, and the abstract name Linux binds
 an unbound socket to at `listen` aren't there. With nothing
 listening there, the connect goes to the VMM, which refuses it
 (`ECONNREFUSED`); a VMM without the network refuses it too, and other
-addresses are `ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place
+addresses are `ENETUNREACH`. The kernel (`net::init`) puts an `/etc/hosts` naming localhost in place
 of the image's at boot, as Docker does, so `localhost` resolves.
 
 The VMM is the boundary, so it decides where the guest may go: the

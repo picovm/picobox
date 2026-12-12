@@ -36,7 +36,7 @@ static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 static RELEASED: Global<usize> = Global::new(0);
 /// How many mappings share each frame handed out, from the top of RAM
 /// down; a file's frame for shared mappings counts one more, the file's
-/// own (see `Node::pages`).
+/// own (see `Node::shared_frames`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
 /// `frame`'s place in REFS; None above RAM (the image's pages).
@@ -171,7 +171,7 @@ pub fn share(frame: u64) {
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
-pub fn shared(frame: u64) -> bool {
+pub fn needs_copy(frame: u64) -> bool {
     refs(frame).is_none_or(|r| *r > 1)
 }
 

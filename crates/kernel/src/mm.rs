@@ -27,13 +27,26 @@ struct Vma {
     start: u64,
     end: u64,
     prot: u32,
-    /// A file mapping: the file, and the offset of `start` in it.
-    file: Option<(NodeRef, u64)>,
-    /// MAP_SHARED: it maps the file's own frames (`Node::pages`), as every
-    /// shared mapping of the file does, in any process; writable, they are
-    /// written back to the file when it is unmapped or made read-only (not
-    /// earlier: read() meanwhile sees the old data).
-    shared: bool,
+    file: Option<FileMap>,
+}
+
+/// A file mapping.
+#[derive(Clone)]
+pub struct FileMap {
+    pub node: NodeRef,
+    /// Where the mapping's start is in the file.
+    pub offset: u64,
+    /// MAP_SHARED: it maps the file's own frames (`Node::shared_frames`), as
+    /// every shared mapping of the file does, in any process; writable,
+    /// they are written back to the file when it is unmapped or made
+    /// read-only (not earlier: read() meanwhile sees the old data).
+    pub shared: bool,
+}
+
+impl Vma {
+    fn shared(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.shared)
+    }
 }
 
 /// An address space, shared by a process's threads and by processes made
@@ -59,7 +72,7 @@ fn space() -> &'static mut Space {
 impl Space {
     fn new() -> Space {
         let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
-        let stack = Vma { start, end, prot: RW, file: None, shared: false };
+        let stack = Vma { start, end, prot: RW, file: None };
         Space {
             pml4: arch::new_page_table(),
             exe: Vec::new(),
@@ -98,7 +111,7 @@ pub fn fork() -> SpaceRef {
         brk: cur.brk,
     };
     for v in &cur.vmas {
-        arch::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared);
+        arch::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared());
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -106,7 +119,7 @@ pub fn fork() -> SpaceRef {
 
 /// A fresh space for exec. The old one is freed, unless another process
 /// still uses it (a vfork parent).
-pub fn reset() {
+pub fn new_space() {
     let new = Space::new();
     new.activate();
     *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
@@ -122,7 +135,7 @@ pub fn set_exe(exe: Vec<u8>) {
 
 /// The page at `page`, writable and this space's alone: copied if shared.
 fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
-    if !frame::shared(frame) {
+    if !frame::needs_copy(frame) {
         arch::protect(pml4, page, prot);
         return frame;
     }
@@ -133,7 +146,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
     copy
 }
 
-fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
+fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     // Merge with an adjacent anonymous VMA of the same protection, as Linux
@@ -148,11 +161,11 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared:
             (true, true) => vmas[i - 1].end = vmas.remove(i).end,
             (true, false) => vmas[i - 1].end = end,
             (false, true) => vmas[i].start = start,
-            (false, false) => vmas.insert(i, Vma { start, end, prot, file, shared }),
+            (false, false) => vmas.insert(i, Vma { start, end, prot, file }),
         }
         return;
     }
-    vmas.insert(i, Vma { start, end, prot, file, shared });
+    vmas.insert(i, Vma { start, end, prot, file });
 }
 
 /// Make `addr` a VMA boundary.
@@ -160,7 +173,7 @@ fn split(addr: u64) {
     let vmas = &mut space().vmas;
     if let Some(i) = vmas.iter().position(|v| v.start < addr && addr < v.end) {
         let v = &vmas[i];
-        let file = v.file.clone().map(|(node, off)| (node, off + addr - v.start));
+        let file = v.file.clone().map(|f| FileMap { offset: f.offset + addr - v.start, ..f });
         let tail = Vma { start: addr, file, ..v.clone() };
         vmas[i].end = addr;
         vmas.insert(i + 1, tail);
@@ -185,11 +198,11 @@ fn unmap(start: u64, end: u64) {
 
 /// Free the frames of a shared mapping's file that no mapping maps now.
 fn uncache(v: &Vma) {
-    if v.shared
-        && let Some((node, _)) = &v.file
+    if let Some(f) = &v.file
+        && f.shared
     {
-        node.borrow_mut().pages.retain(|_, &mut f| {
-            if frame::shared(f) {
+        f.node.borrow_mut().shared_frames.retain(|_, &mut f| {
+            if frame::needs_copy(f) {
                 return true;
             }
             frame::release(f);
@@ -201,31 +214,31 @@ fn uncache(v: &Vma) {
 /// Copy a shared file mapping's pages that were touched into the file, up to
 /// its end.
 fn write_back(pml4: u64, v: &Vma) {
-    if !v.shared || v.prot & PROT_WRITE == 0 {
+    if !v.shared() || v.prot & PROT_WRITE == 0 {
         return;
     }
-    let Some((node, off)) = &v.file else { return };
-    let Kind::File(data) = &mut node.borrow_mut().kind else { return };
-    let data = data.owned();
+    let Some(f) = &v.file else { return };
+    let Kind::File(data) = &mut f.node.borrow_mut().kind else { return };
+    let data = data.make_owned();
     for (addr, frame) in arch::pages(pml4, v.start, v.end) {
-        let from = (off + addr - v.start) as usize;
+        let from = (f.offset + addr - v.start) as usize;
         let n = data.len().saturating_sub(from).min(PAGE as usize);
         let page = unsafe { core::slice::from_raw_parts(phys(frame), n) };
         data[from..from + n].copy_from_slice(page);
     }
 }
 
-/// The page tables follow VMAs lazily: the first touch of a page faults
-/// here. Returns false if the access is not allowed.
 /// Where `addr` is for every process, if it is in a shared mapping and
 /// mapped: its frame's physical address (a shared futex's key).
-pub fn shared(addr: u64) -> Option<u64> {
+pub fn futex_key(addr: u64) -> Option<u64> {
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);
-    space.vmas.get(i).filter(|v| v.start <= addr && v.shared)?;
+    space.vmas.get(i).filter(|v| v.start <= addr && v.shared())?;
     arch::translate(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
+/// The page tables follow VMAs lazily: the first touch of a page faults
+/// here. Returns false if the access is not allowed.
 pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);
@@ -242,25 +255,25 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             return false;
         }
-        if v.shared {
+        if v.shared() {
             arch::protect(space.pml4, page, v.prot);
         } else {
             unshare(space.pml4, page, frame, v.prot);
         }
         return true;
     }
-    if v.shared
-        && let Some((node, off)) = &v.file
+    if let Some(f) = &v.file
+        && f.shared
     {
-        let mut node = node.borrow_mut();
-        let at = off + page - v.start;
-        let frame = match node.pages.get(&at) {
+        let mut node = f.node.borrow_mut();
+        let at = f.offset + page - v.start;
+        let frame = match node.shared_frames.get(&at) {
             Some(&frame) => frame,
             None => {
                 let Kind::File(data) = &node.kind else { return false };
                 let frame = frame::alloc();
                 fill(frame, data.bytes(), at as usize);
-                node.pages.insert(at, frame);
+                node.shared_frames.insert(at, frame);
                 frame
             }
         };
@@ -268,7 +281,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         arch::map(space.pml4, page, frame, v.prot);
         return true;
     }
-    let file = v.file.as_ref().map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
+    let file = v.file.as_ref().map(|f| (f.node.borrow(), (f.offset + page - v.start) as usize));
     let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
         // A whole, page-aligned image page, read: map it in place,
         // read-only; a write faults and copies it.
@@ -305,7 +318,7 @@ fn fill(frame: u64, data: &[u8], from: usize) {
 /// shared mappings there read it again, so that they see it.
 pub fn refresh(node: &mut crate::fs::Node, from: u64, to: u64) {
     let Kind::File(data) = &node.kind else { return };
-    for (&at, &frame) in node.pages.range(from & !(PAGE - 1)..to) {
+    for (&at, &frame) in node.shared_frames.range(from & !(PAGE - 1)..to) {
         fill(frame, data.bytes(), at as usize);
     }
 }
@@ -318,12 +331,11 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
     // A file mapping is a snapshot of the file, as nothing else writes it
     // while the mapping is in use (or so we assume).
+    let shared = flags & MAP_SHARED != 0;
     let file = match flags & MAP_ANONYMOUS {
-        0 => Some((crate::file::node(fd)?, off)),
+        0 => Some(FileMap { node: crate::file::node(fd)?, offset: off, shared }),
         _ => None,
     };
-    let regular = |(node, _): &(NodeRef, u64)| matches!(node.borrow().kind, Kind::File(_));
-    let shared = flags & MAP_SHARED != 0 && file.as_ref().is_some_and(regular);
     // Without MAP_FIXED, `addr` is a hint, taken if the range is free (Wine
     // lays out Windows' memory so); MAP_FIXED_NOREPLACE is one too.
     let end = addr.checked_add(len).filter(|&e| e <= USER_END);
@@ -337,7 +349,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     } else {
         find_gap(len)?
     };
-    insert(start, start + len, prot as u32, file, shared);
+    insert(start, start + len, prot as u32, file);
     Ok(start)
 }
 
@@ -368,7 +380,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
         return Ok(0);
     }
     let space = space();
-    for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared) {
+    for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared()) {
         arch::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
     }
     Ok(0)
@@ -381,11 +393,11 @@ pub fn maps() -> Vec<u8> {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
         let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
-            Some((node, off)) => (*off, node.borrow().ino, crate::fs::path_of(node)),
+            Some(f) => (f.offset, f.node.borrow().ino, crate::fs::path_of(&f.node)),
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
             None => (0, 0, Vec::new()),
         };
-        let s = if v.shared { 's' } else { 'p' };
+        let s = if v.shared() { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
         let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
         out.extend(line.bytes().chain(path).chain(*b"\n"));
@@ -455,7 +467,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
         arch::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
     }
     (v.start, v.end) = (new, new + new_len);
-    insert(v.start, v.end, v.prot, v.file, v.shared);
+    insert(v.start, v.end, v.prot, v.file);
     Ok(new)
 }
 
@@ -484,7 +496,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// The protection for a mapped frame: one mapped more than once stays
 /// read-only, so a write copies it first, unless the mapping is shared.
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    if !v.shared && frame::shared(frame) { v.prot & !PROT_WRITE } else { v.prot }
+    if !v.shared() && frame::needs_copy(frame) { v.prot & !PROT_WRITE } else { v.prot }
 }
 
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.
@@ -493,11 +505,10 @@ fn is_free(start: u64, end: u64) -> bool {
     end <= MMAP_TOP && !vmas.iter().any(|v| v.start < end && start < v.end)
 }
 
-/// Map [start, end) privately from a file at an offset, or zeroed (the ELF
-/// loader).
-pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
+/// Map [start, end) from a file, or zeroed (the ELF loader).
+pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     unmap(start, end);
-    insert(start, end, prot, file, false);
+    insert(start, end, prot, file);
 }
 
 /// The brk heap starts at `end`, after the program.
@@ -512,7 +523,7 @@ pub fn brk(addr: u64) -> Result<u64> {
     let (old, new) = (mm.brk.next_multiple_of(PAGE), addr.next_multiple_of(PAGE));
     if addr >= mm.brk_start && (new <= old || is_free(old, new)) {
         if new > old {
-            insert(old, new, RW, None, false);
+            insert(old, new, RW, None);
         } else {
             unmap(new, old);
         }

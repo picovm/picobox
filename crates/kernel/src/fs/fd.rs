@@ -1,8 +1,8 @@
 //! A process's fd table and working directory. As in Linux, a dup'd or
 //! inherited fd shares its open file (and offset) with the original.
 
-use crate::file::{FileRef, lookup, open_file};
-use crate::fs::{self, Dev, Kind, NodeRef};
+use crate::file::{FileRef, open_file};
+use crate::fs::{self, Dev, Kind, NodeRef, lookup};
 use crate::{Global, Result, user};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -92,7 +92,7 @@ pub fn close_on_exec() {
     }
 }
 
-pub fn file(fd: u64) -> Result<FileRef> {
+pub fn get(fd: u64) -> Result<FileRef> {
     let slot = fds().get(fd as usize).and_then(Option::as_ref);
     slot.map(|f| f.file.clone()).ok_or(EBADF)
 }
@@ -124,12 +124,12 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = dir(lookup(AT_FDCWD as u64, user::cstr(path)?, true)?)?;
+    files().cwd = dir(lookup(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    files().cwd = dir(file(fd)?.borrow().node.clone())?;
+    files().cwd = dir(get(fd)?.borrow().node.clone())?;
     Ok(0)
 }
 
@@ -167,15 +167,15 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
-            let on = u32::from_le_bytes(user::bytes(arg, 4).try_into().unwrap()) != 0;
-            let f = file(fd)?;
+            let on = user::read_struct::<u32>(arg) != 0;
+            let f = get(fd)?;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
         }
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
-            let f = file(fd)?;
+            let f = get(fd)?;
             let n = match &f.borrow().node.borrow().kind {
                 Kind::Pipe(s) => s.rx.as_ref().map_or(0, |p| p.borrow().buf.len()),
                 _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
@@ -184,7 +184,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             Ok(0)
         }
         _ => {
-            file(fd)?;
+            get(fd)?;
             // FIOASYNC (and F_SETOWN) succeed though SIGIO is never sent:
             // nginx spawns no workers if they fail.
             if req as u32 == FIOASYNC { Ok(0) } else { Err(ENOTTY) } // nothing is a terminal
@@ -199,7 +199,7 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
 }
 
 pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
-    let f = file(fd)?;
+    let f = get(fd)?;
     match cmd as u32 {
         F_DUPFD => install(f, arg as usize, false),
         F_DUPFD_CLOEXEC => install(f, arg as usize, true),
@@ -220,7 +220,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // lock needs the matching access mode (SQLite deletes the WAL if a
         // read-only connection gets a write lock as it closes).
         F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
-            let l_type = i16::from_le_bytes(user::bytes(arg, 2).try_into().unwrap()) as u32;
+            let l_type = user::read_struct::<i16>(arg) as u32; // flock's first field
             match (l_type, f.borrow().flags & O_ACCMODE) {
                 (F_WRLCK, O_RDONLY) | (F_RDLCK, O_WRONLY) => Err(EBADF),
                 _ => Ok(0),
@@ -236,20 +236,20 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
 }
 
 pub fn dup(fd: u64) -> Result<u64> {
-    install(file(fd)?, 0, false)
+    install(get(fd)?, 0, false)
 }
 
 /// dup2 onto the same fd changes nothing (its close-on-exec stays).
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
     if fd == new {
-        file(fd)?;
+        get(fd)?;
         return Ok(new);
     }
     dup3(fd, new, 0)
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
-    let file = file(fd)?;
+    let file = get(fd)?;
     if new >= MAX_FDS as u64 {
         return Err(EBADF);
     }

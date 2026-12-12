@@ -1,8 +1,8 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
 //! directories, pipes and socketpairs. The fd table is in fd.rs.
 
-use crate::fd::{cwd, file, files, install};
-use crate::fs::{self, Data, Dev, Kind, NodeRef};
+use crate::fd::{self, files, install};
+use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
 use crate::{BLOCK, Result, host, user};
 use alloc::rc::Rc;
@@ -17,10 +17,15 @@ pub struct OpenFile {
     pub node: NodeRef,
     pos: u64,
     pub flags: u32,
-    /// A directory's position and the name of the last entry getdents64
-    /// returned there: it resumes after that name, so entries removed
-    /// meanwhile don't make it skip others.
-    cursor: Option<(u64, Vec<u8>)>,
+    cursor: Option<DirCursor>,
+}
+
+/// Where getdents64 left off in a directory: it resumes after the last
+/// entry it returned, so entries removed meanwhile don't make it skip
+/// others.
+struct DirCursor {
+    pos: u64,
+    last: Vec<u8>,
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
@@ -29,29 +34,13 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
     Rc::new(RefCell::new(OpenFile { node, pos: 0, flags, cursor: None }))
 }
 
-/// Resolve a path argument relative to `dirfd`.
-pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
-    if path.is_empty() {
-        return Err(ENOENT);
-    }
-    let found = fs::resolve(&start(dirfd)?, path, follow);
-    if matches!(found, Err(ENOENT)) && (path.starts_with(b"/proc/") || path.starts_with(b"/sys/")) {
-        crate::host::missing(format_args!("{}", alloc::string::String::from_utf8_lossy(path)));
-    }
-    found
-}
-
-fn start(dirfd: u64) -> Result<NodeRef> {
-    if dirfd as i32 == AT_FDCWD { Ok(cwd()) } else { Ok(file(dirfd)?.borrow().node.clone()) }
-}
-
 fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, &'static [u8])> {
-    fs::resolve_parent(&start(dirfd)?, user::cstr(path)?)
+    fs::resolve_parent(&start(dirfd)?, user::path(path)?)
 }
 
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let path = user::cstr(path)?;
+    let path = user::path(path)?;
     let node = match lookup(dirfd, path, flags & O_NOFOLLOW == 0) {
         Ok(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(EEXIST),
         Ok(node) => node,
@@ -76,7 +65,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Dir { .. } if writable => return Err(EISDIR),
         k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
-            *d = Data::Owned(Vec::new()); // not owned(), which copies the image's
+            *d = Data::Owned(Vec::new()); // not make_owned(), which copies the image's
             crate::mm::refresh(&mut n, 0, u64::MAX);
             n.mtime = crate::time::wall_ns();
         }
@@ -87,7 +76,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    read_into(&file(fd)?, user::bytes_mut(buf, len as usize))
+    read_into(&fd::get(fd)?, user::bytes_mut(buf, len as usize))
 }
 
 pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
@@ -99,7 +88,7 @@ pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     let out = user::bytes_mut(buf, len as usize);
-    read_at(&file(fd)?.borrow(), out, off)
+    read_at(&fd::get(fd)?.borrow(), out, off)
 }
 
 fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
@@ -140,7 +129,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             crate::time::random(out);
             out.len()
         }
-        Kind::Inet(s) => return crate::net::recv(s, out, nonblock).map(|(n, _)| n),
+        Kind::Socket(s) => return crate::net::recv(s, out, nonblock).map(|(n, _)| n),
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -148,11 +137,11 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    write_bytes(&file(fd)?, user::bytes(buf, len as usize))
+    write_bytes(&fd::get(fd)?, user::bytes(buf, len as usize))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
-    write_at(&file(fd)?, user::bytes(buf, len as usize), off)
+    write_at(&fd::get(fd)?, user::bytes(buf, len as usize), off)
 }
 
 /// A write at `pos`, the file's position unchanged.
@@ -187,13 +176,13 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             return crate::signal::sigpipe(n.map(|n| n as u64));
         }
         Kind::EventFd(count) => {
-            let add = u64::from_le_bytes(bytes.get(..8).ok_or(EINVAL)?.try_into().unwrap());
+            let add = u64::from_le_bytes(*bytes.first_chunk().ok_or(EINVAL)?);
             *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::notify();
         }
         Kind::Dev(Dev::Stdout) => host::out(worldline_abi::STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => host::out(worldline_abi::STDERR, bytes),
-        Kind::Inet(s) => {
+        Kind::Socket(s) => {
             return crate::signal::sigpipe(crate::net::send(s, bytes, &[], nonblock));
         }
         _ => {}
@@ -202,7 +191,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
 }
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
-    let f = file(fd)?;
+    let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
     let size = match &f.node.borrow().kind {
         Kind::File(d) => d.bytes().len() as i64,
@@ -223,7 +212,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 }
 
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
-    let f = file(fd)?;
+    let f = fd::get(fd)?;
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
@@ -238,16 +227,16 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    user::write_struct(buf, &fs::stat(&file(fd)?.borrow().node))
+    user::write_struct(buf, &fs::stat(&fd::get(fd)?.borrow().node))
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
 /// `dirfd`'s with AT_EMPTY_PATH and no path.
 fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
     let flags = flags as u32;
-    let path = user::cstr(path)?;
+    let path = user::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(file(dirfd)?.borrow().node.clone())
+        Ok(fd::get(dirfd)?.borrow().node.clone())
     } else {
         lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
@@ -285,7 +274,7 @@ const DOTS: u64 = 2;
 const NAME: usize = 19;
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    let f = file(fd)?;
+    let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
     let dir = f.node.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
@@ -293,7 +282,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
     let entries = fs::entries(&dir)?;
     let from = match &f.cursor {
-        Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
+        Some(cursor) if cursor.pos == f.pos => Some(Excluded(cursor.last.clone())),
         _ => {
             let index = f.pos.saturating_sub(DOTS) as usize;
             entries.keys().nth(index).map(|n| Included(n.clone()))
@@ -327,14 +316,14 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         used += reclen;
         f.pos += 1;
         if f.pos > DOTS {
-            f.cursor = Some((f.pos, name.to_vec()));
+            f.cursor = Some(DirCursor { pos: f.pos, last: name.to_vec() });
         }
     }
     Ok(used as u64)
 }
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let name = user::cstr(path)?;
+    let name = user::path(path)?;
     let node = lookup(dirfd, name, false)?;
     // /proc/self/fd/N: the fd's path, or Linux's "kind:[inode]" for a
     // nameless file. Only a path through an fd directory takes the second
@@ -348,7 +337,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
             match n.kind {
                 _ if named => fs::path_of(&node),
                 Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
-                Kind::Inet(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
+                Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
                 _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
             }
         }
@@ -361,7 +350,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let node = lookup(dirfd, user::cstr(path)?, true)?;
+    let node = lookup(dirfd, user::path(path)?, true)?;
     let m = node.borrow().mode;
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
@@ -378,7 +367,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let link = Kind::Symlink(Data::Owned(user::cstr(target)?.to_vec()));
+    let link = Kind::Symlink(Data::Owned(user::path(target)?.to_vec()));
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
     Ok(0)
@@ -386,7 +375,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let node = lookup(olddirfd, user::cstr(old)?, follow)?;
+    let node = lookup(olddirfd, user::path(old)?, follow)?;
     let (dir, name) = parent_of(newdirfd, new)?;
     fs::link(&node, &dir, name)?;
     Ok(0)
@@ -417,7 +406,7 @@ pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
-    chmod(&file(fd)?.borrow().node, mode)
+    chmod(&fd::get(fd)?.borrow().node, mode)
 }
 
 fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
@@ -432,15 +421,15 @@ fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
 /// ENOENT). A NULL path is `dirfd` itself (futimens).
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let node = match path {
-        0 => file(dirfd)?.borrow().node.clone(),
-        _ => lookup(dirfd, user::cstr(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
+        0 => fd::get(dirfd)?.borrow().node.clone(),
+        _ => lookup(dirfd, user::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
         _ => {
-            let t = user::bytes(times + 16, 16); // the second: modification
-            let word = |i: usize| i64::from_le_bytes(t[i..i + 8].try_into().unwrap());
-            (word(0), word(8))
+            // The second timespec: modification.
+            let t: timespec = user::read_struct(times + size_of::<timespec>() as u64);
+            (t.tv_sec, t.tv_nsec)
         }
     };
     let mut n = node.borrow_mut();
@@ -457,7 +446,7 @@ pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&file(fd)?.borrow().node, uid, gid)
+    chown(&fd::get(fd)?.borrow().node, uid, gid)
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
@@ -476,7 +465,7 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// stands for that file's position and moves on. A file's position moves
 /// by what was written; a pipe's bytes are gone even if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
-    let (out, input) = (file(out)?, file(input)?);
+    let (out, input) = (fd::get(out)?, fd::get(input)?);
     let pipe = |f: &FileRef| matches!(f.borrow().node.borrow().kind, Kind::Pipe(_));
     if in_off != 0 && pipe(&input) || out_off != 0 && pipe(&out) {
         return Err(ESPIPE);
@@ -487,11 +476,11 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    let at = |off: u64| (off != 0).then(|| crate::user::read_u64(off));
+    let at = |off: u64| (off != 0).then(|| crate::user::read_struct::<u64>(off));
     // No more than a pipe out has room for: what was read would be lost.
     let room = match &out.borrow().node.borrow().kind {
         Kind::Pipe(stream) => stream.room(),
-        Kind::Inet(socket) => crate::net::room(socket),
+        Kind::Socket(socket) => crate::net::room(socket),
         _ => usize::MAX,
     };
     if room == 0 {
@@ -567,7 +556,7 @@ fn install_pair(mode: u32, ends: [End; 2], flags: u32, out: u64) -> Result<u64> 
 
 /// The file behind `fd`, for mmap.
 pub fn node(fd: u64) -> Result<NodeRef> {
-    let f = file(fd)?;
+    let f = fd::get(fd)?;
     let f = f.borrow();
     match (&f.node.borrow().kind, f.flags & O_ACCMODE) {
         (Kind::File(_), O_RDONLY | O_RDWR) => Ok(f.node.clone()),
@@ -605,15 +594,13 @@ pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
 /// next call's (they must not move twice when a blocked call restarts).
 fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
-    for v in user::bytes(iov, count as usize * 16).chunks(16) {
-        let base = u64::from_le_bytes(v[..8].try_into().unwrap());
-        let len = u64::from_le_bytes(v[8..].try_into().unwrap());
-        let n = match io(base, len) {
+    for v in user::iovecs(iov, count as usize) {
+        let n = match io(v.iov_base as u64, v.iov_len) {
             Err(_) if total > 0 => break,
             r => r?,
         };
         total += n;
-        if n < len {
+        if n < v.iov_len {
             break;
         }
     }

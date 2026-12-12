@@ -99,13 +99,7 @@ extern "C" fn kmain() -> ! {
         .collect();
     fd::set_cwd(&argv.pop().unwrap());
     let envp = argv.split_off(argc);
-    // As docker writes them: localhost resolves (loopback is ours), and
-    // names go to docker's fallback resolvers, Google's, which are public,
-    // so the VMM's policy needs no exception for them.
-    let hosts = b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
-    fs::replace_file(b"/etc", b"hosts", hosts);
-    let resolv = b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n";
-    fs::replace_file(b"/etc", b"resolv.conf", resolv);
+    net::init();
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
         Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
@@ -179,7 +173,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_ppoll => signal::with_sigmask(a3, poll::poll(a0, a1, time::timeout(a2))),
             __NR_pselect6 => {
                 // Its sigmask argument is a struct: the sigset's address, then size.
-                let set = if a5 == 0 { 0 } else { user::read_u64(a5) };
+                let set = if a5 == 0 { 0 } else { user::read_struct::<u64>(a5) };
                 signal::with_sigmask(set, poll::select(a0, [a1, a2, a3], time::timeout(a4)))
             }
             __NR_epoll_create1 => poll::epoll_create1(a0),
@@ -247,7 +241,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_kill => signal::kill(a0, a1),
             __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
             __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
-            __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_u64(a0))),
+            __NR_rt_sigsuspend => signal::rt_sigsuspend(Some(user::read_struct::<u64>(a0))),
             __NR_rt_sigreturn => signal::rt_sigreturn(frame),
 
             // Sockets: net.rs

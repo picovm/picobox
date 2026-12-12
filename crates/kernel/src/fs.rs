@@ -41,7 +41,7 @@ pub struct Node {
     pub kind: Kind,
     /// The frames shared mappings of the file map, by offset: one copy of
     /// each page, which all of them see (see mm.rs).
-    pub pages: BTreeMap<u64, u64>,
+    pub shared_frames: BTreeMap<u64, u64>,
 }
 
 pub enum Kind {
@@ -55,8 +55,8 @@ pub enum Kind {
     Dev(Dev),
     /// A pipe's end, or a socketpair's.
     Pipe(pipe::Stream),
-    /// An internet socket.
-    Inet(crate::net::SocketRef),
+    /// A socket: an internet one, or a Unix one not of a socketpair.
+    Socket(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,
     /// /proc/self/maps: opened, a file made then from the address space.
@@ -107,11 +107,11 @@ impl Data {
             }
             Ok(())
         })?;
-        Ok(self.owned())
+        Ok(self.make_owned())
     }
 
     /// For writing: copies image data on first use.
-    pub fn owned(&mut self) -> &mut Vec<u8> {
+    pub fn make_owned(&mut self) -> &mut Vec<u8> {
         if let Data::Image(b) = self {
             *self = Data::Owned(b.to_vec());
         }
@@ -209,7 +209,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mtime: e.mtime * SEC as i64,
         parent,
         kind,
-        pages: BTreeMap::new(),
+        shared_frames: BTreeMap::new(),
     }));
     if linked {
         LINKED.get().insert(e.ino, Rc::downgrade(&node));
@@ -234,7 +234,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mtime: crate::time::wall_ns(),
         parent: Weak::new(),
         kind,
-        pages: BTreeMap::new(),
+        shared_frames: BTreeMap::new(),
     }))
 }
 
@@ -264,6 +264,23 @@ pub fn parent(node: &NodeRef) -> NodeRef {
     parent.unwrap_or_else(|| node.clone())
 }
 
+/// Resolve a path argument relative to `dirfd`.
+pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
+    if path.is_empty() {
+        return Err(ENOENT);
+    }
+    let found = resolve(&start(dirfd)?, path, follow);
+    if matches!(found, Err(ENOENT)) && (path.starts_with(b"/proc/") || path.starts_with(b"/sys/")) {
+        crate::host::missing(format_args!("{}", alloc::string::String::from_utf8_lossy(path)));
+    }
+    found
+}
+
+/// The directory a path argument starts from: `dirfd`'s, or the cwd.
+pub fn start(dirfd: u64) -> Result<NodeRef> {
+    if dirfd as i32 == AT_FDCWD { Ok(fd::cwd()) } else { Ok(fd::get(dirfd)?.borrow().node.clone()) }
+}
+
 /// Resolve `path` from `start`, following symlinks, and the last component
 /// too if `follow`.
 pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
@@ -284,7 +301,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b".." => parent(&cur),
             _ if matches!(cur.borrow().kind, Kind::SelfFd) => {
                 let fd = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
-                let file = fd.and_then(|fd| crate::fd::file(fd).ok()).ok_or(ENOENT)?;
+                let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
                 file.borrow().node.clone()
             }
             _ => {

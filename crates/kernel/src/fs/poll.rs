@@ -14,6 +14,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec;
 use core::cell::RefCell;
+use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -22,7 +23,7 @@ fn ready(f: &OpenFile) -> u32 {
     let (read, write) = match &f.node.borrow().kind {
         Kind::Pipe(stream) => stream.ready(),
         Kind::EventFd(count) => (*count > 0, true),
-        Kind::Inet(s) => crate::net::ready(s),
+        Kind::Socket(s) => crate::net::ready(s),
         _ => (true, true),
     };
     let readable = if read && f.flags & O_ACCMODE != O_WRONLY { POLLIN } else { 0 };
@@ -50,15 +51,15 @@ fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
 /// `timeout` ns (if any).
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
     let mut found = 0;
-    // struct pollfd: fd (i32), events (i16), revents (i16).
-    for p in user::bytes_mut(fds, count as usize * 8).chunks_mut(8) {
-        let fd = i32::from_le_bytes(p[..4].try_into().unwrap());
-        let events = u16::from_le_bytes(p[4..6].try_into().unwrap()) as u32;
-        let revents = match fd {
+    for i in 0..count {
+        let at = fds + i * size_of::<pollfd>() as u64;
+        let p: pollfd = user::read_struct(at);
+        let events = p.events as u16 as u32;
+        let revents = match p.fd {
             ..0 => 0,
-            _ => fd::file(fd as u64).map_or(POLLNVAL, |f| events & ready(&f.borrow())),
+            fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & ready(&f.borrow())),
         };
-        p[6..].copy_from_slice(&(revents as u16).to_le_bytes());
+        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16))?;
         if revents != 0 {
             found += 1;
         }
@@ -80,7 +81,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
         if want.iter().all(|s| s[byte] & bit == 0) {
             continue;
         }
-        let ready = ready(&fd::file(fd as u64)?.borrow());
+        let ready = ready(&fd::get(fd as u64)?.borrow());
         for (i, event) in [POLLIN, POLLOUT, 0].into_iter().enumerate() {
             if want[i][byte] & bit != 0 && ready & event != 0 {
                 got[i][byte] |= bit;
@@ -98,7 +99,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
 }
 
 /// struct epoll_event, packed on x86-64: events (u32), data (u64).
-const EVENT_SIZE: usize = 12;
+const EVENT_SIZE: usize = size_of::<epoll_event>();
 
 /// An epoll instance: what it watches, by fd.
 pub struct Epoll(Rc<RefCell<BTreeMap<i32, Interest>>>);
@@ -119,7 +120,7 @@ pub fn epoll_create1(flags: u64) -> Result<u64> {
 }
 
 fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
-    match &fd::file(epfd)?.borrow().node.borrow().kind {
+    match &fd::get(epfd)?.borrow().node.borrow().kind {
         Kind::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
@@ -131,16 +132,14 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     // A file closed for good left the set, as on Linux: its fd may be
     // another file's now.
     map.retain(|_, i| i.file.strong_count() > 0);
-    let file = Rc::downgrade(&fd::file(fd)?);
+    let file = Rc::downgrade(&fd::get(fd)?);
     let fd = fd as i32;
     let exists = map.contains_key(&fd);
     match op as u32 {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
-            let e = user::bytes(event, EVENT_SIZE);
-            let events = u32::from_le_bytes(e[..4].try_into().unwrap());
-            let data = u64::from_le_bytes(e[4..].try_into().unwrap());
+            let epoll_event { events, data } = user::read_struct(event);
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
         EPOLL_CTL_DEL => drop(map.remove(&fd)),

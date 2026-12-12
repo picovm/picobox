@@ -68,7 +68,7 @@ A process's address space (`Space`) is its page table plus a sorted `Vec`
 of VMAs: a range, its protection, and optionally a file and offset (for
 `mmap` of a file). A private mapping is a snapshot of the file: nothing
 else writes it meanwhile, we assume. A `MAP_SHARED` mapping of a file
-maps the file's own frames (`Node::pages`, made on first touch and freed
+maps the file's own frames (its node's `shared_frames`, made on first touch and freed
 when no mapping maps them), as every shared mapping of the file does, in
 any process and across `fork`: they see each other's writes (mvnd's
 client and its daemon meet in a shared file), and `write`, `ftruncate`,

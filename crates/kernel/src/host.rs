@@ -38,8 +38,9 @@ pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u
         len += d.len();
     }
     unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
-    let result = i64::from_le_bytes(buf[..8].try_into().unwrap());
-    time::sync(u64::from_le_bytes(buf[8..16].try_into().unwrap()));
+    // The answer's head: the result, then the host's time.
+    let result = i64::from_le_bytes(*buf.first_chunk().unwrap());
+    time::catch_up_wall(u64::from_le_bytes(*buf[size_of::<i64>()..].first_chunk().unwrap()));
     let result = match result {
         ..0 => Err(-result as u32),
         n => Ok(n as usize),

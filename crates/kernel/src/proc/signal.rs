@@ -10,6 +10,7 @@ use alloc::collections::BTreeMap;
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
 #[derive(Clone)]
+#[repr(C)]
 pub(super) struct AltStack {
     sp: u64,
     flags: u64,
@@ -36,6 +37,7 @@ const SIG_IGN: u64 = 1;
 /// handler (or SIG_DFL, SIG_IGN), flags, the restorer it returns to, and
 /// the mask it runs with.
 #[derive(Clone, Copy, Default)]
+#[repr(C)]
 pub(super) struct Action {
     handler: u64,
     flags: u64,
@@ -84,11 +86,6 @@ fn handler_of(actions: &SigActionsRef, sig: u32) -> u64 {
     actions.borrow().get(sig).handler
 }
 
-/// Little-endian words.
-fn u64s(bytes: &[u8]) -> Vec<u64> {
-    (bytes.as_chunks::<8>().0.iter()).map(|w| u64::from_le_bytes(*w)).collect()
-}
-
 pub(super) fn bit(sig: u32) -> u64 {
     1 << (sig - 1)
 }
@@ -101,12 +98,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
         return Err(EINVAL);
     }
-    let new = (new != 0).then(|| {
-        let [handler, flags, restorer, mask] = u64s(user::bytes(new, 32))[..] else {
-            unreachable!()
-        };
-        Action { handler, flags, restorer, mask }
-    });
+    let new = (new != 0).then(|| user::read_struct::<Action>(new));
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
@@ -125,7 +117,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = crate::user::read_u64(set);
+        let set = crate::user::read_struct::<u64>(set);
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -159,7 +151,7 @@ pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(Some(crate::user::read_u64(set)))
+    rt_sigsuspend(Some(crate::user::read_struct::<u64>(set)))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -291,7 +283,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
 /// holds them (a handler may change them), and its FPU state as it was.
 pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let uc = frame.rsp; // the handler returned: sp is at uc
-    let ucontext = u64s(user::bytes(uc, UCONTEXT as usize));
+    let ucontext: [u64; UCONTEXT as usize / 8] = user::read_struct(uc);
     frame.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
     let t = cur();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
@@ -305,8 +297,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
     crate::user::write_u64s(old, &t.sigaltstack.words());
     if new != 0 {
-        let [sp, flags, size] = u64s(user::bytes(new, 24))[..] else { unreachable!() };
-        t.sigaltstack = AltStack { sp, flags, size };
+        t.sigaltstack = user::read_struct(new);
     }
     Ok(0)
 }
@@ -415,7 +406,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     let left = timer();
     crate::user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
     if new != 0 {
-        let [is, ius, vs, vus] = u64s(user::bytes(new, 32))[..] else { unreachable!() };
+        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new);
         if is != 0 || ius != 0 {
             crate::host::missing(format_args!("setitimer's interval (fires once)"));
         }

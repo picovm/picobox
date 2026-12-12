@@ -1,8 +1,8 @@
 //! Starting a program: find it, load its ELF file, and build its initial
 //! stack.
 
-use crate::fs::{Kind, NodeRef};
-use crate::{Result, file, frame, mm, user};
+use crate::fs::{self, Kind, NodeRef};
+use crate::{Result, frame, mm, user};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -52,13 +52,12 @@ pub fn exec(
     if !valid(elf) {
         return Err(ENOEXEC);
     }
-    let interp =
-        elf_interp(elf).map(|path| file::lookup(AT_FDCWD as u64, path, true)).transpose()?;
+    let interp = elf_interp(elf).map(|path| fs::lookup(AT_FDCWD as u64, path, true)).transpose()?;
     if interp.as_ref().is_some_and(|ld| !valid(bytes(ld))) {
         return Err(ENOEXEC);
     }
 
-    mm::reset();
+    mm::new_space();
     let program = load_elf(&node, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -82,7 +81,7 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
         [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat()
     };
     for _ in 0..40 {
-        let node = file::lookup(AT_FDCWD as u64, &path, false);
+        let node = fs::lookup(AT_FDCWD as u64, &path, false);
         let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
         path = if to.starts_with(b"/") {
             to
@@ -106,7 +105,7 @@ fn bytes(node: &NodeRef) -> &'static [u8] {
 /// has no slash.
 fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
-        let node = file::lookup(AT_FDCWD as u64, path, true)?;
+        let node = fs::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().mode;
         if mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
             Ok((node, path.to_vec()))
@@ -210,7 +209,9 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
             if filesz > 0 { (addr + filesz).next_multiple_of(frame::PAGE) } else { start };
         let end = (addr + memsz).next_multiple_of(frame::PAGE);
         if file_end > start {
-            mm::map_fixed(start, file_end, prot, Some((node.clone(), offset - (addr - start))));
+            let offset = offset - (addr - start);
+            let file = mm::FileMap { node: node.clone(), offset, shared: false };
+            mm::map_fixed(start, file_end, prot, Some(file));
         }
         if end > file_end {
             mm::map_fixed(file_end, end, prot, None);

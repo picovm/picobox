@@ -42,7 +42,7 @@ enum Futex {
 }
 
 fn futex_at(addr: u64, op: u32) -> Futex {
-    let shared = if op & FUTEX_PRIVATE_FLAG != 0 { None } else { crate::mm::shared(addr) };
+    let shared = if op & FUTEX_PRIVATE_FLAG != 0 { None } else { crate::mm::futex_key(addr) };
     shared.map_or(Futex::Private { pid: cur().pid, addr }, Futex::Shared)
 }
 
@@ -491,7 +491,7 @@ fn release_vfork_parent() {
 
 pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let (argv, envp) = (user_strings(argv)?, user_strings(envp)?);
-    let (entry, sp) = exec::exec(user::cstr(path)?, argv, envp, false)?;
+    let (entry, sp) = exec::exec(user::path(path)?, argv, envp, false)?;
     // The process's other threads end (it keeps its pid), letting go of
     // the old space, now that the new one is active.
     let (me, pid) = (cur().tid, cur().pid);
@@ -516,12 +516,12 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = crate::user::read_u64(ptr);
+        let s = crate::user::read_struct::<u64>(ptr);
         if s == 0 {
             break;
         }
         // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        strings.push(user::string(s, 32 * 4096, E2BIG)?.to_vec());
+        strings.push(user::cstr(s, 32 * 4096, E2BIG)?.to_vec());
         ptr += 8;
     }
     Ok(strings)
@@ -622,7 +622,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
     let cmd = op & FUTEX_CMD_MASK as u32;
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
-            let word = u32::from_le_bytes(user::bytes(addr, 4).try_into().unwrap());
+            let word = user::read_struct::<u32>(addr);
             if word != val as u32 {
                 return Err(EAGAIN);
             }

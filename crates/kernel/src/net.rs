@@ -41,7 +41,7 @@ pub struct Socket {
     ty: u32,
     family: u32,
     /// The VMM's socket, with the network.
-    host: Option<u32>,
+    host_socket: Option<u32>,
     /// Its own address, once bound.
     local: Option<Vec<u8>>,
     /// The peer's address, once connected.
@@ -62,11 +62,11 @@ pub struct Socket {
 pub type SocketRef = Rc<RefCell<Socket>>;
 
 impl Socket {
-    fn new(ty: u32, family: u32, host: Option<u32>) -> Socket {
+    fn new(ty: u32, family: u32, host_socket: Option<u32>) -> Socket {
         Socket {
             ty,
             family,
-            host,
+            host_socket,
             local: None,
             peer: None,
             stream: None,
@@ -80,7 +80,7 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if let Some(host) = self.host {
+        if let Some(host) = self.host_socket {
             let _ = host::call(NET_CLOSE, host, &[]);
         }
     }
@@ -94,6 +94,16 @@ type Ports = BTreeMap<(u32, u16), Weak<RefCell<Socket>>>;
 static PORTS: Global<Ports> = Global::new(BTreeMap::new());
 /// Unix sockets bound to a path, by the socket file's inode.
 static UNIX: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+
+/// /etc/hosts and /etc/resolv.conf, in place of the image's, as docker
+/// writes them: localhost resolves (loopback is ours), and names go to
+/// docker's fallback resolvers, Google's, which are public, so the VMM's
+/// policy needs no exception for them.
+pub fn init() {
+    let hosts = b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n";
+    fs::replace_file(b"/etc", b"hosts", hosts);
+    fs::replace_file(b"/etc", b"resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
+}
 
 pub fn socket(domain: u64, ty: u64) -> Result<u64> {
     let (family, flags) = (domain as u32, ty as u32);
@@ -124,7 +134,7 @@ pub fn socket(domain: u64, ty: u64) -> Result<u64> {
 /// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC,
 /// which are O_NONBLOCK and O_CLOEXEC.
 fn install(socket: SocketRef, flags: u32) -> Result<u64> {
-    let node = fs::new_node(S_IFSOCK | 0o777, Kind::Inet(socket));
+    let node = fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket));
     let file = open_file(node, O_RDWR | flags & O_NONBLOCK);
     fd::install(file, 0, flags & O_CLOEXEC != 0)
 }
@@ -132,7 +142,7 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
 /// A sockaddr's port, and whether it is the guest's own address: a
 /// loopback address, or any address.
 fn parse(addr: &[u8]) -> Result<(u16, bool)> {
-    let family = u16::from_le_bytes(addr.get(..2).ok_or(EINVAL)?.try_into().unwrap());
+    let family = u16::from_le_bytes(*addr.first_chunk().ok_or(EINVAL)?);
     let ip = match (family as u32, addr.len()) {
         (AF_INET, 16..) => IpAddr::from(Ipv4Addr::from_octets(addr[4..8].try_into().unwrap())),
         (AF_INET6, 24..) => IpAddr::from(Ipv6Addr::from_octets(addr[8..24].try_into().unwrap())),
@@ -200,10 +210,8 @@ fn any(family: u32) -> Vec<u8> {
 
 /// An fd's socket, and whether it is non-blocking.
 fn socket_of(fd: u64) -> Result<(SocketRef, bool)> {
-    match peer(fd, 0)? {
-        Peer::Inet(s, nonblock) => Ok((s, nonblock)),
-        Peer::Pair(..) => Err(ENOTSOCK),
-    }
+    let Peer { end: End::Socket(socket), nonblock } = peer(fd, 0)? else { return Err(ENOTSOCK) };
+    Ok((socket, nonblock))
 }
 
 /// A socketpair's end (a pipe each way) is, to the calls that name
@@ -233,7 +241,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     if s.family == AF_UNIX {
-        let file = crate::file::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
+        let file = fs::lookup(AT_FDCWD as u64, unix_path(addr)?, true)?;
         let listener = UNIX.get().get(&file.borrow().ino).and_then(Weak::upgrade);
         let listening = |l: &SocketRef| !Rc::ptr_eq(l, &socket) && l.borrow().queue.is_some();
         let listener = listener.filter(listening).ok_or(ECONNREFUSED)?;
@@ -272,7 +280,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         }
         None => {
             let none = if own { ECONNREFUSED } else { ENETUNREACH };
-            host::call(NET_CONNECT, s.host.ok_or(none)?, &[addr]).0?;
+            host::call(NET_CONNECT, s.host_socket.ok_or(none)?, &[addr]).0?;
         }
     }
     s.peer = Some(addr.to_vec());
@@ -340,7 +348,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     if let Some(e) = s.error.take() {
         return Err(e);
     }
-    let host = s.host.ok_or(ENOTCONN)?;
+    let host = s.host_socket.ok_or(ENOTCONN)?;
     let mut got = 0;
     let mut from = Vec::new();
     // A stream's receive takes all there is, up to `out`, as Linux's:
@@ -371,7 +379,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
         let (addr, bytes) = data.split_at(4 + NET_ADDR_SIZE);
         out[got..got + n].copy_from_slice(&bytes[..n]);
         got += n;
-        let addr_len = u32::from_le_bytes(addr[..4].try_into().unwrap()) as usize;
+        let addr_len = u32::from_le_bytes(*addr.first_chunk().unwrap()) as usize;
         from = addr[4..4 + addr_len.min(NET_ADDR_SIZE)].to_vec();
         if n < max || got == out.len() || s.ty != SOCK_STREAM {
             break;
@@ -397,7 +405,7 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
         let n = stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
         return n.map(|n| n as u64);
     }
-    let host = s.host.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
+    let host = s.host_socket.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
     let room = IO_BUF_SIZE - REQUEST_HEAD - 4 - to.len();
     let bytes = &bytes[..bytes.len().min(room)];
     let to_len = (to.len() as u32).to_le_bytes();
@@ -410,24 +418,31 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
     }
 }
 
-/// What the send and receive calls work on: an internet socket, or a
-/// socketpair's end, which reads and writes as the file it is.
-/// (And whether a call that would block fails instead.)
-enum Peer {
-    Inet(SocketRef, bool),
-    Pair(FileRef, bool),
+/// What the send and receive calls work on, and whether a call that would
+/// block fails instead.
+struct Peer {
+    end: End,
+    nonblock: bool,
+}
+
+/// A socket, or a socketpair's end, which reads and writes as the file it
+/// is.
+enum End {
+    Socket(SocketRef),
+    Pair(FileRef),
 }
 
 fn peer(fd: u64, flags: u64) -> Result<Peer> {
-    let file = fd::file(fd)?;
+    let file = fd::get(fd)?;
     let open = file.borrow();
     let nonblock = open.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
     let node = open.node.borrow();
-    match &node.kind {
-        Kind::Inet(s) => Ok(Peer::Inet(s.clone(), nonblock)),
-        Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => Ok(Peer::Pair(file.clone(), nonblock)),
-        _ => Err(ENOTSOCK),
-    }
+    let end = match &node.kind {
+        Kind::Socket(s) => End::Socket(s.clone()),
+        Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => End::Pair(file.clone()),
+        _ => return Err(ENOTSOCK),
+    };
+    Ok(Peer { end, nonblock })
 }
 
 /// A socketpair's end's stream (`peer` found it one).
@@ -438,31 +453,33 @@ fn stream<T>(file: &FileRef, op: impl FnOnce(&Stream) -> T) -> T {
 }
 
 fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64) -> Result<u64> {
-    match peer {
-        Peer::Inet(s, nonblock) if flags as u32 & MSG_NOSIGNAL != 0 => {
-            send(s, bytes, to, *nonblock)
-        }
-        Peer::Inet(s, nonblock) => crate::signal::sigpipe(send(s, bytes, to, *nonblock)),
-        Peer::Pair(file, nonblock) => {
-            let sent = match stream(file, |s| s.send(bytes, files)) {
-                Err(BLOCK) if *nonblock => Err(EAGAIN),
-                r => r.map(|n| n as u64),
-            };
-            if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
-        }
-    }
+    let sent = match &peer.end {
+        End::Socket(s) => send(s, bytes, to, peer.nonblock),
+        End::Pair(file) => match stream(file, |s| s.send(bytes, files)) {
+            Err(BLOCK) if peer.nonblock => Err(EAGAIN),
+            r => r.map(|n| n as u64),
+        },
+    };
+    if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
 }
 
-/// A receive: how many bytes, the sender's address, and what was passed.
-fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>, fs::pipe::Passed)> {
-    match peer {
-        Peer::Inet(s, nonblock) => {
-            let (n, from) = recv(s, out, *nonblock)?;
-            Ok((n, from, Default::default()))
+/// A receive's bytes (`len`, in the buffer given), who sent them, and
+/// what was passed with them.
+struct Received {
+    len: u64,
+    from: Vec<u8>,
+    passed: fs::pipe::Passed,
+}
+
+fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<Received> {
+    match &peer.end {
+        End::Socket(s) => {
+            let (len, from) = recv(s, out, peer.nonblock)?;
+            Ok(Received { len, from, passed: Default::default() })
         }
-        Peer::Pair(file, nonblock) => match stream(file, |s| s.recv(out)) {
-            Some((n, passed)) => Ok((n as u64, Vec::new(), passed)),
-            None => Err(would_block(*nonblock)),
+        End::Pair(file) => match stream(file, |s| s.recv(out)) {
+            Some((n, passed)) => Ok(Received { len: n as u64, from: Vec::new(), passed }),
+            None => Err(would_block(peer.nonblock)),
         },
     }
 }
@@ -473,28 +490,27 @@ pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64)
 }
 
 pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let (n, from, _) = recv_from(&peer(fd, flags)?, user::bytes_mut(buf, len as usize))?;
+    let received = recv_from(&peer(fd, flags)?, user::bytes_mut(buf, len as usize))?;
     if addr != 0 {
-        write_addr(&from, addr, addr_len);
+        write_addr(&received.from, addr, addr_len);
     }
-    Ok(n)
+    Ok(received.len)
 }
 
 /// Write a sockaddr (or an option's value) for a caller with room for
 /// `*addr_len` bytes, as Linux does: truncated if need be, and `*addr_len`
 /// set to its full length.
 fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
-    let len = user::bytes_mut(addr_len, 4);
-    let room = u32::from_le_bytes(len[..].try_into().unwrap()) as usize;
+    let room = user::read_struct::<u32>(addr_len) as usize;
     let n = room.min(sockaddr.len());
     user::bytes_mut(addr, n).copy_from_slice(&sockaddr[..n]);
-    len.copy_from_slice(&(sockaddr.len() as u32).to_le_bytes());
+    user::bytes_mut(addr_len, 4).copy_from_slice(&(sockaddr.len() as u32).to_le_bytes());
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let name = match peer(fd, 0)? {
-        Peer::Pair(..) => UNNAMED.to_vec(),
-        Peer::Inet(socket, _) => socket.borrow().peer.clone().ok_or(ENOTCONN)?,
+    let name = match peer(fd, 0)?.end {
+        End::Pair(_) => UNNAMED.to_vec(),
+        End::Socket(socket) => socket.borrow().peer.clone().ok_or(ENOTCONN)?,
     };
     write_addr(&name, addr, addr_len);
     Ok(0)
@@ -504,12 +520,12 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// the peer's form: an IPv6 socket connected to an IPv4 address has an
 /// IPv4-mapped one (glibc's getaddrinfo asserts it, sorting addresses).
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    let socket = match peer(fd, 0)? {
-        Peer::Pair(..) => {
+    let socket = match peer(fd, 0)?.end {
+        End::Pair(_) => {
             write_addr(&UNNAMED, addr, addr_len);
             return Ok(0);
         }
-        Peer::Inet(socket, _) => socket,
+        End::Socket(socket) => socket,
     };
     let s = socket.borrow();
     let local = s.local.clone().unwrap_or_else(|| {
@@ -534,18 +550,18 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
         let (rd, wr) = (how as u32 != SHUT_WR, how as u32 != SHUT_RD);
         drop(Stream { rx: stream.rx.take_if(|_| rd), tx: stream.tx.take_if(|_| wr) });
     };
-    match peer(fd, 0)? {
-        Peer::Pair(file, _) => {
+    match peer(fd, 0)?.end {
+        End::Pair(file) => {
             if let Kind::Pipe(stream) = &mut file.borrow().node.borrow_mut().kind {
                 close(stream);
             }
         }
-        Peer::Inet(socket, _) => {
+        End::Socket(socket) => {
             let mut s = socket.borrow_mut();
             if let Some(stream) = &mut s.stream {
                 close(stream);
             } else {
-                let host = s.host.ok_or(ENOTCONN)?;
+                let host = s.host_socket.ok_or(ENOTCONN)?;
                 host::call(NET_SHUTDOWN, host, &[&(how as u32).to_le_bytes()]).0?;
             }
         }
@@ -558,18 +574,18 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 /// SO_PASSCRED: its reads then come with the sender's credentials (Chrome
 /// sets it, and finds a zygote child's pid so).
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let socket = match peer(fd, 0)? {
-        Peer::Inet(socket, _) => socket,
-        Peer::Pair(file, _) => {
+    let socket = match peer(fd, 0)?.end {
+        End::Socket(socket) => socket,
+        End::Pair(file) => {
             if (level as u32, name as u32) == (SOL_SOCKET, SO_PASSCRED) && len >= 4 {
-                let on = u32::from_le_bytes(user::bytes(val, 4).try_into().unwrap()) != 0;
+                let on = user::read_struct::<u32>(val) != 0;
                 stream(&file, |s| s.rx.as_ref().map(|rx| rx.borrow_mut().passcred = on));
             }
             return Ok(0);
         }
     };
     if len >= 4 {
-        let value = u32::from_le_bytes(user::bytes(val, 4).try_into().unwrap());
+        let value = user::read_struct::<u32>(val);
         socket.borrow_mut().options.insert((level as u32, name as u32), value);
     }
     Ok(0)
@@ -579,11 +595,11 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// error, since connecting finishes at once).
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let key = (level as u32, name as u32);
-    let value = match peer(fd, 0)? {
-        Peer::Pair(..) if key == (SOL_SOCKET, SO_TYPE) => SOCK_STREAM,
-        Peer::Pair(..) => 0,
-        Peer::Inet(s, _) if key == (SOL_SOCKET, SO_TYPE) => s.borrow().ty,
-        Peer::Inet(s, _) => s.borrow().options.get(&key).copied().unwrap_or(0),
+    let value = match peer(fd, 0)?.end {
+        End::Pair(_) if key == (SOL_SOCKET, SO_TYPE) => SOCK_STREAM,
+        End::Pair(_) => 0,
+        End::Socket(s) if key == (SOL_SOCKET, SO_TYPE) => s.borrow().ty,
+        End::Socket(s) => s.borrow().options.get(&key).copied().unwrap_or(0),
     };
     write_addr(&value.to_le_bytes(), val, len);
     Ok(0)
@@ -592,7 +608,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// Whether `socket` can be read (or accepted from), and written, now.
 pub fn ready(socket: &SocketRef) -> (bool, bool) {
     let s = socket.borrow();
-    let host = match (&s.stream, &s.queue, s.host) {
+    let host = match (&s.stream, &s.queue, s.host_socket) {
         (Some(stream), ..) => return stream.ready(),
         (_, Some(queue), _) => return (!queue.is_empty(), false),
         (.., Some(host)) => host,
@@ -602,7 +618,7 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
     let no_wait = 0u64.to_le_bytes();
     let want = [&no_wait[..], &host.to_le_bytes(), &(POLLIN | POLLOUT).to_le_bytes()];
     let (_, events) = host::call(NET_WAIT, 0, &want);
-    let events = ready_for(u32::from_le_bytes(events[..4].try_into().unwrap()));
+    let events = ready_for(u32::from_le_bytes(*events.first_chunk().unwrap()));
     socket.borrow_mut().awaited = (POLLIN | POLLOUT) & !events;
     (events & POLLIN != 0, events & POLLOUT != 0)
 }
@@ -621,7 +637,7 @@ pub fn wait(timeout: Option<u64>) -> Option<u64> {
         .filter_map(Weak::upgrade)
         .filter_map(|socket| {
             let s = socket.borrow();
-            let (host, events) = (s.host, s.awaited);
+            let (host, events) = (s.host_socket, s.awaited);
             drop(s);
             (events != 0).then_some((socket, host?, events))
         })

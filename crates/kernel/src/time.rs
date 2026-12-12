@@ -23,10 +23,11 @@ pub fn init(wall: u64) {
     *WALL_NS.get() = wall;
 }
 
-/// A network or stdin answer came at `host` (ns since 1970).
-pub fn sync(host: u64) {
+/// A network or stdin answer came at `host_ns` (ns since 1970): the wall
+/// clock moves on to it, if behind.
+pub fn catch_up_wall(host_ns: u64) {
     let wall = WALL_NS.get();
-    *wall = (*wall).max(host.saturating_sub(now()));
+    *wall = (*wall).max(host_ns.saturating_sub(now()));
 }
 
 /// Virtual time since boot now, without advancing it.
@@ -40,8 +41,8 @@ pub fn jump_to(when: u64) {
     *now = (*now).max(when);
 }
 
-/// Virtual time since boot, advancing it.
-pub fn now_ns() -> u64 {
+/// Virtual time since boot, advanced by a read's 1 µs first.
+pub fn tick() -> u64 {
     *NOW_NS.get() += 1000;
     *NOW_NS.get()
 }
@@ -54,18 +55,18 @@ static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    now_ns() + xorshift(NOISE.get()) % 1000
+    tick() + xorshift(NOISE.get()) % 1000
 }
 
 /// The wall clock now, in ns since 1970 (a file's times).
 pub fn wall_ns() -> i64 {
-    (now_ns() + *WALL_NS.get()) as i64
+    (tick() + *WALL_NS.get()) as i64
 }
 
 /// A timespec at `addr`, in nanoseconds.
 pub fn timespec(addr: u64) -> u64 {
-    let [secs, ns] = pair(addr);
-    secs * SEC + ns
+    let t: timespec = user::read_struct(addr);
+    t.tv_sec as u64 * SEC + t.tv_nsec as u64
 }
 
 /// A timeout's timespec at `addr`, or none (NULL: wait for good).
@@ -75,13 +76,8 @@ pub fn timeout(addr: u64) -> Option<u64> {
 
 /// A timeval (seconds, microseconds) at `addr`, in nanoseconds.
 pub fn timeval(addr: u64) -> u64 {
-    let [secs, us] = pair(addr);
-    secs * SEC + us * 1000
-}
-
-fn pair(addr: u64) -> [u64; 2] {
-    let t = user::bytes(addr, 16);
-    [&t[..8], &t[8..]].map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    let t: timeval = user::read_struct(addr);
+    t.tv_sec as u64 * SEC + t.tv_usec as u64 * 1000
 }
 
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or with
@@ -100,7 +96,7 @@ fn offset(clock: u32) -> u64 {
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = now_ns() + offset(clock as u32);
+    let ns = tick() + offset(clock as u32);
     user::write_u64s(ts, &[ns / SEC, ns % SEC]);
     Ok(0)
 }
