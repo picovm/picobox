@@ -51,8 +51,10 @@ fn trace_only_when_asked() {
 
 /// A trace's line joins its journal: cat's two sendfiles from stdin, at
 /// positions 0 and 1, are the journal's responses 0 and 1 (its 3 bytes,
-/// then the end); each line has the instructions it took, and
-/// `--trace=summary` counts the two as one row.
+/// then the end); each line has the instructions it took (each its own,
+/// not a count so far), and `--trace=summary`'s row for them has the two
+/// lines and the sum of their instructions (the same every run). A replay
+/// of the journal cut short says where the guest was when it failed.
 #[test]
 fn a_trace_line_joins_its_journal() {
     let image = pinned("busybox");
@@ -67,17 +69,34 @@ fn a_trace_line_joins_its_journal() {
     };
     let trace = traced("--trace");
     let lines = trace.lines().map(|l| l.split(' ').collect::<Vec<_>>());
-    let sendfiles: Vec<Vec<&str>> = lines.filter(|w| w[3] == "sendfile").collect();
+    let sendfiles: Vec<Vec<&str>> = lines.filter(|w| w.get(3) == Some(&"sendfile")).collect();
     let joined: Vec<(&str, &str)> = sendfiles.iter().map(|w| (w[0], w[8])).collect();
     assert_eq!(joined, [("0", "0x3"), ("1", "0x0")], "{trace}");
-    assert!(sendfiles.iter().all(|w| w[9] == "ins" && w[10].parse::<u64>().unwrap() > 0));
+    assert!(sendfiles.iter().all(|w| w[9] == "ins"), "{trace}");
+    let spent: Vec<u64> = sendfiles.iter().map(|w| w[10].parse().unwrap()).collect();
+    assert!(spent.iter().all(|&n| (1..100_000).contains(&n)), "{trace}");
     let shown = nook(&["journal", "-v", journal]);
     let responses: Vec<Vec<&str>> = shown.lines().map(|l| l.split_whitespace().collect()).collect();
     let recvs: Vec<(&str, &str)> = responses.iter().map(|w| (w[0], w[5])).collect();
     assert_eq!((responses[0][2], recvs), ("RECV", vec![("0", "3"), ("1", "0")]), "{shown}");
+    let cut = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined-cut.nook"));
+    // The journal less its last record: each a length (u32), then its bytes.
+    let mut bytes = std::fs::read(journal).unwrap();
+    let (mut at, mut last) = (0, 0);
+    while at < bytes.len() {
+        last = at;
+        at += 4 + u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    }
+    bytes.truncate(last);
+    std::fs::write(cut, bytes).unwrap();
+    let replayed = nook_command().args(["replay", cut]).output().unwrap();
+    let failed = String::from_utf8(replayed.stderr).unwrap();
+    assert!(failed.contains("nook: where the guest was:\nkvm_regs {"), "{failed}");
+    assert!(failed.contains("asked for input past its end"), "{failed}");
     fresh(journal);
     let summary = traced("--trace=summary");
-    assert!(summary.lines().any(|l| l.starts_with("sendfile 2 ")), "{summary}");
+    let row = format!("sendfile 2 {}", spent.iter().sum::<u64>());
+    assert!(summary.lines().any(|l| l == row), "{row}: {summary}");
 }
 
 /// A profiled run is the run unprofiled: its output, trace, and guest

@@ -11,7 +11,9 @@
 //! what the line says from guest memory. The kernel runs unmodified and
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
-//! (build.rs).
+//! (build.rs). Or, summed up (`--trace=summary`), a row per syscall at the
+//! end. And where a failed run's guest was (`report`). docs/debugging.md
+//! has all three.
 
 use crate::Vm;
 use kernook_abi::*;
@@ -144,7 +146,8 @@ impl<'a> Trace<'a> {
         let spent = instructions - entry.instructions;
         if let Some(summary) = &mut self.summary {
             let (lines, sum) = summary.entry(name(entry.nr)).or_default();
-            (*lines, *sum) = (*lines + 1, *sum + spent);
+            *lines += 1;
+            *sum += spent;
         } else if let Some(line) = line(vm, &entry, frame, spent, &mut self.allocs_before) {
             writeln!(self.out, "{line}")?;
         }
@@ -157,7 +160,7 @@ impl<'a> Trace<'a> {
         let Some(summary) = self.summary else { return Ok(()) };
         let mut rows: Vec<_> = summary.into_iter().collect();
         rows.sort_by_key(|(_, (_, instructions))| std::cmp::Reverse(*instructions));
-        writeln!(self.out, "syscall calls instructions")?;
+        writeln!(self.out, "syscall lines instructions")?;
         for (name, (lines, instructions)) in rows {
             writeln!(self.out, "{name} {lines} {instructions}")?;
         }

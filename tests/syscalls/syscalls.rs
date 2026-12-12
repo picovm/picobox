@@ -273,7 +273,7 @@ fn a_report_names_where_the_kernel_is() {
     let report = host::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in kernook_kernel::handle_syscall\n");
-    assert!(report.ends_with(&named), "{report}");
+    assert!(report.ends_with(&named), "{report} (llvm-addr2line, LLVM's, names it)");
 }
 
 /// A trace's line shows the result of its own thread's syscall, when the

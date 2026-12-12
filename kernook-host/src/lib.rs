@@ -148,13 +148,16 @@ pub fn run_with(
         if failed && let Ok(report) = profile::report(vm) {
             eprint!("nook: where the guest was:\n{report}");
         }
-        match ran? {
-            Ran::Probe(at) if let Some(trace) = &mut trace => trace.hit(vm, at, host.responses)?,
-            Ran::Signal if let Some(profile) = &mut profile => profile.sample(vm)?,
-            Ran::Signal => {}
+        match ran {
+            Ok(Ran::Probe(at)) if let Some(trace) = &mut trace => {
+                trace.hit(vm, at, host.responses)?
+            }
+            Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,
+            Ok(Ran::Signal) => {}
             ran => {
+                // A failed run's summary too: it is the one to look at.
                 trace.map(Trace::finish).transpose()?;
-                return Ok(ran);
+                return ran;
             }
         }
     }

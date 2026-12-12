@@ -214,9 +214,11 @@ each syscall it doesn't implement (`missing syscall N`) and each `/proc`
 or `/sys` path that isn't there (`missing /proc/...`); most programs
 carry on without them. Without `--log` the kernel doesn't send it at all.
 `--trace` (on `nook run` and `nook replay`) prints a line per syscall
-(virtual time in ns, thread, number, three arguments, result), for a run
-that hangs or spins: the VMM reads them from outside, so the kernel and
-the run are the same traced or not, and any journal replays with it.
+(the journal's position, virtual time in ns, thread, name, three
+arguments, result, guest instructions), for a run that hangs or spins,
+and `--trace=summary` a row per syscall at the end: the VMM reads them
+from outside, so the kernel and the run are the same traced or not, and
+any journal replays with it (`docs/debugging.md`, with the benchmark harness).
 
 ## How it works
 
