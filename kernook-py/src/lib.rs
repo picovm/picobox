@@ -158,14 +158,7 @@ impl Env {
     /// The environment's checkpoint, to the new file `path`, which
     /// `restore` starts from (a recorded environment's).
     fn checkpoint(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
-        let written = py.detach(|| match self.env.checkpoint_to(&path) {
-            Ok(()) => Ok(()),
-            Err(e) => match e.downcast::<io::Error>() {
-                Ok(e) => Err(*e),
-                Err(e) => Err(io::Error::other(e.to_string())),
-            },
-        });
-        written.map_err(ended)
+        py.detach(|| self.env.checkpoint_to(&path)).map_err(ended)
     }
 
     /// End the environment, its command with it.

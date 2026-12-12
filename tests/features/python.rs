@@ -57,6 +57,11 @@ started.stop()
 snapshot.drop()
 checkpoint = os.path.join(dir, "checkpoint")
 env.checkpoint(checkpoint)
+try:
+    env.checkpoint(checkpoint)
+    raise AssertionError("a checkpoint written over")
+except kernook.Error as e:
+    assert "exists" in str(e), e
 with kernook.restore(checkpoint) as restored:
     assert restored.exec(["test", "-f", "/made"]).exit_code == 1
 r = env.exec(["sh", "-c", forged])

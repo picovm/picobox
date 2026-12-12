@@ -1047,18 +1047,20 @@ impl Env {
     }
 
     /// `checkpoint` to `file`, a new one as a journal is (it may be one):
-    /// `nook checkpoint`'s. A file left by a failure is removed.
-    pub fn checkpoint_to(&self, file: &Path) -> Result<(), Box<dyn Error>> {
+    /// `nook checkpoint`'s. A file left by a failure is removed. One there
+    /// already is an error of kind Other (not AlreadyExists, which the
+    /// binding would raise as FileExistsError, not kernook.Error).
+    pub fn checkpoint_to(&self, file: &Path) -> io::Result<()> {
         if file.exists() {
             let exists =
                 format!("{} exists: a checkpoint is written to a new name", file.display());
-            return Err(exists.into());
+            return Err(io::Error::other(exists));
         }
         let written = self.checkpoint(&mut private_file(file)?);
         if written.is_err() {
             let _ = fs::remove_file(file);
         }
-        Ok(written?)
+        written
     }
 
     /// End the environment (`stop`).
