@@ -14,7 +14,7 @@
 use crate::file::FileRef;
 use crate::fs::{self, Kind};
 use crate::net::Outbound;
-use crate::pipe::{Ends, Pipe};
+use crate::pipe::{self, Ends, Pipe};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -29,8 +29,8 @@ use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_CMSG_CLOEXEC, MSG_CTRUNC, MSG_DONTWAIT,
     MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_RDWR, SHUT_WR, SO_ERROR,
-    SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
+    SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM,
+    SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
 };
 
 pub struct Socket {
@@ -293,7 +293,8 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 }
 
 /// SO_TYPE is the type; SO_ERROR how a non-blocking connect went (else
-/// none); any other option reads as set, or 0.
+/// none); SO_SNDBUF, never set, a connection's room (Thunderbird's IPC
+/// aborts on 0); any other option reads as set, or 0.
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -313,6 +314,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             return Ok(0);
         }
         (SOL_SOCKET, SO_TYPE) => s.ty,
+        (SOL_SOCKET, SO_SNDBUF) => s.options.get(&key).copied().unwrap_or(pipe::CAPACITY as u32),
         _ => s.options.get(&key).copied().unwrap_or(0),
     };
     mm::write_with_len(&value.to_le_bytes(), val, len)?;

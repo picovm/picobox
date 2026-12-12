@@ -1,7 +1,8 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
 //! the legacy epoll_create too; a blocked epoll_wait woken by a write or
 //! another thread's epoll_ctl, a host socket's too: the argument
-//! is a host server's port), an eventfd, a socketpair, a poll timeout, a
+//! is a host server's port), an eventfd, a socketpair (its SO_TYPE and
+//! SO_SNDBUF read back), a poll timeout, a
 //! pipe whose reader has gone, and hundreds of fds watched, some closed.
 
 #![no_std]
@@ -11,8 +12,8 @@ use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
     AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_RDWR,
-    SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    TCP_NODELAY,
+    SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_SNDBUF, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM,
+    SOL_SOCKET, TCP_NODELAY,
 };
 use guest::{println, syscall3, syscall4};
 
@@ -255,6 +256,20 @@ fn main() -> u64 {
         0,
     );
     println!("SO_TYPE {r}: {}", ty == SOCK_STREAM);
+    // SO_SNDBUF never set reads as some room, not 0: Thunderbird's IPC
+    // aborts on 0 (Gecko's CHECK(buf_len > 0)).
+    let (mut room, mut room_len) = (0u32, 4u32);
+    let (level, name) = (SOL_SOCKET as u64, SO_SNDBUF as u64);
+    let r = guest::syscall6(
+        __NR_getsockopt,
+        a,
+        level,
+        name,
+        &raw mut room as u64,
+        &raw mut room_len as u64,
+        0,
+    );
+    println!("SO_SNDBUF {r}: some room {}", room > 0);
     // An option set on an end, and an end shut for writing, still open: the
     // other reads its end (Chrome's sandbox host does both).
     let one = 1u32;
