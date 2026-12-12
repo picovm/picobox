@@ -177,12 +177,15 @@ pub enum Event<'a> {
 /// their count is an index (`Replay::until`), such as after the commands
 /// so far of a journal still being written.
 pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
-    std::iter::from_fn(move || {
-        let bytes = field(&mut events).ok()?;
-        Some(match timeout_channels(bytes) {
-            Some(channels) => Event::Timeout(channels),
-            None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
-        })
+    std::iter::from_fn(move || event(&mut events).ok())
+}
+
+/// The next event of `events` (a `field`), or why there is none whole.
+pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
+    let bytes = field(events)?;
+    Ok(match timeout_channels(bytes) {
+        Some(channels) => Event::Timeout(channels),
+        None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
     })
 }
 
@@ -325,18 +328,8 @@ pub(crate) fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 
 /// The channel count a POLL's own timeout's event holds (`timed_out`), if
 /// `event` is one: 4 bytes, shorter than any response's head.
-pub(crate) fn timeout_channels(event: &[u8]) -> Option<u32> {
+fn timeout_channels(event: &[u8]) -> Option<u32> {
     event.try_into().ok().map(u32::from_le_bytes)
-}
-
-/// The bytes a POLL's own timeout's event stands for (`timed_out`):
-/// nothing ready on its `channels`, no host time. A POLL awaiting another
-/// count fails replay's `fits`; a call other than a POLL, given a POLL's
-/// on channel 0 still, fails as another call.
-pub(crate) fn timeout_event(channels: u32) -> Vec<u8> {
-    let mut event = vec![0; RESPONSE_HEAD + channels as usize * size_of::<u32>()];
-    Response { op: POLL, channel: 0, result: 0, time: 0 }.write(&mut event);
-    event
 }
 
 pub(crate) fn diverged(what: &str) -> io::Error {

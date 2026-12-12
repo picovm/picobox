@@ -38,8 +38,7 @@ const GIVE_BACK_AFTER_MS: i32 = 10_000;
 /// error and nothing ready, which a POLL answers only once its timeout
 /// passed (a zero one's look finding nothing too). The guest can predict
 /// it, so it carries no host time, and a journal holds it as its channel
-/// count alone, which a replay makes a response again
-/// (`journal::timeout_event`).
+/// count alone, which a replay makes a response again (`Replay::respond`).
 pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let poll_done = matches!(call, Hypercall::Poll { .. }) && result == 0;
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned

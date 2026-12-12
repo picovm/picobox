@@ -6,11 +6,10 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
-use crate::journal::{call_name, diverged, field, parse, timeout_channels, timeout_event};
+use crate::journal::{Event, call_name, diverged, event, field, parse};
 use picobox_abi::*;
 use picobox_vmm::live::HostIo;
 use picobox_vmm::{Responder, Then};
-use std::borrow::Cow;
 use std::error::Error;
 use std::io;
 
@@ -80,7 +79,9 @@ impl<H: HostIo> Responder for Replay<'_, H> {
     /// world isn't there); its op and channel must be the call's, and it
     /// must fit the call (`fits`), or the run diverged (or the journal is
     /// corrupted). A POLL's own timeout's
-    /// event, its channel count, is made a response here (`timeout_event`).
+    /// event, its channel count, stands for its response: nothing ready on
+    /// so many channels, no host time (a POLL awaiting another count fails
+    /// `fits`; another call, given a POLL's on channel 0, fails as one).
     fn respond(
         &mut self,
         call: Hypercall,
@@ -90,12 +91,15 @@ impl<H: HostIo> Responder for Replay<'_, H> {
         if self.events.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
-        let event = field(&mut self.events)?;
-        let bytes: Cow<[u8]> = match timeout_channels(event) {
-            Some(channels) => timeout_event(channels).into(),
-            None => event.into(),
+        let nothing_ready;
+        let (got, recorded) = match event(&mut self.events)? {
+            Event::Response(got, recorded) => (got, recorded),
+            Event::Timeout(channels) => {
+                nothing_ready = vec![0; channels as usize * size_of::<u32>()];
+                (Response { op: POLL, channel: 0, result: 0, time: 0 }, &nothing_ready[..])
+            }
         };
-        let (asked, got) = (Response::to(&call, 0, 0), Response::read(&bytes));
+        let asked = Response::to(&call, 0, 0);
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let at = self.at;
             let asked = call_name(asked.op, asked.channel);
@@ -104,7 +108,6 @@ impl<H: HostIo> Responder for Replay<'_, H> {
                 "event {at}: the run asked {asked}, the recording's response was {got}"
             )));
         }
-        let recorded = &bytes[RESPONSE_HEAD..];
         if !fits(&call, &got, recorded.len()) {
             let at = self.at;
             let why =
