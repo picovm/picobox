@@ -222,10 +222,8 @@ pub fn hypercall(
         }
         _ => {
             let data = &mut shared.response[RESPONSE_HEAD..];
-            let (response, _, then) = responder.respond(call, data, &mut || {
-                memory.give_back(libc::MADV_FREE);
-                memory.give_back_top();
-            })?;
+            let give_back = &mut || memory.give_back(libc::MADV_FREE);
+            let (response, _, then) = responder.respond(call, data, give_back)?;
             (response, then)
         }
     };
