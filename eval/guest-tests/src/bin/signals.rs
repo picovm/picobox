@@ -362,11 +362,16 @@ fn main() -> u64 {
     let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
     syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_UNBLOCK, chld);
+    let nap = || {
+        let ten_ms = [0u64, 10_000_000];
+        syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    };
     let interrupted = |write: bool| {
         let mut fds = [0u32; 2];
         syscall6(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0, 0, 0, 0);
         let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
         if pid == 0 {
+            nap(); // the parent blocked first
             if write {
                 guest::write(fds[1] as u64, b"x");
             }
@@ -383,6 +388,7 @@ fn main() -> u64 {
     let ready = interrupted(true);
     let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
+        nap();
         guest::exit(0);
     }
     let (one, mut rem) = ([1u64, 0], [0u64; 2]);
