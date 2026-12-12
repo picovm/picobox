@@ -192,9 +192,11 @@ since the heap's allocations come in one order), a socket its own
 (`S_IFSOCK` 0777, its address too, its link `socket:[N]`), an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
-or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's,
-but a socket's, which Linux's sockfs takes, succeeds and keeps nothing
-(logged, a known difference from Linux).
+or time (`fchmod`, `fchown`, `futimens`) is an eventfd's or an epoll's
+`EOPNOTSUPP`, as Linux's anonymous inode's; a channel's, a pipe's, a
+socket's, or a terminal end's, which Linux's pipefs, sockfs, and devpts
+take, succeeds and keeps nothing (logged, a known difference from Linux: GNU `touch -`
+sets stdout's time).
 An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its

@@ -659,16 +659,20 @@ fn changeable(inode: InodeRef) -> Result<InodeRef> {
     Ok(inode)
 }
 
-/// `record_at`'s for an fd. A socket's mode, ids, and time change on
-/// Linux (its sockfs inode's), and aren't kept here: the call changes an
-/// inode made for it alone, logged.
+/// `record_at`'s for an fd. An object's mode, ids, and time change on
+/// Linux (a pipe's pipefs inode's, a socket's sockfs one's, a terminal's
+/// /dev/pts/N's), and aren't kept here: the call changes an inode made
+/// for it alone, logged (GNU `touch -` sets stdout's time). An eventfd's
+/// or an epoll's is EOPNOTSUPP, as Linux's anonymous inode.
 fn record_of(fd: u64) -> Result<InodeRef> {
     let file = fd::file(fd)?;
-    if let Target::Socket(_) = file.borrow().target {
-        crate::missing!("a socket's mode, ids, or time (not kept)");
-        return Ok(pseudo::as_inode(file));
+    if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
+        return Err(EOPNOTSUPP);
     }
-    file.borrow().inode().cloned().ok_or(EOPNOTSUPP)
+    if file.borrow().inode().is_none() {
+        crate::missing!("an object's mode, ids, or time (not kept)");
+    }
+    Ok(pseudo::as_inode(file))
 }
 
 /// What stat says of inode `ino`.
