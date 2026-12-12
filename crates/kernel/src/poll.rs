@@ -16,6 +16,7 @@ use alloc::rc::{Rc, Weak};
 
 use core::cell::RefCell;
 use core::mem::offset_of;
+use kernook_abi::read_head;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -31,24 +32,21 @@ fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// `timeout` ns (if any).
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
-    // EFAULT before the ask, which reads them all, and not past a bad one.
+    // Checked once, EFAULT before the ask, then read and written in place:
+    // a mapping's search per field was most of a poll's cost.
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
-    user::bytes(fds, len)?;
-    let at = |i| fds + i * size_of::<pollfd>() as u64;
-    net_host::ask((0..count).filter_map(|i| {
-        let p: pollfd = user::read_struct(at(i)).ok()?;
-        fd::get(p.fd as u64).ok()?.borrow().channel()
-    }));
+    let fds = user::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
+    let channel = |p: &[u8; _]| fd::get(read_head::<pollfd>(p).fd as u64).ok()?.borrow().channel();
+    net_host::ask(fds.iter().filter_map(channel));
     let mut found = 0;
-    for i in 0..count {
-        let at = at(i);
-        let p: pollfd = user::read_struct(at)?;
-        let events = p.events as u16 as u32;
-        let revents = match p.fd {
+    for p in fds {
+        let pollfd { fd, events, .. } = read_head(p);
+        let events = events as u16 as u32;
+        let revents = match fd {
             ..0 => 0,
             fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & f.borrow().ready()),
         };
-        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16))?;
+        p[offset_of!(pollfd, revents)..].copy_from_slice(&(revents as i16).to_le_bytes());
         if revents != 0 {
             found += 1;
         }

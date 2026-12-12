@@ -54,6 +54,8 @@ fn main() -> u64 {
     guest::write(w, b"x");
     println!("after a write: {:?}", poll(ep));
     println!("still readable: {:?}", poll(ep)); // level-triggered
+    // Ready: poll writes revents, after the events it leaves alone.
+    println!("poll, readable: {}, events and revents {:?}", poll_ms(0), &pfd[4..]);
     // Two ready at once, each its own struct epoll_event (sorted: the order
     // is Linux's ready list's).
     add(ep, w, EPOLLOUT, 8);
