@@ -220,12 +220,20 @@ fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::
     }
 }
 
+/// How long `stop` waits for `Taken` before it kills the server. Ten
+/// seconds, not one: at load 23-38 a healthy server sometimes missed a
+/// second and was killed, its journal possibly cut short
+/// (`stop_waits_for_the_journal`), and recordings stop environments on a
+/// loaded host. A command that never ends costs its harness these
+/// seconds once.
+const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// End the environment or snapshot at `socket` (`Env::stop`,
 /// `Snapshot::stop`), returning once its journal is whole and its socket
 /// gone (its VM torn down after), or the snapshot's memory freed. An
 /// environment busy with a command that never ends (a harness gave up on
 /// it), or whose journal's reader stalls before the stop's own response
-/// is written, never takes the request: after a second without `Taken`,
+/// is written, never takes the request: after `TAKEN_WITHIN` without `Taken`,
 /// its process is killed, and the stop fails: its journal may be cut
 /// short. One that took it is waited for however long it
 /// takes (its journal's end slow to write), and fails if it ends without
@@ -233,7 +241,7 @@ fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::
 fn stop(socket: &Path) -> io::Result<()> {
     let mut s = ask(socket, Ask::Stop)?;
     let server = peer(&s)?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    s.set_read_timeout(Some(TAKEN_WITHIN))?;
     match read_message(&mut s) {
         Ok(_) => {
             s.set_read_timeout(None)?;
@@ -256,7 +264,8 @@ fn stop(socket: &Path) -> io::Result<()> {
             let _ = unpublish(socket);
             let name = name_of(socket);
             let why = format!(
-                "{name} didn't take the stop within a second and was killed; its journal may be cut short"
+                "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
+                TAKEN_WITHIN.as_secs()
             );
             Err(io::Error::other(why))
         }

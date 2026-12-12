@@ -526,14 +526,14 @@ fn stop_a_busy_environment() {
     assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
     pbox_command().args(["stop", &id]).status().unwrap();
     // At stop's answer the name is free and the socket gone; the process
-    // exits after, in KVM's teardown (15-20 ms; running.md), so within a
-    // second. Under B a busy step is cancelled once its client goes, so
-    // its stop is an idle one.
+    // exits after, in KVM's teardown (15-20 ms idle; running.md), given
+    // five seconds: at load 20-38 it took over one. Under B a busy step
+    // is cancelled once its client goes, so its stop is an idle one.
     let socket = picobox_host::store::data_dir().join(format!("run/{}.sock", id.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, ours.
-    let ready = unsafe { libc::poll(&mut exited, 1, 1000) };
+    let ready = unsafe { libc::poll(&mut exited, 1, 5000) };
     // SAFETY: our fd, not used after.
     unsafe { libc::close(pidfd) };
     assert_eq!(ready, 1, "its VM is left running");
@@ -690,10 +690,10 @@ fn a_failed_stop_fails() {
     std::fs::remove_file(&read).unwrap();
 }
 
-/// A stop the environment can't take within its second, killed then,
-/// fails: its journal is cut short. Here the journal's FIFO is full and
-/// nobody reads it during the stop, so the stop's own POLL response
-/// waits to be written, before the server takes the request.
+/// A stop the environment can't take within its ten seconds, killed
+/// then, fails: its journal is cut short. Here the journal's FIFO is
+/// full and nobody reads it during the stop, so the stop's own POLL
+/// response waits to be written, before the server takes the request.
 #[test]
 fn a_killed_stop_fails() {
     use std::os::fd::AsRawFd;
@@ -704,6 +704,7 @@ fn a_killed_stop_fails() {
     let stop = pbox_command().args(["stop", &name]).output().unwrap();
     let why = String::from_utf8_lossy(&stop.stderr);
     assert!(!stop.status.success() && why.contains("cut short"), "{}: {why}", stop.status);
+    assert!(why.contains("within 10 s"), "{why}");
     std::fs::remove_file(&fifo).unwrap();
 }
 

@@ -319,8 +319,9 @@ request (a known gap), until `pbox stop` kills it. What a background job
 writes to the console between commands goes to the next command's output. A command a
 client gave up on (a harness's timeout) is cancelled (above); one whose
 client waits and that never ends (a server,
-a loop) would hold the environment, so `pbox stop` gives an environment a
-second to take its request and then kills its process (the socket's
+a loop) would hold the environment, so `pbox stop` gives an environment ten
+seconds to take its request (`TAKEN_WITHIN`: a second was missed by
+healthy servers at load 23-38, their journals cut short) and then kills its process (the socket's
 owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
 process that took its pid; the serving process binds it, not the `pbox run
 -d` that exits once it is up): a harness that times out a step can
@@ -372,7 +373,7 @@ message, then reads the reply until the server closes:
 | branch | `b` | the copy's name (its socket `<name>.sock`); nothing if the branch failed |
 | snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
-| stop | `s` | `t` once the server takes it (a server that doesn't within a second is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
+| stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
 init as they are (`Server::take_from_client`): the `EXEC` first, then each
@@ -512,7 +513,7 @@ stays for the next:
   (of a restore's or a replay's, as the checkpoint or the index left it).
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
-  after `stop`'s second),
+  after `stop`'s ten seconds),
   and a branch of the snapshot before the step goes on in its place,
   with a new name. Not a restore in place, keeping the name.
 - **checkpoint** (`Snapshot::checkpoint`, `pbox checkpoint <snapshot>
