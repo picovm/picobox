@@ -1,7 +1,8 @@
 //! Journals: what a run took in, to replay it. A journal is the abi's
-//! messages to the guest in order, and nothing from it: first a header,
-//! `H` and its fields, each a length (u32) and the bytes: what ran and
-//! when, and from where (see `Header`); then each answer from outside
+//! messages to the guest in order, and nothing from it: first a header, a
+//! length (u32) and the bytes: the image's name, NUL-ended, then the boot
+//! block the guest is handed first (abi's bytes: what ran, when, with
+//! which seed; `header_record`); then each answer from outside
 //! (`Host::call`'s, all that comes in, stdin and the network, with the
 //! host's time where something came, `time.md`), as written into the
 //! hypercall buffer, a length (u32) and those bytes. The guest is
@@ -11,6 +12,7 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
+use kernook_abi::*;
 use kernook_vmm::{Host, Net, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -24,33 +26,14 @@ pub struct Header {
     pub run: Run,
 }
 
-/// `header` as a journal's first record.
+/// `header` as a journal's first record, framed by its length (u32): the
+/// image, NUL-ended, then the boot block the run hands its guest first
+/// (abi's bytes, `Run::boot_block`), but for two fields that aren't the
+/// run's: the metadata's place (the image names it) and the log level (a
+/// replay logs as it asks), each 0.
 pub fn header_record(header: &Header) -> Vec<u8> {
-    // Each string ends in a NUL, which no argument or variable can hold.
-    let strings = |v: &[String]| v.iter().flat_map(|s| s.bytes().chain([0])).collect::<Vec<_>>();
-    let run = &header.run;
-    record(
-        b'H',
-        &[
-            header.image.as_bytes(),
-            &strings(&run.cmd),
-            &strings(&run.env),
-            run.cwd.as_bytes(),
-            &run.time.to_le_bytes(),
-            &run.seed.to_le_bytes(),
-            &run.memory.to_le_bytes(),
-        ],
-    )
-}
-
-/// A record: its tag, then each of `parts` with its length.
-fn record(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
-    let mut record = vec![tag];
-    for part in parts {
-        record.extend((part.len() as u32).to_le_bytes());
-        record.extend(*part);
-    }
-    record
+    let bytes = [header.image.as_bytes(), &[0], &header.run.boot_block(0, Log::Off)].concat();
+    [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat()
 }
 
 /// Records a run to `out` while `host` serves it, a record per write, so
@@ -110,29 +93,28 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 }
 
-/// Split a journal into its header and the records after.
+/// Split a journal into its header and the answers after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
-    let mut records = journal;
-    if take(&mut records, 1)? != b"H" {
-        return Err("not a journal".into());
-    }
-    let mut field = || field(&mut records);
-    let string = |bytes: &[u8]| String::from_utf8(bytes.to_vec());
-    let strings = |bytes: &[u8]| {
-        let mut strings: Vec<&[u8]> = bytes.split(|&b| b == 0).collect();
-        strings.pop(); // after the last NUL
-        strings.into_iter().map(string).collect::<Result<Vec<_>, _>>()
-    };
-    let image = string(field()?)?;
+    let mut answers = journal;
+    Ok((header(field(&mut answers)?)?, answers))
+}
+
+/// A header record's bytes (past its length) back into its `Header`, its
+/// boot block by abi's `read_boot`.
+pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
+    let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
+    let (boot, strings) = read_boot(&bytes[nul + 1..]);
+    let mut strings = strings.map(|s| String::from_utf8(s.to_vec()));
+    let mut take = |n| strings.by_ref().take(n as usize).collect::<Result<Vec<_>, _>>();
     let run = Run {
-        cmd: strings(field()?)?,
-        env: strings(field()?)?,
-        cwd: string(field()?)?,
-        time: u64::from_le_bytes(field()?.try_into()?),
-        seed: u32::from_le_bytes(field()?.try_into()?),
-        memory: u64::from_le_bytes(field()?.try_into()?),
+        cmd: take(boot.argc)?,
+        env: take(boot.envc)?,
+        cwd: take(1)?.concat(),
+        time: boot.boot_time_ns,
+        seed: boot.seed,
+        memory: boot.ram,
     };
-    Ok((Header { image, run }, records))
+    Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
 }
 
 /// How many whole answers a journal's answers (after its header) hold: a
@@ -226,7 +208,6 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernook_abi::*;
     use kernook_vmm::{Exit, Ran};
 
     /// Stands in for a VM's host: what comes in from a list, output kept.

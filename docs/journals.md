@@ -8,10 +8,14 @@ the guest is deterministic, that is enough to run it again, offline.
 
 A journal is the abi's messages to the guest, in order, and nothing from
 it. `nook run --record FILE` writes one (`journal.rs`, whose module
-comment has the bytes): a header of what ran (`H`, then the image's
-manifest digest, the command and environment as resolved from its
-config, the directory, the wall clock at boot, the random seed
-(`time.md`), and RAM's size); then each answer from outside, as written into the
+comment has the bytes): a header of what ran, a length and the bytes:
+the image's manifest digest, then the boot block the guest is handed
+first, in abi's encoding (`vmm.md`: the command and environment as
+resolved from its config, the directory, the wall clock at boot, the
+random seed, `time.md`, and RAM's size; the metadata's place and the log
+level, which aren't the run's, as 0), read back by abi's decoder, so the
+journal has no encoding of its own (a checkpoint starts with the same
+record); then each answer from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0

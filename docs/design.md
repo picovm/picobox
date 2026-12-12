@@ -184,8 +184,9 @@ read the clock appears to take no time.
 
 ### Journals hold inputs
 
-A journal is the abi's messages to the guest, in order: the header
-(image digest, command, environment, directory, start time), then each
+A journal is the abi's messages to the guest, in order: the header (the
+image digest, then the boot block, abi's bytes: command, environment,
+directory, start time, seed), then each
 answer from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not
 stored: replay produces it again. A replay checks that the run asks for

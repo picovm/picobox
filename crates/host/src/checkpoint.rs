@@ -1,9 +1,9 @@
 //! Checkpoints: a snapshot (`kernook_vmm::Snapshot`) as a byte stream,
 //! written in one pass and read in one, so that a file, a pipe, or
 //! anything that holds a stream can take a VM to another machine. In
-//! order: the run's journal header (a u32 length, then `journal`'s `H`
-//! record, `Header`: the image's digest, the command, and the rest, RAM's
-//! size among them), the vCPU's state (a u32 length and its bytes), then
+//! order: the run's journal header (a journal's first record, a u32
+//! length and its bytes, `Header`: the image's digest and the run's boot
+//! block, RAM's size among it), the vCPU's state (a u32 length and its bytes), then
 //! extents of guest memory, each its guest physical address and page
 //! count (u64s) and those pages' bytes, ended by `END`, an extent of no
 //! pages at an address no extent has, so that a client sees a stream cut
@@ -35,7 +35,7 @@ pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::R
     let ram = &snapshot.memory[..snapshot.ram as usize];
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
-    field(&mut out, &journal::header_record(header))?;
+    out.write_all(&journal::header_record(header))?;
     field(&mut out, bytes(&snapshot.state))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
@@ -54,7 +54,7 @@ fn field(out: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
 /// A checkpoint's header, its first part: what the rest needs to be read
 /// (`read`), the image mapped.
 pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
-    Ok(journal::parse(&read_field(input)?)?.0)
+    journal::header(&read_field(input)?)
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
