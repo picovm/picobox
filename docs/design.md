@@ -13,7 +13,7 @@ for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
 Everything the guest gets from the host is fixed before it starts: the
-kernel binary, the boot block (argv, envp), and the image. At run time the
+kernel binary, the boot block (argv, envp, cwd, flags), and the image. At run time the
 guest only writes: program output, kernel messages, the exit code, a panic.
 The VMM's whole interface is four MMIO registers (`crates/abi`):
 
@@ -25,12 +25,16 @@ The VMM's whole interface is four MMIO registers (`crates/abi`):
 | `PANIC` | the kernel panicked, after logging why |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
-error. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
+error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
+vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
+file tree, processes, time, even `OUT_BUF`) is in guest RAM. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
 leaves (on AMD, RDRAND still works; see the README's risks).
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`): RAM (256 MiB) at 0, MMIO at 1 GiB,
+Guest physical memory (`crates/abi`): RAM (256 MiB, in 2 MiB host pages
+where possible: memory-heavy programs run 10-20% faster, for about 18 MiB
+more host memory per VM) at 0, MMIO at 1 GiB,
 the image at 4 GiB (a read-only memory slot: the VMM gets the image file
 mapped, so its pages load on first touch and VMs share them in the host's
 page cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
@@ -115,7 +119,8 @@ a file's data points into the image until its first write copies it into
 the heap. Deleting removes the node, so there is no overlay and no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will fork with the VM. Inode
-numbers are image entry indices, then a counter; directory order is by
+numbers are image entry indices (a hard link's are its first entry's),
+then a counter; directory order is by
 name. `/dev/null` is added at boot.
 
 Open files are shared by `dup` and `fork`, offset included, as in Linux;
@@ -127,10 +132,13 @@ the pipe is empty and has writers. `ioctl` says nothing is a terminal.
 ## Programs (`exec.rs`)
 
 `exec` finds the program (on `PATH` for the boot command), follows a `#!`
-line to its interpreter, and loads the ELF file: segments are copied in
-with their protections; if it names an interpreter (`PT_INTERP`, the
-image's own `ld.so`), that is loaded too and runs first, doing the dynamic
-linking with ordinary syscalls. The initial stack has argv, envp, and an
+line to its interpreter, and loads the ELF file: each segment is mapped
+from the file with its protections, like `mmap` (pages load on first touch,
+in place when they are whole image pages), with the rest of its last file
+page zeroed when `.bss` starts there; segments sharing a page are not
+supported. If it names an interpreter (`PT_INTERP`, the image's own
+`ld.so`), that is loaded too and runs first, doing the dynamic linking with
+ordinary syscalls. The initial stack has argv, envp, and an
 auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
 
 ## Syscalls (`main.rs`, `sys.rs`)
@@ -167,3 +175,11 @@ format in `data/images`:
 a file tree whose directories' children are sorted (lookup is a binary
 search) and whose larger files' data is page-aligned (so it can be mapped
 in place). The format is described in `crates/image/src/lib.rs`.
+
+## Profiling (`prof.rs`)
+
+The kernel counts calls and cycles (the host's cycle counter, which the
+program can't read) for every syscall, page fault, and other trap. With
+`wl run --profile` (a boot block flag), it logs at exit how many cycles the
+run took, the kernel's share, and the most expensive entries. The counts
+never reach the program, so they don't affect determinism.
