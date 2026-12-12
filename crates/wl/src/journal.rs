@@ -44,7 +44,7 @@ impl Sent {
     }
 }
 
-fn exit_code(exit: &Exit) -> u16 {
+pub fn exit_code(exit: &Exit) -> u16 {
     match exit {
         Exit::Code(c) => *c as u16,
         Exit::KernelPanic => 256,

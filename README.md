@@ -140,6 +140,7 @@ wl stop $id
 | `wl fork <id>` | Copy an environment, copy-on-write, and print the copy's id. |
 | `wl stop <id>`, `wl rm -f <id>` | End an environment. |
 | `wl replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
+| `wl replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,

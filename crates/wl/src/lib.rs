@@ -6,5 +6,6 @@ pub mod env;
 mod import;
 pub mod journal;
 pub mod store;
+pub mod trace;
 
 use import::import;
