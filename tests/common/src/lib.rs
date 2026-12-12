@@ -66,14 +66,14 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 
 /// An image's pinned reference, by its name in images.json.
 pub fn reference(name: &str) -> String {
-    let images: Value = serde_json::from_str(include_str!("../images/images.json")).unwrap();
+    let images: Value = serde_json::from_str(include_str!("../../images/images.json")).unwrap();
     let image = images[name]["image"].as_str();
     image.unwrap_or_else(|| panic!("no image {name}")).into()
 }
 
 /// The repository.
 pub fn root() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
 /// The build's target directory: `CARGO_TARGET_DIR` if it was set for the

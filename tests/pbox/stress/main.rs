@@ -2,10 +2,10 @@
 //! in rounds, for PBOX_STRESS_SECONDS (60) of wall time.
 
 use picobox_host::env::Env;
-use picobox_tests::{data, pbox, served, target};
 use std::fs;
 use std::io;
 use std::time::{Duration, Instant};
+use tests_common::{data, pbox, served, target};
 
 /// stress-ng's image, its linux/amd64 manifest.
 const IMAGE: &str = "colinianking/stress-ng@sha256:cdd4634a3ac6983afa08788a6a8bc5cf78a9e3dace97a443e7785e747441fe2a";
@@ -42,7 +42,7 @@ fn stress() {
     let journal = dir.join("run.pbox");
     let _ = fs::remove_file(&journal);
     let owner = std::process::id().to_string();
-    let mut run = picobox_tests::command(pbox());
+    let mut run = tests_common::command(pbox());
     run.args(["run", "-d", "--end-with", &owner, "--console", "--journal"]);
     run.arg(&journal).args(["--entrypoint", "", IMAGE]);
     let env = Env::open(data(), &served(&mut run)).unwrap();

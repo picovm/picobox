@@ -3,15 +3,15 @@
 //! own binary, its tests one at a time (`FORKING`), as the process forks.
 
 use picobox_host::{Exit, Ran, Vm};
-use picobox_tests::{
-    Captured, Content, PINNED_CPUID, boot, config, data, guest, image, image_of, reference,
-    test_run,
-};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+use tests_common::{
+    Captured, Content, PINNED_CPUID, boot, config, data, guest, image, image_of, reference,
+    test_run,
+};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
@@ -88,7 +88,7 @@ fn branches_are_apart() {
 #[test]
 fn branch_resets_connections() {
     let _one = one_at_a_time();
-    let host = picobox_tests::host_address();
+    let host = tests_common::host_address();
     let echo = TcpListener::bind((host, 0)).unwrap();
     let udp = std::net::UdpSocket::bind((host, 0)).unwrap();
     // A listener whose backlog a held connection fills: a connect to it

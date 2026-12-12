@@ -65,7 +65,7 @@ fn remove_an_image() {
 /// An image of a static test program (`/prog`, a layer of its own), then
 /// the layers `more`, as docker save writes it.
 fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
-    let program = std::fs::read(picobox_tests::guest("zeroread"));
+    let program = std::fs::read(tests_common::guest("zeroread"));
     let program = program.unwrap();
     let mut layer = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();

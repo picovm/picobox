@@ -1,5 +1,5 @@
 //! Runs the test programs (tests/syscalls/programs/src/bin/, built for their own
-//! target: `picobox_tests::guest`) in the VM, against what they give natively.
+//! target: `tests_common::guest`) in the VM, against what they give natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
@@ -8,10 +8,6 @@
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
 use picobox_host::{Exit, ImageFile, Live};
-use picobox_tests::{BUILD, Captured, Content, Outcome, data, image_of, replay, test_run};
-use picobox_tests::{
-    PATH, Piped, boot, has_pmu, record, vm, vm_console, vm_instructions, vm_trace,
-};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
@@ -21,10 +17,12 @@ use std::process::{self, Command};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::{fs, os::unix};
+use tests_common::{BUILD, Captured, Content, Outcome, data, image_of, replay, test_run};
+use tests_common::{PATH, Piped, boot, has_pmu, record, vm, vm_console, vm_instructions, vm_trace};
 
 /// Path of a test program, e.g. `program("files")`.
 fn program(name: &str) -> String {
-    picobox_tests::guest(name).to_str().unwrap().to_owned()
+    tests_common::guest(name).to_str().unwrap().to_owned()
 }
 
 /// inner.txt comes first, so that the image has its two directories only
@@ -117,7 +115,7 @@ fn expected(program: &str) -> Outcome {
     Outcome { output: output.into(), exit: Exit::Code(code) }
 }
 
-const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected");
+const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/expected");
 
 /// An output as its file keeps it: past 64 KiB (bigwrite's), its length
 /// and digest alone.
@@ -538,7 +536,7 @@ fn the_scratch_page_holds_no_programs_page() {
         let mut vm = boot(image(&program("freedfault")), &run);
         let mut host = Live::new(Captured::default());
         let ran = picobox_host::run(&mut vm, &mut host).unwrap();
-        assert_eq!(picobox_tests::exited(ran), Exit::Code(0));
+        assert_eq!(tests_common::exited(ran), Exit::Code(0));
         let len = (picobox_host::RAM_SIZE / HUGE_PAGE_SIZE * HUGE_PAGE_BYTES) as usize;
         let bytes = &vm.memory.guest_bytes()[HUGE_PAGES.0 as usize..][..len];
         // Each record's first u16 is its count (abi's `HugePage`).
@@ -873,7 +871,7 @@ fn rdrand_is_sigill() {
 #[test]
 fn cpuid_is_pinned() {
     let out = run_in_vm(&program("cpuid"));
-    assert_eq!((out.output.as_str(), out.exit), (picobox_tests::PINNED_CPUID, Exit::Code(0)));
+    assert_eq!((out.output.as_str(), out.exit), (tests_common::PINNED_CPUID, Exit::Code(0)));
 }
 
 /// Programs whose output and exit must be the same in the VM as natively.
@@ -905,7 +903,7 @@ fn inotify() {
 /// program has written 8 bytes to it.
 #[test]
 fn epoll() {
-    let host = picobox_tests::host_address();
+    let host = tests_common::host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
     thread::spawn(move || {
@@ -927,10 +925,10 @@ fn epoll() {
 /// host is (`host_address`, as for epoll.rs).
 #[test]
 fn inet() {
-    let host = picobox_tests::host_address();
+    let host = tests_common::host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let port = server.local_addr().unwrap().port().to_string();
-    let (_held, closed) = picobox_tests::refusing_port();
+    let (_held, closed) = tests_common::refusing_port();
     let (port, closed) = (&*port, &*closed.to_string());
     let program = program("inet");
     let host = &*host.to_string();

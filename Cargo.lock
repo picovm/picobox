@@ -256,20 +256,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "picobox-tests"
-version = "0.1.0"
-dependencies = [
- "libc",
- "picobox-abi",
- "picobox-host",
- "picobox-image",
- "picobox-py",
- "picobox-syscall-programs",
- "serde_json",
- "tar",
-]
-
-[[package]]
 name = "picobox-vmm"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +488,51 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+
+[[package]]
+name = "tests-common"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "picobox-image",
+ "picobox-syscall-programs",
+ "serde_json",
+]
+
+[[package]]
+name = "tests-images"
+version = "0.1.0"
+dependencies = [
+ "picobox-host",
+ "serde_json",
+ "tests-common",
+]
+
+[[package]]
+name = "tests-pbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "picobox-image",
+ "picobox-py",
+ "serde_json",
+ "tar",
+ "tests-common",
+]
+
+[[package]]
+name = "tests-syscalls"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "tests-common",
+]
 
 [[package]]
 name = "unicode-ident"

@@ -1,5 +1,5 @@
 [package]
-name = "picobox-tests"
+name = "tests-pbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,28 +8,11 @@ repository.workspace = true
 readme.workspace = true
 publish.workspace = true
 
-# The system's tests beyond the unit tests, a directory per tier and a
-# test binary per directory, named after it, but where a test needs a
-# process of its own (said at each) (test.sh runs them by tier):
-# syscalls/, the test programs in the VM against their native output;
-# images/, base images' commands and applications (images.json, scripts/),
-# each case with its expected output; features/, pbox's own; cli/, the
-# `pbox` command; docs/, the documents' links; stress/, stress-ng in an
-# environment; fuzz/, Trinity on the kernel (fuzz_kernel). src/ is what
-# they share; build.rs finds the test programs.
-[lib]
-path = "src/lib.rs"
-test = false
-doctest = false
-
-[[test]]
-name = "syscalls"
-path = "syscalls/main.rs"
-
-[[test]]
-name = "images"
-path = "images/main.rs"
-
+# pbox's own tests, a directory a kind and a test binary a directory,
+# named after it, but where a test needs a process of its own (said at
+# each): features/, pbox's features; cli/, the `pbox` command; docs/,
+# the documents' links; stress/, stress-ng in an environment; fuzz/,
+# Trinity on the kernel (fuzz_kernel).
 [[test]]
 name = "features"
 path = "features/main.rs"
@@ -78,20 +61,15 @@ path = "stress/main.rs"
 name = "fuzz_kernel"
 path = "fuzz/kernel.rs"
 
-[dependencies]
-serde_json = "1.0.154"
-# The library, and `pbox` (the Python binding's test spawns it).
-picobox-host = { path = "../picobox-host", artifact = ["bin:pbox", "bin:pbox-images"], lib = true }
+[dev-dependencies]
+tests-common = { path = "../common" }
+picobox-host = { path = "../../picobox-host" }
 picobox-abi.workspace = true
 picobox-image = { workspace = true, features = ["std"] }
+serde_json = "1.0.154"
 libc = "0.2"
-
-[build-dependencies]
-picobox-syscall-programs = { path = "syscalls/programs", artifact = "bin", target = "x86_64-unknown-none" }
-
-[dev-dependencies]
 # The Python binding, built as the module features/python.rs imports.
-picobox-py = { path = "../picobox-py", artifact = "cdylib" }
+picobox-py = { path = "../../picobox-py", artifact = "cdylib" }
 # cli/images.rs's image archives.
 tar = { version = "0.4.46", default-features = false }
 

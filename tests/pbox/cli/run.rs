@@ -98,7 +98,7 @@ fn replay_console() {
 }
 
 /// A run (no `-d`) needs a command: `--entrypoint ''` with no args is
-/// none, refused (an environment's is not: tests/features/python.rs).
+/// none, refused (an environment's is not: tests/pbox/features/python.rs).
 #[test]
 fn a_run_needs_a_command() {
     let run = pbox_command().args(["run", "--entrypoint", "", &reference("busybox")]).output();

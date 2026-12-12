@@ -14,7 +14,7 @@ publish.workspace = true
 # journals, live environments) and `pbox-images` (src/bin/pbox-images.rs,
 # the commands of images, which `pbox` execs; src/bin/args.rs both's).
 # The Python binding (picobox-py) is a crate of its own. Unit tests sit
-# with the code; the repository's tests/cli/ runs the binaries as commands.
+# with the code; the repository's tests/pbox/cli/ runs the binaries as commands.
 autobins = false
 
 [lib]

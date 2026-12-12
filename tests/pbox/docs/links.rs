@@ -4,9 +4,9 @@
 //! every relative link is a file. What they say about it is for review to
 //! check.
 
-use picobox_tests::root;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tests_common::root;
 
 /// The docs, with their text.
 fn docs() -> Vec<(PathBuf, String)> {

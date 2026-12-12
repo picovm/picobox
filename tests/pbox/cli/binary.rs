@@ -52,7 +52,7 @@ fn image_commands_run_pbox_images() {
     assert!(write.wait().unwrap().success());
     let missing = format!("localhost/pbox-test-missing-{}", std::process::id());
     for args in [&["gc"][..], &["run", &missing, "true"]] {
-        let ran = picobox_tests::command(format!("{dir}/pbox")).args(args).output().unwrap();
+        let ran = tests_common::command(format!("{dir}/pbox")).args(args).output().unwrap();
         assert_eq!(ran.status.code(), Some(3), "{args:?}");
     }
     let asked = std::fs::read_to_string(format!("{dir}/pbox-images.args")).unwrap();

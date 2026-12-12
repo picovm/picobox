@@ -22,7 +22,7 @@ fn commands_bring_the_time() {
 fn a_request_cut_short_is_dropped() {
     let id = format!("cut-{}", std::process::id());
     let _env = Stopping::run(&["--name", &id, &reference("busybox")]);
-    let socket = picobox_tests::data().join(format!("run/{id}.sock"));
+    let socket = tests_common::data().join(format!("run/{id}.sock"));
     let request = b"\n2\necho\ncut\n0\n";
     let mut cut = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     let len = (request.len() as u64).to_le_bytes();
@@ -32,7 +32,7 @@ fn a_request_cut_short_is_dropped() {
     let after = exec(&["echo", "ok"]);
     // Taken as the rest, the cut request's garbage may never read its
     // stdin again, and a stop taken then would wait for good.
-    let mut stop = picobox_tests::command("timeout");
+    let mut stop = tests_common::command("timeout");
     stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         Command::new("pkill")
@@ -77,12 +77,12 @@ if os.fork() == 0:
     let exec = |args: &[&str]| exec_within(20, &id, args);
     let opened = exec(&["python3", "-c", script]);
     let after = exec(&["true"]);
-    let mut stop = picobox_tests::command("timeout");
+    let mut stop = tests_common::command("timeout");
     stop.args(["10", pbox_exe(), "stop", &id]);
     if !stop.status().unwrap().success() {
         let pattern = format!("--name {id} ");
         Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
-        let _ = std::fs::remove_file(picobox_tests::data().join(format!("run/{id}.sock")));
+        let _ = std::fs::remove_file(tests_common::data().join(format!("run/{id}.sock")));
     }
     assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
     assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
@@ -112,7 +112,7 @@ fn an_environment_drops_inherited_fds() {
     };
     unsafe { run.pre_exec(open) };
     served(&mut run);
-    let [server] = picobox_tests::pids_with(&["--name", &id])[..] else { panic!("its server") };
+    let [server] = tests_common::pids_with(&["--name", &id])[..] else { panic!("its server") };
     let inode = |m: &std::fs::Metadata| (m.dev(), m.ino());
     let ours = inode(&std::fs::metadata(&file).unwrap());
     let fds = std::fs::read_dir(format!("/proc/{server}/fd")).map(|fds| {

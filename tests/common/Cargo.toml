@@ -1,0 +1,29 @@
+[package]
+name = "tests-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+
+# What the tiers share (src/lib.rs): the images, a VM run in-process with
+# its host, the test programs (build.rs links them by name) and `pbox`.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+serde_json = "1.0.154"
+# The library, and `pbox` (the Python binding's test spawns it).
+picobox-host = { path = "../../picobox-host", artifact = ["bin:pbox", "bin:pbox-images"], lib = true }
+picobox-abi.workspace = true
+picobox-image = { workspace = true, features = ["std"] }
+libc = "0.2"
+
+[build-dependencies]
+picobox-syscall-programs = { path = "../syscalls/programs", artifact = "bin", target = "x86_64-unknown-none" }
+
+[lints]
+workspace = true

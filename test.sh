@@ -66,17 +66,17 @@ if on unit; then
 	cargo check --manifest-path picobox-vmm/fuzz/Cargo.toml
 fi
 if on syscalls; then
-	cargo test --release --test syscalls
-	cargo test --test syscalls
+	cargo test --release -p tests-syscalls
+	cargo test -p tests-syscalls
 fi
 if on images; then
-	cargo test --release --test images
+	cargo test --release -p tests-images
 fi
 if on features; then
-	cargo test --release --test features --test environment --test branch
+	cargo test --release -p tests-pbox --test features --test environment --test branch
 	# One case at a time: it measures the host's memory.
-	cargo test --release --test resident -- --test-threads=1
+	cargo test --release -p tests-pbox --test resident -- --test-threads=1
 fi
 if on cli; then
-	cargo test --release --test cli --test output --test teardown
+	cargo test --release -p tests-pbox --test cli --test output --test teardown
 fi

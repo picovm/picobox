@@ -15,7 +15,7 @@ fn a_stop_waits_for_no_entrypoint() {
     let name =
         Stopping::start(&["run", "-d", "--name", &name, &reference("busybox"), "sh", "-c", script]);
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
-    let [pid] = picobox_tests::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
+    let [pid] = tests_common::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
     // SAFETY: pidfd_open takes no pointers.
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
     assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
@@ -32,7 +32,7 @@ fn a_stop_waits_for_no_entrypoint() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(stopped.success(), "pbox stop: {stopped}");
-    let socket = picobox_tests::data().join(format!("run/{}.sock", name.0));
+    let socket = tests_common::data().join(format!("run/{}.sock", name.0));
     assert!(!socket.exists(), "{} is left", socket.display());
     let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, ours.
@@ -79,7 +79,7 @@ fn a_stopped_run_goes_on() {
 fn a_stopped_environment_goes_on() {
     let name = format!("stopped-{}", std::process::id());
     let id = Stopping::run(&["--name", &name, &reference("busybox")]);
-    let [pid] = picobox_tests::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
+    let [pid] = tests_common::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
     let exec =
         pbox_command().args(["exec", &id, "sh", "-c", LOOP.0]).stdout(Stdio::piped()).spawn();
     let exec = exec.map(Owned::new).unwrap();
@@ -177,7 +177,7 @@ fn a_killed_stop_fails_its_socket_swept() {
     while !holds_a_pidfd() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let socket = picobox_tests::data().join(format!("run/{}.sock", &*name));
+    let socket = tests_common::data().join(format!("run/{}.sock", &*name));
     std::fs::remove_file(socket.with_extension("json")).unwrap();
     std::fs::remove_file(&socket).unwrap();
     let stop = stop.wait_with_output().unwrap();
@@ -222,7 +222,7 @@ fn stop_answers_before_the_teardown() {
 /// record would be outside run/ (`../x`), or nowhere one can make (`/x`).
 #[test]
 fn a_name_with_a_slash_is_refused() {
-    let data = picobox_tests::data();
+    let data = tests_common::data();
     let outside = format!("../slashed-{}", std::process::id());
     for name in [&*outside, "/slashed"] {
         let run =

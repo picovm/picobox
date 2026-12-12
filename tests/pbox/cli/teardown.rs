@@ -1,9 +1,9 @@
 //! `pbox run`'s teardown child: a test binary of its own, as it makes this
 //! process the subreaper of what it starts.
 
-use picobox_tests::stat_fields;
 use std::collections::BTreeSet;
 use std::process::Stdio;
+use tests_common::stat_fields;
 
 /// The child that tears the VM down after `pbox run` has exited runs at
 /// SCHED_IDLE, or on a busy core it would run before the harness waiting
@@ -16,10 +16,10 @@ fn the_teardown_child_runs_idle_last_and_anywhere() {
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let ours = allowed("self");
     two_cores();
-    let busybox = &picobox_tests::reference("busybox");
+    let busybox = &tests_common::reference("busybox");
     for _ in 0..50 {
-        let mut run = picobox_tests::command(picobox_tests::pbox())
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        let mut run = tests_common::command(tests_common::pbox())
+            .current_dir(tests_common::root())
             .args(["run", busybox, "true"])
             .stdout(Stdio::null())
             .spawn()

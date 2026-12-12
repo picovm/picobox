@@ -11,9 +11,9 @@ use std::process::Stdio;
 /// until it closes, and would wait out the teardown).
 #[test]
 fn output_ends_with_pbox() {
-    let busybox = &picobox_tests::reference("busybox");
-    let mut child = picobox_tests::command(picobox_tests::pbox())
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+    let busybox = &tests_common::reference("busybox");
+    let mut child = tests_common::command(tests_common::pbox())
+        .current_dir(tests_common::root())
         .args(["run", busybox, "echo", "hi"])
         .stdout(Stdio::piped())
         .spawn()

@@ -251,7 +251,7 @@ Installed with `pip install ./picobox-py`, which builds it with maturin
 picobox_py beside the crate `picobox-host`), into the harness's
 environment; a harness can instead build it as an
 artifact of its own build and put it on the PYTHONPATH, beside the tree's
-`pbox`); `tests/features/python.rs` (the
+`pbox`); `tests/pbox/features/python.rs` (the
 features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.

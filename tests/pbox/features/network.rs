@@ -4,15 +4,15 @@
 
 use picobox_host::Exit;
 use picobox_host::journal::Header;
-use picobox_tests::{
-    Captured, LISTEN_AT, Outcome, PATH, free_port, host_address, image, record, reference, replay,
-    run_on, vm,
-};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::thread;
 use std::time::Duration;
+use tests_common::{
+    Captured, LISTEN_AT, Outcome, PATH, free_port, host_address, image, record, reference, replay,
+    run_on, vm,
+};
 
 /// The network brings the host's time into a run (a receive's answer
 /// carries it, and the wall clock moves to it), and with it which socket
@@ -164,7 +164,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         }
     }
     let reference = reference("python");
-    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+    let run = tests_common::config(tests_common::data(), &reference).run(vec![
         "python3".into(),
         "-c".into(),
         script,
@@ -212,7 +212,7 @@ print(select.select([s], [], [], 1)[0] == [s], s.recv(1))",
         s
     });
     let reference = reference("python");
-    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+    let run = tests_common::config(tests_common::data(), &reference).run(vec![
         "python3".into(),
         "-c".into(),
         script,
@@ -264,7 +264,7 @@ except OSError as e: print(type(e).__name__)",
         host_address()
     );
     let reference = reference("python");
-    let run = picobox_tests::config(picobox_tests::data(), &reference).run(vec![
+    let run = tests_common::config(tests_common::data(), &reference).run(vec![
         "python3".into(),
         "-c".into(),
         script,
@@ -356,7 +356,7 @@ fn an_edge_on_a_sockets_next_channel_is_news() {
     let host = host_address();
     let server = TcpListener::bind((host, 0)).unwrap();
     let quiet = TcpListener::bind((host, 0)).unwrap();
-    let (_held, closed) = picobox_tests::refusing_port();
+    let (_held, closed) = tests_common::refusing_port();
     let script = format!(
         "import select, socket
 s = socket.socket(); s.setblocking(False)
@@ -480,7 +480,7 @@ print(len(first) == 65500, set(first), second)",
 #[test]
 fn a_ping_socket_gets_the_hosts_reply() {
     let host = host_address();
-    if !picobox_tests::can_ping() {
+    if !tests_common::can_ping() {
         eprintln!("skipped: ping_group_range refuses this user");
         return;
     }
@@ -854,7 +854,7 @@ done = True; t.join()",
     });
     // A refused non-blocking connect: poll says it is done, SO_ERROR says
     // how, once, and then it is not connected; a blocking one is refused.
-    let (_held, closed) = picobox_tests::refusing_port();
+    let (_held, closed) = tests_common::refusing_port();
     let refused = format!(
         "import socket, select, errno
 s = socket.socket(); s.setblocking(False)
@@ -1026,7 +1026,7 @@ fn record_all<const N: usize>(
                     let want = Outcome { output: output.into(), exit: Exit::Code(0) };
                     let reference = reference(name);
                     image(&reference); // pulled first
-                    let config = picobox_tests::config(picobox_tests::data(), &reference);
+                    let config = tests_common::config(tests_common::data(), &reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =
@@ -1169,16 +1169,15 @@ print(a.recv(6).decode())"
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
-    let (got, log) = picobox_tests::vm_console(python, &["python3", "-c", &free], &env, "/", None);
+    let (got, log) = tests_common::vm_console(python, &["python3", "-c", &free], &env, "/", None);
     assert_eq!(got, want, "{log}");
     let taken = TcpListener::bind((LISTEN_AT, 0)).unwrap();
     let script = inside(taken.local_addr().unwrap().port());
-    let (got, log) =
-        picobox_tests::vm_console(python, &["python3", "-c", &script], &env, "/", None);
+    let (got, log) = tests_common::vm_console(python, &["python3", "-c", &script], &env, "/", None);
     assert_eq!(got, want, "{log}");
     taken.set_nonblocking(true).unwrap();
     assert!(taken.accept().is_err(), "the guest's connect reached the host's listener");
-    let missing = picobox_tests::missing(&log);
+    let missing = tests_common::missing(&log);
     assert!(missing.iter().any(|m| m.contains("listen")), "{missing:?}");
 }
 
@@ -1253,12 +1252,11 @@ a.sendall(b'accepted')"
     });
     let env = [PATH.as_str()];
     let python = image(&reference("python"));
-    let (got, log) =
-        picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
+    let (got, log) = tests_common::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Too many open files\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let missing = picobox_tests::missing(&log);
+    let missing = tests_common::missing(&log);
     assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
 }
 
@@ -1303,12 +1301,11 @@ a.sendall(b'accepted')"
     });
     let env = [PATH.as_str()];
     let python = image(&reference("python"));
-    let (got, log) =
-        picobox_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
+    let (got, log) = tests_common::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Cannot assign requested address\nToo many open files in system\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
-    let missing = picobox_tests::missing(&log);
+    let missing = tests_common::missing(&log);
     assert!(missing.iter().any(|m| m.contains("host channels at once")), "{missing:?}");
 }
 

@@ -1,9 +1,9 @@
 //! `pbox` as a command: a module a topic, and here what several share.
 
-use picobox_tests::{reference, served};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
+use tests_common::{reference, served};
 
 mod binary;
 mod exec;
@@ -54,16 +54,16 @@ impl Drop for Owned {
 
 /// The built `pbox`, and `pbox-images` beside it, as a command's arguments.
 fn pbox_exe() -> &'static str {
-    picobox_tests::pbox().to_str().unwrap()
+    tests_common::pbox().to_str().unwrap()
 }
 fn pbox_images() -> String {
-    picobox_tests::pbox().with_file_name("pbox-images").to_str().unwrap().into()
+    tests_common::pbox().with_file_name("pbox-images").to_str().unwrap().into()
 }
 
 /// `pbox`, run from the repository.
 fn pbox_command() -> Command {
-    let mut c = picobox_tests::command(pbox_exe());
-    c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+    let mut c = tests_common::command(pbox_exe());
+    c.current_dir(tests_common::root());
     c
 }
 
@@ -115,7 +115,7 @@ fn ends_with_its_owner(args: &[&str]) {
 
 /// `pbox exec id args`, ended after `seconds` if it hangs.
 fn exec_within(seconds: u32, id: &str, args: &[&str]) -> Output {
-    let mut timeout = picobox_tests::command("timeout");
+    let mut timeout = tests_common::command("timeout");
     timeout.args([&seconds.to_string(), pbox_exe(), "exec", id]).args(args);
     timeout.output().unwrap()
 }
@@ -130,13 +130,13 @@ impl std::ops::Deref for Stopping {
 impl Drop for Stopping {
     fn drop(&mut self) {
         let stop = ["10", pbox_exe(), "stop", &self.0];
-        let _ = picobox_tests::command("timeout").args(stop).output();
+        let _ = tests_common::command("timeout").args(stop).output();
     }
 }
 
 /// The data directory's `run/`, where the records and API sockets are.
 fn run_dir() -> std::path::PathBuf {
-    picobox_tests::data().join("run")
+    tests_common::data().join("run")
 }
 
 /// The record of environment or snapshot `name` (read, not listed: a
@@ -193,7 +193,7 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
 /// `pbox run -d args` (`detached`): a new environment.
 fn start(args: &[&str]) -> picobox_host::env::Env {
     let name = served(&mut detached(args));
-    picobox_host::env::Env::open(picobox_tests::data(), &name).unwrap()
+    picobox_host::env::Env::open(tests_common::data(), &name).unwrap()
 }
 
 /// Held by the tests whose `pbox ps` sweeps run/.

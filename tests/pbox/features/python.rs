@@ -4,13 +4,13 @@
 //! indexes rising, a replay at an index, a counted exec), and an environment's end
 //! with the Python process that started it.
 
-use picobox_tests::{pids_with, reference};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use tests_common::{pids_with, reference};
 
 /// A command printing what looks like an end with a code (pid 1's command
 /// line and 0), then exiting 4: its code is still 4 (out of band).
@@ -223,9 +223,9 @@ time.sleep(600)
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = picobox_tests::data().join("run");
+        let run = tests_common::data().join("run");
         for name in names {
-            let mut exec = picobox_tests::command(picobox_tests::pbox());
+            let mut exec = tests_common::command(tests_common::pbox());
             let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
             assert!(why.contains("no such environment"), "{name}: {why}");
@@ -481,7 +481,7 @@ impl Drop for Killing {
 /// Whether process `pid` runs (exists, and isn't a zombie: one has closed
 /// its files).
 fn is_running(pid: u32) -> bool {
-    picobox_tests::stat_fields(pid).is_some_and(|fields| fields[0] != "Z")
+    tests_common::stat_fields(pid).is_some_and(|fields| fields[0] != "Z")
 }
 
 /// The host's python3, 3.9 or newer (the module is abi3), with
@@ -495,13 +495,13 @@ fn python() -> Command {
         let module = scratch("module");
         fs::copy(env!("CARGO_CDYLIB_FILE_PICOBOX_PY_picobox_py"), module.join("picobox.so"))
             .unwrap();
-        let pbox = picobox_tests::pbox();
+        let pbox = tests_common::pbox();
         for name in ["pbox", "pbox-images"] {
             fs::hard_link(pbox.with_file_name(name), module.join(name)).unwrap();
         }
         module
     });
-    let mut python = picobox_tests::command("python3");
+    let mut python = tests_common::command("python3");
     python.env("PYTHONPATH", module);
     python
 }
@@ -521,8 +521,8 @@ fn scratch(name: &str) -> PathBuf {
 /// hard-linked from the tests' store (beside it, on its file system), its
 /// metadata made as it starts.
 fn store_of(name: &str, reference: &str) -> PathBuf {
-    picobox_tests::image(reference); // pulled, if the tests' store lacks it
-    let shared = picobox_tests::data();
+    tests_common::image(reference); // pulled, if the tests' store lacks it
+    let shared = tests_common::data();
     let hex = picobox_host::oci::resolve(shared, reference).unwrap().unwrap();
     // The test process's data directory links the store's directories.
     let shared = fs::canonicalize(shared.join("oci")).unwrap().parent().unwrap().to_owned();

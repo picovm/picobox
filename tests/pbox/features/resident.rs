@@ -8,12 +8,12 @@ use picobox_host::journal::{self, Header};
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
 use picobox_host::{Exit, Live, Ran, Responder, Run, Then, Vm};
-use picobox_tests::{Captured, Piped, boot, image, kb, reference, smaps, test_run};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::time::Duration;
+use tests_common::{Captured, Piped, boot, image, kb, reference, smaps, test_run};
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which in the kernel's part, or at the top of RAM where its
@@ -21,11 +21,11 @@ use std::time::Duration;
 /// 300,000 more): the host backs the inode table only where it is used.
 #[test]
 fn an_idle_shell_is_small() {
-    use picobox_tests::{Content, layer_of, with_meta};
+    use tests_common::{Content, layer_of, with_meta};
     let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
     let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
     let (_, mut layers) =
-        picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
+        picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &test_run(&["sh"], &["PATH=/bin"], "/"));
@@ -291,14 +291,14 @@ fn held_after_waiting(ms: u64) -> usize {
 /// The layer is read from disk afresh (its cache dropped).
 #[test]
 fn a_second_layer_is_mapped_in_2_mib_pages() {
-    use picobox_tests::{BUILD, Content, layer_of, with_meta};
+    use tests_common::{BUILD, Content, layer_of, with_meta};
     let (_, mut layers) =
-        picobox_host::store::image(picobox_tests::data(), &reference("busybox")).unwrap();
+        picobox_host::store::image(tests_common::data(), &reference("busybox")).unwrap();
     layers.pop(); // its metadata, for one with the file too
     let big = vec![b'x'; 8 << 20];
     layers.push(layer_of("aligned", &[("big", Content::File(&big, 0o644))]));
     let image = with_meta("aligned", layers);
-    let path = picobox_tests::target().join("images").join(BUILD).join("aligned.layer");
+    let path = tests_common::target().join("images").join(BUILD).join("aligned.layer");
     let file = File::open(path).unwrap();
     file.sync_all().unwrap();
     unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };

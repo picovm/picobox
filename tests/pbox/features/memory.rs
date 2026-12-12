@@ -6,7 +6,7 @@
 //! memory (MemFree less Slab) stays where it was, printing the KiB lost.
 
 use picobox_host::{Exit, Ran, Run, Vm};
-use picobox_tests::{
+use tests_common::{
     Captured, Outcome, PATH, boot, data, image, place, record, reference, replay, smaps, test_run,
     vm, vm_header,
 };
@@ -670,10 +670,10 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 /// a file gives nothing back: the image's pages are never freed.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use picobox_tests::{Content::*, layer_of, vm_console, with_meta};
+    use tests_common::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
-        picobox_host::store::image(picobox_tests::data(), &reference("python")).unwrap();
+        picobox_host::store::image(tests_common::data(), &reference("python")).unwrap();
     let big = vec![b'x'; (MIB as usize) << 20];
     let files = [
         ("a", File(&big, 0o644)),

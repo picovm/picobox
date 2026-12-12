@@ -7,7 +7,6 @@ use picobox_host::checkpoint;
 use picobox_host::env::{Entry, Env, Server, Snapshot, read_entry};
 use picobox_host::journal::{self, Header};
 use picobox_host::record::Recorder;
-use picobox_tests::{LISTEN_AT, PATH, data, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -19,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use tests_common::{LISTEN_AT, PATH, data, free_port, image, reference, test_run};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());
@@ -968,7 +968,7 @@ impl Served {
                 let host = Recorder::new(env, journal, &header, Some(record)).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => picobox_tests::boot(image(&header.image), &header.run),
+                    None => tests_common::boot(image(&header.image), &header.run),
                 };
                 picobox_host::env::serve(vm, host).unwrap();
                 if process::id() != pid {
@@ -989,7 +989,7 @@ impl Served {
 /// prints: the commands' output, each ended by its code (`= <code>`).
 fn replay(file: &str) -> String {
     let journal = picobox_host::journal::read(file.as_ref()).unwrap();
-    picobox_tests::replay(image(&reference("busybox")), &journal, true).0.output
+    tests_common::replay(image(&reference("busybox")), &journal, true).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.

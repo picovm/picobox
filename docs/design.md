@@ -72,7 +72,7 @@ structures. So:
 
 - **Determinism** needs only that the kernel be deterministic and that
   what comes in through the hypercalls be recorded: there is nothing else.
-  `tests/features/layers.rs`'s `two_runs_are_the_same` checks it on a Python
+  `tests/pbox/features/layers.rs`'s `two_runs_are_the_same` checks it on a Python
   program printing what differs between two runs under Linux (clocks,
   randomness, hash seeds, addresses, temporary names, directory order,
   threads' interleaving, children's exit order); every test's run is
