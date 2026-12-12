@@ -405,8 +405,11 @@ pub fn sched_getparam(param: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// One CPU: CPU 0.
+/// One CPU: CPU 0, into a mask of whole longs.
 pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
+    if len == 0 || !len.is_multiple_of(8) {
+        return Err(EINVAL);
+    }
     let len = len.min(8);
     let out = user::bytes_mut(mask, len as usize)?;
     out.fill(0);

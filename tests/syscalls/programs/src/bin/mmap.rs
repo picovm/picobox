@@ -103,6 +103,17 @@ fn main() -> u64 {
     // So is the CPU mask asked for into NULL (numpy 1.16's OpenBLAS asks so).
     let mask = guest::syscall3(__NR_sched_getaffinity, 0, 128, 0);
     guest::println!("sched_getaffinity into NULL: {mask}");
+    // A mask shorter than a long is EINVAL; a longer one gets the CPUs'
+    // (the host has more CPUs than the guest, so only success compares).
+    let mut cpus = [0u8; 128];
+    let affinity =
+        |len: u64| guest::syscall3(__NR_sched_getaffinity, 0, len, cpus.as_mut_ptr() as u64);
+    let [none, short, long, longer] = [0, 4, 8, 128].map(affinity);
+    guest::println!(
+        "sched_getaffinity of 0, 4 bytes: {none} {short}; of 8, 128: {} {}",
+        long > 0,
+        longer > 0
+    );
 
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
