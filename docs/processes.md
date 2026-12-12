@@ -233,7 +233,10 @@ namespace (`CLONE_NEW*`) and a pidfd (`CLONE_PIDFD`); `CLONE_CLEAR_SIGHAND`
 for a thread is `EINVAL`, as on Linux. A child's exit sends SIGCHLD
 whatever exit signal it asked for (clone's low byte, clone3's
 `exit_signal`; another is logged as missing); clone's flags are 32 bits,
-as Linux's.
+as Linux's. A tid is the next of a count from 2 that wraps at 4,194,304
+(Linux's PID_MAX_LIMIT, what /proc/sys/kernel/pid_max says) back to 300,
+past each number a live thread, a process (a zombie too), or a group
+holds (`process::new_tid`).
 `CLONE_SETTLS` (a base past the program's half `EPERM`, as for
 `arch_prctl`), `CLONE_PARENT_SETTID`, and `CLONE_PARENT` (the child
 its caller's sibling; `EINVAL` for pid 1, which has no parent) are as

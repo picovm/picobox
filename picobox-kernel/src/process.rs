@@ -194,6 +194,27 @@ pub(crate) struct ChildExit {
     pub(crate) status: u32,
 }
 
+/// Linux's ceiling on pid_max (PID_MAX_LIMIT): every tid is below it.
+const PID_MAX: u32 = 4_194_304;
+/// Where tids start again past it, as Linux's (RESERVED_PIDS).
+const PID_WRAP: u32 = 300;
+
+/// The next tid no one holds: no live thread, no process (a zombie too),
+/// and no group. Programs keep a pid as a number below pid_max (Trinity
+/// checks its children's), so the count wraps.
+fn new_tid(tasks: &mut Tasks) -> u32 {
+    loop {
+        let tid = tasks.next_tid;
+        tasks.next_tid = if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 };
+        let thread_holds = tasks.threads.iter().any(|t| t.live() && t.tid == tid);
+        let mut processes = tasks.processes.iter().map(|p| p.get());
+        let process_holds = processes.any(|p| p.pid == tid || p.pgid == tid);
+        if !thread_holds && !process_holds {
+            return tid;
+        }
+    }
+}
+
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
 /// sharing the open files; a thread, its process's.
@@ -237,8 +258,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // (`mm::mm`).
     let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
-    let tid = tasks.next_tid;
-    tasks.next_tid += 1;
+    let tid = new_tid(tasks);
     let me = current();
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {

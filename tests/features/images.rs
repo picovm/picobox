@@ -275,11 +275,11 @@ fn boot_files() {
         cd /proc/self && pwd -P";
     let out = vm(&layers, &["sh", "-c", script]);
     let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\ntty\nurandom\nzero\n\n\
-        /proc:\n1\n2\ncpuinfo\nfilesystems\nmeminfo\nmounts\nnet\nself\nstat\nuptime\nversion\n\n\
+        /proc:\n1\n2\ncpuinfo\nfilesystems\nmeminfo\nmounts\nnet\nself\nstat\nsys\nuptime\nversion\n\n\
         /proc/self:\ncmdline\ncomm\nexe\nfd\nmaps\nmountinfo\nmounts\nstat\nstatus\ntask\n\
         character special file\nLinux version 6.8.0 #1 SMP Picobox\nprocessor\t: 0\nmodel name\t: Picobox virtual CPU\nflags\t\t: pni\n\nLinux picobox 6.8.0 #1 SMP Picobox x86_64 GNU/Linux\n\
         4 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
-        1 lrwxrwxrwx 13 /dev/fd\n4 dr-xr-xr-x 4096 /proc\n2 dr-xr-xr-x 4096 /proc/self\n\
+        1 lrwxrwxrwx 13 /dev/fd\n5 dr-xr-xr-x 4096 /proc\n2 dr-xr-xr-x 4096 /proc/self\n\
         1 -r--r--r-- 35 /proc/version\n/dev/null\n0\n/proc/net/dev:1\n/proc/net/route:2\n\
         1\noverlay /\nproc /proc\ntmpfs /dev\ndevpts /dev/pts\nshm /dev/shm\n5\n/proc/self\n";
     assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));

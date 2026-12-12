@@ -207,9 +207,10 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
 /proc's constant files, `cpuinfo`, `version`, `stat`, `filesystems`, and the
-mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` (`network.md`), and the
-directories /proc, /proc/self, and /proc/net (the kernel answers each other name
-in them as it is looked up, below) are in the metadata, from our
+mount table (below), sysfs's three lists of CPUs (below), and `net/dev` and `net/route` (`network.md`), `sys/kernel/pid_max`
+(the tids' ceiling, `processes.md`), and the
+directories /proc, /proc/self, /proc/net, /proc/sys, and /proc/sys/kernel (in /proc and
+/proc/self the kernel answers each other name as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
 mounts hide them: boot names nothing. A device is an inode of type
@@ -535,8 +536,8 @@ name, state, parent, its group as group and session, tpgid -1, priority
 Tgid, Pid, PPid, Uid, Gid, Threads, and CapBnd, the capabilities
 `capget` gives (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
-process's is gone, and its number never names another (pids aren't
-reused); a file is the text of its lookup, and the directory itself
+process's is gone, and its number names another only once the tids
+have wrapped (`processes.md`); a file is the text of its lookup, and the directory itself
 lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self` is the
 running process's, and lists its names (`ps` checks `/proc/self/stat`
 before it lists); `maps`, `fd`, and `task` are only the running

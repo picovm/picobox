@@ -471,8 +471,8 @@ true today and relied on: one file system and no mounts (every path's
 `link` never `EXDEV` but of /proc's files and of objects, which are no
 file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
-and only /proc, /proc/self, /proc/net, and their constant files
-(cpuinfo, version, stat, filesystems, net's two, and the mount table:
+and only /proc, /proc/self, /proc/net, /proc/sys, /proc/sys/kernel, and their constant files
+(cpuinfo, version, stat, filesystems, net's two, pid_max, and the mount table:
 `files.md`) are in our layer, each other name there the kernel's at its lookup, so boot
 makes nothing);
 no `/sys` but our layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as

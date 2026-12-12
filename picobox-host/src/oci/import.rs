@@ -15,7 +15,7 @@ use std::path::Path;
 const SEC: i64 = 1_000_000_000;
 
 /// The files every image gets, in place of its own, and their modes.
-const ETC: [(&str, &[u8], u32); 13] = [
+const ETC: [(&str, &[u8], u32); 14] = [
     // The guest's hostname (uname's) at its own address, as docker names a
     // container's: sudo warns "unable to resolve host" without it.
     ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n172.17.0.2\tpicobox\n", 0o644),
@@ -55,6 +55,9 @@ Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tI
 eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
 eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 ", 0o444),
+    // The kernel's ceiling on tids, Linux's PID_MAX_LIMIT (process.rs's
+    // `PID_MAX`): Trinity checks its children's pids against it.
+    ("proc/sys/kernel/pid_max", b"4194304\n", 0o444),
     // The file systems the mount table names, and docker's usual overlay
     // and ext4 (its list is the host's): psutil's disk_partitions fails
     // without it.
@@ -204,6 +207,8 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
     builder.insert("proc", Node { mode: 0o555, ..opaque });
     builder.insert("proc/self", Node::dir(0o555));
     builder.insert("proc/net", Node::dir(0o555));
+    builder.insert("proc/sys", Node::dir(0o555));
+    builder.insert("proc/sys/kernel", Node::dir(0o555));
     builder.insert("proc/mounts", Node::new(Kind::Symlink("self/mounts".into()), 0o777));
     for (path, data, mode) in ETC {
         let kind = builder.file(data)?;
@@ -970,7 +975,7 @@ mod tests {
         assert_eq!(bare.names(&["dev"]), dev);
         assert_eq!(
             bare.names(&["proc"]),
-            ["cpuinfo", "filesystems", "mounts", "net", "self", "stat", "version"]
+            ["cpuinfo", "filesystems", "mounts", "net", "self", "stat", "sys", "version"]
         );
         // /proc/version says what uname's canned answer does (the kernel's
         // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).
