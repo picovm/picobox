@@ -242,6 +242,33 @@ fn stat_counts_a_run_from_the_host() {
     assert_eq!(replayed["instructions"], *instructions);
 }
 
+/// Two runs of one loop retire the same guest branches and conditional
+/// branches, exactly, where instructions differ by about 1 ppm
+/// (docs/running.md, "A run's counts"). Where the host has no counter
+/// they are unavailable (null), and conditional ones are where its PMU
+/// is not one `profile::conditional_branches` knows.
+#[test]
+fn stat_branches_repeat_exactly() {
+    let image = pinned("busybox");
+    let run = || {
+        let loop_ = "i=0; while [ $i -lt 2000 ]; do i=$((i+1)); echo $i | cat >/dev/null; done";
+        let args = ["run", "--stat=json", &image, "sh", "-c", loop_];
+        let out = nook_command().args(args).output().unwrap();
+        assert!(out.status.success());
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        let field = |name| stat.get(name).cloned().expect(name);
+        (field("branches"), field("conditional_branches"))
+    };
+    let (first, second) = (run(), run());
+    assert!(first.0.is_null() || first.0.as_u64().unwrap() > 0, "{first:?}");
+    let known = kernook::profile::conditional_branches().is_some();
+    if known && !first.0.is_null() {
+        assert!(first.1.as_u64().unwrap() > 0, "{first:?}");
+    }
+    assert_eq!(first, second);
+}
+
 /// A profiled run is the run unprofiled: its output, trace, and guest
 /// instruction and branch counts (perf's) are the same (nook's warning
 /// that samples were lost would show in the trace's stderr too), by guest

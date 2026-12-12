@@ -1,11 +1,11 @@
 //! A run's counts, from the host alone (`nook run --stat`, `nook replay
 //! --stat`; docs/running.md, "A run's counts"): the guest's instructions
-//! (`profile::counter` on the vCPU's thread), wall and CPU time and peak
-//! memory (the process's), the calls the host saw (`Counting`), and
-//! KVM's own counters of the vCPU (its binary stats fd). Nothing is read
-//! from guest memory and the guest runs the same: the counter and the
-//! stats fd are opened only under `--stat` (the counter's 28 us is 1.6% of
-//! a cold start).
+//! and branches (`profile::guest_counter` on the vCPU's thread), wall and
+//! CPU time and peak memory (the process's), the calls the host saw
+//! (`Counting`), and KVM's own counters of the vCPU (its binary stats
+//! fd). Nothing is read from guest memory and the guest runs the same:
+//! the counters and the stats fd are opened only under `--stat` (the
+//! instruction counter's 28 us is 1.6% of a cold start).
 
 use crate::profile;
 use kernook_abi::*;
@@ -115,12 +115,14 @@ impl<H: Host> Host for Counting<H> {
 }
 
 /// A run being counted (`--stat`): since `started`, its guest
-/// instructions by the counter, if this host has one, and KVM's
-/// counters, if its stats fd is there.
+/// instructions, branches, and conditional branches by the counters, if
+/// this host has them, and KVM's counters, if its stats fd is there.
 pub struct Stat {
     form: Form,
     started: Instant,
     instructions: Option<File>,
+    branches: Option<File>,
+    conditional_branches: Option<File>,
     kvm: Option<File>,
 }
 
@@ -130,12 +132,16 @@ impl Stat {
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(vm: &Vm, form: Form, started: Instant) -> Stat {
         let instructions = profile::counter(0).ok();
-        Stat { form, started, instructions, kvm: kvm_stats(vm) }
+        let branches = profile::guest_counter(profile::BRANCHES, 0).ok();
+        let conditional = profile::conditional_branches();
+        let conditional_branches = conditional.and_then(|e| profile::guest_counter(e, 0).ok());
+        let kvm = kvm_stats(vm);
+        Stat { form, started, instructions, branches, conditional_branches, kvm }
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s)
     /// and, if one was written, the journal's length. A count that can't
-    /// be read is left out (KVM's) or unavailable (the instructions): the
+    /// be read is left out (KVM's) or unavailable (the guest counters'): the
     /// run's exit stays the guest's.
     pub fn print(self, calls: &Calls, journal: Option<u64>) -> io::Result<()> {
         let fields = self.fields(calls, journal);
@@ -158,14 +164,16 @@ impl Stat {
         io::stderr().write_all(text.as_bytes())
     }
 
-    /// The fields, in their order: None where there is no value (the
-    /// instructions on a host with no counter).
+    /// The fields, in their order: None where there is no value (a
+    /// guest counter this host lacks).
     fn fields(&self, calls: &Calls, journal: Option<u64>) -> Vec<(String, Option<u64>)> {
-        let instructions = self.instructions.as_ref().and_then(|c| profile::count(c).ok());
+        let read = |counter: &Option<File>| counter.as_ref().and_then(|c| profile::count(c).ok());
         let usage = rusage();
         let us = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
         let mut fields = vec![
-            ("instructions".to_string(), instructions),
+            ("instructions".to_string(), read(&self.instructions)),
+            ("branches".into(), read(&self.branches)),
+            ("conditional_branches".into(), read(&self.conditional_branches)),
             ("wall_us".into(), Some(self.started.elapsed().as_micros() as u64)),
             ("user_us".into(), Some(us(usage.ru_utime))),
             ("system_us".into(), Some(us(usage.ru_stime))),

@@ -356,19 +356,41 @@ fn kernel_symbols() -> Vec<Symbol> {
     symbols.into_iter().filter(|s| s.addr >= KERNEL_VIRT).collect()
 }
 
+/// A perf event, as perf_event_attr's type and config.
+pub type Event = (u64, u64);
+const PERF_TYPE_HARDWARE: u64 = 0;
+const PERF_TYPE_RAW: u64 = 4;
+const INSTRUCTIONS: Event = (PERF_TYPE_HARDWARE, 1); // PERF_COUNT_HW_INSTRUCTIONS
+pub const BRANCHES: Event = (PERF_TYPE_HARDWARE, 4); // PERF_COUNT_HW_BRANCH_INSTRUCTIONS
+
+/// The event of conditional branches retired, where this host's PMU is
+/// one we know it on: Skylake's (Cascade Lake's too, as sysfs names
+/// them) BR_INST_RETIRED.CONDITIONAL, event 0xc4 umask 1 (perf's
+/// `br_inst_retired.conditional`). Others may encode it otherwise, or
+/// have none.
+pub fn conditional_branches() -> Option<Event> {
+    let pmu = std::fs::read_to_string("/sys/bus/event_source/devices/cpu/caps/pmu_name");
+    let skylake = pmu.is_ok_and(|name| name.trim() == "skylake");
+    skylake.then_some((PERF_TYPE_RAW, 0x01c4))
+}
+
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
 /// overflowing at every `period` of them (0: never; a read gives the count:
 /// tests bound a run's cost so).
 pub fn counter(period: u64) -> io::Result<File> {
-    const PERF_TYPE_HARDWARE: u64 = 0;
-    const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
+    guest_counter(INSTRUCTIONS, period)
+}
+
+/// A counter of this thread's guest `event`s (perf's `:G`), overflowing
+/// as `counter`'s does.
+pub fn guest_counter((kind, config): Event, period: u64) -> io::Result<File> {
     const ATTR_SIZE: u64 = 64; // the first version of perf_event_attr: its words below
     const EXCLUDE_HOST: u64 = 1 << 19;
     const PERF_FLAG_FD_CLOEXEC: u64 = 1 << 3;
     let wakeup_events = 1; // a signal at each overflow
     let attr: [u64; 8] = [
-        PERF_TYPE_HARDWARE | ATTR_SIZE << 32,
-        PERF_COUNT_HW_INSTRUCTIONS,
+        kind | ATTR_SIZE << 32,
+        config,
         period,
         0, // sample_type: nothing recorded, only the signal
         0, // read_format: a read gives the count
