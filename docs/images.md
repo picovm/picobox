@@ -46,7 +46,11 @@ manifest the image's, its layers gzip), which `store::adopt` takes in, its
 blobs moved into the store's and its manifest named as a pull names it
 (the kernel benchmarks' images, the benchmark harness's `from_docker`, and
 the Harbor environment's builds, `nook load`); not unpacked straight into the
-store's `oci/`, which takes only blobs from it. Other registries, and logins to
+store's `oci/`, which takes only blobs from it. Its manifest is checked
+where it is read, as a pull's is (`store::digest`): one without layers, a
+config, or a descriptor's digest (a `docker save` whose `manifests[0]` is
+an index, as containerd's image store writes) fails `nook run` with a
+message. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login

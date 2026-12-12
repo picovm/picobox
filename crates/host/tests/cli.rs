@@ -759,6 +759,29 @@ fn remove_an_image() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+/// A loaded layout's manifest is checked as a pull checks one: one
+/// without layers or a config (here `{}`) fails `nook run` with a
+/// message, not a panic.
+#[test]
+fn a_bad_manifest_fails_the_run() {
+    let home = std::env::temp_dir().join(format!("nook-bad-manifest-{}", std::process::id()));
+    let layout = home.join("layout");
+    std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
+    let manifest = b"{}";
+    let digest = ring::digest::digest(&ring::digest::SHA256, manifest);
+    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(layout.join("blobs/sha256").join(&hex), manifest).unwrap();
+    let index = serde_json::json!({"manifests": [{"digest": format!("sha256:{hex}")}]});
+    std::fs::write(layout.join("index.json"), index.to_string()).unwrap();
+    let nook = |args: &[&str]| nook_command().env("HOME", &home).args(args).output().unwrap();
+    assert!(nook(&["load", layout.to_str().unwrap(), "localhost/bad"]).status.success());
+    let run = nook(&["run", "localhost/bad", "true"]);
+    let why = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{why}");
+    assert!(why.contains("manifest without"), "{why}");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 /// `nook run -d args`, with the `nook` at `nook`: a new environment.
 fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<host::env::Env> {
     let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;

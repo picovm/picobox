@@ -125,9 +125,16 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
 fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
     let Some(bytes) = if_there(fs::read(blob(data, hex)))? else { return Ok(None) };
     let manifest: Value = serde_json::from_slice(&bytes)?;
-    let descriptors = manifest["layers"].as_array().unwrap().iter().chain([&manifest["config"]]);
-    let digests = descriptors.map(|d| Ok(sha256_hex(d["digest"].as_str().unwrap())?.to_owned()));
+    let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
+    let descriptors = layers.iter().chain([&manifest["config"]]);
+    let digests = descriptors.map(|d| Ok(sha256_hex(digest(d)?)?.to_owned()));
     Ok(Some(digests.collect::<Result<_, Box<dyn Error>>>()?))
+}
+
+/// A descriptor's digest, checked: a manifest is the registry's, or a
+/// loaded layout's (`adopt`), as another tool wrote it.
+fn digest(descriptor: &Value) -> Result<&str, Box<dyn Error>> {
+    Ok(descriptor["digest"].as_str().ok_or("manifest without a config or a layer's digest")?)
 }
 
 /// Whether manifest `hex` and all it names are here.
@@ -291,7 +298,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
     let mut missing = Vec::new();
     for descriptor in layers.iter().chain([&manifest["config"]]) {
-        let digest = descriptor["digest"].as_str().ok_or("descriptor without a digest")?;
+        let digest = digest(descriptor)?;
         let path = blob(data, sha256_hex(digest)?);
         if !path.exists() {
             missing.push((digest, path));
@@ -426,9 +433,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
     };
     let manifest = json(hex)?;
-    // The pull checked the manifest.
-    let digest = manifest["config"]["digest"].as_str().unwrap();
-    let blob = json(sha256_hex(digest).unwrap())?;
+    let blob = json(sha256_hex(digest(&manifest["config"])?)?)?;
     let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
         v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
@@ -508,8 +513,8 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     // First: it makes the layers' directory.
     let ours = ours(data)?;
     let mut files = Vec::new();
-    for descriptor in manifest["layers"].as_array().unwrap() {
-        let path = converted(data, sha256_hex(descriptor["digest"].as_str().unwrap())?);
+    for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
+        let path = converted(data, sha256_hex(digest(descriptor)?)?);
         if !path.exists() {
             eprintln!("nook: converting a layer to our format (once per layer)");
             write_aside(&path, |f| import::layer(data, descriptor, f))?;
