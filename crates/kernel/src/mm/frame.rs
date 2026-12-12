@@ -2,12 +2,13 @@
 //!
 //! ```text
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
-//! HEAP_START ..     the kernel heap, growing up as needed
+//! HEAP_START ..     the kernel heap, first the frame lists, growing up as needed
 //!          .. top   page frames for programs and page tables, growing down
 //! ```
 //!
 //! They meet when RAM runs out. The host backs RAM with 2 MiB pages (above
-//! its first 4 MiB) and zeroes each on first touch, so both stay packed at their ends, and freed
+//! `small_pages`) and zeroes each on first touch, so both stay packed at
+//! their ends, and freed
 //! frames are reused first (LIFO): a run touches few host pages, and
 //! addresses are the same every run. Freed frames go back to the host
 //! (`give_back`) while the program waits for input, so a live environment
@@ -34,8 +35,8 @@ static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// FREE[..RELEASED] went back to the host, lazily: they read as their old
 /// data or as zero.
 static RELEASED: Global<usize> = Global::new(0);
-/// How many mappings share each frame handed out, from the top of RAM down
-/// (it grows as they do, not with RAM's size); a file's frame for shared
+/// How many mappings share each frame handed out, from the top of RAM down;
+/// a file's frame for shared
 /// mappings counts one more, the file's own (see `Node::pages`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
@@ -77,8 +78,17 @@ unsafe impl GlobalAlloc for KernelHeap {
 }
 
 pub fn init(ram: u64) {
-    (*RAM.get(), *NEXT.get()) = (ram, ram);
+    *RAM.get() = ram;
+    *NEXT.get() = ram;
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
+    // Room for every frame, first on the heap (where the VMM's
+    // small_pages expects them): grown later, each doubling would need a
+    // new buffer while holding the old, more than the reserve once a
+    // process killed for memory frees GBs at once. The host backs only
+    // what they fill.
+    FREE.get().reserve_exact((ram / PAGE) as usize);
+    REFS.get().reserve_exact((ram / PAGE) as usize);
+    *SCRATCH.get() = alloc(); // held for good: its count never ends
 }
 
 pub fn ram() -> u64 {
@@ -116,15 +126,11 @@ pub fn for_files<T>(f: impl FnOnce() -> T) -> T {
 /// and meanwhile gets the scratch frame, so that the fault (or the
 /// kernel's copy into its memory) completes.
 pub fn alloc_user() -> u64 {
-    let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
-    if *NEXT.get() - top >= RESERVE || free_bytes() >= RESERVE {
+    if free_bytes() >= RESERVE {
         return alloc();
     }
     crate::proc::out_of_memory();
     *OOM.get() = true;
-    if *SCRATCH.get() == 0 {
-        *SCRATCH.get() = alloc(); // held for good: its count never ends
-    }
     share(*SCRATCH.get());
     *SCRATCH.get()
 }

@@ -8,8 +8,9 @@ order, so the same run gets the same addresses.
 
 ## Physical memory (`mm/frame.rs`)
 
-The host backs guest RAM with 2 MiB pages (but its first 4 MiB, where
-the kernel and the start of its heap touch little) and zeroes each the
+The host backs guest RAM with 2 MiB pages (but below `small_pages`,
+24 MiB with 8 GiB, where the kernel, the frame lists, and the start of
+the heap touch little) and zeroes each the
 first time it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
 and `IO_BUF`; the kernel gets 512 KiB, which the VMM checks at compile
@@ -19,8 +20,12 @@ with `opt-level = 1`). The rest is one pool: the kernel heap
 buddy allocator writes into every half it splits), holding the file tree
 and written file data, grows up from 2 MiB, 2 MiB at a time, and page
 frames are handed out from the top of RAM down (RAM's size comes in the
-boot block: 8 GiB, or `wl run -m`). When they would meet, 8 MiB is kept
-for the kernel (page tables, its heap). A program's page that would take
+boot block: 8 GiB, or `wl run -m`). When they would meet, 16 MiB is kept
+for the kernel (page tables, its heap). The heap's first allocations
+are the list of free frames and each frame's count, with room for all of
+RAM (10 bytes a frame; the host backs only what they fill): grown later,
+each doubling would need a new buffer while the old is held, more than
+the reserve once a process killed for memory frees GBs at once. A program's page that would take
 it (`frame::alloc_user`) kills the process (SIGKILL; 137, as Docker's OOM
 killer; the run ends if it was pid 1): it gets a scratch frame meanwhile,
 so that a fault, or the kernel's copy into its memory, completes. A file

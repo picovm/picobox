@@ -124,15 +124,16 @@ fn a_stuck_command_is_killed() {
 /// a full tmpfs answers: not a kernel panic.
 #[test]
 fn out_of_memory() {
-    let run = |code: &str| {
+    let run_in = |memory: &str, program: &str, code: &str| {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let out = Command::new(env!("CARGO_BIN_EXE_wl"))
-            .args(["run", "-m", "128m", &pinned("python"), "python3", "-c", code])
+            .args(["run", "-m", memory, &pinned("python"), program, "-c", code])
             .current_dir(root)
             .output()
             .unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     };
+    let run = |code: &str| run_in("128m", "python3", code);
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
     assert_eq!(run(grab), (Some(137), String::new()));
     // The kernel's copy into fresh memory (a read) runs out instead.
@@ -141,4 +142,9 @@ fn out_of_memory() {
     assert_eq!(run(read), (Some(137), String::new()));
     let fill = "import errno\nf = open('/tmp/f', 'wb')\ntry:\n    for i in range(300): f.write(b'x' * (1 << 20)); f.flush()\nexcept OSError as e: print(errno.errorcode[e.errno])";
     assert_eq!(run(fill), (Some(0), "ENOSPC\n".into()));
+    // The VM goes on after a big process is killed: its frames, freed at
+    // once, fit the kernel's list of free frames (over 4 GiB of them, a
+    // list grown on the heap needed more than the reserve).
+    let child = "python3 -c \"x = bytearray(5 << 30); x[::4096] = b'x' * len(x[::4096])\"; echo $?";
+    assert_eq!(run_in("4608m", "sh", child), (Some(0), "137\n".into()));
 }

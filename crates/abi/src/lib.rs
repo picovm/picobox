@@ -9,7 +9,8 @@
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
-//!   0x0020_0000    the rest: the kernel's (its heap, page frames)
+//!   0x0020_0000    the rest: the kernel's (its heap, page frames); the
+//!                  heap starts with the frame lists, room for all of RAM
 //! 0x40_0000_0000  STDOUT: the length written here (u64) of IO_BUF is the
 //!                 program's output (fd 1)
 //! 0x40_0000_0008  EXIT: the VM is done; the u64 written is the program's exit
@@ -68,6 +69,13 @@
 /// in 6.0 ms with 8 GiB, 4.9 ms with 1 GiB). cargo building tokio or ruff
 /// needs more than 1 GiB; Docker sets no limit.
 pub const RAM_SIZE: u64 = 8 << 30;
+
+/// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
+/// ones: the kernel, its frame lists (10 bytes a frame, the heap's first
+/// allocations), and the heap's next 2 MiB touch little of theirs.
+pub const fn small_pages(ram: u64) -> u64 {
+    (4 << 20) + (ram / 4096 * 10).next_multiple_of(2 << 20)
+}
 
 pub const PAGE_TABLES: u64 = 0x1000;
 /// The kernel's link address (see crates/kernel/build.rs).
