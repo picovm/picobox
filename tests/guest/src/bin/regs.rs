@@ -1,6 +1,7 @@
 //! A syscall may change only the result register (and rcx, r11 on x86-64):
-//! every other general-purpose register and every FP/SIMD register must
-//! survive (on x86-64 we check the low 64 bits of xmm0-15). Exits with 0 if they all do.
+//! every other general-purpose register, the flags a program sets, and
+//! every FP/SIMD register must survive (on x86-64 we check the low 64 bits
+//! of xmm0-15). Exits with 0 if they all do.
 //! Written entirely in assembly, since it needs control of every register.
 
 #![no_std]
@@ -25,8 +26,17 @@ _start:
     mov     r\n, \n
     .endr
 
+    pushfq                      // CF, PF, AF, ZF, SF, DF, OF set
+    or      qword ptr [rsp], {flags}
+    popfq
     mov     eax, 999            // unknown syscall
     syscall
+    pushfq                      // before cmp changes them
+    pop     rcx
+    cld
+    and     rcx, {flags}
+    cmp     rcx, {flags}
+    jne     fail
 
     cmp     rbx, 1
     jne     fail
@@ -56,5 +66,9 @@ fail:
 exit:
     mov     eax, 60
     syscall
-"#
+"#,
+    flags = const FLAGS,
 );
+
+/// The status flags and DF: CF, PF, AF, ZF, SF, DF, OF.
+const FLAGS: u64 = 0xcd5;
