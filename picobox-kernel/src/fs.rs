@@ -299,9 +299,12 @@ static FS: Unchecked<Fs> = Unchecked::new(Fs { image_vnodes: &mut [], .. });
 pub type Slot = Option<core::ptr::NonNull<RefCell<Vnode>>>;
 const _: () = assert!(size_of::<Slot>() == picobox_abi::IMAGE_VNODES_BYTES as usize);
 
-/// The tree of `image`, its vnodes' table a slot for each of
-/// its image inodes, every slot `None`.
-pub fn init(image: Meta<'static>) {
+/// The tree of the image's metadata, mapped at abi's `META`, its vnodes'
+/// table a slot for each of its image inodes, every slot `None`.
+pub fn init() {
+    // SAFETY: the image's metadata is at META, whole, and never written
+    // while the run lasts.
+    let image = unsafe { Meta::at(crate::arch::phys(picobox_abi::META)) };
     let table = crate::arch::phys(picobox_abi::IMAGE_VNODES.0).cast();
     // SAFETY: the table's room in abi's layout, the kernel's alone, has a
     // slot for each of the most image inodes an image has (picobox-image's

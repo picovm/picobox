@@ -133,10 +133,7 @@ extern "C" fn kmain() -> ! {
     // Set only after the copy, because a log line is a hypercall.
     hypercall::CALLS.logging.set(boot.console != 0);
     frame::init(boot.ram);
-    // SAFETY: the image's metadata is at META, whole, and never written
-    // while the run lasts.
-    let meta = unsafe { picobox_image::meta::Meta::at(arch::phys(picobox_abi::META)) };
-    fs::init(meta);
+    fs::init();
     inet::init(control);
     // After fs::init: fd::init opens the root (`fs::tree_root`).
     task::init(fd::init());
