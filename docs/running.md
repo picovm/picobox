@@ -327,7 +327,9 @@ password, which the host writes into the guest's `/root/vnc-password`
 (`nook exec -i`); x11vnc starts once it is there. A guest's randomness
 comes from its run's seed (`time.md`), so a secret made inside a guest
 (a key, a token, a password) is predictable to whoever knows or guesses
-the seed: secrets a guest needs come in from the host.
+the seed: secrets a guest needs come in from the host. What comes in
+is input, kept in the journal, so `nook` creates journals and
+checkpoints for their owner alone (0600, whatever the umask).
 The window manager is for Wine: without one, winex11 waits up to 2 s
 for a WM_STATE change only a window manager sends, so typing lagged by
 seconds; with openbox a key reaches the window in about 25 ms

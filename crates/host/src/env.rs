@@ -405,7 +405,7 @@ fn own(
     let journal = match from {
         Some((name, file, len)) => {
             let journal = format!("{name}.{id}");
-            let mut out = File::create(&journal)?;
+            let mut out = private_file(&journal)?;
             // At offsets: a snapshot's copies share the file's position.
             let mut chunk = vec![0; 1 << 20];
             let mut at = 0;
@@ -469,6 +469,14 @@ fn keep(
             _ => {}
         }
     }
+}
+
+/// A new file at `path` (emptied if there) that only its owner reads,
+/// whatever the umask: a journal or checkpoint, which holds all that came
+/// in (a password written through `nook exec -i` too).
+pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options().write(true).create(true).truncate(true).mode(0o600).open(path)
 }
 
 /// Random hex, for ids and nonces.

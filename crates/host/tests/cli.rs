@@ -1071,3 +1071,30 @@ fn start(nook: &std::path::Path, args: &[&str]) -> io::Result<host::env::Env> {
     }
     host::env::Env::open(&host::store::data_dir(), String::from_utf8_lossy(&run.stdout).trim())
 }
+
+/// Journals and checkpoints are the owner's alone (0600), whatever the
+/// umask: they hold all that came in, a password written through `nook
+/// exec -i` too. A live environment's journal, its branch's, and a
+/// checkpoint.
+#[test]
+fn journals_and_checkpoints_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = format!("{}/private-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    std::fs::create_dir_all(&dir).unwrap();
+    let (journal, checkpoint) = (format!("{dir}/journal"), format!("{dir}/checkpoint"));
+    let mut run = nook_command();
+    run.args(["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = String::from_utf8(run.output().unwrap().stdout).unwrap();
+    let id = id.trim();
+    nook(&["exec", id, "true"]);
+    let branch = nook(&["branch", id]);
+    let branch = branch.trim();
+    nook(&["checkpoint", id, &checkpoint]);
+    nook(&["stop", id]);
+    nook(&["stop", branch]);
+    let mode = |file: &str| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+    let branched = format!("{journal}.{branch}");
+    let modes = [&journal, &branched, &checkpoint].map(|f| mode(f));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(modes, [0o600; 3]);
+}
