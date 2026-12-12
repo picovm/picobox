@@ -2,9 +2,11 @@
 //! their API sockets, and what lists them (`pbox ps`).
 
 use super::client::name_of;
+use super::server::doing_of;
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
+use std::mem;
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -115,12 +117,16 @@ pub(super) fn published(
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the API socket `socket` and, first, its record (`publish`)
-/// and what it has run (`server.rs`'s `Doing`).
+/// Remove the API socket `socket` and, first, its record (`publish`),
+/// and what it has run (`doing_of`) unless it was recorded: a
+/// recording's stays, for `pbox ui` to find.
 pub(super) fn unpublish(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
-    let _ = fs::remove_file(socket.with_extension("doing"));
-    let _ = fs::remove_file(socket.with_extension("doing.new"));
+    let data = socket.parent().and_then(Path::parent).unwrap();
+    let doing = doing_of(data, name_of(socket));
+    if !recorded(&doing) {
+        let _ = fs::remove_file(doing);
+    }
     fs::remove_file(socket)
 }
 
@@ -176,11 +182,39 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
         unreachable: serde_json::from_value(json["unreachable"].clone()).ok()?,
         memory,
-        doing: fs::read(path.with_extension("doing"))
-            .ok()
-            .and_then(|doing| serde_json::from_slice(&doing).ok())
-            .unwrap_or_default(),
+        doing: read_doing(&doing_of(path.parent()?.parent()?, &text("name")?)),
     })
+}
+
+/// Whether the environment whose `doing_of` file is `doing` was
+/// recorded: its first line names a journal.
+fn recorded(doing: &Path) -> bool {
+    let Ok(file) = fs::File::open(doing) else { return false };
+    let mut first = String::new();
+    let _ = io::BufRead::read_line(&mut io::BufReader::new(file), &mut first);
+    let first: Value = serde_json::from_str(&first).unwrap_or_default();
+    first["journal"].is_string()
+}
+
+/// What an environment has run, its `doing_of` file's lines folded:
+/// `{"journal", "running", "done"}`, the command running (or null) and
+/// those that ended, oldest first, each its start's and end's fields; null
+/// for none (a snapshot's, or one gone and not recorded).
+pub fn read_doing(file: &Path) -> Value {
+    let Ok(text) = fs::read_to_string(file) else { return Value::Null };
+    let (mut journal, mut running, mut done) = (Value::Null, Value::Null, Vec::new());
+    // The last line, if cut short (being written), fails to parse: left out.
+    for line in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        if let Some(path) = line.get("journal") {
+            journal = path.clone();
+        } else if line.get("argv").is_some() {
+            running = line;
+        } else if let (Value::Object(ran), Value::Object(end)) = (&mut running, line) {
+            ran.extend(end);
+            done.push(mem::take(&mut running));
+        }
+    }
+    json!({"journal": journal, "running": running, "done": done})
 }
 
 /// When process `pid` started, in clock ticks since boot (its stat's 22nd
@@ -247,5 +281,29 @@ mod tests {
         assert!(list(&run).unwrap().is_empty());
         assert!(!record.exists() && !socket.exists(), "a gone record or its socket left");
         fs::remove_dir_all(&run).unwrap();
+    }
+
+    /// What an environment ran, its lines folded: its journal, each
+    /// command's start and end as one, the one running; a last line cut
+    /// short (being written) left out.
+    #[test]
+    fn what_ran_folds_its_lines() {
+        let file = std::env::temp_dir().join(format!("pbox-doing-{}", process::id()));
+        let lines = [
+            r#"{"journal":"/j"}"#,
+            r#"{"argv":["true"],"started":1.0,"at":1}"#,
+            r#"{"code":0,"ended":2.0,"after":1}"#,
+            r#"{"argv":["sleep","9"],"started":3.0,"at":5}"#,
+            r#"{"code":1,"ended""#,
+        ];
+        fs::write(&file, lines.join("\n")).unwrap();
+        let doing = read_doing(&file);
+        assert!(recorded(&file));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(doing["journal"], "/j");
+        let ran =
+            json!({"argv": ["true"], "started": 1.0, "at": 1, "code": 0, "ended": 2.0, "after": 1});
+        assert_eq!(doing["done"], json!([ran]));
+        assert_eq!(doing["running"]["argv"], json!(["sleep", "9"]));
     }
 }

@@ -450,31 +450,37 @@ under its source with `at <index>`, and one whose source has gone
 under a `<name> (gone)` line; `pbox ps --json` prints a record a line,
 with its `memory` in bytes and its `doing` (below).
 
-What an environment has run is `run/<name>.doing` beside its record
-(`server.rs`'s `Doing`), for people to see (`pbox ps --json`'s `doing`,
-`pbox ui`), never the guest's: `{"journal", "running", "done"}`, its
-journal's full path or null, the command running or null, and the last
-eight that ended, oldest first, a copy's beginning with its original's.
-A command is `{"argv", "started", "at"}`, its arguments (init's EXEC's,
-`protocol::argv`), when it started in seconds since 1970, and the journal
-index then; one that ended adds `"ended"`, `"after"` (the index after it, its
-`x` reply's), and `"code"`; a copy's journal is its own, the branch of
-its original's. The server writes the file as it starts serving, as it
-gives a command to init, and as the command exits, the owner's alone
-(0600: arguments can hold what a journal does), as `<name>.doing.new`
-renamed into place; `unpublish` removes both with the record. It is a
+What an environment has run is `recordings/<name>.doing` in the data
+directory (`server.rs`'s `doing_of`), for people to see (`pbox ps
+--json`'s `doing`, `pbox ui`), never the guest's: JSON lines, appended
+as it goes, the owner's alone (0600: arguments can hold what a journal
+does). The first is `{"journal"}`, its journal's full path or null,
+written as the server starts serving (a copy's: its own journal, the
+branch of its original's, and its own commands from there); then each
+command's start, `{"argv", "started", "at"}`, its arguments (init's
+EXEC's, `protocol::argv`), when it started in seconds since 1970, and
+the journal index then, as the server gives it to init; and its end,
+`{"code", "ended", "after"}`, its exit code, when, and the index after
+it (its `x` reply's). `read_doing` folds them, a last line cut short
+left out, into `{"journal", "running", "done"}`: the command running or
+null, and every one that ended, oldest first. `unpublish` removes the
+file with the record unless the environment was recorded: a
+recording's stays once it is gone, how `pbox ui` finds recordings
+with no live environment (`ps_shows_what_an_environment_runs`). It is a
 file and not a request: reading a
 file perturbs nothing, where a request would wake the guest into its
 journal (above), and one sent while a command runs would wait for it to
 end (the server accepts no other client meanwhile). A snapshot has
 none: it runs nothing.
 
-## pbox ui (`picobox-cli/src/ui.rs`)
+## pbox ui (`picobox-ui`)
 
 `pbox ui [--listen <address>:<port>]` serves a page at 127.0.0.1:8216
 (or `--listen`'s address; port 0 takes a free one) and prints where,
 with a token: `pbox ui: http://127.0.0.1:8216/?token=<hex>`. It is a
-client of what is above, with nothing of its own in the host library:
+client of what is above (`picobox_host` alone), with nothing of its own
+in the host library, a crate of its own, `picobox-ui` (`serve(data,
+listen)`, its page and assets), `pbox ui` a call into it:
 an HTTP server of std's (`TcpListener`, a connection a thread, one
 request a connection but for a screen's WebSocket; a request must come
 within ten seconds), the page (`ui.html`, plain HTML and JavaScript
@@ -488,22 +494,22 @@ environments.
 | Route | Answer |
 |---|---|
 | `GET /` | the page |
-| `GET /fonts/<file>` | its two faces, IBM Plex Sans and JetBrains Mono, vendored in `picobox-cli/src/fonts/` (OFL) and embedded, so the page works offline |
+| `GET /fonts/<file>` | its two faces, IBM Plex Sans and JetBrains Mono, vendored in `picobox-ui/src/fonts/` (OFL) and embedded, so the page works offline |
 | `GET /api/envs` | `pbox ps --json`'s records as an array, by start, each with `cpu` (its process's user and system time, seconds), `rss_anon` and `rss_file` (bytes, `/proc/<pid>/status`), `journal_bytes` (its `doing`'s journal's size, or null), `snapshot` (its socket is `<name>.snap`), and `screen` (the host listens at its address's port 5900, read from `/proc/net/tcp`: a connect would wake the guest into its journal) |
 | `POST /api/exec` | `{"name", "command"}`: the command in `sh -c`, by `Env::exec` with no input; `{"code", "at", "stdout", "stderr"}` once it ends, its output held whole |
 | `POST /api/branch`, `/api/snapshot` | `{"name"}`: the request `pbox branch` (of an environment or a snapshot) or `pbox snapshot` makes; `{"name"}` of the copy |
 | `POST /api/stop` | `{"name"}`: `pbox stop`'s request, of an environment or a snapshot; `{}` |
 | `POST /api/checkpoint` | `{"name"}`, a recorded environment's: its checkpoint written beside its journal, `<journal>.<seconds>.checkpoint`, where `pbox replay --at` finds it; `{"file"}` |
-| `POST /api/screen` | `{"name"}`: a desktop's screen from a copy, never the environment itself, as watching must not change what is watched: a branch of it (between commands, copy-on-write: the request waits while a command runs, so the page takes none then), `xwd -root -display :0` in the branch, the branch stopped and its journal removed; the XWD file as it is, which the page draws. The environment's commands, its `doing` and its journal's, are as they were; the branch's request wakes it, a few reads with no input in its journal (as any request's, above) |
+| `POST /api/screen` | `{"name"}`: a desktop's screen from a copy, never the environment itself, as watching must not change what is watched: a branch of it (between commands, copy-on-write: the request waits while a command runs, so the page takes none then), `xwd -root -display :0` in the branch, the branch stopped and its journal and its `recordings/<name>.doing` removed; the XWD file as it is, which the page draws. The environment's commands, its `doing` and its journal's, are as they were; the branch's request wakes it, a few reads with no input in its journal (as any request's, above) |
 | `POST /api/timeline` | `{"journal"}`, a recording's journal (a live environment's, read as far as it is whole, or one gone): `{"events", "commands", "frames"}`, its events' count; its commands (`journal::commands`), each `{"argv", "at", "after"}`, the index of init's read of its EXEC and the next one's (the events' count for the last), where replayed the environment is as the command left it; and the frames kept so far, their files' names, `<after>.txt` or `<after>.xwd` |
-| `POST /api/frame` | `{"journal", "after", "kind"}`: the recording at `after` (1 to its events' count, else 500) as a picture, made once and kept beside the journal, `<journal>.frames/<after>.<kind>` (written aside under a name of its own, then renamed; one that can't be written is answered all the same), read from there after. `"txt"` (the default) is its output so far, stdout and stderr, from the journal replayed offline from its boot to `after` (as `pbox replay`, its output kept: a checkpoint holds none); `"xwd"`, a desktop's screen there: `pbox branch <journal> --at <after>` (from the nearest checkpoint, a process of its own as it forks), `xwd` in the branch, the branch stopped and its journal removed, the screen taken or not |
+| `POST /api/frame` | `{"journal", "after", "kind"}`: the recording at `after` (1 to its events' count, else 500) as a picture, made once and kept beside the journal, `<journal>.frames/<after>.<kind>` (written aside under a name of its own, then renamed; one that can't be written is answered all the same), read from there after. `"txt"` (the default) is its output so far, stdout and stderr, from the journal replayed offline from its boot to `after` (as `pbox replay`, its output kept: a checkpoint holds none); `"xwd"`, a desktop's screen there: `pbox branch <journal> --at <after>` (from the nearest checkpoint, a process of its own as it forks), `xwd` in the branch, the branch stopped and its journal and its `.doing` removed, the screen taken or not |
 | `POST /api/branch-at` | `{"journal", "after"}`: `pbox branch <journal> --at <after>`'s branch, kept; `{"name"}` |
-| `GET /novnc/<file>` | noVNC 1.6.0's files, a path out of its directory none (404): GitHub's archive of the tag, fetched into `<data>/novnc/` by the first such request (one at a time) and checked against its sha256 (`ui.rs`'s `NOVNC_SHA256`); 502 if it can't be, and the next request tries again |
+| `GET /novnc/<file>` | noVNC 1.6.0's files, a path out of its directory none (404): GitHub's archive of the tag, fetched into `<data>/novnc/` by the first such request (one at a time) and checked against its sha256 (`picobox-ui`'s `NOVNC_SHA256`); 502 if it can't be, and the next request tries again |
 | `GET /vnc/<name>` | a WebSocket (RFC 6455) bridged to the environment's port 5900 at its address (a desktop's VNC server: Xvnc in the desktop images): the client's frames' bytes to it, its bytes back as binary frames, the client's first offered subprotocol answered; other control frames than a close (answered with one, the bridge then ended) dropped. 404 for an environment with no address or a request with no key, 502 with nothing on 5900 |
 
 A failed action answers 500 with `{"error"}` (an unknown action too).
 The page's design, its fonts, type scale, colours, radius and spacing,
-is `picobox-cli/src/DESIGN.md` (impeccable.style's rules, the user's
+is `picobox-ui/DESIGN.md` (impeccable.style's rules, the user's
 choice, 2026-11-18).
 The page draws the list as `pbox ps` does, a tree by parent, each with
 its CPU (the rate between two polls), its own memory (RssAnon: what

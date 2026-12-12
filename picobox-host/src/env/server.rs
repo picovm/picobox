@@ -14,14 +14,13 @@ use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
 use picobox_vmm::{Ran, Vm};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::mem;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -67,8 +66,8 @@ pub struct Server {
     /// Its image, as its record names it (`publish`), which its copies'
     /// name too.
     image: String,
-    /// What it has run, `<name>.doing` beside its socket (`Doing`).
-    doing: Doing,
+    /// What it runs, written as it goes (`doing_of`), once it serves.
+    doing: Option<File>,
 }
 
 impl Server {
@@ -93,7 +92,7 @@ impl Server {
             paused_by: None,
             console,
             at: 0,
-            doing: Doing::default(),
+            doing: None,
         })
     }
 
@@ -142,39 +141,37 @@ impl Server {
         self.from_client.clear();
         let command = std::mem::replace(&mut self.command, Command::Idle);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
+        // Noted before its client hears, so its end is there once it has.
+        if !matches!(command, Command::Idle) {
+            let exit = <[u8; 4]>::try_from(code).ok().map(i32::from_le_bytes);
+            self.note(json!({"code": exit, "ended": now(), "after": self.at}));
+        }
         if let Command::For { mut client, counter, .. } = command {
             let count = counter.map(|counter| Count::read(&counter));
             let reply = protocol::exited(code, self.at, count);
             let _ = client.write_all(&message(Reply::Exited as u8, &reply));
         }
-        if let Some(mut ran) = self.doing.running.take() {
-            let code = <[u8; 4]>::try_from(code).ok().map(i32::from_le_bytes);
-            ran["code"] = code.into();
-            ran["ended"] = now().into();
-            ran["after"] = self.at.into();
-            if self.doing.done.len() == KEPT_DONE {
-                self.doing.done.pop_front();
-            }
-            self.doing.done.push_back(ran);
-            self.write_doing();
+    }
+
+    /// A line of what it runs (`doing_of`), in one write; one that fails
+    /// to be written is lost: what it says is for people (`pbox ps
+    /// --json`, `pbox ui`).
+    fn note(&mut self, line: Value) {
+        if let Some(doing) = &mut self.doing {
+            let _ = doing.write_all(format!("{line}\n").as_bytes());
         }
     }
 
-    /// `doing` to `<name>.doing`, the owner's alone (its arguments may
-    /// hold what its journal does), written aside and renamed into place,
-    /// so a reader never sees part of it; one that fails is left as it
-    /// was: what it says is for people (`pbox ps --json`, `pbox ui`).
-    fn write_doing(&self) {
+    /// What it runs, begun (`doing_of`), the owner's alone (arguments may
+    /// hold what a journal does), its first line its journal, if recorded
+    /// (`journal`, in full).
+    fn begin_doing(&mut self, journal: Option<&str>) {
         let Some(path) = &self.path else { return };
-        let doing = json!({
-            "journal": self.doing.journal, "running": self.doing.running, "done": self.doing.done,
-        });
-        let aside = path.with_extension("doing.new");
-        let written =
-            private_file(&aside).and_then(|mut file| file.write_all(doing.to_string().as_bytes()));
-        if written.is_ok() {
-            let _ = fs::rename(&aside, path.with_extension("doing"));
-        }
+        let data = path.parent().and_then(Path::parent).unwrap();
+        let file = doing_of(data, name_of(path));
+        let dir = file.parent().unwrap();
+        self.doing = fs::create_dir_all(dir).and_then(|_| private_file(&file)).ok();
+        self.note(json!({"journal": journal}));
     }
 
     /// The next ask, when no command runs: a client's EXEC, its message
@@ -206,10 +203,8 @@ impl Server {
                     let open = || profile::timed_counter(profile::INSTRUCTIONS).ok();
                     let counter = counted.then(open);
                     self.give(&message(kind, &payload));
-                    self.doing.running = Some(json!({
-                        "argv": protocol::argv(&payload), "started": now(), "at": self.at,
-                    }));
-                    self.write_doing();
+                    let argv = protocol::argv(&payload);
+                    self.note(json!({"argv": argv, "started": now(), "at": self.at}));
                     self.command =
                         Command::For { client, wait, writing: true, feeding: false, counter };
                     return Ok(None);
@@ -295,21 +290,18 @@ impl Server {
     }
 }
 
-/// What an environment has run, for people to see, never its guest's
-/// (`pbox ps --json`'s `doing`, docs/running.md): its journal, the command
-/// running, and the last `KEPT_DONE` that ended (a copy's begin with its
-/// original's), each `{"argv", "started", "at"}` and, once ended, `"ended",
-/// "after", "code"` (seconds since 1970, journal indexes, its exit code). A
-/// file, not a request: a request would wake the guest, into its journal.
-#[derive(Default)]
-struct Doing {
-    journal: Option<String>,
-    running: Option<Value>,
-    done: VecDeque<Value>,
+/// Where what environment `name` runs is written, for people to see,
+/// never its guest's (docs/running.md, "What an environment has run"):
+/// the data directory `data`'s `recordings/<name>.doing`, JSON lines:
+/// its journal first, then each command's start, `{"argv", "started",
+/// "at"}`, and end, `{"code", "ended", "after"}` (seconds since 1970,
+/// journal indexes, its exit code). Appended, so a reader sees whole
+/// lines but perhaps the last. A file, not a request: a request would
+/// wake the guest, into its journal. A recorded environment's stays once
+/// it is gone (`unpublish`), its recording's.
+pub fn doing_of(data: &Path, name: &str) -> PathBuf {
+    data.join("recordings").join(format!("{name}.doing"))
 }
-
-/// How many ended commands `Doing` keeps.
-const KEPT_DONE: usize = 8;
 
 /// Seconds since 1970, to the millisecond.
 fn now() -> f64 {
@@ -429,9 +421,11 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    // A copy's is begun before its name is answered (`own`).
     let server = &mut host.host().source;
-    server.doing.journal = journal.clone();
-    server.write_doing();
+    if server.doing.is_none() {
+        server.begin_doing(journal.as_deref());
+    }
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
@@ -497,6 +491,7 @@ fn write_checkpoint(
 fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
+    live.source.doing = None; // the parent's
     let parent = (name_of(&theirs).to_owned(), live.source.at);
     let listen_at = match mem::take(&mut live.net.listen_at) {
         ListenAt::At(..) => ListenAt::Copied(live.net.listeners()),
@@ -587,6 +582,12 @@ fn own(
         }
         None => None,
     };
+    // A copy's record of what it runs is there once its name is (a
+    // snapshot, `.snap`, runs nothing).
+    let source = &mut host.host().source;
+    if source.path.as_ref().is_some_and(|path| path.extension() == Some("sock".as_ref())) {
+        source.begin_doing(journal.as_deref());
+    }
     let _ = client.write_all(name.as_bytes());
     Ok(journal)
 }

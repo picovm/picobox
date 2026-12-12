@@ -2416,6 +2416,8 @@ fn a_killed_servers_socket_is_removed() {
     let left: Vec<_> =
         left.filter(|e| e.file_name().to_string_lossy().starts_with(&name)).collect();
     assert!(left.is_empty(), "left in run/: {left:?}");
+    let doing = picobox_host::env::doing_of(&picobox_host::store::data_dir(), &name);
+    assert!(!doing.exists(), "its record of what it ran left (unrecorded)");
 }
 
 /// `pbox run -d args` (`detached`): a new environment.
@@ -2655,8 +2657,9 @@ fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
 /// `pbox ps --json`'s `doing`: an environment's journal, the command it
 /// runs while it runs (read from the server's file, not asked of it, so
 /// while the command runs too), and the commands that ended, each with
-/// its arguments, journal indexes, and exit code; a branch's begin with
-/// its original's, its journal its own. The file goes with the server.
+/// its arguments, journal indexes, and exit code; a branch's are its own,
+/// as its journal is. A recorded one's stays once it is gone (a
+/// recording's, for `pbox ui`); an unrecorded one's goes with it.
 #[test]
 fn ps_shows_what_an_environment_runs() {
     let _alone = sweeps_alone();
@@ -2701,13 +2704,28 @@ fn ps_shows_what_an_environment_runs() {
     assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "{indexes:?}");
     let branch = Stopping::start(&["branch", &env]);
     let theirs = doing(&branch);
-    assert_eq!(theirs["done"], ours["done"]);
+    assert_eq!(theirs["done"], serde_json::json!([]), "its own commands alone");
+    pbox(&["exec", &branch, "true"]);
+    assert_eq!(doing(&branch)["done"][0]["argv"], serde_json::json!(["true"]));
+    assert_eq!(doing(&env)["done"], ours["done"], "a branch's command in its original's");
     let named = format!("doing.pbox.{}", &*branch);
     assert!(theirs["journal"].as_str().unwrap().ends_with(&named), "{theirs}");
-    let file = picobox_host::store::data_dir().join(format!("run/{}.doing", &*env));
-    assert!(file.exists());
+    // A recording's stays once it is gone; an unrecorded one's goes.
+    let recordings = picobox_host::store::data_dir().join("recordings");
+    let file = recordings.join(format!("{}.doing", &*env));
     pbox(&["stop", &env]);
-    assert!(!file.exists(), "left after its stop");
+    let kept = picobox_host::env::read_doing(&file);
+    assert_eq!(kept["done"], ours["done"], "a recording's commands, kept");
+    std::fs::remove_file(&file).unwrap();
+    let unrecorded = Stopping::run(&[&image]);
+    pbox(&["exec", &unrecorded, "true"]);
+    let file = recordings.join(format!("{}.doing", &*unrecorded));
+    assert_eq!(
+        picobox_host::env::read_doing(&file)["done"][0]["argv"],
+        serde_json::json!(["true"])
+    );
+    pbox(&["stop", &unrecorded]);
+    assert!(!file.exists(), "an unrecorded one's left after its stop");
 }
 
 /// `pbox ui --listen 127.0.0.1:0` (with `data` its data directory if
@@ -3054,4 +3072,11 @@ fn watching_adds_no_command() {
     let entries = std::fs::read_dir(dir).unwrap().flatten();
     let left = entries.filter(|e| e.file_name().to_string_lossy().starts_with("watched.pbox."));
     assert_eq!(left.count(), 0, "a branch's journal left");
+    let recordings = picobox_host::store::data_dir().join("recordings");
+    let doings = std::fs::read_dir(recordings).unwrap().flatten();
+    let kept = doings.filter(|e| {
+        let doing = picobox_host::env::read_doing(&e.path());
+        doing["journal"].as_str().is_some_and(|j| j.starts_with(&format!("{journal}.")))
+    });
+    assert_eq!(kept.count(), 0, "a branch's record of what it ran left");
 }

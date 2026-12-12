@@ -345,16 +345,13 @@ dependencies = [
 name = "picobox-cli"
 version = "0.1.0"
 dependencies = [
- "base64",
- "flate2",
  "libc",
  "picobox-abi",
  "picobox-host",
  "picobox-syscall-programs",
- "ring",
+ "picobox-ui",
  "serde_json",
  "tar",
- "ureq",
 ]
 
 [[package]]
@@ -429,6 +426,21 @@ dependencies = [
  "picobox-syscall-programs",
  "serde_json",
  "tar",
+]
+
+[[package]]
+name = "picobox-ui"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "libc",
+ "picobox-abi",
+ "picobox-host",
+ "ring",
+ "serde_json",
+ "tar",
+ "ureq",
 ]
 
 [[package]]
