@@ -528,6 +528,10 @@ pub fn stat(node: &NodeRef) -> stat {
     if is_dir(node) {
         (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64);
     }
-    st.st_blocks = (st.st_size + 511) / 512;
+    // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
+    // target is kept in its inode): ls -l's total counts them.
+    if st.st_mode & S_IFMT != S_IFLNK {
+        st.st_blocks = (st.st_size + 4095) / 4096 * 8;
+    }
     st
 }

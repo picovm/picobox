@@ -57,7 +57,9 @@ same): set when it is made, written, or truncated, or for a directory
 when a name is added or removed. Without it, `git status` missed a
 same-size edit (its index trusts the times) and `make` rebuilt nothing;
 nanoseconds because virtual time moves slowly (a session can sit within
-one second), and build tools compare to the nanosecond. `statx` is `stat` in
+one second), and build tools compare to the nanosecond. A file's blocks are
+counted as a disk allocates them, in 4 KiB (a short symlink, none), so
+`ls -l`'s total is as docker's. `statx` is `stat` in
 its form. `fchdir` and `close_range` are as Linux's. `chown` and `chmod` change the
 node as for root, with no permission checks (none are made anywhere,
 but on changing ids). A thread has a user and a group id, each real,
