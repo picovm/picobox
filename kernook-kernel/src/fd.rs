@@ -188,20 +188,20 @@ pub fn chdir(path: u64) -> Result<u64> {
 
 /// The working directory to `path`, which must be one (chdir's).
 pub fn change_dir(path: &[u8]) -> Result<()> {
-    files().cwd = dir(fs::inode_at(AT_FDCWD as u64, path, true)?)?;
+    files().cwd = fs::as_dir(fs::inode_at(AT_FDCWD as u64, path, true)?)?;
     Ok(())
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
     // An object is no directory.
     let inode = file(fd)?.borrow().inode().cloned().ok_or(ENOTDIR)?;
-    files().cwd = dir(inode)?;
+    files().cwd = fs::as_dir(inode)?;
     Ok(0)
 }
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().root = fs::as_dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -232,11 +232,6 @@ pub fn cwd() -> InodeRef {
 /// Where the running process's paths start: `/` unless it chroot'ed.
 pub fn root_dir() -> InodeRef {
     files().root.clone()
-}
-
-/// `inode`, if it is a directory.
-fn dir(inode: InodeRef) -> Result<InodeRef> {
-    if fs::is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }
 }
 
 // ## fcntl and ioctl

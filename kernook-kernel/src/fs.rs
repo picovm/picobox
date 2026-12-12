@@ -1098,7 +1098,12 @@ pub fn mkdir_p(path: &[u8]) -> Result<InodeRef> {
             .and_then(|w| create(&w, S_IFDIR | 0o755, Body::Dir(Dir::default())));
         dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of))?;
     }
-    is_dir(&dir).then_some(dir).ok_or(ENOTDIR) // the last name a file
+    as_dir(dir) // the last name a file
+}
+
+/// `inode`, if it is a directory.
+pub fn as_dir(inode: InodeRef) -> Result<InodeRef> {
+    if is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }
 }
 
 fn skip_slashes(path: &[u8]) -> &[u8] {
