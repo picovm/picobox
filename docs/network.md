@@ -59,12 +59,19 @@ head), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per 64 KiB while each came
 full, as Linux's does (tokio takes a short read as the socket drained
-and waits for an edge; uv's downloads timed out so). Read dry, a
-socket's next bytes are a new edge for EPOLLET (`sched::notify`), as on
-Linux; but not read dry, they aren't: a WAIT is level-triggered, the
-socket is readable already, and nothing moves the event count when more
-comes, so an epoll_wait waits out its timeout where Linux reports each
-arrival (left for later). A connection's error comes after the bytes before it, once, as
+and waits for an edge; uv's downloads timed out so). Each arrival is
+a new edge for EPOLLET, as on Linux, read dry or not (mio registers
+every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
+come to a socket readable already, so the VMM watches each host socket
+in an epoll of its own, edge-triggered, and a WAIT answers `EDGE` for a
+channel that had one (bytes, a datagram, room to send, an error) since
+a WAIT last answered it so. The kernel keeps the event count at a
+channel's last edge, moving it then (a thread may wait for that edge),
+and an EPOLLET entry on a host socket reports it again once that moved
+(`poll.rs`; other files share the event count); an entry ready but
+reported waits for the next `EDGE` alone, a hangup not ending its wait.
+It is an answer like any other, journaled, so a replay has the same
+edges. A connection's error comes after the bytes before it, once, as
 the host's socket gives it (one the stream's loop met after bytes is
 kept for the next receive): then reads find the end and sends `EPIPE`.
 On loopback or a Unix socket or a socketpair a peek copies what waits in
@@ -86,8 +93,9 @@ poll, or a receive, send, or connect that would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
 threads wait on when no thread can run (`wait`: a WAIT with the earliest
 timeout, so time passes for real only while a program waits on a
-channel); a channel's error or hangup makes it readable and writable,
-for the next call to find.
+channel; each channel once, for all its threads' events); a channel's
+error or hangup makes it readable and writable, for the next call to
+find.
 Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, and 0 for anything
@@ -159,8 +167,9 @@ run, wherever recorded, has the same file.
 
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
-and WAIT answers at once that it is ready for what it awaits, so the
-program's next call finds the error: a
-connect still going on fails with it; a datagram socket's channel is
-dialed again at its next send, so a resolver's retry gets through), and
-a replay never opens them (the journal has what their calls brought).
+and WAIT answers at once that it is ready for what it awaits, an `EDGE`
+too, so the program's next call finds the error: a connect still going
+on fails with it, an EPOLLET reader that had left bytes unread hears of
+it; a datagram socket's channel is dialed again at its next send, so a
+resolver's retry gets through), and a replay never opens them (the
+journal has what their calls brought).

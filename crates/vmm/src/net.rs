@@ -8,21 +8,24 @@
 //! for a container.
 
 use kernook_abi::{
-    AGAIN, ANSWER_HEAD, Answer, CLOSE, DIAL, FOREVER, HANGUP, RECV, REQUEST_HEAD, Request, SEND,
-    SOCKADDR_IN6_SIZE, STDIN, STREAM, WAIT, read_head, sockaddr, socket_addr, write_head,
+    AGAIN, ANSWER_HEAD, Answer, CLOSE, DIAL, EDGE, FOREVER, HANGUP, RECV, REQUEST_HEAD, Request,
+    SEND, SOCKADDR_IN6_SIZE, STDIN, STREAM, WAIT, read_head, sockaddr, socket_addr, write_head,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
-/// A guest's host sockets, by the channel the guest dialed. They reach
-/// wherever the host's do. And stdin that a WAIT read (`Host::call`),
-/// until a RECV takes it all (`None`: nothing read; empty: its end).
+/// A guest's host sockets, by the channel the guest dialed, each with an
+/// epoll of it alone, edge-triggered: readable once something came since
+/// a WAIT last answered EDGE for it (a poll, level-triggered, can't see
+/// more bytes come to a socket readable already). They reach wherever
+/// the host's do. And stdin that a WAIT read (`Host::call`), until a RECV
+/// takes it all (`None`: nothing read; empty: its end).
 #[derive(Default)]
 pub struct Net {
-    channels: BTreeMap<u32, Channel>,
+    channels: BTreeMap<u32, (Channel, OwnedFd)>,
     pub(crate) stdin: Option<Vec<u8>>,
 }
 
@@ -48,9 +51,14 @@ fn result(r: io::Result<usize>) -> i64 {
     }
 }
 
+/// A syscall's return value, or its error.
+fn os(ret: i32) -> io::Result<i32> {
+    if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(ret) }
+}
+
 /// A syscall's return value as an answer's result.
 fn check(ret: i32) -> i64 {
-    result(if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(ret as usize) })
+    result(os(ret).map(|n| n as usize))
 }
 
 /// Connect `fd` to `at`, or ask again how its connect goes: Linux's
@@ -61,25 +69,30 @@ fn connect(fd: i32, at: SocketAddr) -> i64 {
 }
 
 /// A TCP connection to `at`, going on in the background, or a UDP socket
-/// of `at`'s family on any port, whose sends name where to.
-fn dial(kind: u32, at: SocketAddr) -> io::Result<Channel> {
-    if kind == STREAM {
+/// of `at`'s family on any port, whose sends name where to; and its
+/// edges' epoll.
+fn dial(kind: u32, at: SocketAddr) -> io::Result<(Channel, OwnedFd)> {
+    let socket = if kind == STREAM {
         let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
         let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let fd = unsafe { libc::socket(family, ty, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let fd = os(unsafe { libc::socket(family, ty, 0) })?;
         let socket = unsafe { TcpStream::from_raw_fd(fd) };
-        return match connect(fd, at) {
-            e if e == 0 || e == -libc::EINPROGRESS as i64 => Ok(Channel::Stream(socket)),
-            e => Err(io::Error::from_raw_os_error(-e as i32)),
-        };
-    }
-    let any: SocketAddr = if at.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
-    let socket = UdpSocket::bind(any)?;
-    socket.set_nonblocking(true)?;
-    Ok(Channel::Datagram(socket))
+        match connect(fd, at) {
+            e if e == 0 || e == -libc::EINPROGRESS as i64 => Channel::Stream(socket),
+            e => return Err(io::Error::from_raw_os_error(-e as i32)),
+        }
+    } else {
+        let any: SocketAddr = if at.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
+        let socket = UdpSocket::bind(any)?;
+        socket.set_nonblocking(true)?;
+        Channel::Datagram(socket)
+    };
+    let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+    let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
+    let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
+    let mut event = libc::epoll_event { events: both, u64: 0 };
+    os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, socket.fd(), &mut event) })?;
+    Ok((socket, edges))
 }
 
 impl Net {
@@ -95,7 +108,7 @@ impl Net {
         // The VMM is the boundary: whatever the guest asks, it dials only
         // internet addresses.
         let to = socket_addr(data);
-        let (result, extra) = match (op, self.channels.get(&channel)) {
+        let (result, extra) = match (op, self.channels.get(&channel).map(|(ch, _)| ch)) {
             (DIAL, _) if to.is_none() => (-libc::EAFNOSUPPORT as i64, 0),
             (DIAL, _) if flags != AGAIN => match dial(flags, to.unwrap()) {
                 Ok(dialed) => {
@@ -133,33 +146,48 @@ impl Net {
     fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         let timeout: u64 = read_head(data);
         let listed = data[size_of::<u64>()..].as_chunks::<8>().0;
-        let mut fds: Vec<libc::pollfd> = (listed.iter())
+        // Two each: the socket, for the POLL* events awaited (EDGE, past
+        // them, cut off), and its edges' epoll, for EDGE.
+        let pollfd = |fd, events| libc::pollfd { fd, events, revents: 0 };
+        let mut fds: Vec<[libc::pollfd; 2]> = (listed.iter())
             .map(|entry| {
                 let [channel, events] = read_head::<[u32; 2]>(entry);
                 // A channel gone is -1, which poll skips: answered below.
-                let fd = self.channels.get(&channel).map_or(-1, Channel::fd);
-                libc::pollfd { fd, events: events as i16, revents: 0 }
+                let (socket, edges) = (self.channels.get(&channel))
+                    .map_or((-1, -1), |(ch, edges)| (ch.fd(), edges.as_raw_fd()));
+                // Awaiting only an edge, its socket's hangup is no answer.
+                let socket = if events as i16 == 0 { -1 } else { socket };
+                let edge = if events & EDGE != 0 { libc::POLLIN } else { 0 };
+                [pollfd(socket, events as i16), pollfd(edges, edge)]
             })
             .collect();
-        let any_gone = fds.iter().any(|pollfd| pollfd.fd < 0);
+        let any_gone = fds.iter().any(|[_, edges]| edges.fd < 0);
         let ms = match timeout {
             _ if any_gone => 0,
             FOREVER => -1,
             _ => timeout.div_ceil(1_000_000).min(i32::MAX as u64) as i32,
         };
         let start = Instant::now();
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        let all = fds.as_flattened_mut();
+        let n = unsafe { libc::poll(all.as_mut_ptr(), all.len() as libc::nfds_t, ms) };
         // Timed out: exactly the timeout passed, as far as the guest knows.
         let waited = match n {
             0 if !any_gone => timeout,
             _ => (start.elapsed().as_nanos() as u64).min(timeout),
         };
-        for (o, pollfd) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
-            // A channel gone, or with an error or a hangup, is ready for
-            // what it awaits: for its reader or writer to find.
-            let failed = pollfd.revents & (libc::POLLERR | libc::POLLHUP) != 0;
-            let revents = if pollfd.fd < 0 || failed { pollfd.events } else { pollfd.revents };
-            *o = (revents as u16 as u32).to_le_bytes();
+        for (o, [socket, edges]) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
+            // A channel gone (EDGE too), or with an error or a hangup, is
+            // ready for what it awaits: for its reader or writer to find.
+            let (gone, edge) = (edges.fd < 0, edges.revents != 0);
+            let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
+            let revents = if failed { socket.events } else { socket.revents };
+            if edge {
+                // Taken: the epoll is readable again at the next edge.
+                let mut event = libc::epoll_event { events: 0, u64: 0 };
+                unsafe { libc::epoll_wait(edges.fd, &mut event, 1, 0) };
+            }
+            let edge = edge || gone && edges.events != 0;
+            *o = (revents as u16 as u32 | if edge { EDGE } else { 0 }).to_le_bytes();
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * 4)
     }

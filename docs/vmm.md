@@ -12,7 +12,7 @@ boundary's interface is the one `host` sees. About 650 lines of code:
 |---|---|
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (a branch's copy starts with none); and stdin read for a RECV to take |
+| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them and of their edges (a branch's copy starts with none); and stdin read for a RECV to take |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' heads (`Request`, `Answer`), the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets) |
 
 ## The boundary
@@ -73,7 +73,7 @@ bytes of each call are in `crates/abi`'s module doc, their one home:
 | `DIAL` | channel; `STREAM` or `DATAGRAM`; the program's sockaddr | 0 (a TCP connect goes on in the background), or -errno (no channel then); a UDP socket uses only the sockaddr's family: its sends name their destination. With `AGAIN` on a stream dialed, how its connect goes, as Linux's repeated connect answers: `-EALREADY` (going on), 0 or `-EISCONN` (done), or its error |
 | `SEND` | channel; a datagram's destination sockaddr, then the bytes | how many the host's socket took now (`-EAGAIN`: none); stdout, stderr, and the log take all. |
 | `RECV` | channel; the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet); never waits. Stdin's: all the WAIT before read (`-EAGAIN` before one) |
-| `WAIT` | a timeout (ns, or `FOREVER`), then channels and the `POLL*` events awaited | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find). On `STDIN` alone, for good: 0 ns and `POLLIN`, once input (or its end) is read for the RECV after |
+| `WAIT` | a timeout (ns, or `FOREVER`), then channels, each once, and the events awaited (`POLL*`, and `EDGE`) | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find); `EDGE`, if awaited, once something came on it (bytes, a datagram, room to send, an error) since a WAIT last answered `EDGE` for it, ready already or not: EPOLLET's edges, from an epoll per host socket, and at once for a channel the host doesn't know (`network.md`). On `STDIN` alone, for good: 0 ns and `POLLIN`, once input (or its end) is read for the RECV after |
 | `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, or `CLOSE` | 0 or -errno; after `CLOSE` the channel is gone (the host socket closes as Linux's does: what it holds still goes out) |
 | `RELEASE` | free frames' addresses | how many bytes (ignored): the host may take them back (`memory.md`) |
 | `EXIT` | the exit code (or `EXIT_PANIC`) | none: the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |

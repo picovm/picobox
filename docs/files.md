@@ -251,11 +251,13 @@ sets on the stack, with `n` cut to the fd table's 1,024, as Linux cuts
 it to its table's size, so no bit past it is read), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
 time) when nothing is ready; epoll's `EPOLLET` entries report what
-became ready since their last look, or all that is ready if anything
-that may unblock a thread happened since (`sched::notify`). On Linux each
-new event is an edge, even on a file already ready (mio's waker writes
-an eventfd it never reads, and tokio programs slept through it to their
-timeouts); this reports more edges than Linux, never fewer.
+became ready since their last look, or all that is ready if an event
+came since: for a host socket, an edge the VMM saw on it (`network.md`);
+for any other file, anything that may unblock a thread
+(`sched::notify`). On Linux each new event is an edge, even on a file
+already ready (mio's waker writes an eventfd it never reads, and tokio
+programs slept through it to their timeouts); this reports more edges
+than Linux, never fewer.
 
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is

@@ -4,8 +4,10 @@
 //! became ready since their last look, or all that is ready if an event
 //! (a write, data arriving) came since: as Linux, where each new event is
 //! an edge, even on a file already ready (mio's waker, an eventfd it never
-//! reads, counts on it). Events are counted for all files, so a report may
-//! come without one for this file, which edge-triggered users allow.
+//! reads, counts on it). A host socket's events are its own, the edges the
+//! VMM saw (`net_host::edges`); the rest are counted for all files
+//! together, so a report may come without one for this file, which
+//! edge-triggered users allow.
 
 use crate::fd;
 use crate::file::OpenFile;
@@ -16,7 +18,7 @@ use alloc::rc::{Rc, Weak};
 
 use core::cell::RefCell;
 use core::mem::offset_of;
-use kernook_abi::read_head;
+use kernook_abi::{EDGE, read_head};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -101,7 +103,8 @@ struct Interest {
     file: Weak<RefCell<OpenFile>>,
     events: u32,
     data: u64,
-    /// Ready at the last epoll_wait, and the event count then, for EPOLLET.
+    /// Ready at the last epoll_wait, and the count then (a host socket's
+    /// last edge, any other file's the event count), for EPOLLET.
     reported: u32,
     seen: u64,
 }
@@ -153,11 +156,12 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         }
         let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
-        let fresh = sched::event_count() != interest.seen;
+        let channel = f.borrow().channel();
+        let count = channel.map_or_else(sched::event_count, net_host::edges);
         let edge = interest.events & EPOLLET != 0;
-        let report = if edge && !fresh { now & !interest.reported } else { now };
+        let report = if edge && count == interest.seen { now & !interest.reported } else { now };
         interest.reported = now;
-        interest.seen = sched::event_count();
+        interest.seen = count;
         if report != 0 {
             let event = epoll_event { events: report, data: interest.data };
             user::write_struct(events + (n * EVENT_SIZE) as u64, &event)?;
@@ -165,6 +169,8 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
                 interest.events = 0;
             }
             n += 1;
+        } else if edge && let Some(id) = channel {
+            net_host::awaits(id, EDGE); // nothing new: until the next edge
         }
     }
     found_or_wait(n as u64, time::timeout_ms(timeout))

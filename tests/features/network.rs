@@ -256,6 +256,99 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLIN)], s.recv(10))",
             conn.write_all(&buf[..n]).unwrap();
         }
     });
+    // Not read dry, too: each arrival is an edge on Linux, though the
+    // socket stayed readable: one that came before the epoll_wait (the
+    // server rings `bell` after it), though a select took it first, so
+    // that a wait of 0 sees it; one during the wait, which it ends (not
+    // its timeout); and one another poll took while a thread waited for
+    // it, which wakes that thread. The server echoes 100 ms late.
+    let late = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unread = format!(
+        "import select, socket, threading, time
+P = {}
+s = socket.create_connection(('127.0.0.1', P))
+bell = socket.create_connection(('127.0.0.1', P))
+s.setblocking(False); bell.setblocking(False)
+ep = select.epoll()
+ep.register(s, select.EPOLLIN | select.EPOLLET)
+def wait(n, timeout=5):
+    t = time.monotonic()
+    got = ep.poll(timeout) == [(s.fileno(), select.EPOLLIN)]
+    print(got and time.monotonic() - t < 2, s.recv(n))
+def rung():
+    while True:
+        try: return bell.recv(1)
+        except BlockingIOError: pass
+s.send(b'ab'); rung(); wait(1)
+s.send(b'c'); rung(); select.select([s], [], [], 0); wait(1, 0)
+s.send(b'd'); wait(10); rung()
+s.send(b'ef'); rung(); wait(1)
+t = threading.Thread(target=wait, args=(10,)); t.start(); time.sleep(0.01)
+s.send(b'g'); rung(); select.select([s], [], [], 0); t.join()",
+        late.local_addr().unwrap().port()
+    );
+    let lagging = thread::spawn(move || {
+        let (mut conn, _) = late.accept().unwrap();
+        let (mut bell, _) = late.accept().unwrap();
+        let mut buf = [0; 16];
+        while let Ok(n @ 1..) = conn.read(&mut buf) {
+            thread::sleep(Duration::from_millis(100));
+            conn.write_all(&buf[..n]).unwrap();
+            bell.write_all(b"!").unwrap();
+        }
+    });
+    // A writer that filled its socket hears of room as an edge, though its
+    // last epoll_wait saw it writable too (mio registers every socket
+    // EPOLLOUT|EPOLLET): the room comes during the select.
+    let drain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let room = format!(
+        "import select, socket
+s = socket.create_connection(('127.0.0.1', {}))
+quiet = socket.create_connection(('127.0.0.1', {}))
+s.setblocking(False)
+ep = select.epoll()
+ep.register(s, select.EPOLLOUT | select.EPOLLET)
+ep.poll(5)
+try:
+    while True: s.send(b'r' * 65536)
+except BlockingIOError: pass
+select.select([quiet], [], [], 0.5)
+print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
+        drain.local_addr().unwrap().port(),
+        silent.local_addr().unwrap().port()
+    );
+    let draining = thread::spawn(move || {
+        let (mut conn, _) = drain.accept().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        std::io::copy(&mut conn, &mut std::io::sink()).unwrap();
+    });
+    // An EPOLLET entry on a socket hung up both ways, reported, waits for
+    // its next edge, which never comes: the hangup doesn't end the wait,
+    // which the other socket's bytes end, 100 ms later.
+    let hup = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hung_up = format!(
+        "import select, socket, time
+P = {}
+s = socket.create_connection(('127.0.0.1', P))
+r = socket.create_connection(('127.0.0.1', P))
+s.shutdown(socket.SHUT_WR)
+ep = select.epoll()
+ep.register(s, select.EPOLLIN | select.EPOLLET)
+ep.register(r, select.EPOLLIN)
+print([fd for fd, _ in ep.poll(5)] == [s.fileno()])
+r.send(b'x'); t = time.monotonic()
+print([fd for fd, _ in ep.poll(5)] == [r.fileno()], time.monotonic() - t < 2)",
+        hup.local_addr().unwrap().port()
+    );
+    let hanging_up = thread::spawn(move || {
+        drop(hup.accept().unwrap());
+        let (mut conn, _) = hup.accept().unwrap();
+        let mut buf = [0; 1];
+        conn.read_exact(&mut buf).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        conn.write_all(&buf).unwrap();
+        conn
+    });
     // A peek leaves the bytes for the next receive: wget reads a
     // response's head so, and lost the status line when it was taken. A
     // connected stream doesn't connect again: EISCONN.
@@ -386,6 +479,13 @@ print(time.time() - before < 5)",
         ("python", vec!["python3", "-c", &after_bytes], "65492\nreset\n"),
         ("busybox", vec!["wget", "-qO-", &url], "hello\n"),
         ("python", vec!["python3", "-c", &edge], "True b'a'\nTrue b'b'\n"),
+        (
+            "python",
+            vec!["python3", "-c", &unread],
+            "True b'a'\nTrue b'b'\nTrue b'cd'\nTrue b'e'\nTrue b'fg'\n",
+        ),
+        ("python", vec!["python3", "-c", &room], "True\n"),
+        ("python", vec!["python3", "-c", &hung_up], "True\nTrue True\n"),
         ("python", vec!["python3", "-c", &peek], "b'hello' b'hello'\nEISCONN\n"),
         ("python", vec!["python3", "-c", &big_recv], "True\n"),
         ("python", vec!["python3", "-c", &writev], "200000 true\n"),
@@ -446,6 +546,9 @@ print(time.time() - before < 5)",
     sinking.join().unwrap();
     blasting.join().unwrap();
     echoing.join().unwrap();
+    lagging.join().unwrap();
+    draining.join().unwrap();
+    drop(hanging_up.join().unwrap());
     greeting.join().unwrap();
     slowing.join().unwrap();
     deafening.join().unwrap();

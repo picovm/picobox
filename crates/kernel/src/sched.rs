@@ -242,10 +242,10 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     // A yielding thread may wait on no socket: look, but don't wait.
     let wait = if yielded { Some(0) } else { left };
-    let before_wait = tasks.events;
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    if net_host::wait(wait, awaited) && tasks.events != before_wait {
+    if net_host::wait(wait, awaited) {
+        notify();
         return None; // a socket is ready
     }
     if let Some(when) = soonest {

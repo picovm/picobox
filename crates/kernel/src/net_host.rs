@@ -11,34 +11,37 @@
 
 use crate::net::{self, Received};
 use crate::{Global, Result, proc, sched, vmm, would_block};
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use kernook_abi::{
-    AGAIN, CLOSE, DATAGRAM, DIAL, FIRST_DIALED, FOREVER, HANGUP, MAX_RECV, RECV, SEND,
+    AGAIN, CLOSE, DATAGRAM, DIAL, EDGE, FIRST_DIALED, FOREVER, HANGUP, MAX_RECV, RECV, SEND,
     SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE, STREAM,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::{POLLIN, POLLOUT};
 use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
 
-/// The channels dialed.
-static CHANNELS: Global<BTreeSet<u32>> = Global::new(BTreeSet::new());
+/// The channels dialed, each with when it had its last edge (WAIT's
+/// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
+/// (or room), which no change of what it is ready for shows.
+static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
 
-/// The host channels the current poll looks at, sorted, and what each is
-/// ready for: `ask` makes one WAIT for all of them, and each socket's
-/// `ready` takes its answer. A WAIT is a VM exit, and one per socket was
-/// most of what idle Chromes' VM did (their epoll_waits retried over ten
-/// sockets each: the measurements, "An idle Chrome").
-static ASKED: Global<Vec<u32>> = Global::new(Vec::new());
+/// The host channels the last WAIT listed (the current poll's, for
+/// `ask`), sorted, with the events it awaited, and what each is ready
+/// for: one WAIT for all of them, and each socket's `ready` takes its
+/// answer. A WAIT is a VM exit, and one per socket was most of what idle
+/// Chromes' VM did (their epoll_waits retried over ten sockets each:
+/// the measurements, "An idle Chrome").
+static ASKED: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
 static ANSWERS: Global<Vec<u32>> = Global::new(Vec::new());
 
 /// The longest sockaddr Linux takes (a struct sockaddr_storage): a longer
 /// one is EINVAL, not a request past the VMM's buffer.
 const SOCKADDR_STORAGE: usize = 128;
 
-/// The current syscall found `channel` not ready for `events`: what its
-/// thread waits on if it blocks (`wait`).
-fn awaits(channel: u32, events: u32) {
+/// The current syscall found `channel` not ready for `events` (or awaits
+/// its next EDGE): what its thread waits on if it blocks (`wait`).
+pub fn awaits(channel: u32, events: u32) {
     proc::awaits().push((channel, events));
 }
 
@@ -67,10 +70,10 @@ impl HostSocket {
     /// goes on); an error dials nothing.
     fn dial(&mut self, to: &[u8]) -> Result<()> {
         let channels = CHANNELS.get();
-        let id = (FIRST_DIALED..).find(|id| !channels.contains(id)).unwrap();
+        let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
         let kind = if self.stream { STREAM } else { DATAGRAM };
         vmm::call(DIAL, id, 0, kind, &[to]).0?;
-        channels.insert(id);
+        channels.insert(id, 0);
         self.channel = Some(id);
         Ok(())
     }
@@ -169,12 +172,6 @@ impl HostSocket {
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
-                    // Read dry (see below); but only a non-blocking receive
-                    // makes the event: two blocked receivers would wake
-                    // each other forever.
-                    if nonblock {
-                        sched::notify();
-                    }
                     awaits(id, POLLIN);
                     return Err(would_block(nonblock));
                 }
@@ -192,11 +189,6 @@ impl HostSocket {
             if n < max || got == out.len() || peek {
                 break;
             }
-        }
-        // Read dry: what comes next is a new edge for EPOLLET, even before
-        // the next epoll_wait looks (as on Linux). A peek leaves the bytes.
-        if got < out.len() && !peek {
-            sched::notify();
         }
         Ok(Received { len: got as u64, ..Default::default() })
     }
@@ -244,7 +236,7 @@ impl HostSocket {
     /// that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
         let Some(id) = self.channel else { return (self.stream, true) };
-        let at = ASKED.get().binary_search(&id).unwrap();
+        let at = ASKED.get().binary_search_by_key(&id, |&(id, _)| id).unwrap();
         let events = ANSWERS.get()[at];
         awaits(id, (POLLIN | POLLOUT) & !events);
         (events & POLLIN != 0, events & POLLOUT != 0)
@@ -268,28 +260,48 @@ impl Drop for HostSocket {
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once) are ready for now, for their sockets' `ready`.
 pub fn ask(channels: impl Iterator<Item = u32>) {
-    let (asked, answers) = (ASKED.get(), ANSWERS.get());
-    asked.clear();
-    asked.extend(channels);
-    if asked.is_empty() {
-        return;
-    }
-    asked.sort_unstable();
-    asked.dedup();
-    answers.clear();
-    answers.extend(vmm::wait(0, asked.iter().map(|&id| (id, POLLIN | POLLOUT))));
+    wait_for(0, channels.map(|id| (id, POLLIN | POLLOUT | EDGE)));
 }
 
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass. False if they wait on none.
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)> + Clone) -> bool {
-    let awaited = awaited.filter(|(id, _)| CHANNELS.get().contains(id));
-    if awaited.clone().next().is_none() {
+/// pass. True if one is (the scheduler then looks again).
+pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> bool {
+    wait_for(timeout.unwrap_or(FOREVER), awaited.filter(|(id, _)| CHANNELS.get().contains_key(id)))
+}
+
+/// One WAIT for `channels` and the events each awaits, a channel listed
+/// twice (two threads' waits, a poll's two fds of a socket) once, for
+/// both's events, so many threads waiting on the same channels don't
+/// outgrow HYPERCALL_BUF; the answers in ANSWERS. True if one is ready.
+fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> bool {
+    let (asked, answers) = (ASKED.get(), ANSWERS.get());
+    asked.clear();
+    asked.extend(channels);
+    answers.clear();
+    if asked.is_empty() {
         return false;
     }
-    if vmm::wait(timeout.unwrap_or(FOREVER), awaited).any(|ready| ready != 0) {
-        sched::notify();
+    asked.sort_unstable();
+    asked.dedup_by(|(id, events), (kept, all)| {
+        *all |= if id == kept { *events } else { 0 };
+        id == kept
+    });
+    answers.extend(vmm::wait(timeout, asked));
+    for (&(id, _), &events) in asked.iter().zip(answers.iter()) {
+        if events & EDGE != 0 {
+            // A thread may wait for it (an EPOLLET entry, poll.rs), which
+            // the VMM won't answer again: the edge is taken.
+            sched::notify();
+            *CHANNELS.get().get_mut(&id).unwrap() = sched::event_count();
+        }
     }
-    true
+    answers.iter().any(|&ready| ready != 0)
+}
+
+/// When channel `id` had its last edge (the event count then, so a
+/// channel dialed again doesn't repeat one): an EPOLLET entry on its
+/// socket reports what is ready again once it moved.
+pub fn edges(id: u32) -> u64 {
+    CHANNELS.get()[&id]
 }

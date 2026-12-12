@@ -81,34 +81,22 @@ fn call_with(
 pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
 
 /// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
-/// took), until one of `channels` (each a channel and the POLL* events
-/// awaited) is ready: what each is ready for (an error or a hangup counts
-/// as what it awaits, for whoever reads or writes to find), read from the
-/// answer in place. A channel listed twice (two threads' waits) goes in
-/// once, awaiting both's events, in the order first listed: so many
-/// threads waiting on the same channels don't outgrow HYPERCALL_BUF.
-pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> impl Iterator<Item = u32> {
-    let mut n = 0;
+/// took), until one of `channels` (each a channel, listed once, and the
+/// events awaited: POLL*, and EDGE) is ready: what each is ready for (an
+/// error or a hangup counts as what it awaits, for whoever reads or writes
+/// to find), in their order, read from the answer in place.
+pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> impl Iterator<Item = u32> {
     let (_, answer) = call_with(WAIT, 0, 0, 0, |buf| {
         let (head, entries) = buf.split_at_mut(size_of::<u64>());
         head.copy_from_slice(&timeout.to_le_bytes());
         // Each entry a channel, then its events.
         let entries = entries.as_chunks_mut::<4>().0.as_chunks_mut::<2>().0;
-        for (id, events) in channels {
-            let id = id.to_le_bytes();
-            match entries[..n].iter_mut().find(|[listed, _]| *listed == id) {
-                Some([_, awaited]) => {
-                    *awaited = (u32::from_le_bytes(*awaited) | events).to_le_bytes();
-                }
-                None => {
-                    entries[n] = [id, events.to_le_bytes()];
-                    n += 1;
-                }
-            }
+        for (n, &(id, events)) in channels.iter().enumerate() {
+            entries[n] = [id.to_le_bytes(), events.to_le_bytes()];
         }
-        size_of::<u64>() + n * 8
+        size_of::<u64>() + channels.len() * 8
     });
-    answer.as_chunks::<4>().0[..n].iter().map(|e| u32::from_le_bytes(*e))
+    answer.as_chunks::<4>().0[..channels.len()].iter().map(|e| u32::from_le_bytes(*e))
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
@@ -141,7 +129,7 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
         // The program waits for input (a live environment, for its next
         // command): a time to give memory back, at no cost to running.
         frame::give_back();
-        let _ = wait(FOREVER, [(STDIN, POLLIN)].into_iter());
+        let _ = wait(FOREVER, &[(STDIN, POLLIN)]);
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
         ahead.extend(&data[..n.unwrap()]);
     }

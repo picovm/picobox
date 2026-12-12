@@ -45,11 +45,13 @@
 //!          -errno (-EAGAIN: none yet). Data: a datagram channel's
 //!          sender, a sockaddr in SOCKADDR_IN6_SIZE bytes, then the bytes
 //! WAIT     data: a timeout (u64 ns, FOREVER for none), then channels and
-//!          the POLL* events awaited (u32 pairs); waits until one has
-//!          one. Result: the ns that passed; data: each one's events
-//!          (u32s; one with an error or hung up, or that the host doesn't
-//!          know, a branch's copy's or a replay's, all it awaits, at once:
-//!          for its reader or writer to find). STDIN alone, for good:
+//!          the events awaited (POLL*, and EDGE; u32 pairs, each channel
+//!          once); waits until one has one. Result: the ns that passed;
+//!          data: each one's events (u32s; one with an error or hung up,
+//!          or that the host doesn't know, a branch's copy's or a
+//!          replay's, all it awaits, at once, EDGE included for one the
+//!          host doesn't know: for its reader or writer to find). STDIN
+//!          alone, for good:
 //!          once input (or its end) is read for the RECV after, 0 ns
 //!          passed and POLLIN (a live environment pauses there)
 //! HANGUP   channel; flags: Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR, or
@@ -165,6 +167,11 @@ pub const CLOSE: u32 = 3;
 
 /// WAIT's timeout for none: until a channel has an event.
 pub const FOREVER: u64 = u64::MAX;
+/// WAIT's event past the POLL* ones: something came on the channel (bytes,
+/// a datagram, room to send, an error) since a WAIT last answered EDGE for
+/// it, even on a channel ready already: an edge for EPOLLET
+/// (docs/network.md).
+pub const EDGE: u32 = 1 << 16;
 
 /// A request's head; the op's data follows.
 #[repr(C)]
