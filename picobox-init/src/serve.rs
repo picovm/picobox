@@ -38,7 +38,8 @@ impl Feeding {
 /// `pbox run -d`'s pid 1: the entrypoint in the background, then each
 /// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
 /// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
-pub fn serve(memory: &mut Memory) -> ! {
+/// `home_set`: whether the environment's own variables set HOME.
+pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
     // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
     // SIGPIPE a write to a pipe whose command has gone. Both blocked but
     // in ppoll; a child unblocks them before its exec.
@@ -52,7 +53,8 @@ pub fn serve(memory: &mut Memory) -> ! {
     let null = syscall(__NR_open, [c"/dev/null".as_ptr() as usize, flags, 0, 0, 0, 0]) as usize;
     let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
     let cwd = c"".as_ptr().cast();
-    let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null) };
+    let user = &memory.entry_user;
+    let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null), user };
     spawn(&entry, &mut memory.stack);
     let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
     let mut running: Option<Child> = None;
@@ -92,7 +94,7 @@ pub fn serve(memory: &mut Memory) -> ! {
             read_exact(&mut head[got as usize..]);
             let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
             match (head[0], &mut running) {
-                (EXEC, None) => running = start(memory, len, base_envc, null),
+                (EXEC, None) => running = start(memory, len, base_envc, home_set, null),
                 (STDIN, Some(command)) if len == 0 => {
                     end_input(command);
                     taken();
@@ -144,8 +146,15 @@ fn signal_group(pid: isize, signal: usize) {
 /// (its strings past an exec's room, or more of them than its pointer
 /// arrays hold: E2BIG's 126; a message shorter than its counts, or whose
 /// counts don't hold: 126 too; no process, or no terminal for a
-/// TERMINAL's).
-fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Child> {
+/// TERMINAL's; its user not found: 1, as docker exec's, its error on
+/// stderr).
+fn start(
+    memory: &mut Memory,
+    len: usize,
+    base_envc: usize,
+    home_set: bool,
+    null: usize,
+) -> Option<Child> {
     if len > memory.exec.len() {
         drop_bytes(len, &mut memory.chunk);
         exited(126);
@@ -159,24 +168,43 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
     let terminal = memory.exec[0] & TERMINAL != 0;
     let payload = &memory.exec[FLAGS..len];
     let (argc, envc, strings) = command(payload);
-    // More pointers than its arrays hold, the environment's variables and
-    // a terminal's TERM too.
-    let most_envc = envc + base_envc + usize::from(terminal);
+    // More pointers than its arrays hold, the environment's variables, its
+    // user's HOME and a terminal's TERM too.
+    let most_envc = envc + base_envc + 1 + usize::from(terminal);
     let too_many = argc >= memory.argv.len() || most_envc >= memory.envp.len();
     // Counts of more strings than it holds (each NUL-ended, the directory
-    // first).
+    // and the user first).
     let nuls = strings.iter().filter(|&&b| b == 0).count();
-    if too_many || nuls < 1 + argc + envc {
+    if too_many || nuls < 2 + argc + envc {
         exited(126);
         return None;
     }
-    let (cwd, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
-    // Its variables, then the environment's it doesn't set.
+    let (cwd, user, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
     let mut n = envc;
+    // Its user's, if it names one, else the entrypoint's; and that user's
+    // HOME, unless its variables or the environment's set one.
+    let user = if user.is_empty() {
+        &memory.entry_user
+    } else {
+        let Ok(found) = crate::user::find(user, &mut memory.chunk) else {
+            exited(1);
+            return None;
+        };
+        memory.user = found;
+        let ours = &memory.envp[..envc];
+        let has_home = ours.iter().any(|&p| cstr(p as *const u8).starts_with(b"HOME="));
+        if !home_set && !has_home {
+            memory.envp[n] = memory.user.home.as_ptr() as usize;
+            n += 1;
+        }
+        &memory.user
+    };
+    // Its variables, then the environment's it doesn't set.
+    let own = n;
     for i in 0..base_envc {
         let var = cstr(memory.base_env[i] as *const u8);
         let name = &var[..var.iter().position(|&b| b == b'=').map_or(var.len(), |i| i + 1)];
-        let ours = &memory.envp[..envc];
+        let ours = &memory.envp[..own];
         if !ours.iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
             memory.envp[n] = memory.base_env[i];
             n += 1;
@@ -209,7 +237,7 @@ fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Opti
         },
     };
     let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
-    let pid = spawn(&Spawn { argv, envp, cwd, stdio }, &mut memory.stack);
+    let pid = spawn(&Spawn { argv, envp, cwd, stdio, user }, &mut memory.stack);
     if let Some(fd) = theirs {
         close(fd);
     }

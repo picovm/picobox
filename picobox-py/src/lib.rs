@@ -91,15 +91,17 @@ impl Env {
         self.env.name()
     }
 
-    /// Run `argv` (in `cwd`, or the image's directory; with `env`'s
-    /// variables added), `stdin` its input, as `pbox exec` does. Past
+    /// Run `argv` (in `cwd`, or the image's directory; as `user`, docker's
+    /// `--user`, or the image's USER; with `env`'s variables added),
+    /// `stdin` its input, as `pbox exec` does. Past
     /// `timeout` seconds the environment is stopped and `Timeout` raised:
     /// a client that hangs up ends its command's process group, but a
     /// command spinning without syscalls isn't ended until the host stops
     /// the environment (a busy loop under a guest
     /// timer). A command that didn't finish
     /// raises with its `stdout` and `stderr` as far as they came.
-    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None))]
+    #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None))]
+    #[allow(clippy::too_many_arguments)] // Python's keywords, each its own
     fn exec(
         &self,
         py: Python<'_>,
@@ -108,8 +110,10 @@ impl Env {
         env: Option<BTreeMap<String, String>>,
         stdin: Vec<u8>,
         timeout: Option<f64>,
+        user: Option<String>,
     ) -> PyResult<Ran> {
         let cwd = cwd.unwrap_or_default();
+        let user = user.unwrap_or_default();
         let vars: Vec<String> =
             env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
         // As the host's execve of `pbox exec` refused it.
@@ -119,8 +123,8 @@ impl Env {
         let within = limit(timeout)?;
         let env = self.env.clone();
         let (ran, out, err) = py.detach(|| match within {
-            None => exec(&env, &cwd, &argv, &vars, &stdin),
-            Some(limit) => exec_within(env, cwd, argv, vars, stdin, limit, self.server_pid()),
+            None => exec(&env, &cwd, &user, &argv, &vars, &stdin),
+            Some(limit) => exec_within(env, cwd, user, argv, vars, stdin, limit, self.server_pid()),
         });
         let failed = match ran {
             Ok((code, index)) => {
@@ -414,10 +418,17 @@ fn pbox(py: Python<'_>) -> PyResult<PathBuf> {
 type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 
 /// Run a command in `env` (`Env::exec`), `vars` added to its variables.
-fn exec(env: &env::Env, cwd: &str, argv: &[String], vars: &[String], stdin: &[u8]) -> Exec {
+fn exec(
+    env: &env::Env,
+    cwd: &str,
+    user: &str,
+    argv: &[String],
+    vars: &[String],
+    stdin: &[u8],
+) -> Exec {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let stdin = Box::new(std::io::Cursor::new(stdin.to_vec()));
-    let ran = env.exec(cwd, argv, vars, false, stdin, &mut out, &mut err);
+    let ran = env.exec(cwd, user, argv, vars, false, stdin, &mut out, &mut err);
     (ran, out, err)
 }
 
@@ -426,9 +437,11 @@ fn exec(env: &env::Env, cwd: &str, argv: &[String], vars: &[String], stdin: &[u8
 /// which ends the command, and the error is `TimedOut`, with what the
 /// command printed until then and, its message, what each thread of the
 /// `server` (its pid, if this process started it) was doing.
+#[allow(clippy::too_many_arguments)] // an exec's parts, and its limit
 fn exec_within(
     env: env::Env,
     cwd: String,
+    user: String,
     argv: Vec<String>,
     vars: Vec<String>,
     stdin: Vec<u8>,
@@ -438,7 +451,7 @@ fn exec_within(
     let (done, ran) = mpsc::channel();
     let command = {
         let env = env.clone();
-        thread::spawn(move || done.send(exec(&env, &cwd, &argv, &vars, &stdin)))
+        thread::spawn(move || done.send(exec(&env, &cwd, &user, &argv, &vars, &stdin)))
     };
     if let Ok(ran) = ran.recv_timeout(limit) {
         return ran;

@@ -3,6 +3,7 @@
 //! payload, and Docker's default variables.
 
 use crate::sys::*;
+use crate::user::User;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::TIOCSCTTY;
@@ -13,13 +14,14 @@ use picobox_init::*;
 const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
 /// What a child starts from: its program's arguments and environment
-/// (NULL-ended arrays of C strings), its directory (empty: init's), and
-/// its stdio.
-pub struct Spawn {
+/// (NULL-ended arrays of C strings), its directory (empty: init's), its
+/// stdio, and its user.
+pub struct Spawn<'a> {
     pub argv: *const usize,
     pub envp: *const usize,
     pub cwd: *const u8,
     pub stdio: Stdio,
+    pub user: &'a User,
 }
 
 /// A child's stdio, by fds of init's (close-on-exec, dup'd into place).
@@ -44,8 +46,8 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
 }
 
 /// The child: its own session and process group (a SIGNAL's; a session,
-/// as a terminal's needs), its stdio and directory, its signals
-/// unblocked, its program exec'd; or its end with the code Docker's gives
+/// as a terminal's needs), its stdio and directory, its user's ids, its
+/// signals unblocked, its program exec'd; or its end with the code Docker's gives
 /// (2: the directory missing, as a shell's `cd`; else exec's).
 extern "C" fn child(spawn: &Spawn) -> ! {
     syscall(__NR_setsid, [0, 0, 0, 0, 0, 0]);
@@ -65,6 +67,7 @@ extern "C" fn child(spawn: &Spawn) -> ! {
     if !cwd.is_empty() && syscall(__NR_chdir, [spawn.cwd as usize, 0, 0, 0, 0, 0]) < 0 {
         exit(2)
     }
+    spawn.user.take();
     let none: u64 = 0;
     syscall(__NR_rt_sigprocmask, [SIG_SETMASK as usize, &raw const none as usize, 0, 8, 0, 0]);
     exit(exec_down_path(spawn.argv, spawn.envp))
@@ -114,47 +117,53 @@ pub fn exec_down_path(argv: *const usize, envp: *const usize) -> u64 {
 }
 
 /// A command's payload (lib.rs's `command`) as an exec takes it: its
-/// directory, `argv`'s and `envp`'s pointers (each array NULL-ended)
-/// into `payload`; the directory and the variables' count.
-pub fn parse(payload: &[u8], argv: &mut [usize], envp: &mut [usize]) -> (*const u8, usize) {
+/// directory and user, `argv`'s and `envp`'s pointers (each array
+/// NULL-ended) into `payload`; the directory, the user (empty: the
+/// environment's), and the variables' count.
+pub fn parse<'a>(
+    payload: &'a [u8],
+    argv: &mut [usize],
+    envp: &mut [usize],
+) -> (*const u8, &'a [u8], usize) {
     let (argc, envc, strings) = command(payload);
     let base = strings.as_ptr() as usize;
     let ends = strings.iter().enumerate().filter(|(_, b)| **b == 0);
     let mut starts = core::iter::once(base).chain(ends.map(|(i, _)| base + i + 1));
     let cwd = starts.next().unwrap() as *const u8;
+    let user = cstr(starts.next().unwrap() as *const u8);
     for (slots, count) in [(argv, argc), (envp, envc)] {
         for slot in &mut slots[..count] {
             *slot = starts.next().unwrap();
         }
         slots[count] = 0;
     }
-    (cwd, envc)
+    (cwd, user, envc)
 }
 
 /// How many variables `defaults` may add.
 pub const DEFAULTS: usize = 3;
-/// How much of /etc/passwd `defaults` reads: root's line is first in
-/// every distribution's.
-const PASSWD_READ: usize = 4096;
-/// Room for the strings `defaults` adds: HOME's, at most what is read of
-/// /etc/passwd, and PATH's and HOSTNAME's, under 256 bytes together.
-pub const DEFAULTS_ROOM: usize = PASSWD_READ + 256;
+/// Room for the strings `defaults` makes, PATH's and HOSTNAME's: under
+/// 256 bytes together.
+pub const DEFAULTS_ROOM: usize = 256;
 
 /// Docker's defaults after the entrypoint's `envc` variables in `envp`,
 /// each only if they leave it out (one there, even empty, is set): PATH,
-/// HOME (uid 0's home in /etc/passwd, or `/`, as runc's) and HOSTNAME
-/// (uname's nodename, as Docker's hostname). Their strings go in `room`.
-pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_ROOM]) {
-    let mut passwd = [0u8; PASSWD_READ];
+/// HOME (`user`'s, `user.rs`) and HOSTNAME (uname's nodename, as Docker's
+/// hostname). PATH's and HOSTNAME's strings go in `room`.
+pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_ROOM], user: &User) {
     let mut uts = [0u8; 6 * UTS_FIELD];
     let mut at = 0;
     for name in [&b"PATH="[..], b"HOME=", b"HOSTNAME="] {
         if envp[..envc].iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
             continue;
         }
+        if name == b"HOME=" {
+            envp[envc] = user.home.as_ptr() as usize;
+            envc += 1;
+            continue;
+        }
         let value = match name {
             b"PATH=" => DEFAULT_PATH.as_bytes(),
-            b"HOME=" => home(&mut passwd),
             _ => nodename(&mut uts), // HOSTNAME='s
         };
         envp[envc] = room[at..].as_ptr() as usize;
@@ -165,34 +174,6 @@ pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_RO
         }
     }
     envp[envc] = 0;
-}
-
-/// uid 0's home in /etc/passwd's whole lines in its first `buf.len()`
-/// bytes, or `/`.
-fn home(buf: &mut [u8]) -> &[u8] {
-    let path = c"/etc/passwd".as_ptr() as usize;
-    let fd = syscall(__NR_open, [path, (O_RDONLY | O_CLOEXEC) as usize, 0, 0, 0, 0]);
-    if fd < 0 {
-        return b"/";
-    }
-    // One read: a file's gives all it can hold of the head at once.
-    let n = syscall(__NR_read, [fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0]);
-    close(fd as usize);
-    let mut got = n.max(0) as usize;
-    // A line the read cut is no line: its home may be cut too.
-    if got == buf.len() {
-        got = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    }
-    // name:password:uid:gid:gecos:home:shell
-    for line in buf[..got].split(|&b| b == b'\n') {
-        let mut fields = line.split(|&b| b == b':');
-        let uid = fields.nth(2);
-        let home = fields.nth(2);
-        if let (Some(b"0"), Some(home)) = (uid, home) {
-            return home;
-        }
-    }
-    b"/"
 }
 
 /// Each of uname's six strings: sysname, nodename, release, version,

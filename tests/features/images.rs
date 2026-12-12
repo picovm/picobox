@@ -1,8 +1,8 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, Ubuntu 26.04's uutils coreutils, and an environment's changes
-//! made an image (`pbox image`), and an image built from a Dockerfile
-//! (`pbox build`).
+//! made an image (`pbox image`), an image built from a Dockerfile
+//! (`pbox build`), and an image's USER.
 
 use picobox_host::{Exit, Layer};
 use picobox_image::meta::{Meta, ROOT, Tables};
@@ -790,6 +790,105 @@ fn a_failing_run_keeps_its_journal() {
     assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");
     drop(owned);
     fs::remove_dir_all(Path::new(kept).parent().unwrap()).unwrap(); // the build's record
+}
+
+/// An image built from `steps` after `FROM busybox`, its name `test`'s;
+/// forgotten when what owns it is dropped.
+fn built(test: &str, steps: &str) -> (String, Owned) {
+    let image = format!("localhost/pbox-test-{test}:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-{test}-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
+    pbox(&["build", "-t", &image, dir.to_str().unwrap()]);
+    (image, owned)
+}
+
+/// `pbox run`'s exit code, output and errors.
+fn run(args: &[&str]) -> (i32, String, String) {
+    let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(args).output().unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (ran.status.code().unwrap(), text(ran.stdout), text(ran.stderr))
+}
+
+/// What prints a command's user: its uid, gid and HOME.
+const IDS: &str = r#"ENTRYPOINT ["sh", "-c", "id -u; id -g; echo $HOME"]"#;
+
+/// An image without USER runs as root, its HOME root's.
+#[test]
+fn no_user_is_root() {
+    let (image, _owned) = built("no-user", &format!("{IDS}\n"));
+    assert_eq!(run(&["run", &image]), (0, "0\n0\n/root\n".into(), String::new()));
+}
+
+/// USER as `uid:gid` with no passwd line: those ids, HOME `/`, as docker's.
+#[test]
+fn a_numeric_user_is_its_ids() {
+    let (image, _owned) = built("numeric-user", &format!("USER 1000:1000\n{IDS}\n"));
+    assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/\n".into(), String::new()));
+}
+
+/// USER as a name: its uid, group and home from /etc/passwd, for a RUN
+/// after it, the entrypoint and every `pbox exec` (`id -G` the primary
+/// group alone: a known difference from Linux); an exec's `-u` names another (by name, or
+/// by a uid /etc/passwd has), `name:group` a group from /etc/group, and
+/// its HOME is that user's.
+#[test]
+fn a_named_user_has_its_home_and_group() {
+    let users = "RUN echo 'alice:x:1001:1002::/home/alice:/bin/sh' >> /etc/passwd && \
+        echo 'devs:x:1002:' >> /etc/group && echo 'extra:x:1003:alice' >> /etc/group\n";
+    let steps = format!(
+        "{users}USER alice\nRUN id -u > /tmp/built\n\
+        ENTRYPOINT [\"sh\", \"-c\", \"cat /tmp/built; id -u; id -g; id -G; echo $HOME\"]\n"
+    );
+    let (image, mut owned) = built("named-user", &steps);
+    let alice = "1001\n1001\n1002\n1002\n/home/alice\n";
+    assert_eq!(run(&["run", &image]), (0, alice.into(), String::new()));
+    let name = pbox(&["run", "-d", &image]).trim().to_owned();
+    owned.envs.push(name.clone());
+    let exec = |user: &[&str], cmd: &str| {
+        let args = [&["exec"], user, &[&name, "sh", "-c", cmd]].concat();
+        run(&args).1
+    };
+    assert_eq!(exec(&[], "id -u; echo $HOME"), "1001\n/home/alice\n");
+    assert_eq!(exec(&["-u", "root"], "id -u; id -g; echo $HOME"), "0\n0\n/root\n");
+    assert_eq!(exec(&["--user", "alice:extra"], "id -u; id -g"), "1001\n1003\n");
+    assert_eq!(exec(&["-u", "1001"], "id -g; echo $HOME"), "1002\n/home/alice\n");
+    assert_eq!(exec(&["-u", "1000:1000"], "id -u; id -g; echo $HOME"), "1000\n1000\n/\n");
+}
+
+/// A user or group no file names fails, as docker's: `pbox run`'s start
+/// with 125, an exec with 1, each saying docker's words.
+#[test]
+fn an_unknown_user_fails() {
+    let (image, _owned) = built("unknown-user", "USER nosuch\nENTRYPOINT [\"true\"]\n");
+    let said = "unable to find user nosuch: no matching entries in passwd file\n";
+    assert_eq!(run(&["run", &image]), (125, String::new(), said.into()));
+    let (fine, mut owned) = built("unknown-group", "ENTRYPOINT [\"true\"]\n");
+    let name = pbox(&["run", "-d", &fine]).trim().to_owned();
+    owned.envs.push(name.clone());
+    assert_eq!(run(&["exec", "-u", "nosuch", &name, "true"]), (1, String::new(), said.into()));
+    let group = "unable to find group nosuch: no matching entries in group file\n";
+    assert_eq!(
+        run(&["exec", "-u", "root:nosuch", &name, "true"]),
+        (1, String::new(), group.into())
+    );
+}
+
+/// An image's ENV HOME is every user's, the image's and an exec's; an
+/// exec's `-e HOME` is its own.
+#[test]
+fn an_image_s_home_is_every_user_s() {
+    let steps = format!("USER 1000:1000\nENV HOME=/data\n{IDS}\n");
+    let (image, mut owned) = built("image-home", &steps);
+    assert_eq!(run(&["run", &image]), (0, "1000\n1000\n/data\n".into(), String::new()));
+    let name = pbox(&["run", "-d", &image]).trim().to_owned();
+    owned.envs.push(name.clone());
+    let home =
+        |args: &[&str]| run(&[&["exec"], args, &[&name, "sh", "-c", "echo $HOME"]].concat()).1;
+    assert_eq!(home(&["-u", "root"]), "/data\n");
+    assert_eq!(home(&["-u", "root", "-e", "HOME=/mine"]), "/mine\n");
 }
 
 /// `pbox`'s output, once it has succeeded.

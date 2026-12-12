@@ -81,6 +81,9 @@ pub struct Run {
     pub cmd: Vec<String>,
     pub env: Vec<String>,
     pub cwd: String,
+    /// Who it runs as, as docker's `--user` names one (the image's USER;
+    /// empty: root), and every later command unless it names its own.
+    pub user: String,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     /// The random stream's seed (the boot block's).
@@ -99,7 +102,7 @@ impl Run {
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, console: bool) -> Vec<u8> {
         let flags = if self.serve { picobox_init::BACKGROUND } else { 0 };
-        let entry = exec_message(flags, &self.cwd, &self.cmd, &self.env);
+        let entry = exec_message(flags, &self.cwd, &self.user, &self.cmd, &self.env);
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
@@ -113,10 +116,11 @@ impl Run {
 }
 
 /// An EXEC for our init (picobox-init's): its `flags`, then a command's
-/// payload, its directory `cwd`, `argv`, and its variables `env`.
-pub fn exec_message(flags: u8, cwd: &str, argv: &[String], env: &[String]) -> Vec<u8> {
+/// payload, its directory `cwd`, its `user`, `argv`, and its variables
+/// `env`.
+pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[String]) -> Vec<u8> {
     let mut strings = Vec::new();
-    for s in [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
+    for s in [cwd, user].into_iter().chain(argv.iter().chain(env).map(String::as_str)) {
         strings.extend(s.as_bytes());
         strings.push(0);
     }

@@ -1368,7 +1368,7 @@ fn snapshot_and_branch() {
         let mut out = Vec::new();
         let argv = ["sh".into(), "-c".into(), cmd.into()];
         let (code, _) = env
-            .exec("", &argv, &[], false, Box::new(io::empty()), &mut out, &mut io::sink())
+            .exec("", "", &argv, &[], false, Box::new(io::empty()), &mut out, &mut io::sink())
             .unwrap();
         assert_eq!(code, 0, "{cmd}");
         String::from_utf8(out).unwrap()

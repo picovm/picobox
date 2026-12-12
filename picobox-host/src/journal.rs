@@ -241,10 +241,12 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();
     let cwd = take(1)?.concat();
+    let user = take(1)?.concat();
     let run = Run {
         cmd: take(argc)?,
         env: take(envc)?,
         cwd,
+        user,
         boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
         ram: boot.ram,
@@ -590,6 +592,7 @@ mod tests {
             cmd: vec!["sh".into()],
             env: vec!["A=b".into()],
             cwd: "/".into(),
+            user: "agent".into(),
             boot_time_ns: 7,
             seed: 3,
             ram: 1 << 30,

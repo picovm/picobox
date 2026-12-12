@@ -1,6 +1,6 @@
 //! The Python binding against live environments: each call, with
 //! the cases pbox.py's old cross-client test had (stdin, escaped arguments, a
-//! directory, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
+//! directory, a user, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
 //! indexes rising, a replay at an index), and an environment's end
 //! with the Python process that started it.
 
@@ -39,6 +39,8 @@ assert (r.stdout, r.stderr, r.exit_code) == (b"1\n3\n", b"2\n4\n", 3)
 r = ran(["sh", "-c", "head -c 1500000 /dev/zero | tr '\\0' a; echo done >&2"])
 assert (r.stdout, r.stderr) == (b"a" * 1500000, b"done\n")
 assert ran(["sh", "-c", 'echo "$A $B"'], env={"A": "1", "B": "two"}).stdout == b"1 two\n"
+r = ran(["sh", "-c", "id -u; id -g; echo $HOME"], user="1000:1000")
+assert r.stdout == b"1000\n1000\n/\n", r
 try:
     env.exec(["echo", "x" * (128 << 10)])
     raise AssertionError("an argument of 128 KiB ran")

@@ -11,10 +11,10 @@ pub const HEAD: usize = 5;
 
 /// A command: its flags (a byte: BACKGROUND, the first's alone; TERMINAL,
 /// a later one's), then its payload (`command`). The first, the boot
-/// block's, is the entrypoint, its variables the environment every later
-/// command's; a later one runs in its directory, empty for the
-/// environment's, its variables added to the environment's, its stdin in
-/// STDIN.
+/// block's, is the entrypoint, its variables and user the environment
+/// every later command's (its user empty: root); a later one runs in its
+/// directory and as its user, each empty for the environment's, its
+/// variables added to the environment's, its stdin in STDIN.
 pub const EXEC: u8 = b'x';
 /// The entrypoint's flag: in the background (`pbox run -d`), init's child,
 /// its stdio /dev/null, while init serves the EXECs after it; without it
@@ -48,8 +48,8 @@ pub const FLAGS: usize = 1;
 pub const COUNTS: usize = 8;
 
 /// A command's payload: its argv's and environment's counts, and its
-/// strings (the directory, the arguments, the variables, each NUL-ended),
-/// the rest of the payload.
+/// strings (the directory, the user, the arguments, the variables, each
+/// NUL-ended), the rest of the payload.
 pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
     let count = |i: usize| u32::from_le_bytes(payload[4 * i..][..4].try_into().unwrap()) as usize;
     (count(0), count(1), &payload[COUNTS..])

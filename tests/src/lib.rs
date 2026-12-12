@@ -134,6 +134,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         cmd: strings(cmd),
         env: strings(env),
         cwd: cwd.into(),
+        user: String::new(),
         boot_time_ns: EARLIEST,
         seed: 0,
         ram: picobox_host::RAM_SIZE,

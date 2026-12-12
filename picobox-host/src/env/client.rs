@@ -41,17 +41,18 @@ impl Env {
         name_of(&self.socket)
     }
 
-    /// Run `argv` in directory `cwd` (empty: the environment's), with `env`
-    /// added to the environment's variables, `stdin` its input, sent as it
-    /// is read, writing its output to `out` and its errors to `err` as they
-    /// come; returns its exit code and the journal
-    /// index after it (`Server::at`). With `terminal`, it runs on a
+    /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
+    /// empty: the environment's), with `env` added to the environment's
+    /// variables, `stdin` its input, sent as it is read, writing its output
+    /// to `out` and its errors to `err` as they come; returns its exit code
+    /// and the journal index after it (`Server::at`). With `terminal`, it runs on a
     /// terminal (`pbox exec -t`): `stdin` is typed there, and what it
     /// shows, its output and errors, is `out`'s.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
         cwd: &str,
+        user: &str,
         argv: &[String],
         env: &[String],
         terminal: bool,
@@ -60,7 +61,7 @@ impl Env {
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
         let mut s = connect(&self.socket)?;
-        s.write_all(&protocol::exec(cwd, argv, env, terminal)?)?;
+        s.write_all(&protocol::exec(cwd, user, argv, env, terminal)?)?;
         // Its stdin, on a thread of its own, so its output never waits for
         // it, in STDIN messages, an empty one last; it ends early once the
         // connection does (the command ended without reading it all).

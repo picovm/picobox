@@ -5,24 +5,25 @@
 use picobox_init::{EXEC, HEAD, TERMINAL, head};
 use std::io::{self, Read};
 
-/// A command's ask: init's EXEC message (the directory, empty for the
-/// environment's; the arguments; the variables to add), which the server
+/// A command's ask: init's EXEC message (the directory and its user, each
+/// empty for the environment's; the arguments; the variables to add), which the server
 /// puts through to init as it is, as it does the STDIN messages after it
 /// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty
 /// one last); on a terminal if `terminal`. A NUL in a string is EINVAL,
 /// as execve has no way to pass one.
 pub(super) fn exec(
     cwd: &str,
+    user: &str,
     argv: &[String],
     env: &[String],
     terminal: bool,
 ) -> io::Result<Vec<u8>> {
-    let mut strings = [cwd].into_iter().chain(argv.iter().chain(env).map(String::as_str));
+    let mut strings = [cwd, user].into_iter().chain(argv.iter().chain(env).map(String::as_str));
     if strings.any(|s| s.contains('\0')) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let flags = if terminal { TERMINAL } else { 0 };
-    Ok(crate::exec_message(flags, cwd, argv, env))
+    Ok(crate::exec_message(flags, cwd, user, argv, env))
 }
 
 /// The most bytes a client's STDIN message carries: the server reads each

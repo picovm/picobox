@@ -245,9 +245,8 @@ impl Building<'_> {
     }
 
     /// RUN: `args` run in a new environment of the image so far, with
-    /// `vars` (the ARGs and the config's ENV), as the config's USER by the
-    /// image's `runuser` (which sets HOME and the rest from /etc/passwd);
-    /// what it changed the next layer. Its journal is `<line>.journal` in
+    /// `vars` (the ARGs and the config's ENV), as the config's USER; what
+    /// it changed the next layer. Its journal is `<line>.journal` in
     /// the record. Cached as BuildKit caches it: the key is the image so far
     /// (its every layer and its config), the command and its variables, not
     /// what the command fetches; a hit runs nothing (`cached`).
@@ -260,12 +259,7 @@ impl Building<'_> {
         if args.starts_with("--") {
             return Err("RUN's flags (--mount) are not supported".into());
         }
-        let mut argv = command(args);
-        let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
-        let user = user.split(':').next().unwrap_or_default();
-        if !["", "root", "0"].contains(&user) {
-            argv.splice(0..0, ["runuser", "-u", user, "--"].map(String::from));
-        }
+        let argv = command(args);
         let mut vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
         vars.sort(); // the same environment, in the same order, every build
         let key = oci::sha256(format!("{}\n{argv:?}\n{vars:?}", self.image.hex()?).as_bytes());
@@ -334,7 +328,8 @@ impl Building<'_> {
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
-        let ran = env.exec("", argv, vars, false, Box::new(io::empty()), out, err);
+        let user = self.image.config["config"]["User"].as_str().unwrap_or_default();
+        let ran = env.exec("", user, argv, vars, false, Box::new(io::empty()), out, err);
         let at = match ran {
             Ok((0, at)) => at,
             failed => {

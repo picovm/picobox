@@ -13,6 +13,8 @@ pub struct Config {
     cmd: Vec<String>,
     pub env: Vec<String>,
     pub cwd: String,
+    /// Its USER, as docker's `--user` names one (empty: root).
+    pub user: String,
     /// When the image was made (ns since 1970), but no earlier than
     /// `EARLIEST` (reproducible builds say 1970): the wall clock at boot, so
     /// that no file in the image is from the future.
@@ -40,11 +42,11 @@ impl Config {
     }
 
     /// `cmd` (`argv`'s) as `docker run` runs it on this image: in its
-    /// environment and directory, the wall clock at boot when it was made,
+    /// environment and directory, as its user, the wall clock at boot when it was made,
     /// with the usual RAM.
     pub fn run(self, cmd: Vec<String>) -> Run {
-        let Config { env, cwd, created, .. } = self;
-        Run { cmd, env, cwd, boot_time_ns: created, seed: 0, ram: RAM_SIZE, serve: false }
+        let Config { env, cwd, user, created, .. } = self;
+        Run { cmd, env, cwd, user, boot_time_ns: created, seed: 0, ram: RAM_SIZE, serve: false }
     }
 }
 
@@ -69,6 +71,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
         cmd: strings(&config["Cmd"]),
         env,
         cwd: cwd.into(),
+        user: config["User"].as_str().unwrap_or_default().into(),
         created: created.unwrap_or(0).max(EARLIEST),
     })
 }

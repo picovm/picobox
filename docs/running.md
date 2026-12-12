@@ -169,11 +169,19 @@ init's out (a type byte, a u32 length, the payload;
 `picobox-init/src/lib.rs`). The host's first, the boot block's, is the
 entrypoint's `EXEC`: its flags (`BACKGROUND` for `pbox run -d`,
 `Run::serve`; none for `pbox run`), then the run's own command, its
-environment (the image's Config Env with `-e`'s) and its directory.
-Init adds, after the environment's variables, Docker's defaults for
+environment (the image's Config Env with `-e`'s), its directory and its
+user (the image's USER: `name` or `uid`, then `:group` or `:gid`, as
+docker's `--user`; empty, root). Init finds the user as runc does
+(`user.rs`): a name, or a uid, in /etc/passwd (its uid, gid and home;
+one read, to the last whole line), else a number is that uid in group
+0 with home `/`; a group by name or gid in /etc/group, else a number;
+one not found fails the start with docker's words (`unable to find user
+nosuch: no matching entries in passwd file`) and 125, as `docker run`.
+A command takes its user's gid, then its uid, just before its exec
+(its primary group alone: a known difference from Linux); serving, init itself stays
+root. Init adds, after the environment's variables, Docker's defaults for
 any it lacks (one there, even empty, is set): `PATH` (`DEFAULT_PATH`),
-`HOME` (the home of uid 0's line in /etc/passwd, read to its first
-4 KiB, or `/` if none, as runc's) and `HOSTNAME` (uname's nodename,
+`HOME` (the user's home, as runc's) and `HOSTNAME` (uname's nodename,
 `picobox`, as /etc/hosts gives it; Docker's is the container's
 hostname), so every later command has them too. Init makes the
 directory if missing; then, in the foreground, it execs the program in
@@ -186,8 +194,11 @@ environment's own command as its child, found down PATH, its stdio
 `exec`'s), and serves, the environment living on whatever that command
 does, until it is stopped. Serving, init reads an `EXEC` message for
 each command: its flags (none, or `TERMINAL`: below), argv's and the variables' counts, then
-the directory (empty: the environment's), the arguments and the
-variables to add (`pbox exec -e`'s, the binding's `env`), each
+the directory and the user (each empty: the environment's; a user
+named is found as the entrypoint's, one not found the command's end
+with 1 and docker's words, as `docker exec`'s, and its HOME is that
+user's unless the image's variables or the command's set one), the
+arguments and the variables to add (`pbox exec -e`'s, the binding's `env`), each
 NUL-ended, the message's length their bound: no
 escaping, as no shell parses it (a NUL in an argument is EINVAL at the
 client, as execve can't pass one). No command waits for the image's.
@@ -259,8 +270,9 @@ from its original's, and a replayed start's from the replay's), so
 `pbox replay <journal> --at` that index is a snapshot of the
 environment as the command left it (`journals.md`). `pbox exec --index <file>` writes
 it to the file (a decimal and a newline; nothing if pbox fails), not to
-the command's output or errors, which stay docker's; `pbox exec -i` sends its own stdin as it reads it, and `pbox exec -e` runs the command under
-`env`. `pbox exec -t` runs it on a terminal (above) of 24x80, whatever the
+the command's output or errors, which stay docker's; `pbox exec -i` sends its own stdin as it reads it, `pbox exec -e` runs the command under
+`env`, and `pbox exec -u <user>` (`--user`, the binding's `user`) runs it as
+that user, docker's syntax. `pbox exec -t` runs it on a terminal (above) of 24x80, whatever the
 local terminal's size (no workload resizes one), with TERM `xterm` unless the
 environment or an `-e` sets one, as docker's (init adds it; the client's
 TERM is never passed, as an image's terminfo may lack it); `-it` types
@@ -779,9 +791,8 @@ strips tabs, is refused: none of them uses it). In order:
 - `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
   the image so far is stored and converted (as a pull's) and started as
   an environment, the command run in it by an exec with the ARGs and the
-  config's environment, in WORKDIR (init makes it if missing). Under a
-  USER other than root it runs by the image's `runuser -u <user> --`,
-  which sets HOME and the rest from /etc/passwd. A command that fails
+  config's environment, in WORKDIR (init makes it if missing), as the
+  Dockerfile's USER so far (the exec's user). A command that fails
   ends the build, its exit code in the message, its journal named there:
   the build's record is kept as `builds/failed/<build>/`, so the journal
   replays (`pbox replay`), running the command that failed again
