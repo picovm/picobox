@@ -106,7 +106,7 @@ print('slept')",
 /// (one WAIT, a VM exit), not once per socket: idle Chromes' network
 /// threads retry epoll_waits over ten each, and those exits were nearly
 /// all the VM did (the measurements, "An idle Chrome"). And a blocking
-/// connect, woken writable, is done with no CONNECT_STATUS asked.
+/// connect, woken writable, is done with no DIAL again to ask.
 #[test]
 fn one_wait_per_poll() {
     let host = host_address();
@@ -147,7 +147,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         talked
     });
     use kernook_abi::{Hypercall, Response, Stream};
-    /// Counts the WAITs a run makes, and its CONNECT_STATUSes.
+    /// Counts the WAITs a run makes, and its DIALs.
     struct Waits<'a>(cli::Live<Captured>, &'a mut [usize; 2]);
     impl cli::Host for Waits<'_> {
         fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
@@ -159,7 +159,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             data: &mut [u8],
         ) -> std::io::Result<(Response, usize, cli::Then)> {
             self.1[0] += matches!(call, Hypercall::Wait { .. }) as usize;
-            self.1[1] += matches!(call, Hypercall::ConnectStatus { .. }) as usize;
+            self.1[1] += matches!(call, Hypercall::Dial { .. }) as usize;
             self.0.respond(call, data)
         }
         fn drop_released(&self) -> bool {
@@ -176,16 +176,17 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     drop(talking.join().unwrap());
     // 306 polls, and the connects' and peeks' waits: 16 a poll would be
     // 4,848.
-    let [waits, statuses] = counts;
+    let [waits, dials] = counts;
     assert!(waits < 400, "{waits} WAITs");
-    // Its 19 connects' outcomes read from the WAITs that woke them.
-    assert_eq!(statuses, 0, "CONNECT_STATUSes");
+    // Its 19 connects, a DIAL each, their outcomes read from the WAITs
+    // that woke them.
+    assert_eq!(dials, 19, "DIALs");
 }
 
 /// A connect whose channel the host doesn't know (a branch's copy's, its
 /// socket gone) fails, ECONNRESET: its WAIT's POLLOUT comes with POLLNVAL,
-/// gone, not established. Here a host that answers a CONNECT without
-/// dialing it.
+/// gone, not established, and asks no DIAL again (one would dial anew).
+/// Here a host that answers every DIAL without dialing it.
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
     use kernook_abi::{Hypercall, Response, Stream};
@@ -200,7 +201,7 @@ fn a_connect_whose_channel_is_gone_fails() {
             data: &mut [u8],
         ) -> std::io::Result<(Response, usize, cli::Then)> {
             match call {
-                Hypercall::Connect { .. } => Ok((Response::to(&call, 0, 0), 0, cli::Then::Run)),
+                Hypercall::Dial { .. } => Ok((Response::to(&call, 0, 0), 0, cli::Then::Run)),
                 _ => self.0.respond(call, data),
             }
         }
@@ -336,6 +337,42 @@ print(got, time.monotonic() - start < 1)",
     let want = "[b'ping', b'ping'] True\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     echoing.join().unwrap();
+}
+
+/// A connected UDP socket is connected on the host too, as on Linux:
+/// it takes only its peer's datagrams, and a port with nothing there is
+/// ECONNREFUSED at its next receive (glibc's resolver moves on to its next
+/// server at once so). Unconnected on the host, it took the other
+/// sender's datagram first, and waited out its timeout for the refusal.
+#[test]
+fn a_connected_udp_socket_takes_its_peer_alone() {
+    let host = host_address();
+    let peer = std::net::UdpSocket::bind((host, 0)).unwrap();
+    let other = std::net::UdpSocket::bind((host, 0)).unwrap();
+    let closed = std::net::UdpSocket::bind((host, 0)).unwrap().local_addr().unwrap().port();
+    let script = format!(
+        "import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5)
+s.connect(('{host}', {}))
+s.send(b'x')
+print(s.recv(10))
+s.connect(('{host}', {closed}))
+s.send(b'y')
+try: print(s.recv(10))
+except OSError as e: print(type(e).__name__)",
+        peer.local_addr().unwrap().port()
+    );
+    let answering = thread::spawn(move || {
+        let (_, from) = peer.recv_from(&mut [0; 1]).unwrap();
+        other.send_to(b"other", from).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        peer.send_to(b"peer", from).unwrap();
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let want = "b'peer'\nConnectionRefusedError\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
+    answering.join().unwrap();
 }
 
 /// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
@@ -1150,10 +1187,10 @@ a.sendall(b'accepted')"
 }
 
 /// An accept with no host channel left for the connection (every one a
-/// connected datagram socket's: the 8,189th connect EADDRNOTAVAIL) drops
-/// it as when no fd is left, logged, ENFILE (Linux's for a system out of
-/// files; never EADDRNOTAVAIL), so the listener isn't readable again at
-/// once; with a channel free, the next connection is accepted.
+/// datagram socket's that sent, to the host: the 8,189th send
+/// EADDRNOTAVAIL) drops it as when no fd is left, logged, ENFILE (Linux's
+/// for a system out of files; never EADDRNOTAVAIL), so the listener isn't
+/// readable again at once; with a channel free, the next connection is accepted.
 #[test]
 fn an_accept_with_no_channel_left_drops_that_connection() {
     let host = host_address();
@@ -1168,7 +1205,7 @@ held = []
 try:
     while True:
         held.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-        held[-1].connect(('192.0.2.1', 9))
+        held[-1].sendto(b'', ('{host}', 9))
 except OSError as e: print(e.strerror)
 select.select([l], [], [], 30)
 try: l.accept()

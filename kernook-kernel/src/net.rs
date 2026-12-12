@@ -19,7 +19,7 @@ use crate::socket::{FAMILY_LEN, Received, is_own_addr};
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use kernook_abi::{AWAITABLE, Protocol, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
+use kernook_abi::{AWAITABLE, Kind, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
 use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -233,12 +233,16 @@ impl Outbound {
     /// A stream's connect goes on in the background: a non-blocking one's
     /// poll says when it is done, SO_ERROR how (requests' connect
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
-    /// only names the peer, for sends without an address; its channel is
-    /// for `family`.
+    /// names the peer, for sends without an address: a UDP one's host
+    /// socket connects to it at its first send's DIAL, or now, dialed
+    /// again, if it has its channel; a ping socket's never does.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
-            Outbound::Datagram { channel, peer, ino, ping } => {
-                datagram_channel(family, *ping, channel, *ino)?;
+            Outbound::Datagram { channel, peer, ping, .. } => {
+                if let Some(channel) = channel.as_ref().filter(|_| !*ping) {
+                    let kind = Kind::Udp { v6: family == AF_INET6, to: Some(addr) };
+                    hypercall::call(&Hypercall::Dial { channel: channel.id, kind }).0?;
+                }
                 *peer = Some(addr);
                 Ok(0)
             }
@@ -252,7 +256,8 @@ impl Outbound {
             // the failed one's channel hung up first.
             _ => {
                 *self = Outbound::Unconnected;
-                let channel = dial(|channel| Hypercall::Connect { channel, to: addr })?;
+                let kind = Kind::Tcp { to: addr };
+                let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
                 awaits(channel.id.number(), POLLOUT);
                 *self = Outbound::Connecting(channel, addr);
                 Err(if nonblock { EINPROGRESS } else { crate::BLOCK })
@@ -261,14 +266,22 @@ impl Outbound {
     }
 
     /// How a connect that went on is going: done, going on, or failed (and
-    /// then not connected): done if a WAIT found it `established`, else the
-    /// host asks again, as Linux's repeated connect answers it.
+    /// then not connected): done if a WAIT found it `established`, reset
+    /// if a WAIT found it gone (POLLNVAL: a branch's copy's, where a DIAL
+    /// would dial anew), else the host asks again (a DIAL on its channel),
+    /// as Linux's repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
         let phase = core::mem::replace(self, Outbound::Unconnected);
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
-        let again = Hypercall::ConnectStatus { channel: channel.id, to: peer };
-        let done = established(known(channel.id.number()).response);
-        let status = if done { Ok(0) } else { hypercall::call(&again).0 };
+        let again = Hypercall::Dial { channel: channel.id, kind: Kind::Tcp { to: peer } };
+        let events = known(channel.id.number()).response;
+        let status = if established(events) {
+            Ok(0)
+        } else if events & POLLNVAL != 0 {
+            Err(ECONNRESET)
+        } else {
+            hypercall::call(&again).0
+        };
         let (phase, result) = match status {
             Err(EALREADY) => {
                 awaits(channel.id.number(), POLLOUT);
@@ -369,8 +382,8 @@ impl Outbound {
         let bytes = &bytes[..bytes.len().min(room)];
         loop {
             let channel = match self {
-                Outbound::Datagram { channel, ino, ping, .. } => {
-                    datagram_channel(family, *ping, channel, *ino)?
+                Outbound::Datagram { channel, peer, ino, ping } => {
+                    datagram_channel(family, *ping, *peer, channel, *ino)?
                 }
                 _ => self.channel().ok_or(EPIPE)?.id,
             };
@@ -455,18 +468,20 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
     inet_addr(&to).map(Some).ok_or(EINVAL)
 }
 
-/// A datagram socket's channel, dialed at its first send or connect, for
-/// its family only (a sockaddr's first field): its sends name where to.
+/// A datagram socket's channel, dialed at its first send, for its family
+/// only (a sockaddr's first field), a UDP one's connected to its `peer` if
+/// it has one; its sends name where to.
 fn datagram_channel(
     family: u32,
     ping: bool,
+    peer: Option<SocketAddr>,
     channel: &mut Option<HostChannel>,
     ino: u64,
 ) -> Result<Channel> {
     if channel.is_none() {
         let v6 = family == AF_INET6;
-        let protocol = if ping { Protocol::Icmp } else { Protocol::Udp };
-        *channel = Some(dial(|channel| Hypercall::Datagram { channel, v6, protocol })?);
+        let kind = if ping { Kind::Icmp { v6 } } else { Kind::Udp { v6, to: peer } };
+        *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
         sched::wake(Key::Object(ino));
     }
     Ok(channel.as_ref().unwrap().id)

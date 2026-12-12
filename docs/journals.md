@@ -190,7 +190,7 @@ line per thing a person recognizes, each at its position (the
 responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
-came), stdin's end ("stdin closed"), a CONNECT's, DATAGRAM's, or LISTEN's result, and each run of
+came), stdin's end ("stdin closed"), a DIAL's or LISTEN's result, and each run of
 reads on one dialed channel as one line (count, bytes, time). WAITs and
 other empty responses are left out. The bytes are the responses' data as
 the guest got it: a peek (`MSG_PEEK`) and the read after it both count,

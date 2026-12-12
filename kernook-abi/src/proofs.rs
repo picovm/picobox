@@ -78,13 +78,12 @@ fn hypercalls_round_trip() {
     let channel = any_channel();
     let most = kani::any_where(|&most: &usize| most <= MAX_RECV);
     let call = match kani::any::<u8>() {
-        0 => Connect { channel, to: any_address() },
-        1 => ConnectStatus { channel, to: any_address() },
-        2 => Datagram {
-            channel,
-            v6: kani::any(),
-            protocol: if kani::any() { Protocol::Udp } else { Protocol::Icmp },
-        },
+        0 => Dial { channel, kind: Kind::Tcp { to: any_address() } },
+        1 => {
+            let to = if kani::any() { Some(any_address()) } else { None };
+            Dial { channel, kind: Kind::Udp { v6: kani::any(), to } }
+        }
+        2 => Dial { channel, kind: Kind::Icmp { v6: kani::any() } },
         3 => Listen { channel, port: kani::any() },
         4 => Accept { listener: channel, into: any_channel() },
         5 => ReadStdin { most },
@@ -125,8 +124,7 @@ fn decode_op_never_panics<const N: usize>(op: u32) {
 macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
-        per_op!(@ $n, $unwind, connect = CONNECT, connect_status = CONNECT_STATUS,
-            datagram = DATAGRAM, listen = LISTEN, accept = ACCEPT,
+        per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
             recv = RECV, send = SEND, send_to = SEND_TO, shutdown = SHUTDOWN, close = CLOSE,
             wait = WAIT, release = RELEASE, exit = EXIT,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));

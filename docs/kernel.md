@@ -343,7 +343,7 @@ syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of thirteen kinds, each written by abi's `encode`,
+VMM through `hypercall.rs`: a guest makes hypercalls, of eleven kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`hypercall::wait`), and stdin, which

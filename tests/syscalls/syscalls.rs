@@ -796,10 +796,10 @@ fn manychannels() {
     let (out, log) = first;
     assert_eq!(log.matches("missing more than 8190 host channels at once").count(), 1, "{log}");
     let mut expected: String =
-        (0..8).map(|i| format!("process {i}: 0 connects EADDRNOTAVAIL\n")).collect();
-    expected += "process 8: 810 connects EADDRNOTAVAIL\n\
+        (0..8).map(|i| format!("process {i}: 0 sends EADDRNOTAVAIL\n")).collect();
+    expected += "process 8: 810 sends EADDRNOTAVAIL\n\
         9 polls of 1000 sockets each at once found [0, 0, 0, 0, 0, 0, 0, 0, 0]\n\
-        then a connect: 0\n\
+        then a send: -22\n\
         the reader killed: 0x9\n";
     assert_eq!((out.output.as_str(), out.exit), (expected.as_str(), Exit::Code(0)));
 }

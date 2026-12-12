@@ -1,7 +1,7 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by thirteen
+//! The guest and the host exchange bytes on numbered channels, by eleven
 //! calls (docs/vmm.md), each synchronous: the guest's request in
 //! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
 //! then the op's data; the response in `Shared::response`, which the VMM
@@ -74,19 +74,17 @@ macro_rules! operations {
 }
 
 operations! {
-    CONNECT = 1,
-    CONNECT_STATUS = 2,
-    DATAGRAM = 3,
-    LISTEN = 4,
-    ACCEPT = 5,
-    RECV = 6,
-    SEND = 7,
-    SEND_TO = 8,
-    SHUTDOWN = 9,
-    CLOSE = 10,
-    WAIT = 11,
-    RELEASE = 12,
-    EXIT = 13,
+    DIAL = 1,
+    LISTEN = 2,
+    ACCEPT = 3,
+    RECV = 4,
+    SEND = 5,
+    SEND_TO = 6,
+    SHUTDOWN = 7,
+    CLOSE = 8,
+    WAIT = 9,
+    RELEASE = 10,
+    EXIT = 11,
 }
 
 /// EXIT's code for a kernel panic (its log says why): past any program's,
@@ -148,13 +146,22 @@ impl Channel {
     }
 }
 
-/// A datagram socket's protocol: UDP, or the family's ICMP (Linux's ping
-/// socket).
+/// What a DIAL dials: a TCP stream to `to` (of its family); a UDP socket
+/// of the family `v6` says, connected to `to` if there is one; or the
+/// family's ICMP datagram socket (Linux's ping socket), never connected.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Protocol {
-    Udp,
-    Icmp,
+pub enum Kind {
+    Tcp { to: SocketAddr },
+    Udp { v6: bool, to: Option<SocketAddr> },
+    Icmp { v6: bool },
 }
+
+/// A DIAL's flags: its kind, one of these, and IPV6 for a datagram
+/// socket's family (a stream's is its address's).
+const TCP: u32 = 0;
+const UDP: u32 = 1;
+const ICMP: u32 = 2;
+const IPV6: u32 = 1 << 8;
 
 /// The channels output goes out on, by number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,9 +188,10 @@ enum Fixed {
 }
 
 /// A request, as `decode` reads it: each operation, its fields in range.
-/// `Connect` dials a stream to `to` (going on in the background), and
-/// `ConnectStatus` asks how that goes (`to` again, for the repeated
-/// connect(2)); `Datagram` makes a datagram socket; `Listen` a listener at
+/// `Dial` dials a channel of its `Kind` (a stream's connect going on in the
+/// background); on a channel dialed already it is the host's connect
+/// again (a stream's says how its connect goes, as the repeated
+/// connect(2)); `Listen` makes a listener at
 /// `port` on the host, at the environment's own loopback address (`--addr`;
 /// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
 /// connection on a channel of the guest's choice; a `Wait` lists (channel,
@@ -195,9 +203,7 @@ enum Fixed {
 /// `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
-    Connect { channel: Channel, to: SocketAddr },
-    ConnectStatus { channel: Channel, to: SocketAddr },
-    Datagram { channel: Channel, v6: bool, protocol: Protocol },
+    Dial { channel: Channel, kind: Kind },
     Listen { channel: Channel, port: u16 },
     Accept { listener: Channel, into: Channel },
     ReadStdin { most: usize },
@@ -244,12 +250,14 @@ impl Hypercall<'_> {
     fn parts(&self) -> (Request, Fixed, &[u8]) {
         let none: &[u8] = &[];
         let (op, channel, arg, flags, fixed, bytes) = match *self {
-            Connect { channel, to } => (CONNECT, channel.0, 0, 0, Fixed::Address(to), none),
-            ConnectStatus { channel, to } => {
-                (CONNECT_STATUS, channel.0, 0, 0, Fixed::Address(to), none)
-            }
-            Datagram { channel, v6, protocol } => {
-                (DATAGRAM, channel.0, v6 as u32, protocol as u32, Fixed::None, none)
+            Dial { channel, kind } => {
+                let family = |v6| if v6 { IPV6 } else { 0 };
+                let (flags, to) = match kind {
+                    Kind::Tcp { to } => (TCP, Some(to)),
+                    Kind::Udp { v6, to } => (UDP | family(v6), to),
+                    Kind::Icmp { v6 } => (ICMP | family(v6), None),
+                };
+                (DIAL, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), none)
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
@@ -295,11 +303,16 @@ impl Hypercall<'_> {
         let most = (arg as usize <= MAX_RECV).then_some(arg as usize);
         let call = || {
             Some(match op {
-                CONNECT => Connect { channel: channel?, to: inet_addr_exactly(data)? },
-                CONNECT_STATUS => ConnectStatus { channel: channel?, to: inet_addr_exactly(data)? },
-                DATAGRAM => {
-                    let protocol = [Protocol::Udp, Protocol::Icmp].get(flags as usize)?;
-                    Datagram { channel: channel?, v6: flag(arg)?, protocol: *protocol }
+                DIAL => {
+                    let v6 = flags & IPV6 != 0;
+                    let kind = match (flags & !IPV6, data) {
+                        (TCP, to) => Kind::Tcp { to: inet_addr_exactly(to)? },
+                        (UDP, []) => Kind::Udp { v6, to: None },
+                        (UDP, to) => Kind::Udp { v6, to: Some(inet_addr_exactly(to)?) },
+                        (ICMP, _) => Kind::Icmp { v6 },
+                        _ => return None,
+                    };
+                    Dial { channel: channel?, kind }
                 }
                 LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
                 ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
@@ -652,10 +665,11 @@ mod tests {
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [4, 0, 0, 0, 4, 0, 1, 0]];
         let pages = [(4 * HUGE_PAGE_SIZE).to_le_bytes()];
         let calls = [
-            Connect { channel, to },
-            ConnectStatus { channel: last, to: v6 },
-            Datagram { channel, v6: true, protocol: Protocol::Icmp },
-            Datagram { channel, v6: false, protocol: Protocol::Udp },
+            Dial { channel, kind: Kind::Tcp { to } },
+            Dial { channel: last, kind: Kind::Tcp { to: v6 } },
+            Dial { channel, kind: Kind::Icmp { v6: true } },
+            Dial { channel, kind: Kind::Udp { v6: false, to: None } },
+            Dial { channel, kind: Kind::Udp { v6: true, to: Some(v6) } },
             Listen { channel, port: 8080 },
             Accept { listener: channel, into: last },
             ReadStdin { most: MAX_RECV },
@@ -708,10 +722,10 @@ mod tests {
         assert!(request(WAIT, 0, 0, 0, &forever));
         assert!(request(WAIT, 0, 0, 0, &[&forever[..], &[4, 0, 0, 0, 2, 0, 0, 0]].concat()));
         assert!(request(RELEASE, 0, 0, 0, &4096u64.to_le_bytes()));
-        assert!(request(CONNECT, FIRST_DIALED, 0, 0, &[1, 0, 0, 0]));
+        assert!(request(DIAL, FIRST_DIALED, 0, TCP, &[1, 0, 0, 0]));
         assert!(request(17, 0, 0, 0, &[]));
         let d = FIRST_DIALED;
-        assert!(request(DATAGRAM, d, 2, 0, &[]) && request(DATAGRAM, d, 0, 2, &[]));
+        assert!(request(DIAL, d, 0, 3, &[]) && request(DIAL, d, 0, UDP, &[1, 0, 0, 0]));
         assert!(request(SHUTDOWN, d, 0, 3, &[]) && request(RECV, d, 0, 2, &[]));
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, STDIN, 0, &[]));
         assert!(request(RECV, STDIN, 0, 1, &[]) && request(RECV, STDOUT, 0, 0, &[]));

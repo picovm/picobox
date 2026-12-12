@@ -234,7 +234,7 @@ pub fn responses(mut records: &[u8]) -> usize {
 /// A journal as a person reads it (`nook journal`), with no VM: a line
 /// per thing to recognize, each at its position (the responses before it,
 /// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
-/// or a wait was), stdin's end, a CONNECT's, DATAGRAM's, or LISTEN's result, and each run of reads on
+/// or a wait was), stdin's end, a DIAL's or LISTEN's result, and each run of reads on
 /// one dialed channel as one line (its bytes counting peeks and a
 /// datagram's sender too); WAITs and other empty responses left out.
 /// `verbose`: every response instead.
@@ -273,7 +273,7 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
                 "stdin none yet (a stop, or a wait)".into()
             }
             (RECV, STDIN) if result == 0 => "stdin closed".into(),
-            (CONNECT | DATAGRAM | LISTEN, _) => {
+            (DIAL | LISTEN, _) => {
                 format!("{} on {channel}: {result}", OP_NAMES[op as usize])
             }
             (RECV | ACCEPT, _) if result > 0 => {
@@ -759,7 +759,7 @@ mod tests {
         let journal = [
             header_record(&header(), None),
             response(RECV, STDIN, 3, s, b"ls\n"),
-            response(CONNECT, 4, 0, 0, b""),
+            response(DIAL, 4, 0, 0, b""),
             response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
             response(RECV, 4, 5, 2 * s, b"hello"),
             response(RECV, 4, 2, 3 * s, b"!!"),
@@ -768,7 +768,7 @@ mod tests {
         ]
         .concat();
         let shown = "       0  stdin \"ls\\n\"
-       1  CONNECT on 4: 0
+       1  DIAL on 4: 0
        3  RECV on 4: 2 reads, 7 bytes, 1.000 s
        5  stdin none yet (a stop, or a wait)
        6  stdin closed

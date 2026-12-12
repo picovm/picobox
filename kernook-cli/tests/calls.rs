@@ -206,10 +206,10 @@ fn a_channel_unknown_is_reset() {
     assert_eq!(events, ((libc::POLLIN | libc::POLLNVAL) as u32).to_le_bytes());
 }
 
-/// A stream: connected (CONNECT_STATUS says so), its bytes both ways, a
+/// A stream: connected (a DIAL again says so), its bytes both ways, a
 /// peek, its writing shut, then the peer's end, and closed, gone; a
-/// refused one says so at CONNECT_STATUS. The host's time comes on a WAIT's
-/// response and a RECV's of bytes or the end; a CONNECT's, a SEND's, a
+/// refused one says so at the DIAL again. The host's time comes on a WAIT's
+/// response and a RECV's of bytes or the end; a DIAL's, a SEND's, a
 /// SHUTDOWN's, and a RECV's of none yet carry 0.
 #[test]
 fn a_stream() {
@@ -218,10 +218,10 @@ fn a_stream() {
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
     let recv = |peek| Hypercall::Recv { channel: ch(4), most: 16, peek };
-    assert_eq!(call(Hypercall::Connect { channel: ch(4), to }), (0, 0, vec![]));
+    assert_eq!(call(Hypercall::Dial { channel: ch(4), kind: Kind::Tcp { to } }), (0, 0, vec![]));
     let (mut peer, _) = listener.accept().unwrap();
     assert_ne!(call(wait(4, libc::POLLOUT)).1, 0);
-    let status = |n| Hypercall::ConnectStatus { channel: ch(n), to };
+    let status = |n| Hypercall::Dial { channel: ch(n), kind: Kind::Tcp { to } };
     assert_eq!(call(status(4)).0, 0);
     assert_eq!(call(status(4)).0, -libc::EISCONN as i64);
     assert_eq!(call(recv(false)), (-libc::EAGAIN as i64, 0, vec![]));
@@ -246,23 +246,23 @@ fn a_stream() {
     assert_eq!(call(Hypercall::Close { channel: ch(4) }), (0, 0, vec![]));
     assert_eq!(call(recv(false)).0, -libc::ECONNRESET as i64);
     drop(listener);
-    assert_eq!(call(Hypercall::Connect { channel: ch(5), to }).0, 0);
+    assert_eq!(call(Hypercall::Dial { channel: ch(5), kind: Kind::Tcp { to } }).0, 0);
     call(wait(5, libc::POLLOUT));
     assert_eq!(call(status(5)).0, -libc::ECONNREFUSED as i64);
 }
 
 /// A connect the host can't make at once (here, nowhere to route it)
-/// fails at CONNECT, which makes no channel.
+/// fails at its DIAL, which makes no channel.
 #[test]
 fn a_failed_dial_makes_no_channel() {
     let mut host = Live::new(Input(vec![], 0));
     let to = addr("255.255.255.255:9");
-    assert!(call(&mut host, Hypercall::Connect { channel: ch(4), to }).0 < 0);
+    assert!(call(&mut host, Hypercall::Dial { channel: ch(4), kind: Kind::Tcp { to } }).0 < 0);
     let recv = Hypercall::Recv { channel: ch(4), most: 16, peek: false };
     assert_eq!(call(&mut host, recv).0, -libc::ECONNRESET as i64);
 }
 
-/// The VMM is the boundary: it makes only internet sockets. A CONNECT or
+/// The VMM is the boundary: it makes only internet sockets. A DIAL or
 /// SEND_TO naming a Unix socket's path, which the kernel never sends, is
 /// no `Hypercall`, and ends the VM (a program's sendto of one fails in the
 /// kernel, as the host's Linux would answer it).
@@ -271,20 +271,20 @@ fn only_internet_addresses() {
     // A sockaddr_un of /run/x.
     let mut unix = [0; 16];
     unix[..8].copy_from_slice(&[&(libc::AF_UNIX as u16).to_le_bytes()[..], b"/run/x"].concat());
-    let connect = request(CONNECT, FIRST_DIALED, 0, 0, &unix);
+    let connect = request(DIAL, FIRST_DIALED, 0, 0, &unix);
     assert!(Hypercall::decode(&connect).is_err_and(|e| e.contains("never makes")));
     let send_to = request(SEND_TO, FIRST_DIALED, 16, 0, &[&unix[..], b"x"].concat());
     assert!(Hypercall::decode(&send_to).is_err_and(|e| e.contains("never makes")));
 }
 
-/// A ping socket (DATAGRAM, ICMP) is the host's ICMP datagram socket of
+/// A ping socket (a DIAL of the ICMP `Kind`) is the host's ICMP datagram socket of
 /// the family, never a raw one: its echo to the host brings a reply,
 /// after the sender's sockaddr.
 #[test]
 fn a_ping_socket_is_icmp_only() {
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
-    let dial = Hypercall::Datagram { channel: ch(4), v6: false, protocol: Protocol::Icmp };
+    let dial = Hypercall::Dial { channel: ch(4), kind: Kind::Icmp { v6: false } };
     assert_eq!(call(dial).0, 0);
     let echo = [8, 0, 0, 0, 0, 0, 0, 1];
     let to = addr("127.0.0.1:0");
@@ -292,6 +292,29 @@ fn a_ping_socket_is_icmp_only() {
     call(wait(4, libc::POLLIN));
     let (n, _, reply) = call(Hypercall::Recv { channel: ch(4), most: 16, peek: false });
     assert_eq!((n, reply.get(SOCKADDR_IN6_SIZE)), (8, Some(&0)), "an echo reply");
+}
+
+/// A UDP DIAL with an address connects the host's socket, so a port with
+/// nothing there is ECONNREFUSED at the next receive, as on Linux; a DIAL
+/// again connects it elsewhere, whose replies it then takes.
+#[test]
+fn a_connected_udp_socket_is_connected_on_the_host() {
+    let closed = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |c| call(&mut host, c);
+    let dial = |to| Hypercall::Dial { channel: ch(4), kind: Kind::Udp { v6: false, to } };
+    assert_eq!(call(dial(Some(closed))).0, 0);
+    assert_eq!(call(Hypercall::Send { channel: ch(4), bytes: b"x" }).0, 1);
+    call(wait(4, libc::POLLIN));
+    let recv = Hypercall::Recv { channel: ch(4), most: 16, peek: false };
+    assert_eq!(call(recv).0, -libc::ECONNREFUSED as i64);
+    assert_eq!(call(dial(Some(echo.local_addr().unwrap()))).0, 0);
+    assert_eq!(call(Hypercall::Send { channel: ch(4), bytes: b"y" }).0, 1);
+    let (_, from) = echo.recv_from(&mut [0; 1]).unwrap();
+    echo.send_to(b"z", from).unwrap();
+    call(wait(4, libc::POLLIN));
+    assert_eq!(call(recv).0, 1);
 }
 
 /// A listener: with no address (no `--addr`) LISTEN is EACCES;
@@ -350,7 +373,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let to = listener.local_addr().unwrap();
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |c| call(&mut host, c);
-    let first = call(Hypercall::Connect { channel: ch(4), to }).0;
+    let first = call(Hypercall::Dial { channel: ch(4), kind: Kind::Tcp { to } }).0;
     assert!(first == 0 || first == -libc::EINPROGRESS as i64, "{first}");
     let (mut conn, _) = listener.accept().unwrap();
     conn.write_all(b"bytes").unwrap();
@@ -365,7 +388,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     drop(conn);
     // The reset in: a WAIT for a hangup alone, which the bytes don't end.
     call(wait(4, libc::POLLRDHUP));
-    assert_eq!(call(Hypercall::ConnectStatus { channel: ch(4), to }).0, 0, "connected");
+    assert_eq!(call(Hypercall::Dial { channel: ch(4), kind: Kind::Tcp { to } }).0, 0, "connected");
     let recv = Hypercall::Recv { channel: ch(4), most: 64, peek: false };
     let (n, _, bytes) = call(recv);
     assert_eq!((n, bytes), (5, b"bytes".to_vec()));

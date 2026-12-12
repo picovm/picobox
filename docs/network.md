@@ -50,7 +50,7 @@ which the socket keeps as its own address and its peer's, and written
 as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
 sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
 bind or connect was given, as Linux's); to the VMM it goes as the
-`SocketAddr` itself (a CONNECT's peer, a SEND_TO's, a connected datagram
+`SocketAddr` itself (a DIAL's peer, a SEND_TO's, a connected datagram
 socket's for its sends without an address), which abi's `encode` writes
 as a sockaddr and `decode` reads back; a
 datagram's sender from the host is
@@ -67,11 +67,11 @@ connection, so the host's TCP/IP does the protocol, and there is no
 network stack in the guest and no network card. So an internet socket
 is TCP, UDP, or an ICMP datagram socket (Linux's ping socket, of
 ICMPv6 for IPv6: Wine's and iputils' `ping`), which is a UDP socket's
-twin: dialed (`DATAGRAM`, `Protocol::Icmp`) at its first send or connect, the host's own
+twin: dialed (a DIAL of the ICMP `Kind`) at its first send, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take nook's user, as for a `ping` run
-on the host; if not, that first send or connect is `EACCES`, where
+on the host; if not, that first send is `EACCES`, where
 Linux's `socket` would be. Another protocol is
 `EPROTONOSUPPORT`, logged as missing, and a raw socket `EINVAL` (so
 busybox's `ping`, which asks only for a raw one, fails).
@@ -83,7 +83,7 @@ host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
-the kernel numbers and CONNECTs, its bytes go out by SEND (SEND_TO, a
+the kernel numbers and DIALs, its bytes go out by SEND (SEND_TO, a
 datagram's) and come in by RECV, a WAIT says which are ready, and
 SHUTDOWN and CLOSE end it. Each socket call
 is a call on its channel, responded to at once from the host's socket (only
@@ -99,7 +99,7 @@ again), its poll says when it is done (writable, or an error), and
 or hangup in a WAIT's response, it is done, connected from then on (its
 `getpeername` the peer: Rust's `connect_timeout`, then `peer_addr`, asks
 no `SO_ERROR`), as a stream is writable only once established; else the
-kernel asks by a CONNECT_STATUS (as Linux's repeated connect answers it,
+kernel asks by a DIAL on its channel again (as Linux's repeated connect answers it,
 `EALREADY` still going on, done, or the error, the errno being the
 host's to say). Done means the peer
 acknowledged the SYN (`TCP_INFO`'s bytes acked, which the VMM reads
@@ -109,9 +109,16 @@ socket, dropping what came (the guest asks later than a program on the
 host would, and a peer that accepted, wrote, and reset in that time made
 `create_connection` fail under load). Requests' connect timeouts wait so,
 where a connect that waited on the host's two minutes of retries failed
-instead. A datagram socket's channel is dialed at its first send or
-connect, only for its family; a datagram the host's socket can't send at
-once waits, as a stream's send does (`EAGAIN` if non-blocking).
+instead. A datagram socket's channel is dialed at its first send, only
+for its family: a UDP socket's connect only names its peer (so
+getaddrinfo's sort, a connect a result on one socket that never sends,
+makes no call), and its first send's DIAL connects the host's socket to
+it, or a connect once it has its channel dials it again (the host's
+connect again), so a connected socket takes only its peer's datagrams
+and a port with nothing there is `ECONNREFUSED` at its next call, as on
+Linux (glibc's resolver moves on to its next server at once); a ping
+socket's host socket never connects, its sends naming the peer. A
+datagram the host's socket can't send at once waits, as a stream's send does (`EAGAIN` if non-blocking).
 
 A receive is a RECV (`MSG_PEEK` passed on: how wget reads a response's
 head; `MSG_TRUNC` not, so a host datagram's receive says only what it
@@ -274,7 +281,7 @@ incoming connections replays. A branch's copy has lost the host's
 listener (the host's `ECONNRESET` at its next accept, which then waits
 or is `EAGAIN`): the copy's listener goes on in the guest alone. A
 client in the guest connecting to its own listener stays inside. A datagram socket's connect
-goes to the VMM always, having no listener to reach. Its bind stays in
+goes to the VMM, at its first send, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
@@ -329,7 +336,7 @@ sender was bound.
 
 The VMM's sockets are the host's, and a guest's address goes to them as
 it is (no filter at all): every way out,
-a CONNECT, a CONNECT_STATUS, and a datagram's SEND_TO, names a decoded
+a DIAL (again too) and a datagram's SEND_TO, names a decoded
 `SocketAddr` (an IPv4 UDP socket's sendto to AF_UNSPEC is read as
 AF_INET's by the kernel first, as Linux's), which the host's sockets
 route. What a guest reaches is then what a container on Docker's
@@ -399,15 +406,17 @@ host's loopback, out of the guest's reach, so the default tier makes
 none.
 
 Open connections are host state, outside the VM: they won't survive a
-branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
+branch of the VM (in the copy, a call on each channel but a DIAL, which dials it anew, is `ECONNRESET`,
 and WAIT responds at once that it is ready for what it awaits, an `EDGE`
 too, and `POLLNVAL` (gone, for the kernel), so the program's next call
 finds the error: a
-connect still going on fails with it, an EPOLLET reader that had left
+connect still going on fails with it (the kernel, finding `POLLNVAL`, asks
+no DIAL again, which on a channel the host doesn't know would dial anew), an EPOLLET reader that had left
 bytes unread hears of it, once, as on Linux (the kernel marks the
 channel `gone`, its last edge kept, and awaits no more of it); a datagram
 socket's channel is dialed again at its next send, so a resolver's retry
-gets through), and a replay never opens them (the journal has what their
+gets through; a DIAL again before any WAIT found the channel gone dials a
+new connection: a known gap), and a replay never opens them (the journal has what their
 calls brought).
 
 ## Design notes (decided, not built)

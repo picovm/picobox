@@ -29,7 +29,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 `nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
-hypercall: bytes on numbered channels, by thirteen synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
+hypercall: bytes on numbered channels, by eleven synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of the responses replays the run
@@ -57,7 +57,7 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM responds to its thirteen
+- **The security boundary** is that hypercall: the VMM responds to its eleven
   calls and no other exit, reads each request only as abi's `decode`
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
@@ -332,7 +332,7 @@ that address too.
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its thirteen calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-cli/src/respond.rs` |
+| `vmm.md` | the boundary: one hypercall and its eleven calls, memory map, boot, what the profiler and the trace read | `kernook-vmm`, `kernook-abi`, `kernook-cli/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `kernook-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
