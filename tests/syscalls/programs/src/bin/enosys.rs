@@ -42,9 +42,9 @@ fn main() -> u64 {
     let _ = guest::syscall3(__NR_fcntl, dir, F_OFD_GETLK as u64, 0);
     let _ = guest::syscall3(__NR_getpgid, 999_999, 0, 0);
     const PR_CAP_AMBIENT: u64 = 47;
-    const PR_GET_DUMPABLE: u64 = 3;
+    const PR_GET_PDEATHSIG: u64 = 2;
     let _ = guest::syscall3(__NR_prctl, PR_CAP_AMBIENT, 0, 0);
-    let _ = guest::syscall3(__NR_prctl, PR_GET_DUMPABLE, 0, 0);
+    let _ = guest::syscall3(__NR_prctl, PR_GET_PDEATHSIG, 0, 0);
     // Of no fd, so the host maps nothing.
     let noreplace = (MAP_PRIVATE | MAP_FIXED_NOREPLACE) as u64;
     let none = u64::MAX;
