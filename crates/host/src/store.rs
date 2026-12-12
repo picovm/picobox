@@ -509,12 +509,12 @@ const LAYER: u32 = 11;
 const META: u32 = 23;
 
 /// Our layer of the layer blob `hex` (or `ours.<i>`).
-fn converted(data: &Path, hex: &str) -> PathBuf {
+pub fn converted(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.{LAYER}"))
 }
 
 /// The metadata of the image of manifest `hex`.
-fn meta_path(data: &Path, hex: &str) -> PathBuf {
+pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
     data.join("layers").join(format!("{hex}.meta.{LAYER}.{META}"))
 }
 
