@@ -54,8 +54,7 @@ impl SigActions {
 pub(crate) struct ProcessSignals {
     pub(crate) actions: SigActions = SigActions([Action { .. }; _NSIG as usize]),
     /// Those sent to it (kill, a child's SIGCHLD, an alarm), a bit per
-    /// signal, for any of its threads that doesn't block one to take
-    /// (Linux's shared queue).
+    /// signal, which any of its threads that doesn't block one takes.
     pub(crate) pending: u64,
     /// Who sent each (`Sender`).
     pub(crate) from: [Sender; 64] = [0; 64],
