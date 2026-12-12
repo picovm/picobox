@@ -239,9 +239,10 @@ pub fn hypercall(
     host: &mut dyn Host,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    // SAFETY: the call area is within `memory`'s RAM, mapped read-write
-    // (a VM's, or a fuzz target's), and Shared is bytes alone; the guest is
-    // stopped, and no reference of ours to RAM lives across this call.
+    // SAFETY: the call area is within `memory`'s RAM (`Memory::over`),
+    // mapped read-write (a VM's, or a fuzz target's), and Shared is bytes
+    // alone; the guest is stopped, and no reference of ours to RAM lives
+    // across this call.
     let shared = unsafe { &mut *memory.map.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
@@ -389,8 +390,9 @@ pub struct Mmap {
 
 /// Guest memory and RAM's size: the mapping's first `ram` bytes are RAM,
 /// the image past them (`new`). Its fields are private, so every Memory
-/// passes `over`'s check that RAM is within the mapping, which RELEASE's
-/// madvise, `ram_mut`, and the KVM slots rely on.
+/// passes `over`'s checks: RAM is within the mapping, which RELEASE's
+/// madvise, `ram_mut`, and the KVM slots rely on, and holds the call
+/// area, which `hypercall` relies on.
 pub struct Memory {
     map: Mmap,
     ram: u64,
@@ -489,6 +491,7 @@ impl Memory {
     /// fuzz target's mapping of RAM alone. The one way to make a Memory.
     pub fn over(map: Mmap, ram: u64) -> Self {
         assert!(ram as usize <= map.len, "RAM is in the mapping");
+        assert!(ram >= HYPERCALL_AREA.1, "the call area is in RAM");
         Memory { map, ram }
     }
 
@@ -813,6 +816,16 @@ mod tests {
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         let map = Mmap::new(PAGE_SIZE as usize, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
         Memory::over(map.unwrap(), 2 * PAGE_SIZE);
+    }
+
+    /// No Memory has RAM ending before the call area's end: `hypercall`
+    /// reads and writes there.
+    #[test]
+    #[should_panic(expected = "the call area is in RAM")]
+    fn ram_short_of_the_call_area_is_refused() {
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let map = Mmap::new(PAGE_SIZE as usize, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
+        Memory::over(map.unwrap(), PAGE_SIZE);
     }
 
     /// A response is handed to the guest only if it fits its call: a
