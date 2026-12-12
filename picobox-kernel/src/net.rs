@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::socket::Received;
 use crate::wait::{self, BLOCK, Key, would_block};
-use crate::{OneCpu, Result, Unchecked, hypercall, task};
+use crate::{OneCpu, Result, Unchecked, hypercall};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -102,7 +102,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
         let (n, data) = hypercall::call(&recv);
         if n == Err(EAGAIN) {
-            await_channel(Channel::CONTROL, POLLIN);
+            wait::await_channel(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }
         ahead.extend(&data[..n?]);
@@ -119,7 +119,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 pub fn control_ready() -> bool {
     let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {
-        await_channel(Channel::CONTROL, POLLIN);
+        wait::await_channel(Channel::CONTROL, POLLIN);
     }
     ready
 }
@@ -140,7 +140,7 @@ impl HostChannel {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
             if accepted == Err(EAGAIN) {
-                await_channel(self.id, POLLIN);
+                wait::await_channel(self.id, POLLIN);
             }
             accepted.map(|_| inet_addr(from).unwrap())
         };
@@ -311,7 +311,7 @@ impl Dialed {
                 *self = Dialed::Unconnected;
                 let kind = DialKind::Tcp { to: addr };
                 let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
-                await_channel(channel.id, POLLOUT);
+                wait::await_channel(channel.id, POLLOUT);
                 *self = Dialed::Connecting(channel, addr);
                 Err(if nonblock { EINPROGRESS } else { BLOCK })
             }
@@ -335,7 +335,7 @@ impl Dialed {
         };
         let (phase, result) = match status {
             Err(EALREADY) => {
-                await_channel(channel.id, POLLOUT);
+                wait::await_channel(channel.id, POLLOUT);
                 (Dialed::Connecting(channel, peer), Ok(false))
             }
             Ok(_) | Err(EISCONN) => (Dialed::Connected(channel, peer), Ok(true)),
@@ -388,7 +388,7 @@ impl Dialed {
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
-                    await_channel(channel.id, POLLIN);
+                    wait::await_channel(channel.id, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
@@ -457,7 +457,7 @@ impl Dialed {
                 // a resolver's retry gets through.
                 Err(ECONNRESET) if matches!(self, Dialed::Datagram { .. }) => self.lost(),
                 Err(EAGAIN) => {
-                    await_channel(channel, POLLOUT);
+                    wait::await_channel(channel, POLLOUT);
                     return Err(would_block(nonblock));
                 }
                 r => return r.map(|n| n as u64),
@@ -537,14 +537,7 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
 #[derive(Clone, Copy)]
 pub struct Await {
     pub channel: Channel,
-    events: u32,
-}
-
-/// The current syscall found `channel` not ready for `events` (or awaits
-/// its next EDGE): what its thread waits on if it blocks (`poll_host`), and
-/// so its key (`wait::enlist`).
-pub fn await_channel(channel: Channel, events: u32) {
-    task::current().waits.awaits.push(Await { channel, events });
+    pub(crate) events: u32,
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
@@ -574,7 +567,7 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // both ways) awaits its next edge, not nothing, which no POLL waits for.
     for (id, events) in channels {
         let unready = wanted(events) & !readiness(id).ready;
-        await_channel(id, if unready == 0 { EDGE } else { unready });
+        wait::await_channel(id, if unready == 0 { EDGE } else { unready });
     }
 }
 

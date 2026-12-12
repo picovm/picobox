@@ -343,7 +343,7 @@ pub fn epoll_pwait(
                 n += 1;
                 next = fd + 1;
             } else if edge && let Some(id) = f.borrow().channel() {
-                net::await_channel(id, EDGE); // nothing new: until the next edge
+                wait::await_channel(id, EDGE); // nothing new: until the next edge
             }
         }
     }

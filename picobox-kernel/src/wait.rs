@@ -95,9 +95,9 @@ pub(crate) struct Waits {
     /// while it is blocked, what it waits on (`net::poll_host`). Cleared
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
-    pub(crate) awaits: alloc::vec::Vec<net::Await> = alloc::vec::Vec::new(),
+    pub(crate) channels: alloc::vec::Vec<net::Await> = alloc::vec::Vec::new(),
     /// What its syscall's try looked at (`wait_on`) but host channels,
-    /// whose keys `awaits` gives; cleared with it: while it is blocked,
+    /// whose keys `channels` gives; cleared with it: while it is blocked,
     /// what else it waits on.
     pub(crate) keys: alloc::vec::Vec<Key> = alloc::vec::Vec::new(),
 }
@@ -146,22 +146,16 @@ impl Thread {
         matches!(self.run, Run::Blocked { woken: true, .. })
     }
 
-    /// In a wait, or exited: not `Ready` to go on.
-    pub(crate) fn waits(&self) -> bool {
-        !matches!(self.run, Run::Ready)
-    }
-
-    /// Blocked in a syscall that runs again (`poll_blocked` looks at what
-    /// it awaits).
-    pub(crate) fn blocked(&self) -> bool {
-        matches!(self.run, Run::Blocked { .. })
+    /// `Ready` to go on: not in a wait, nor exited.
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self.run, Run::Ready)
     }
 
     /// What its syscall's try found not ready, forgotten as it goes back to
     /// the program (its syscall ended, or it runs again: the next try finds
     /// anew), not while it waits.
     pub(crate) fn reset_waits(&mut self) {
-        self.waits.awaits.clear();
+        self.waits.channels.clear();
         self.waits.keys.clear();
     }
 
@@ -192,6 +186,20 @@ pub fn would_block(nonblock: bool) -> u32 {
 /// it blocks, waits for a `wake` of it.
 pub fn wait_on(key: Key) {
     current().waits.keys.push(key);
+}
+
+/// The current syscall found host channel `channel` not ready for `events`
+/// (or awaits its next EDGE): its thread, if it blocks, waits for it
+/// (`net::poll_host`), and so for a `wake` of its key (`enlist`).
+pub fn await_channel(channel: picobox_abi::Channel, events: u32) {
+    current().waits.channels.push(net::Await { channel, events });
+}
+
+/// The host channels the blocked threads await, theirs together
+/// (`net::poll_host`).
+pub(crate) fn awaited() -> impl Iterator<Item = net::Await> {
+    let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
+    blocked.flat_map(|t| t.waits.channels.iter().copied())
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
@@ -378,7 +386,7 @@ pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
     threads[slot].wait_id = wait_id;
     let t = &threads[slot];
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
-    let channels = t.waits.awaits.iter().map(|a| Key::Channel(a.channel.number()));
+    let channels = t.waits.channels.iter().map(|a| Key::Channel(a.channel.number()));
     for on in t.waits.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut WAIT.waiters.get()[bucket(on)];
         if list.len() == list.capacity() {

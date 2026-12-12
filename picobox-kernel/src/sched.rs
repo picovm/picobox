@@ -1,5 +1,5 @@
 //! Scheduling: the run queue, choosing the next thread and switching to
-//! it, sleeps, and interval timers (SIGALRM at a process's deadline). Where a
+//! it, sleeps, and sending due alarms (time.rs's) their SIGALRM. Where a
 //! thread is in its wait, what it waits on, and the wakes that make it
 //! runnable, are wait.rs's.
 //! One CPU, cooperative: a thread runs until a syscall blocks, it yields,
@@ -9,10 +9,9 @@
 //! Sections, in order:
 //! - The scheduler's state and the run queue (`make_runnable`). Where a
 //!   thread is in its wait (`Run`) is wait.rs's alone: this file asks it
-//!   (`runnable`, `waits`, `begin`, `end`, `switched_to`).
+//!   (`runnable`, `is_ready`, `begin`, `end`, `switched_to`, `awaited`).
 //! - Scheduling: `syscall_done`, `reschedule`, idling, and switching.
-//! - Sleeps.
-//! - Interval timers: a process's deadline.
+//! - Sleeps, and due alarms.
 //! - The one CPU.
 
 use crate::arch::Regs;
@@ -100,7 +99,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             t
         }
     };
-    if t.waits() || SCHED.gave_way.get() || switch_due(t) {
+    if !t.is_ready() || SCHED.gave_way.get() || switch_due(t) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -257,8 +256,7 @@ fn idle(gave_way: bool) -> bool {
 /// threads await, waking those ready (`net::poll_host`).
 fn poll_blocked(wait: Option<u64>) -> net::Waited {
     SCHED.syscalls.set(0);
-    let blocked = TASKS.get().threads.iter().filter(|t| t.blocked());
-    net::poll_host(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))
+    net::poll_host(wait, wait::awaited())
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and
@@ -305,7 +303,7 @@ fn switch(regs: &mut Regs, next: usize) {
     }
 }
 
-// ## Sleeps
+// ## Sleeps, and due alarms
 
 /// Sleeping waits until its time comes; other threads run meanwhile, and
 /// if none can, time jumps there.

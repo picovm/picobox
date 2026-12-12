@@ -21,7 +21,8 @@ serves all. Which blocked threads are worth retrying comes from Linux's
 wait queues: a syscall's try names the keys (`wait::Key`) of what it
 looks at (`wait::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
-key from the channel awaited, `Thread.waits.awaits`, one record of it) (a
+key from the channel awaited, `wait::await_channel` onto
+`Thread.waits.channels`, one record of it) (a
 file's readiness names its keys whatever it finds: `kernel.md`,
 `files.md`). An object's key is its number (`fs::new_ino`), not
 its address: a waiter on an object another thread closed (its wait still
