@@ -59,7 +59,7 @@ static SCHED: Global<Sched> = Global::new(Sched {
 // A tag of its own: without it the compiler hides the variant in a
 // field's spare values (32 bytes, not 40), and decoding that in each of
 // the scheduler's matches cost fork 0.3% of its guest instructions.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 #[repr(u8)]
 pub(crate) enum Run {
     /// Running, or ready to.
@@ -101,9 +101,9 @@ pub(crate) enum Key {
     Channel(u32),
 }
 
-/// A thread in a list of `Sched.waiters`, while its wait is the one it
-/// began then (`Thread.wait`); else it is stale, and goes at the list's
-/// next walk.
+/// A thread in a list of `Sched.waiters`, while it waits (blocked or
+/// parked) the wait it began then (`Thread.wait`); else it is stale, and
+/// goes at the list's next walk (`live`).
 struct Waiter {
     slot: usize,
     wait: u64,
@@ -186,10 +186,9 @@ fn rouse(i: usize) {
 /// wait first, each then out of the list: how many. The list's stale
 /// waiters go as it is walked.
 fn walk(key: Key, n: u64, mut woken: impl FnMut(usize)) -> u64 {
-    let threads = &TASKS.get().threads;
     let mut count = 0;
     SCHED.get().waiters[bucket(key)].retain(|w| {
-        let live = threads[w.slot].wait == w.wait;
+        let live = live(w);
         let wake = live && w.on == key && count < n;
         if wake {
             woken(w.slot);
@@ -198,6 +197,14 @@ fn walk(key: Key, n: u64, mut woken: impl FnMut(usize)) -> u64 {
         live && !wake
     });
     count
+}
+
+/// Whether `w` is its thread's wait still. Nothing else marks it stale: a
+/// thread's number changes only as it waits again, so an ended wait (the
+/// syscall done, an unpark, an exit) is told by the thread's `Run`.
+fn live(w: &Waiter) -> bool {
+    let t = &TASKS.get().threads[w.slot];
+    t.wait == w.wait && matches!(t.run, Run::Blocked { .. } | Run::Parked { .. })
 }
 
 /// Thread `i` may run now: it joins the run queue's end, unless it is
@@ -242,7 +249,9 @@ pub fn wait_on(key: Key) {
 }
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
-/// a list's stale waiters gone first if it would grow.
+/// a list's stale waiters gone first if it would grow. Out of line: inlined
+/// in `syscall_done`, its registers cost every syscall's exit.
+#[inline(never)]
 fn listen(slot: usize, t: &mut Thread) {
     let sched = SCHED.get();
     sched.waits += 1;
@@ -251,8 +260,7 @@ fn listen(slot: usize, t: &mut Thread) {
     for on in t.waits.iter().copied().chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {
-            let threads = &TASKS.get().threads;
-            list.retain(|w| threads[w.slot].wait == w.wait);
+            list.retain(live);
         }
         list.push_back(Waiter { slot, wait: t.wait, on });
     }
@@ -321,7 +329,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
     }
     let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
     let signal = t.pending & !t.sigmask != 0;
-    if t.run != Run::Ready || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
+    if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -572,7 +580,6 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
     walk(what, n, |i| {
         let t = &mut TASKS.get().threads[i];
         t.run = Run::Ready;
-        t.reset_waits();
         t.arch.regs.finish_syscall(ret);
         enqueue(i);
     })
@@ -580,7 +587,6 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
 
 /// A thread ends (its process exec'd or ended): its waits are stale.
 pub(crate) fn end(t: &mut Thread) {
-    t.reset_waits();
     t.run = Run::Exited;
 }
 

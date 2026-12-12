@@ -74,8 +74,9 @@ pub(crate) struct Thread {
     /// What its syscall's try looked at (`sched::wait_on`), cleared with
     /// `awaits`: while it is blocked, what it waits on.
     pub(crate) waits: Vec<sched::Key>,
-    /// Its wait's number, while it waits (`sched::listen`; 0: none): its
-    /// entries in the waiters' lists with another are stale.
+    /// Its last wait's number (`sched::listen`; 0: none yet): its entries
+    /// in the waiters' lists with another, or once it waits no more, are
+    /// stale.
     pub(crate) wait: u64,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
@@ -94,7 +95,6 @@ impl Thread {
     pub(crate) fn reset_waits(&mut self) {
         self.awaits.clear();
         self.waits.clear();
-        self.wait = 0;
     }
 
     fn new(tid: u32, process: ProcessRef) -> Thread {
@@ -121,7 +121,7 @@ impl Thread {
     }
 
     pub(crate) fn live(&self) -> bool {
-        self.run != Run::Exited
+        !matches!(self.run, Run::Exited)
     }
 }
 
