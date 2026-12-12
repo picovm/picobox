@@ -86,13 +86,17 @@ fn main() -> u64 {
     show(c"data/w/b.txt");
 
     // A hard link: two names, one file.
-    let link = syscall4(
-        __NR_linkat,
-        AT_FDCWD as u64,
-        c"data/w/b.txt".as_ptr() as u64,
-        AT_FDCWD as u64,
-        c"data/w/c.txt".as_ptr() as u64,
-    );
+    let link = unsafe {
+        guest::syscall6(
+            __NR_linkat,
+            AT_FDCWD as u64,
+            c"data/w/b.txt".as_ptr() as u64,
+            AT_FDCWD as u64,
+            c"data/w/c.txt".as_ptr() as u64,
+            0,
+            0,
+        )
+    };
     let nlink = guest::stat(c"data/w/c.txt", 0).map(|st| st.st_nlink);
     println!("link: {link}, links: {nlink:?}");
     at(__NR_unlinkat, c"data/w/c.txt", 0);
