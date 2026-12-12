@@ -198,8 +198,8 @@ numbers, in the measurements.
 | `nook cp <id>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the position it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
-| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--profile <samples>` samples it as `nook run --profile` does. |
-| `nook profile <samples>` | Print a run's or replay's samples (`--profile`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
+| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--sample <samples>` samples it and `--stat` counts it as `nook run`'s do. |
+| `nook report <samples>` | Print a run's or replay's samples (`--sample`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
@@ -214,8 +214,11 @@ as `docker run -e`; K=V only, not docker's `-e K` from our own),
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
 the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
 without: `docs/time.md`), `--entrypoint <cmd>`, `--journal <file>`,
-`--profile <samples>` (where the guest's instructions go, for `nook
-profile`: the measurements, "How it's measured"), `--rm`
+`--sample <samples>` (where the guest's instructions go, for `nook
+report`: the measurements, "How it's measured"), `--stat` (what
+the host saw of the run, at its end, on stderr: guest instructions,
+times, calls, bytes, KVM's counters; `--stat=json` the same as one
+JSON line: `docs/running.md`, "A run's counts"), `--rm`
 (accepted; an environment leaves nothing behind). An image (here, and
 for `nook pull` and `load`) never starts with `-`: one that does is an
 option nook doesn't know, exit 2 before any pull.

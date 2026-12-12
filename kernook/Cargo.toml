@@ -15,7 +15,7 @@ doctest = false
 flate2 = "1.1.10"
 libc = "0.2"
 ring = "0.17"
-# The kernel's names (src/symbols.rs: nook profile, a panic's report).
+# The kernel's names (src/symbols.rs: nook report, a panic's report).
 rustc-demangle = "0.1.28"
 serde_json = "1.0.154"
 tar = { version = "0.4.46", default-features = false }

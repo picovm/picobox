@@ -39,7 +39,8 @@ if ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ]; then
 	echo "setup: /dev/kvm opened to all until it is next made (module reload, reboot)"
 fi
 
-# perf may count the guest's instructions (the instruction count; until the next
+# nook may count the guest's instructions (--stat, --sample, --trace,
+# the instruction count: nook's own counter, perf_event_open; until the next
 # reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
 # Images live in ~/.local/share/kernook; data/, where the benchmark keeps

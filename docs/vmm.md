@@ -87,9 +87,10 @@ madvise, the mapping itself and `ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 the boot block's head), `kernook-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `kernook-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `kernook` 51 and `kernook-cli` 8: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `kernook` 55 and `kernook-cli` 8: libc calls with no std
 wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
-env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs), a new fd taken as owned, the
+env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs,
+`getrusage` and KVM_GET_STATS_FD on the vCPU's fd in stat.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 15 (start.rs 8, server.rs 4, client.rs 3): three forks
 (relying on the server being one thread, so the child has every lock as
@@ -436,7 +437,7 @@ the guest gets it, as it would have: slower, and the same every run.
 
 ## Profiling
 
-The sampling profiler (`nook run --profile`; the measurements, "How it's
+The sampling profiler (`nook run --sample`; the measurements, "How it's
 measured", says how to use it) is the host's (`kernook/src/profile.rs`),
 the VMM's part `Ran::Signal`, `Vm::vcpu`, and `guest_memory`: the host
 sets the vCPU's signal mask itself (`profile::signal_mask`), so a signal
@@ -458,12 +459,12 @@ KVM_RUN returns, and `Profile::sample` takes it with a zero-timeout
 on. One that comes while the host responds to a call waits for the next
 KVM_RUN, which returns at once: the host's time is sampled at the
 guest's call. A sample reads the guest's registers (KVM_GET_REGS): its rip alone (`nook
-profile` names the kernel's; the measurements).
+report` names the kernel's; the measurements).
 
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,
 trace, and guest instruction and branch counts are an unprofiled run's
-(`kernook-cli/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
+(`kernook-cli/tests/cli.rs`' `sample_leaves_the_run_unchanged`). A
 sample costs a return to the VMM, about a call's cost (the measurements).
 
 ## Memory map and boot

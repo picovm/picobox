@@ -73,7 +73,7 @@ fn log_only_when_asked() {
 
 /// `--trace` prints a line per syscall, which `--log` doesn't, and a
 /// journal recorded without it replays with it (`a_trace_changes_nothing`);
-/// an environment (`-d`) refuses it, as it does `--profile`.
+/// an environment (`-d`) refuses it, as it does `--sample`.
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
@@ -143,6 +143,78 @@ fn a_trace_line_joins_its_journal() {
     assert!(summary.lines().any(|l| l == row), "{row}: {summary}");
 }
 
+/// `--stat`'s fields after the run, on stderr: `--stat` a line each
+/// (the value, then the name), `--stat=json` one JSON line, the same
+/// names; stdout and the exit code the program's. Two runs of one
+/// program count the same instructions, and so does a replay of its
+/// journal; stdin's and stdout's bytes, the journal's responses (as
+/// `nook journal -v` lists them) and its length are as counted. Where
+/// the host has no counter (perf_event_paranoid, no PMU) `instructions`
+/// is unavailable (null), and the counts that need it aren't compared.
+/// An environment (`-d`) refuses it.
+#[test]
+fn stat_counts_a_run_from_the_host() {
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/stat.nook"));
+    // cat's 3 bytes from stdin, then its end: two reads.
+    let stat = |flags: &[&str]| {
+        let args = [&["run", "-i"], flags, &[&image, "sh", "-c", "cat; exit 3"]].concat();
+        let mut command = nook_command();
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map(Owned::new).unwrap();
+        child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!((out.status.code(), &out.stdout[..]), (Some(3), &b"hi\n"[..]));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let text = stat(&["--stat"]);
+    let block = text.split_once("nook stat:\n").expect("the stat's block").1;
+    let fields: Vec<(&str, &str)> = block
+        .lines()
+        .map(|line| {
+            let (value, name) = line.trim_start().split_once("  ").expect("a value and a name");
+            (name.trim(), value)
+        })
+        .collect();
+    let field = |name| fields.iter().find(|(n, _)| *n == name).map(|(_, value)| *value);
+    assert_eq!((field("stdin_bytes"), field("stdout_bytes")), (Some("3"), Some("3")), "{text}");
+    let json = stat(&["--stat=json", "--journal", journal]);
+    let parsed = |json: &str| -> serde_json::Value {
+        serde_json::from_str(json.lines().last().unwrap()).expect("one JSON line")
+    };
+    let recorded = parsed(&json);
+    // The JSON's keys come sorted (serde_json's map).
+    let keys: Vec<&str> = recorded.as_object().unwrap().keys().map(String::as_str).collect();
+    let mut names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    names.extend(["journal_events", "journal_bytes"]);
+    names.sort();
+    assert_eq!(keys, names, "{text}{json}");
+    let journal_len = std::fs::metadata(journal).unwrap().len();
+    assert_eq!(recorded["journal_bytes"], journal_len);
+    let responses = nook(&["journal", "-v", journal]).lines().count() as u64;
+    let calls = |name: &str| recorded[name].as_u64().unwrap();
+    assert_eq!(calls("journal_events"), responses, "{json}");
+    assert!(calls("hypercalls_read") >= 2, "{json}");
+    let replay = nook_command().args(["replay", "--stat=json", journal]).output().unwrap();
+    assert_eq!(replay.status.code(), Some(3));
+    let replayed = parsed(&String::from_utf8(replay.stderr).unwrap());
+    assert_eq!(replayed["hypercalls"], recorded["hypercalls"]);
+    let detached = nook_command().args(["run", "-d", "--stat", &image]).output().unwrap();
+    if detached.status.success() {
+        nook(&["stop", String::from_utf8_lossy(&detached.stdout).trim()]);
+    }
+    let why = String::from_utf8_lossy(&detached.stderr);
+    assert!(why.contains("--stat counts a run, not an environment (-d)"), "{why}");
+    let instructions = &recorded["instructions"];
+    if instructions.is_null() {
+        assert_eq!(field("instructions"), Some("unavailable"));
+        return;
+    }
+    assert!(calls("instructions") > 0, "{json}");
+    assert_eq!(field("instructions"), Some(&instructions.to_string()[..]), "{text}{json}");
+    assert_eq!(replayed["instructions"], *instructions);
+}
+
 /// A profiled run is the run unprofiled: its output, trace, and guest
 /// instruction and branch counts (perf's) are the same (nook's warning
 /// that samples were lost would show in the trace's stderr too), by guest
@@ -150,7 +222,7 @@ fn a_trace_line_joins_its_journal() {
 /// (half as many at twice the period), and a kernel one is a rip in its
 /// image (the measurements, "How it's measured").
 #[test]
-fn profile_leaves_the_run_unchanged() {
+fn sample_leaves_the_run_unchanged() {
     use kernook_abi::*;
     let image = pinned("busybox");
     let tmp = env!("CARGO_TARGET_TMPDIR");
@@ -161,7 +233,7 @@ fn profile_leaves_the_run_unchanged() {
         perf.args(["stat", "-x,", "-o", &counted, "-e", "instructions:G,branches:G", "--"]);
         perf.arg(env!("CARGO_BIN_EXE_nook")).current_dir(nook_command().get_current_dir().unwrap());
         let args = [&["run", "--trace"], profile, &[&image, "sh", "-c", forks]].concat();
-        let out = perf.args(args).env("NOOK_PROFILE_EVERY", every).output().unwrap();
+        let out = perf.args(args).env("NOOK_SAMPLE_EVERY", every).output().unwrap();
         assert!(out.status.success());
         let perf = std::fs::read_to_string(&counted).unwrap();
         let counts: Vec<String> = perf
@@ -181,7 +253,7 @@ fn profile_leaves_the_run_unchanged() {
     let plain = run(&[], "");
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
-        assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
+        assert!(run(&["--sample", &file], every) == plain, "every {every} instructions");
         let samples = kernook::profile::read(&file, env!("KERNOOK_COMMIT")).unwrap();
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
@@ -192,7 +264,7 @@ fn profile_leaves_the_run_unchanged() {
 
 /// nook needs nothing but itself to name the kernel's functions: a copy
 /// elsewhere, run where no tool is on the PATH (llvm-addr2line, a build's
-/// ELF read by path, as before), names them in `nook profile` of a
+/// ELF read by path, as before), names them in `nook report` of a
 /// replay's samples and in the report of a replay that fails; and samples
 /// from another build are refused, naming both.
 #[test]
@@ -225,11 +297,11 @@ fn nook_alone_names_the_kernels_functions() {
     let run = ["run", "-i", "--journal", &journal, &pinned("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
     // A profiled replay is the replay: its output and exit the same.
-    let profiled = alone(&["replay", "--profile", &samples, &journal]);
+    let profiled = alone(&["replay", "--sample", &samples, &journal]);
     let plain = alone(&["replay", &journal]);
     assert!(profiled.status.success(), "{}", String::from_utf8_lossy(&profiled.stderr));
     assert_eq!((profiled.status.code(), &profiled.stdout), (plain.status.code(), &plain.stdout));
-    let flat = String::from_utf8(alone(&["profile", &samples]).stdout).unwrap();
+    let flat = String::from_utf8(alone(&["report", &samples]).stdout).unwrap();
     assert!(flat.contains("kernook_kernel::"), "{flat}");
     // The journal less its last record (each a u32 length, then its
     // bytes).
@@ -251,10 +323,10 @@ fn nook_alone_names_the_kernels_functions() {
     let with_header = |header: &str| [header.as_bytes(), &rips].concat();
     let other_commit = format!("nook 0123-dirty kernel {}\n", kernook::KERNEL_DIGEST);
     std::fs::write(&samples, with_header(&other_commit)).unwrap();
-    assert_eq!(String::from_utf8(alone(&["profile", &samples]).stdout).unwrap(), flat);
+    assert_eq!(String::from_utf8(alone(&["report", &samples]).stdout).unwrap(), flat);
     let other_kernel = format!("nook {} kernel 0123456789abcdef\n", env!("KERNOOK_COMMIT"));
     std::fs::write(&samples, with_header(&other_kernel)).unwrap();
-    let refused = alone(&["profile", &samples]);
+    let refused = alone(&["report", &samples]);
     let why = String::from_utf8(refused.stderr).unwrap();
     let (commit, digest) = (env!("KERNOOK_COMMIT"), kernook::KERNEL_DIGEST);
     let expected = format!(

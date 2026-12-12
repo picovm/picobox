@@ -14,6 +14,7 @@ pub mod journal;
 pub mod oci;
 pub mod profile;
 pub mod respond;
+pub mod stat;
 pub mod store;
 mod symbols;
 

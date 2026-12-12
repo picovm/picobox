@@ -1,8 +1,8 @@
-//! Profiling a run (`nook run --profile`, `nook replay --profile`,
+//! Profiling a run (`nook run --sample`, `nook replay --sample`,
 //! the measurements): an instruction counter sends SIGPROF to the
 //! vCPU's thread, which ends `Vm::run` (`Ran::Signal`), and we sample the
 //! guest's rip there (`sample`), then run on. The counter lasts as long
-//! as the process: a run's ends with it. `nook profile` names the
+//! as the process: a run's ends with it. `nook report` names the
 //! samples' kernel functions (`flat`) by the symbols nook embeds.
 //!
 //! A line per syscall, traced from outside the guest (`nook run --trace`,
@@ -236,7 +236,7 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64)
     Some(line)
 }
 
-/// A run being profiled (`--profile <file>`).
+/// A run being profiled (`--sample <file>`).
 pub struct Profile<'a> {
     /// The counter that signals, one that only counts (which perf never
     /// stops), and the period.
@@ -248,16 +248,16 @@ pub struct Profile<'a> {
 }
 
 impl<'a> Profile<'a> {
-    /// Sample `vm` from now on, every NOOK_PROFILE_EVERY guest
+    /// Sample `vm` from now on, every NOOK_SAMPLE_EVERY guest
     /// instructions (100,000 unless it says), for `file`: where they go
     /// (the instruction count), the same every run but for the counter's
     /// skid. SIGPROF is blocked on this thread but inside KVM_RUN
     /// (`signal_mask`), so it never interrupts a call of the host's
     /// own and is never delivered: `sample` takes it.
     pub fn start(vm: &mut Vm, file: &'a str) -> Result<Self, Box<dyn Error>> {
-        let every = std::env::var("NOOK_PROFILE_EVERY").map(|n| n.parse::<u64>().ok());
+        let every = std::env::var("NOOK_SAMPLE_EVERY").map(|n| n.parse::<u64>().ok());
         let every = every.unwrap_or(Some(100_000));
-        let every = every.filter(|&n| n > 0).ok_or("NOOK_PROFILE_EVERY: not a count")?;
+        let every = every.filter(|&n| n > 0).ok_or("NOOK_SAMPLE_EVERY: not a count")?;
         // SAFETY: the kernel reads the set; no old one asked for.
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
         signal_mask(vm)?;
@@ -297,7 +297,7 @@ impl<'a> Profile<'a> {
         if samples.len() as u64 * 10 < due * 9 {
             eprintln!(
                 "nook: {} samples where {due} were due: perf throttled the counter \
-                 (kernel.perf_event_max_sample_rate); a larger NOOK_PROFILE_EVERY keeps them",
+                 (kernel.perf_event_max_sample_rate); a larger NOOK_SAMPLE_EVERY keeps them",
                 samples.len()
             );
         }
@@ -325,7 +325,7 @@ pub fn read(file: &str, our_commit: &str) -> Result<Vec<u64>, Box<dyn Error>> {
     Ok(rips.iter().map(|rip| u64::from_le_bytes(*rip)).collect())
 }
 
-/// `nook profile`: the samples in `file` as shares, the kernel's and the
+/// `nook report`: the samples in `file` as shares, the kernel's and the
 /// programs', then each kernel function's, by the samples whose rip it
 /// holds (self samples), the most first.
 pub fn flat(file: &str, commit: &str) -> Result<String, Box<dyn Error>> {

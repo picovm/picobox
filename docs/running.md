@@ -33,6 +33,57 @@ gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them (`nook gc --dry-run` to list them
 first; `images.md`).
 
+## A run's counts (`--stat`, `kernook/src/stat.rs`)
+
+`nook run --stat` and `nook replay --stat` print, once the run is over,
+what the host saw of it, on stderr (stdout is the program's), a line a
+field, the value then its name, after a line `nook stat:`, as `perf
+stat` does; `--stat=json` prints the same fields as one JSON line, the
+names its keys.
+Nothing is read from guest memory and the kernel has no
+part in it. The fields, in order:
+
+- `instructions`: the guest's, by the counter nook opens on the vCPU's
+  thread (`profile::counter`, the count perf's `instructions:G` gives,
+  and the benchmark harness's measure). Where it can't be opened
+  (`kernel.perf_event_paranoid` above 1, no PMU, a container without
+  perf events) the run is the same and it reads `unavailable` (JSON
+  `null`). It is opened only under `--stat`: opening and reading it
+  cost a cold `nook run true` about 28 us, 1.6% of its 1.7 ms.
+- `wall_us`: from the command's start (before the image is read) to
+  the stat's printing (after the journal's flush and the samples'
+  write); `user_us`, `system_us`, and `max_rss_kib`, the
+  process's `getrusage` (the vCPU runs on its main thread; guest RAM
+  touched is in its resident peak).
+- `hypercalls`, and `hypercalls_<kind>` for dial, listen, accept,
+  read, write, hangup, and poll: the calls the host answers or takes
+  output from (`stat::Counting`, around the host; a write the kernel's
+  log's too, with `--log`; a RELEASE, the EXIT,
+  and a PANIC are the VMM's alone, so not among them; KVM's `io_exits`
+  has every call).
+- `stdin_bytes`, `stdout_bytes`, `stderr_bytes`, `net_sent_bytes`,
+  `net_received_bytes`: from the output calls and the responses'
+  results (a peek's bytes not counted).
+- `kvm_exits`, `kvm_io_exits`, `kvm_mmio_exits`, `kvm_halt_exits`,
+  `kvm_irq_exits`, `kvm_signal_exits`, `kvm_pf_taken` (the EPT faults
+  KVM's MMU handled): KVM's own counters of the vCPU, read from its
+  binary stats fd (`KVM_GET_STATS_FD`); one this KVM lacks is left out,
+  all of them without the fd. These may differ run to run (host
+  interrupts, signals); the instructions, the calls, and the bytes are
+  the same every run (a counter that can't be read leaves its fields
+  out, or the instructions unavailable: the exit stays the guest's).
+- `journal_events` and `journal_bytes`, with `nook run --journal`: its
+  responses and its length.
+
+Guest virtual time isn't among them: the host doesn't hold the guest's
+clock. A replay counts as its run did (the same responses), its parent's
+prefix too for a branch's journal, which it replays from boot. `nook
+run -d` refuses `--stat`, and `nook exec` has none: a command's own
+count would be the server's counter read at its EXEC and its EXITED,
+sent beside the journal position, a change to the reply a later change rewrites
+(a known gap). A branch's server, a fork, would open its own counter, so
+its count would start at the branch.
+
 ## Live environments (`kernook/src/env/`)
 
 In six files: `env/mod.rs` (the module comment, and what the others
@@ -66,7 +117,7 @@ and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
 environment lived) (with `--log`, the kernel's log goes to `run/<id>.log` beside it; `--trace`,
 a line per syscall from outside the guest, is for `nook run` and `nook
-replay`, and refused with `-d`, as `--profile` is: replay a daemon's journal with `--trace` instead;
+replay`, and refused with `-d`, as `--sample` and `--stat` are: replay a daemon's journal with `--trace` instead;
 `debugging.md`). Each guest socket
 is two host fds (the socket and its epoll) in that process, so `nook`
 raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker

@@ -126,6 +126,11 @@ impl<H: Host, W: Write> Record<H, W> {
         Parent { name: name.into(), end: self.end }
     }
 
+    /// The journal's length so far (`end`).
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
     /// The run ended; returns the host.
     pub fn finish(mut self) -> io::Result<H> {
         self.out.flush()?;
