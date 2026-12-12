@@ -137,23 +137,32 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
 // The VMA list's changes, on the space the syscall holds, so none takes
 // `mm()` again while its caller holds it (`Global`'s rule).
 impl Mm {
+    /// Map [start, end), joined to the VMAs beside it where `joins` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
+        let vma = Vma { start, end, prot, map };
         let vmas = &mut self.vmas;
         let i = vmas.partition_point(|v| v.start < start);
-        // Merge with an adjacent anonymous VMA of the same protection, as Linux
-        // does, so the list (walked by find_gap on every mmap) doesn't grow with
-        // each malloc'd block. Not the stack, just above the mmap area: glibc
-        // looks for it in /proc/self/maps.
-        let anon = matches!(map, Map::Anon);
-        let alike =
-            |v: &Vma| anon && matches!(v.map, Map::Anon) && v.prot == prot && v.end != STACK_TOP;
-        let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
-        let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
+        let below = i > 0 && joins(&vmas[i - 1], &vma);
+        let above = vmas.get(i).is_some_and(|v| joins(&vma, v));
         match (below, above) {
             (true, true) => vmas[i - 1].end = vmas.remove(i).end,
             (true, false) => vmas[i - 1].end = end,
             (false, true) => vmas[i].start = start,
-            (false, false) => vmas.insert(i, Vma { start, end, prot, map }),
+            (false, false) => vmas.insert(i, vma),
+        }
+    }
+
+    /// Join each VMA in `range` to its neighbours where `joins` says, once
+    /// mprotect has changed their protection.
+    fn join(&mut self, range: Range<usize>) {
+        let vmas = &mut self.vmas;
+        // Each pair (i - 1, i), from the top edge's down, so a removal
+        // moves none of those still to look at.
+        let uppers = range.start.max(1)..(range.end + 1).min(vmas.len());
+        for i in uppers.rev() {
+            if joins(&vmas[i - 1], &vmas[i]) {
+                vmas[i - 1].end = vmas.remove(i).end;
+            }
         }
     }
 
@@ -201,6 +210,16 @@ impl Mm {
     fn is_free(&self, start: u64, end: u64) -> bool {
         end <= MMAP_TOP && overlapping(&self.vmas, start, end).is_empty()
     }
+}
+
+/// Whether `upper` continues `lower` as one VMA: touching, both
+/// anonymous, of one protection, as Linux's merge, so the list (walked by
+/// find_gap on every mmap) doesn't grow with each malloc'd block. Not the
+/// stack, just above the mmap area: glibc looks for it in /proc/self/maps.
+fn joins(lower: &Vma, upper: &Vma) -> bool {
+    let anon = matches!((&lower.map, &upper.map), (Map::Anon, Map::Anon));
+    let touching = lower.end == upper.start;
+    anon && touching && lower.prot == upper.prot && upper.end != STACK_TOP
 }
 
 /// The indices of the VMAs overlapping [start, end).
@@ -348,10 +367,11 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     }
     mm.split(addr, end);
     let range = overlapping(&mm.vmas, addr, end);
-    for v in &mut mm.vmas[range] {
+    for v in &mut mm.vmas[range.clone()] {
         v.prot = prot as u32;
         paging::protect_range(mm.pml4, v.start, v.end, &|frame| page_prot(v, frame));
     }
+    mm.join(range);
     Ok(0)
 }
 

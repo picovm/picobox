@@ -27,6 +27,7 @@ shrunk in place: true, still 42
 mremap of 0 bytes: EINVAL true; unaligned mprotect: EINVAL true; still 42
 huge lengths: mmap ENOMEM true; munmap true true, madvise true, mremap true true: EINVAL; brk stays true; still 42
 64 mappings alike, as at most 2 more: true
+a reservation grown a page at a time: 2 more mappings, 2 after
 maps: stack Some("rw-p"), code Some("r-xp")
 unlinked file mapped: Some("r--p")
 the stack's mapping at most 8 MiB: true

@@ -122,6 +122,35 @@ print(a - free())";
     assert!(kib < 4096, "16 pipes once 1 MiB full kept {kib} KiB");
 }
 
+/// Threads allocating keep few mappings: glibc gives each its arena, a
+/// PROT_NONE reservation made writable a chunk at a time by mprotect, and
+/// the chunks join as one mapping, as on Linux; each was a mapping of its
+/// own, a list find_gap walks at each mmap. Eight threads allocating and
+/// freeing 100 KB blocks (malloc's, under its mmap threshold) for a while.
+/// Prints /proc/self/maps's lines before and after.
+#[test]
+fn threads_allocating_keep_few_mappings() {
+    let script = "import threading
+def maps():
+    return len(open('/proc/self/maps').readlines())
+def work():
+    kept = []
+    for i in range(3000):
+        kept.append(bytearray(100_000))
+        if len(kept) == 64:
+            kept.clear()
+before = maps()
+threads = [threading.Thread(target=work) for _ in range(8)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(before, maps())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let lines: Vec<usize> = out.output.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    assert!(lines[1] < lines[0] + 64, "{} mappings, {} before the threads", lines[1], lines[0]);
+}
+
 /// An epoll set never waited on doesn't keep the files closed in it (an
 /// event loop that adds and closes connections before its first wait):
 /// sets of 1,000 files each added, then all closed, then one more added,

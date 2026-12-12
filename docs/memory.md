@@ -355,7 +355,10 @@ mapping: Wine's; an address without either is not taken, a known difference from
 and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
-0.1 s); `PROT_NONE` keeps a page's frame in an entry not present (as
+0.1 s). An `mprotect` that makes VMAs alike joins them again
+(`mm::joins`): glibc's arenas grow a `PROT_NONE` reservation a chunk at
+a time, and eight Python threads allocating left 73 mappings more, now
+9; `PROT_NONE` keeps a page's frame in an entry not present (as
 Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
 does; `mremap` (no flag but `MREMAP_MAYMOVE`: the others `EINVAL`, logged)
 shrinks a mapping, grows it in place, or moves its page

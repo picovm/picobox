@@ -322,6 +322,23 @@ fn main() -> u64 {
         mmap(4096);
     }
     guest::println!("64 mappings alike, as at most 2 more: {}", lines() <= before + 2);
+    // A reservation made writable a page at a time, as glibc's arenas grow
+    // their heaps, is two mappings, not one a page; a page of it made
+    // read-only and back joins it again.
+    let before = lines();
+    let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
+    let heap = guest::syscall6(__NR_mmap, 0, 64 << 12, PROT_NONE as u64, anon, u64::MAX, 0) as u64;
+    let protect = |page: u64, prot: u32| {
+        guest::syscall3(__NR_mprotect, heap + (page << 12), 4096, prot as u64);
+    };
+    for page in 0..32 {
+        protect(page, PROT_READ | PROT_WRITE);
+    }
+    let grown = lines() - before;
+    protect(8, PROT_READ);
+    protect(8, PROT_READ | PROT_WRITE);
+    let back = lines() - before;
+    guest::println!("a reservation grown a page at a time: {grown} more mappings, {back} after");
     let mut maps = [0u8; 8192];
     let fd = guest::open(c"/proc/self/maps", O_RDONLY);
     let n = guest::read(fd as u64, &mut maps).max(0) as usize;
