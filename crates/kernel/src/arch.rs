@@ -345,7 +345,7 @@ extern "C" fn exception_entry() -> ! {
 /// Only setting the TLS pointer (fs's base). Kept in the thread's `arch`
 /// too: with CR4.FSGSBASE off, only this and clone set it, so a switch
 /// needn't read it back.
-pub fn arch_prctl(arch: &mut ArchState, code: u64, addr: u64) -> crate::Result<u64> {
+pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
     if code != u64::from(ARCH_SET_FS) {
         return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}"));
     }
@@ -360,8 +360,8 @@ pub fn enter_user(regs: &Regs) -> ! {
 }
 
 /// The program's registers, saved by `syscall_entry` or
-/// `exception_entry`, in one layout (as Linux's pt_regs): with the
-/// ArchState, all of a thread's state. Linux syscall ABI: number in rax,
+/// `exception_entry`, in one layout (as Linux's pt_regs): with the rest of
+/// `Context`, all of a thread's state. Linux syscall ABI: number in rax,
 /// arguments in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
@@ -462,14 +462,16 @@ impl Regs {
     }
 }
 
-/// The rest of a thread's CPU state: the FPU, SSE, and AVX registers (as
-/// xsave saves them; kernook-abi's XCR0), and the TLS pointer (fs's base,
-/// which `arch_prctl` keeps). Kernel code uses neither.
+/// A thread's CPU state while it is off the CPU: its registers, the FPU,
+/// SSE, and AVX registers (as xsave saves them; kernook-abi's XCR0), and
+/// the TLS pointer (fs's base, which `arch_prctl` keeps). Kernel code uses
+/// neither of the last two.
 #[derive(Clone)]
 #[repr(C, align(64))]
-pub struct ArchState {
+pub struct Context {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
+    pub regs: Regs,
 }
 
 /// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
@@ -486,17 +488,17 @@ const XCOMP_BV: usize = 520;
 /// MXCSR's reset value: every float exception masked, round to nearest.
 const MXCSR_DEFAULT: u32 = 0x1f80;
 
-impl Default for ArchState {
+impl Default for Context {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
         xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
-        ArchState { xsave, fs_base: 0 }
+        Context { xsave, fs_base: 0, regs: Regs::default() }
     }
 }
 
-impl ArchState {
+impl Context {
     // xsave and xrstor take a mask of register sets in edx:eax: all ones,
     // every set XCR0 has on. The area must be 64-byte aligned (`align(64)`).
     pub fn save(&mut self) {
@@ -514,7 +516,7 @@ impl ArchState {
     /// which Linux's rt_sigreturn ends with SIGSEGV.
     pub fn set_area(&mut self, area: Option<[u8; XSAVE_SIZE]>) -> bool {
         let Some(area) = area else {
-            self.xsave = ArchState::default().xsave;
+            self.xsave = Context::default().xsave;
             return true;
         };
         let word = |at: usize| u64::from_le_bytes(area[at..][..8].try_into().unwrap());

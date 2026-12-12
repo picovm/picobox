@@ -6,7 +6,7 @@
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, parked, or exited.
 
-use crate::arch::{ArchState, Regs};
+use crate::arch::{Context, Regs};
 use crate::fs::Inode;
 use crate::sched::{self, ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
@@ -73,8 +73,7 @@ pub(crate) struct Thread {
     pub(crate) wake_mask: u64,
     /// In the run queue (`Sched.queue`).
     pub(crate) queued: bool,
-    pub(crate) regs: Regs,
-    pub(crate) arch: ArchState,
+    pub(crate) arch: Context,
 }
 
 /// A wait status: the signal that killed the process in its low bits, or
@@ -105,8 +104,7 @@ impl Thread {
             awaits: Vec::new(),
             wake_mask: 0,
             queued: false,
-            regs: Regs::default(),
-            arch: ArchState::default(),
+            arch: Context::default(),
         }
     }
 
@@ -263,13 +261,13 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         child
     };
     let mut t = Thread::new(tid, process);
-    t.regs = regs.clone();
-    t.regs.rax = 0;
-    if stack != 0 {
-        t.regs.rsp = stack;
-    }
     me.arch.save();
     t.arch = me.arch.clone();
+    t.arch.regs = regs.clone();
+    t.arch.regs.rax = 0;
+    if stack != 0 {
+        t.arch.regs.rsp = stack;
+    }
     if has(CLONE_SETTLS) {
         t.arch.fs_base = tls;
     }
@@ -335,7 +333,7 @@ pub fn begin_new_exec() {
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();
     t.clear_child_tid = 0;
-    t.arch = ArchState::default();
+    t.arch = Context::default();
     t.arch.restore();
     unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
 }

@@ -380,7 +380,7 @@ fn switch(regs: &mut Regs, next: usize) {
     if next != tasks.current {
         let me = &mut tasks.threads[tasks.current];
         if me.live() {
-            me.regs = regs.clone();
+            me.arch.regs = regs.clone();
             me.arch.save();
         }
         let old =
@@ -395,7 +395,7 @@ fn switch(regs: &mut Regs, next: usize) {
         sched.syscalls = 0;
         set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.arch.restore();
-        *regs = t.regs.clone();
+        *regs = t.arch.regs.clone();
         // Off the CPU, it waits in the run queue if it can run, else for
         // what will queue it; its deadline counts either way, as one that
         // could run when queued may not by its turn (another thread took
@@ -493,7 +493,7 @@ pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
         let wake = woken < n && matches!(t.run, Run::Parked { on, .. } if on == what);
         if wake {
             t.run = Run::Ready;
-            t.regs.finish_syscall(ret);
+            t.arch.regs.finish_syscall(ret);
             enqueue(i);
             woken += 1;
         }

@@ -2,7 +2,7 @@
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
 
-use crate::arch::{ArchState, Regs};
+use crate::arch::{Context, Regs};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Run, enqueue, reschedule, wait_until, wake_all};
@@ -162,7 +162,7 @@ const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-fn fpstate(arch: &ArchState) -> [u8; FPSTATE_SIZE] {
+fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {
     let mut area = [0; FPSTATE_SIZE];
     area[..XSAVE_SIZE].copy_from_slice(arch.area());
     let sw = &mut area[SW_BYTES..XSAVE_HEADER];

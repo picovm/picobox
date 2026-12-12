@@ -103,9 +103,10 @@ of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
 from its own frame; with the FPU, SSE, and AVX state
-(saved by `xsave`) and the TLS pointer (`ArchState`; `arch_prctl` keeps
+(saved by `xsave`) and the TLS pointer (`arch_prctl` keeps
 it there as it sets it, so a switch only writes it back), that is
-all of its CPU state. After each syscall, if
+all of its CPU state, kept with a copy of its registers while it is off
+the CPU (`arch::Context`, the thread's `arch`). After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, round robin: the threads that
 can run, but the running one, wait in a run queue (`Sched.queue`, as
