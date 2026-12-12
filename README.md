@@ -151,6 +151,8 @@ use `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## How it works
 
+![Comparison of Containers, gVisor, MicroVMs, and PicoVMs: Picobox keeps all environment state in guest RAM for in-memory CoW branching and journal replay](docs/arch.png)
+
 Picobox co-designs the guest kernel and VMM around three principles:
 
 - **Deviceless interface.** No virtual devices. Its kernel, about 7,800 lines
