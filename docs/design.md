@@ -195,8 +195,9 @@ interception.
   the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
-syscalls (a thread switches out after 1,000 in a row while another can
-run; one that spins without syscalls runs until it stops, unless the
+syscalls (a thread switches out, while another can run, at a syscall once
+1,000 have passed, of any threads, since the scheduler last looked at
+the host; one that spins without syscalls runs until it stops, unless the
 run asked for `--preempt`: `processes.md`).
 
 ### Nothing in flight: every response is a quiescent point

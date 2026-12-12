@@ -76,7 +76,7 @@ pub(crate) struct Thread {
     /// older entry look live, which costs a retry, never a wrong wake, as
     /// `unpark` checks the key the thread is parked on.
     pub(crate) wait_id: u32 = 0,
-    /// In the run queue (`Sched.queue`).
+    /// In the run queue (`sched.rs`'s `QUEUE`).
     pub(crate) queued: bool = false,
     /// Its name (comm), NUL-padded: its creator's, then the basename of the
     /// path exec was given (a script's, not its interpreter's: pgrep finds

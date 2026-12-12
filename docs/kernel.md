@@ -113,7 +113,7 @@ is `Global::new(Sched { .. })`; so do the fields of any struct whose
 start is constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
-`FS` the empty tree (`Tree::EMPTY`) and no inode slots, /proc's numbers
+`FS` the empty tree (`Meta::EMPTY`) and no inode slots, /proc's numbers
 0 (no inode); boot replaces each whole (their empty slices given at the
 static: rustc refuses `&mut []` as a field's default). The root is no
 field: boot makes its inode and holds it for good, so its slot in
@@ -132,11 +132,11 @@ field: boot makes its inode and holds it for good, so its slot in
 | The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`lower`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, at abi's `INODE_SLOTS`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
-| Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
-| Host channels | `net.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s) | a channel at its hangup; its `asked` at each POLL |
+| Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family, type, and port; a Unix one's path name holds it), those bound to an abstract name (`ABSTRACT`), the next ephemeral port | boot; a port's entry goes with its socket (`Drop`), an abstract name's at the next bind after its socket dropped |
+| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `net.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
 | Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
-| The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
+| The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `picobox-host/src/profile.rs`) | boot |
 

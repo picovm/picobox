@@ -62,7 +62,7 @@ names), so its `..`, and the inode made for it, read its dinode's
 (`Found::into_dir`, `Found::parent`); a file's is 0 (no inode) in the
 metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
-an image has few (13 to 27 in benchmark images; metadata -10 to
+an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
 -11%). One table for the lower and the upper (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
