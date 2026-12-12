@@ -23,6 +23,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
 
+// ## A pseudo-terminal and its ends
+
 /// The terminals' device numbers (major << 8 | minor), Linux's: 136:N.
 const TERMINAL_RDEV: u32 = 136 << 8;
 
@@ -64,16 +66,7 @@ pub struct End {
     pub rdev: u32,
 }
 
-fn path(n: u32) -> Vec<u8> {
-    alloc::format!("/dev/pts/{n}").into_bytes()
-}
-
-/// Walk to /dev/pts/N in the tree itself, not from the caller's root: the
-/// last end may close as its process exits, its root going.
-/// A program may have removed or replaced /dev/pts: the walk fails then.
-fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
-    last(fs::walk_from(fs::Found::Inode(fs::tree_root()), &path(n))?)
-}
+// ## Opening and closing
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
 /// master end.
@@ -127,6 +120,19 @@ impl Drop for Pty {
         let _ = at_pts(self.n, ours);
     }
 }
+
+fn path(n: u32) -> Vec<u8> {
+    alloc::format!("/dev/pts/{n}").into_bytes()
+}
+
+/// Walk to /dev/pts/N in the tree itself, not from the caller's root: the
+/// last end may close as its process exits, its root going.
+/// A program may have removed or replaced /dev/pts: the walk fails then.
+fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
+    last(fs::walk_from(fs::Found::Inode(fs::tree_root()), &path(n))?)
+}
+
+// ## Reading and writing
 
 impl End {
     /// The master's end: /dev/ptmx's open.
@@ -215,6 +221,8 @@ impl Pty {
         out.push(b);
     }
 }
+
+// ## The terminal ioctls
 
 /// The terminal ioctls, on either end (fd::ioctl has the others); others
 /// are logged and ENOTTY.

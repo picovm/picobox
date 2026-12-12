@@ -9,6 +9,8 @@ use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+// ## Devices
+
 /// A read of device `number` (its dinode's `off`), one of /dev's, which our
 /// layer over every image names (`import::ours`; an image's own devices
 /// aren't imported): zeros, random bytes, or the end.
@@ -29,6 +31,8 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     out.len()
 }
 
+// ## /proc
+//
 // /proc's files, which the kernel makes rather than the image holds: our
 // layer names /proc and /proc/self, and /proc's two constant files
 // (cpuinfo, version), and each other name in them is made as it is looked
@@ -108,6 +112,45 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     Ok(pid_dir(pid.ok_or(ENOENT)?))
 }
 
+/// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in
+/// fd, a `link` unless the walk follows it on.
+pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
+    let name = core::str::from_utf8(name).ok();
+    let Body::Proc(file) = dir.borrow().body else { unreachable!() };
+    match file {
+        ProcFile::Pid(pid) => pid_file(pid, name.unwrap_or_default().as_bytes()),
+        ProcFile::Fd => {
+            let fd = name.and_then(|n| n.parse().ok());
+            let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
+            Ok(if link { fd_link(&file) } else { as_inode(&file) })
+        }
+        _ => {
+            let tid = name.and_then(|n| n.parse().ok());
+            tid.filter(|&tid| process::is_thread(tid)).ok_or(ENOENT)?;
+            Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
+        }
+    }
+}
+
+/// /proc/self/fd's entries: each open fd, as it is read, a link to its
+/// file (Chromium's crash reporter lists them).
+pub fn fd_entries() -> Dir {
+    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
+    Dir::of(fds)
+}
+
+/// /proc/self/maps' text, made at the first read of its open, the inode
+/// then a file of it: as Linux makes it as it is read, so an open never
+/// read costs nothing (chromedriver's thread that forks Chrome opens it and
+/// closes it unread).
+pub fn make_maps(file: &InodeRef) -> Result<()> {
+    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
+    file.borrow_mut().body = Body::File(Pages::Upper(alloc::vec::Vec::new()));
+    // RAM full (no frame taken): the next read tries again, not an EOF.
+    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
+    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
+}
+
 /// A process's directory, as it is listed or looked up.
 fn pid_dir(pid: u32) -> InodeRef {
     new_inode(S_IFDIR | 0o555, Body::Proc(ProcFile::Pid(pid)))
@@ -171,45 +214,6 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
     let inode = new_inode(S_IFREG | 0o444, Body::File(Pages::Upper(alloc::vec::Vec::new())));
     fs::write(&inode, 0, &text)?;
     Ok(inode)
-}
-
-/// /proc/self/maps' text, made at the first read of its open, the inode
-/// then a file of it: as Linux makes it as it is read, so an open never
-/// read costs nothing (chromedriver's thread that forks Chrome opens it and
-/// closes it unread).
-pub fn make_maps(file: &InodeRef) -> Result<()> {
-    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
-    file.borrow_mut().body = Body::File(Pages::Upper(alloc::vec::Vec::new()));
-    // RAM full (no frame taken): the next read tries again, not an EOF.
-    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
-    fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
-}
-
-/// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in
-/// fd, a `link` unless the walk follows it on.
-pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
-    let name = core::str::from_utf8(name).ok();
-    let Body::Proc(file) = dir.borrow().body else { unreachable!() };
-    match file {
-        ProcFile::Pid(pid) => pid_file(pid, name.unwrap_or_default().as_bytes()),
-        ProcFile::Fd => {
-            let fd = name.and_then(|n| n.parse().ok());
-            let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-            Ok(if link { fd_link(&file) } else { as_inode(&file) })
-        }
-        _ => {
-            let tid = name.and_then(|n| n.parse().ok());
-            tid.filter(|&tid| process::is_thread(tid)).ok_or(ENOENT)?;
-            Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
-        }
-    }
-}
-
-/// /proc/self/fd's entries: each open fd, as it is read, a link to its
-/// file (Chromium's crash reporter lists them).
-pub fn fd_entries() -> Dir {
-    let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
-    Dir::of(fds)
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
