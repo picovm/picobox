@@ -13,7 +13,7 @@
 //! - The tree and its vnodes: the image's metadata, the vnode table, made
 //!   and dropped vnodes, their permissions.
 //! - A file's data: its pages, read and written.
-//! - Lookup: one name in a directory, and the lookup cache.
+//! - Lookup: one name in a directory.
 //! - Path walks: `WalkEnd`, and the paths a call names.
 //! - Changing names: create, remove, link, rename.
 //! - Names' syscalls: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`,
@@ -301,7 +301,7 @@ struct Fs {
     /// is there while it lives, so that a name's lookup finds the one vnode
     /// of its file (a hard link's names are one image inode). A vnode lives
     /// while it is held (open, mapped, a cwd, a child's parent, one of
-    /// `Lookup.recent`) or changed from the image's (`pin`: a directory's
+    /// `recent`) or changed from the image's (`pin`: a directory's
     /// names too). Any other is freed when its last holder lets go, clearing
     /// its slot (`Vnode`'s `Drop`), and made again by the next lookup. The
     /// slots are pointers to the vnodes, which are on the heap; the table
@@ -309,6 +309,12 @@ struct Fs {
     /// so a slot reads `None` (zero) until written, and a page of slots
     /// never written is never backed.
     image_vnodes: &'static mut [Slot],
+    /// The image directories made last, held a while, and the place of the
+    /// last one: a cache, which nothing else reads. fts (rm -rf, find)
+    /// opens each directory it reads twice, closing the first fd before the
+    /// second, and a directory that nothing holds is freed (making them
+    /// again cost rm conda +4%).
+    recent: ([Option<VnodeRef>; 16], usize) = ([const { None }; 16], 0),
 }
 
 // No files until boot's.
@@ -329,7 +335,7 @@ pub fn init(image: Meta<'static>) {
     let image_vnodes = unsafe { core::slice::from_raw_parts_mut(table, image.inodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_image`).
     let next_ino = image.inodes.len() as u64;
-    *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes };
+    *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes, .. };
     // Held for good, so that its slot always has it (`tree_root`).
     core::mem::forget(from_image(picobox_image::meta::ROOT, Name::Root));
 }
@@ -502,9 +508,11 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     let vnode = Rc::new(RefCell::new(n));
     FS.get().image_vnodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&vnode).cast_mut());
     if is_dir(&vnode) {
-        let (dirs, last) = &mut LOOKUP.get().recent;
+        let (dirs, last) = &mut FS.get().recent;
         *last = (*last + 1) % dirs.len();
-        dirs[*last] = Some(vnode.clone());
+        // The directory it replaces drops after, as its drop takes `FS`.
+        let replaced = dirs[*last].replace(vnode.clone());
+        drop(replaced);
     }
     vnode
 }
@@ -734,17 +742,6 @@ enum Spot {
     /// The metadata's child `at`: this name's, there or removed.
     Image(u32),
 }
-
-/// What lookups keep to go faster: a cache, which nothing else reads.
-struct Lookup {
-    /// The image directories made last, held a while, and the place of the
-    /// last one. fts (rm -rf, find) opens each directory it reads twice,
-    /// closing the first fd before the second, and a directory that nothing
-    /// holds is freed (making them again cost rm conda +4%).
-    recent: ([Option<VnodeRef>; 16], usize) = ([const { None }; 16], 0),
-}
-
-static LOOKUP: Unchecked<Lookup> = Unchecked::new(Lookup { .. });
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,
 /// found by binary search there, its vnode made if none lives. None if

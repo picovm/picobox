@@ -162,7 +162,7 @@ data and `fs::pin_mut` for its stat (mode, ids, time, count of names),
 and in a debug build a vnode freed unkept that differs from the image's
 (its stat, pages copied to RAM, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
-a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
+a while (`fs::Fs.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
 (rm conda about +4%). The ring is also why an open rarely remakes the
 ancestors of the file it opens: of 28 workloads (the base images'
@@ -754,7 +754,7 @@ Three kinds of state, by where they live:
 |---|---|---|---|
 | **In the image** | never changed: an image inode's number and type (chmod can't change `S_IFMT`, so an image dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), an image directory's first parent | no | no |
 | **In RAM** | the run's file-system content, copied from the image or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied whole, a directory's names as a delta (a flag byte per image name removed, and a map of the names added), new vnodes and their data | yes | yes |
-| **Runtime** | running processes' state: a vnode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.image_vnodes`) | no | yes |
+| **Runtime** | running processes' state: a vnode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Fs.recent` and `image_vnodes`) | no | yes |
 
 ### A vnode's place and name
 

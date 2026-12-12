@@ -133,7 +133,7 @@ debug ones too, and /proc's numbers) and the structs of `Cell`s
 (`CLOCK`, `HEAP`), or of `Cell`s and `Unchecked`s (`SCHED`, `ABSORBED`, `CALLS`),
 whose `Unchecked` fields keep `Unchecked`'s rule. `Unchecked` holds the
 containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
-`FS`, `LOOKUP`, `RAM`, `LOCKS`, `PASSED`, the network's and the
+`FS`, `RAM`, `LOCKS`, `PASSED`, the network's and the
 sockets' tables. A `Cell` field in a container (`Tasks.current`) is still reached
 through its `get`. The CPU's
 tables (arch.rs) and the boot page tables (paging.rs) are `static mut`s.
@@ -160,7 +160,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Frames and the kernel heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the untouched frames (`untouched`), RAM's size, the freed frames, each 2 MiB page's frames allocated and its freed frames' list (`pages`, abi's `HUGE_PAGES`), each end's list of those pages (`lists`), each RAM frame's holders less one (`frames`, abi's `FRAMES`; the image's frames have none); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
-| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an anon file's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); `Lookup`, a cache: the last image directories made (`recent`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree (`FS`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an anon file's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); a cache, the last image directories made (`recent`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to a name (`NAMES`: a port, by family, type, and port, or an abstract name; a Unix one's path name holds it), the next ephemeral port | boot; a name's entry goes with its socket (`Drop`) |
