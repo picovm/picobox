@@ -199,5 +199,9 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..got.max(0) as usize]),
         mode = mode.unwrap_or(0)
     );
+    // /dev/null seeks to 0, as Linux's does (Python's open(os.devnull,
+    // "r+b") checks it can seek: dill, so HuggingFace's datasets, failed).
+    let null = guest::open(c"/dev/null", O_RDWR) as u64;
+    println!("/dev/null lseek: {}", guest::syscall3(__NR_lseek, null, 5, SEEK_SET as u64));
     0
 }

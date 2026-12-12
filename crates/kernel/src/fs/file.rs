@@ -208,6 +208,8 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let size = match &f.node.borrow().kind {
         Kind::File(d) => d.bytes().len() as i64,
         Kind::Dir { .. } => 0,
+        // As Linux's: at 0, whatever was asked (Python checks that it can).
+        Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
         _ => return Err(ESPIPE),
     };
     let base = match whence as u32 {
