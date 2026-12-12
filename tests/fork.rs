@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
-use worldline_eval::{Script, boot, image, reference};
+use worldline_tests::{Script, boot, image, reference};
 use worldline_vmm::{Exit, Vm};
 
 /// A shell writes a line to a file, and the VM forks while it waits for

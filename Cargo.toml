@@ -1,11 +1,11 @@
 [workspace]
-# crates/: the system. eval/: measuring it (eval/guest-tests: its test
-# programs).
-members = ["crates/*", "eval", "eval/guest-tests"]
+# crates/: the system. tests/: testing it (tests/guest: its test programs).
+# the benchmarks: measuring it.
+members = ["crates/*", "tests", "tests/guest", "bench"]
 # The kernel and guest test programs build for bare-metal targets, so plain
-# `cargo build`/`cargo test` skip them; the VMM embeds the kernel and eval's
+# `cargo build`/`cargo test` skip them; the VMM embeds the kernel and the
 # tests run the guest programs, each built for its own target.
-default-members = ["crates/abi", "crates/image", "crates/vmm", "crates/wl", "eval"]
+default-members = ["crates/abi", "crates/image", "crates/vmm", "crates/wl", "tests", "bench"]
 resolver = "3"
 
 [workspace.package]

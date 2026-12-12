@@ -17,7 +17,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 
 Each workload cold, under `wl` and other runtimes, each on one core
 (the benchmarks print these tables; the
-commands are in `eval/src/workloads.rs`; native can't run images whose
+commands are in the benchmarks; native can't run images whose
 working directory isn't `/`).
 
 Time (ms, median; the least in bold):
@@ -80,7 +80,7 @@ host faulting pages in.
 ## Quick start
 
 ```sh
-./setup.sh                      # what's missing (gcc, skopeo, podman, rustup), then builds wl
+./setup.sh                      # what's missing (gcc, curl, skopeo, rustup), then builds wl
 wl run busybox:musl echo hello  # pulls the image, runs it: hello
 ```
 
@@ -106,7 +106,7 @@ wl run redis:7 sh -c 'redis-server --daemonize yes; sleep 1; redis-cli set k hel
 ```
 
 Each change is checked against podman on the images and commands in
-[`eval/containers.json`](eval/containers.json).
+[`tests/containers.json`](tests/containers.json).
 
 ### The same every time
 
@@ -236,6 +236,7 @@ the related work.
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
 | `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,800 |
+| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the docs' and the core's size checks | ~3,500 |
 
 `./test.sh` runs everything that must pass before a push, the benchmarks measure it; the repository's rules and
 the task list say how to work here and what is next.

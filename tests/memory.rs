@@ -2,7 +2,7 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use worldline_eval::{Script, boot, image, reference, resident};
+use worldline_tests::{Script, boot, image, reference, resident};
 use worldline_vmm::Exit;
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:

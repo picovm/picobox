@@ -12,10 +12,11 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.local/share/worldline/oci
-          key: oci-${{ hashFiles('eval/containers.json') }}
+          key: oci-${{ hashFiles('tests/containers.json') }}
           restore-keys: oci-
       # The tests in release, a step per suite, each run even if one before
-      # failed. test.sh also checks formatting, lints, debug builds, and podman.
+      # failed. test.sh also checks formatting, lints, debug builds,
+      # and (with --all) podman's checks.
       - name: programs
         if: ${{ !cancelled() }}
         run: cargo test --release --test programs

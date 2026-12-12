@@ -265,15 +265,12 @@ name = "worldline-abi"
 version = "0.1.0"
 
 [[package]]
-name = "worldline-eval"
+name = "worldline-bench"
 version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
- "tar",
- "worldline-guest-tests",
- "worldline-image",
- "worldline-vmm",
+ "worldline-tests",
  "worldline-wl",
 ]
 
@@ -296,6 +293,19 @@ dependencies = [
  "linux-raw-sys",
  "worldline-abi",
  "worldline-image",
+]
+
+[[package]]
+name = "worldline-tests"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tar",
+ "worldline-guest-tests",
+ "worldline-image",
+ "worldline-vmm",
+ "worldline-wl",
 ]
 
 [[package]]

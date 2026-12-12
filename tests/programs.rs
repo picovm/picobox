@@ -1,4 +1,4 @@
-//! Runs the test programs (eval/guest-tests/src/bin/, built by cargo for
+//! Runs the test programs (tests/guest/src/bin/, built by cargo for
 //! their own target as an artifact dev-dependency) in the VM and natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
@@ -8,8 +8,8 @@
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
-use worldline_eval::{Outcome, native, vm, vm_log};
 use worldline_image::{Builder, Node};
+use worldline_tests::{Outcome, native, vm, vm_log};
 use worldline_vmm::{Exit, Mmap};
 
 /// Path of a test program, e.g. `program!("hello")`.

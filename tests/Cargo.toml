@@ -1,0 +1,51 @@
+[package]
+name = "worldline-tests"
+version.workspace = true
+edition.workspace = true
+
+# The system's tests beyond the unit tests: our test programs (guest/) in
+# the VM and natively, commands from real images (containers.json), forks,
+# memory, and the repository's own checks (docs.rs, size.rs). The library
+# is what they share, and what the benchmark harness takes its images and the repo's root
+# from.
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[[test]]
+name = "programs"
+path = "programs.rs"
+
+[[test]]
+name = "containers"
+path = "containers.rs"
+
+[[test]]
+name = "fork"
+path = "fork.rs"
+
+[[test]]
+name = "memory"
+path = "memory.rs"
+
+[[test]]
+name = "docs"
+path = "docs.rs"
+
+[[test]]
+name = "size"
+path = "size.rs"
+
+[dependencies]
+serde_json = "1.0.154"
+wl = { package = "worldline-wl", path = "../crates/wl" }
+worldline-vmm = { path = "../crates/vmm" }
+
+[dev-dependencies]
+libc = "0.2"
+tar = "0.4.46"
+worldline-image = { workspace = true, features = ["std"] }
+
+# programs.rs runs the guest test programs in the VM.
+worldline-guest-tests = { path = "guest", artifact = "bin", target = "x86_64-unknown-none" }

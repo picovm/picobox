@@ -1,16 +1,7 @@
-//! Measuring the system against references. Correctness: tests/programs.rs
-//! runs our test programs (guest-tests/) in the VM and natively;
-//! tests/containers.rs runs commands from real images (containers.json) and
-//! compares with podman. Performance: the benchmarks (what it runs:
-//! workloads.rs; under what: backends.rs and envs.rs; how it times and
-//! weighs: timing.rs) and src/bin/rl.rs. This library is what they share:
-//! the images, and running a VM in-process with a host that feeds it input
-//! and keeps its output (`Captured`, `Script`).
-
-pub mod backends;
-pub mod envs;
-pub mod timing;
-pub mod workloads;
+//! What the tests share, and the benchmarks take their images and the repo's root
+//! from: the images (containers.json, pulled and mapped as `wl run` does),
+//! and running a VM in-process with a host that feeds it input and keeps
+//! its output (`Captured`, `Script`).
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -45,7 +36,7 @@ pub fn resident(vm: &Vm) -> usize {
 
 /// containers.json: for each image, its pinned reference and the cases.
 pub fn spec() -> Value {
-    serde_json::from_str(include_str!("../containers.json")).unwrap()
+    serde_json::from_str(include_str!("containers.json")).unwrap()
 }
 
 /// An image's pinned reference, by its name in containers.json.

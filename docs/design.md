@@ -99,7 +99,7 @@ fork simple, while running unmodified images.
 
 The guest kernel implements Linux's syscalls as programs need them, and
 returns `ENOSYS` (logged once) for the rest; which come next is driven by
-real images (`eval/containers.json`, SWE-bench). It is not the security
+real images (`tests/containers.json`, SWE-bench). It is not the security
 boundary: it trusts the program, checks no pointers, and runs in the
 same VM. The boundary is the VMM: the guest can write output, read
 stdin, ask for network operations, give memory back, and exit, and
@@ -235,4 +235,4 @@ One vCPU per environment; signals as far as programs have needed
 from outside; CPU time not counted; no permission checks inside (it's
 one user's sandbox); x86-64 with KVM only. The syscalls are the ones
 real images have needed: `wl` logs each missing one once, and the
-parity runs against podman (`eval/swebench`) say which come next.
+parity runs against podman (the benchmarks) say which come next.
