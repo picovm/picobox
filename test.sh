@@ -1,43 +1,45 @@
 #!/bin/sh
-# Everything that must pass before a push: formatting, lints, and the
-# tests by tier (`./test.sh <tier>` for one; all but host by default):
-#   unit      beside the code (in release and in debug), and the repo's checks
-#   syscalls  our test programs (tests/syscalls/programs) in the VM against what
-#             they give natively, kept in tests/syscalls/expected (in release
-#             and in debug, for overflow and UB checks)
-#   host      checks those files are still the host's, the programs run
-#             natively: only when asked for, before a push that touches them
-#             (PBOX_BLESS=1 rewrites the files; a new program's, an empty
-#             one, first)
-#   commands  base images' commands (tests/commands/commands.json)
-#   apps      applications (tests/apps/apps.json)
-#   features  pbox's own: images' files and layers, live environments, forks,
-#             memory, the network, the `pbox` command, and the Python binding
-# The lints and (for unit and syscalls) the debug build run as jobs beside
-# the release build; then the tests, as jobs (a binary each, unit's
-# together), all at once in two waves: the rest, then those whose cases
-# race real time; then resident, alone. A
-# job's output goes to target/tmp/test/<job>.log; a line per job says
-# whether it passed and in how long, and a failed one's log follows at
-# the end.
-# A case's run goes to target/tmp/<tier>/<image>-<name>.out, the tier's table to
-# target/tmp/<tier>.md; each in-process replay that ran to its end
-# (picobox_tests::replay), a line in target/tmp/test/replayed: in a run
-# that passes, each was compared equal to its recording (a test may
-# replay more than once). PBOX_CASE=<name> runs one, slow ones too. It touches no
-# docker: a case's expected output is in its json. The slow cases (a browser,
-# LibreOffice, a Go build) run with `cargo test --release --test apps -- --ignored`.
-# Once the images are pulled (into data/), nothing here reaches beyond this
-# host; the internet's cases (DNS upstream, PyPI) run with
-# `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, inet.rs, or picobox-vmm's live.rs.
+# Formatting, lints, and the tests by tier: `./test.sh [tier]`, `unit` by
+# default; `all` runs every tier but host.
+#
+#   tier      what it runs                               needs, costs
+#   unit      tests beside the code (release, debug),    KVM; minutes
+#             the repository's checks
+#   syscalls  the test programs (tests/syscalls/         KVM; minutes
+#             programs) in the VM against what they give
+#             natively (tests/syscalls/expected), release
+#             and debug
+#   host      that tests/syscalls/expected is still the  only when asked;
+#             host's (PBOX_BLESS=1 rewrites it)          not in `all`
+#   commands  base images' commands                      pulls several GB
+#             (tests/commands/commands.json)
+#   apps      applications (tests/apps/apps.json)        pulls several GB
+#   features  pbox's own: images, live environments,     pulls some images
+#             branches, memory, the network, the CLI,
+#             the Python binding
+#
+# Each job's output goes to target/tmp/test/<job>.log, a case's run to
+# target/tmp/<tier>/<image>-<name>.out, the commands and apps tiers'
+# table of cases to target/tmp/<tier>.md. PBOX_CASE=<name> runs one case,
+# slow ones too. Slow cases (a browser, LibreOffice, a Go build) run with
+# `cargo test --release --test apps -- --ignored`; those that reach the
+# internet (DNS upstream, PyPI) with
+# `cargo test --release --test network -- --ignored`. Once the images are
+# pulled, nothing else leaves this host.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
 # a hang fails in 5 minutes ("exit status: 124"), not blocks the caller;
 # and tests/data.sh.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
-tier=${1:-all}
+tier=${1:-unit}
+case $tier in
+unit | syscalls | host | commands | apps | features | all) ;;
+*)
+	echo "usage: ./test.sh [unit | syscalls | host | commands | apps | features | all]" >&2
+	exit 2
+	;;
+esac
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 logs=target/tmp/test
 clippy=${CARGO_TARGET_DIR:-target}/clippy
