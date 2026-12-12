@@ -96,10 +96,12 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         return Ok(0);
     }
     if ahead.is_empty() {
+        // The last POLL's POLLIN is taken, whatever this RECV brings:
+        // readable again once bytes are ahead or a POLL says so.
+        readiness(Channel::CONTROL).ready &= !POLLIN;
         let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
         let (n, data) = hypercall::call(&recv);
         if n == Err(EAGAIN) {
-            readiness(Channel::CONTROL).ready &= !POLLIN; // readable again once a POLL says so
             await_channel(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }

@@ -1105,21 +1105,35 @@ fn inet() {
     assert_eq!(vm, native, "{program}: VM vs. host");
 }
 
-/// A source whose stdin never has anything yet (`Source::stdin`, a pipe never
-/// written, its writer kept so it never reads as ended): a reader of it
-/// awaits CONTROL in the idle wait's POLL.
-struct NothingYet {
+/// A source whose stdin is a pipe whose writer the test holds, so it never
+/// reads as ended (`Source::stdin`, non-blocking: nothing yet when it is
+/// empty): a reader of it awaits CONTROL in the idle wait's POLL, which
+/// polls the pipe. Never written, nothing ever comes (a live environment's
+/// stdin between commands).
+struct Piped {
     captured: Captured,
     input: io::PipeReader,
-    _writer: io::PipeWriter,
+    writer: io::PipeWriter,
 }
 
-impl Source for NothingYet {
+impl Piped {
+    fn new() -> Piped {
+        let (input, writer) = io::pipe().unwrap();
+        // SAFETY: no memory involved.
+        assert_eq!(unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+        Piped { captured: Captured::default(), input, writer }
+    }
+}
+
+impl Source for Piped {
     fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
         self.captured.output(channel, bytes)
     }
-    fn stdin(&mut self, _: &mut [u8]) -> io::Result<Input> {
-        Ok(Input::NoneYet)
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
+        match self.input.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Input::NoneYet),
+            read => read.map(Input::Read),
+        }
     }
     fn stdin_fd(&self) -> Option<i32> {
         Some(self.input.as_raw_fd())
@@ -1129,22 +1143,39 @@ impl Source for NothingYet {
     }
 }
 
-/// zeroread.rs with stdin never written in the VM (`NothingYet`, as a live
+/// zeroread.rs with stdin never written in the VM (`Piped`, as a live
 /// environment's between commands) and natively (an empty pipe).
 #[test]
 fn zeroread() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("zeroread"));
-    let (input, _writer) = io::pipe().unwrap();
-    let host = NothingYet { captured: Captured::default(), input, _writer };
     let mut journal = Vec::new();
-    let record = Recorder::new(Live::new(host), &mut journal, &header, None);
-    let finish = |record: Recorder<Live<NothingYet>, _>, _: &Exit| {
-        record.finish().map(|h| h.source.captured)
-    };
+    let record = Recorder::new(Live::new(Piped::new()), &mut journal, &header, None);
+    let finish =
+        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
     let (vm, _) = run_on(image, &header.run, true, record.unwrap(), finish);
     let host = expected(&program("zeroread"));
     assert_eq!((vm.output, vm.exit), (host.output, host.exit));
+}
+
+/// Only in the VM (natively the same, run with stdin a pipe left open):
+/// stdin, written two bytes and left open, polls readable, its read takes
+/// both, and a poll then waits out its timeout, not readable at once as
+/// the last POLL had it, its blocking read then a wait. Replayed the same.
+#[test]
+fn stdinpoll() {
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let image = image(&program("stdinpoll"));
+    let mut host = Piped::new();
+    host.writer.write_all(b"ab").unwrap();
+    let mut journal = Vec::new();
+    let record = Recorder::new(Live::new(host), &mut journal, &header, None);
+    let finish =
+        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
+    let first = run_on(image, &header.run, true, record.unwrap(), finish);
+    assert_eq!(first, replay(image, &journal, true), "a run and its replay differ");
+    let want = "readable: 1\nread: 2\nreadable again: 0\n";
+    assert_eq!((first.0.output.as_str(), first.0.exit), (want, Exit::Code(0)));
 }
 
 /// Only in the VM: natively nothing is refused (Linux has no such limit).
@@ -1156,13 +1187,10 @@ fn zeroread() {
 fn manychannels() {
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let image = image(&program("manychannels"));
-    let (input, _writer) = io::pipe().unwrap();
-    let host = NothingYet { captured: Captured::default(), input, _writer };
     let mut journal = Vec::new();
-    let record = Recorder::new(Live::new(host), &mut journal, &header, None);
-    let finish = |record: Recorder<Live<NothingYet>, _>, _: &Exit| {
-        record.finish().map(|h| h.source.captured)
-    };
+    let record = Recorder::new(Live::new(Piped::new()), &mut journal, &header, None);
+    let finish =
+        |record: Recorder<Live<Piped>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
     let first = run_on(image, &header.run, true, record.unwrap(), finish);
     assert_eq!(first, replay(image, &journal, true), "a run and its replay differ");
     let (out, log) = first;

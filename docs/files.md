@@ -303,7 +303,9 @@ a call, and a RECV each cost 17 us a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other
 threads running (`running.md`), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
-CONTROL). What came is all a journal needs, the guest asking the same
+CONTROL), unless bytes are ahead: a RECV takes the last POLL's answer,
+so stdin read whole polls readable only once the host says so again
+(`stdinpoll.rs`). What came is all a journal needs, the guest asking the same
 in replay. Init's writes to 0, and 1 and 2, are WRITEs on the VMM's
 `CONTROL`, `STDOUT`, and `STDERR`, all taken, kept apart as `docker run` keeps stdout and stderr,
 as without `-t`. A program run by `pbox run` has 0 to 2 as init left
