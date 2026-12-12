@@ -97,7 +97,7 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 ## Build and test
 
 ```sh
-./setup.sh                 # clang, lld, rustup, the pinned toolchain and targets
+./setup.sh                 # gcc, skopeo, rustup, the pinned toolchain and targets
 cargo test                 # builds the kernel and guest programs, runs them in VMs
 ./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```

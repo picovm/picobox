@@ -3,9 +3,7 @@
 set -e
 
 missing=
-command -v clang >/dev/null || missing="$missing clang"
-# lld as clang finds it: Ubuntu's versioned lld-N is enough.
-[ -x "$(clang -print-prog-name=ld.lld 2>/dev/null)" ] || missing="$missing lld"
+command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
 command -v curl >/dev/null || missing="$missing curl"
 command -v skopeo >/dev/null || missing="$missing skopeo" # the tests fetch images
 if [ -n "$missing" ]; then
