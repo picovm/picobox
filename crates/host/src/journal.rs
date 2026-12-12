@@ -166,21 +166,15 @@ pub fn responses(mut records: &[u8]) -> usize {
     n
 }
 
-/// A journal as a person reads it (`nook journal`), with no VM: its
-/// header, its totals, then a line per thing to recognize, each at its
-/// position (the responses before it, as `--at` counts): stdin's inputs, a
-/// stdin with none yet (where a stop or a wait was), stdin's end, a DIAL's
-/// result, and each run of reads on one dialed channel as one line (its
-/// bytes counting peeks and a datagram's sender too); WAITs and other
-/// empty responses left out. `verbose`: every response instead. Only positions in
-/// `from..to`.
-pub fn show(
-    journal: &[u8],
-    verbose: bool,
-    from: usize,
-    to: usize,
-) -> Result<String, Box<dyn Error>> {
-    let (header, mut records) = parse(journal)?;
+/// A journal as a person reads it (`nook journal`), with no VM: a line
+/// per thing to recognize, each at its position (the responses before it,
+/// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
+/// or a wait was), stdin's end, a DIAL's result, and each run of reads on
+/// one dialed channel as one line (its bytes counting peeks and a
+/// datagram's sender too); WAITs and other empty responses left out.
+/// `verbose`: every response instead.
+pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
+    let (_, mut records) = parse(journal)?;
     let mut responses = Vec::new();
     while let Ok(bytes) = field(&mut records) {
         responses.push((read_head::<Response>(bytes), &bytes[RESPONSE_HEAD..]));
@@ -188,19 +182,7 @@ pub fn show(
     let times: Vec<u64> = responses.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
     let first = times.first().copied().unwrap_or(0);
     let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
-    let run = &header.run;
-    let mut out = format!(
-        "image   {}\ncommand {:?}\ndir     {}\nmemory  {} MiB\nboot    {} s since 1970\nseed    {}\n",
-        header.image,
-        run.cmd,
-        run.cwd,
-        run.ram >> 20,
-        run.boot_time_ns / 1_000_000_000,
-        run.seed
-    );
-    let bytes: usize = responses.iter().map(|(_, data)| data.len()).sum();
-    let span = secs(times.last().copied().unwrap_or(0));
-    out += &format!("responses {}, {bytes} bytes in, over {span:.3} s\n", responses.len());
+    let mut out = String::new();
     // A run of reads: its position, channel, count, bytes, and first and last time.
     let mut reads: Option<(usize, u32, usize, usize, u64, u64)> = None;
     let flush = |reads: &mut Option<_>, out: &mut String| {
@@ -209,9 +191,7 @@ pub fn show(
             *out += &format!("{at:>8}  RECV on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
         }
     };
-    for (at, (response, data)) in
-        responses.iter().enumerate().filter(|(at, _)| (from..to).contains(at))
-    {
+    for (at, (response, data)) in responses.iter().enumerate() {
         let Response { op, channel, result, time } = *response;
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
@@ -642,9 +622,9 @@ mod tests {
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
-    /// What `nook journal` shows of a journal: the header, the totals,
-    /// and its lines (WAITs left out, two reads on one channel one line);
-    /// with -v, each response, here from position 2 to 4.
+    /// What `nook journal` shows of a journal: its lines (WAITs left out,
+    /// two reads on one channel one line); with -v, each response, here
+    /// positions 2 and 3.
     #[test]
     fn a_journal_shows() {
         let s = 1_000_000_000;
@@ -659,25 +639,19 @@ mod tests {
             response(RECV, STDIN, 0, 0, b""),
         ]
         .concat();
-        let shown = "image   ab
-command [\"sh\"]
-dir     /
-memory  1024 MiB
-boot    0 s since 1970
-seed    3
-responses 7, 14 bytes in, over 2.000 s
-       0  stdin \"ls\\n\"
+        let shown = "       0  stdin \"ls\\n\"
        1  DIAL on 4: 0
        3  RECV on 4: 2 reads, 7 bytes, 1.000 s
        5  stdin none yet (a stop, or a wait)
        6  stdin closed
 ";
-        assert_eq!(show(&journal, false, 0, usize::MAX).unwrap(), shown);
-        let head = shown.lines().take(7).map(|l| format!("{l}\n")).collect::<String>();
+        assert_eq!(show(&journal, false).unwrap(), shown);
         let every = "       2      1.000 WAIT on 0             0      4 \\x01\\x00\\x00\\x00
        3      1.000 RECV on 4             5      5 hello
 ";
-        assert_eq!(show(&journal, true, 2, 4).unwrap(), head + every);
+        let verbose = show(&journal, true).unwrap();
+        let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();
+        assert_eq!(lines, every);
     }
 
     /// A journal so far reads its bytes up to its length when opened, at

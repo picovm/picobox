@@ -127,10 +127,8 @@ state ids either).
 
 ## Reading a journal
 
-`nook journal FILE` (`journal::show`) reads a journal without a VM:
-the header (image, command, directory, RAM, boot time, seed), the
-totals (responses, the bytes they brought, the span of their host times),
-then a line per thing a person recognizes, each at its position (the
+`nook journal FILE` (`journal::show`) reads a journal without a VM: a
+line per thing a person recognizes, each at its position (the
 responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live
 environment's commands), a stdin with none yet (where a stop or a wait
@@ -142,5 +140,4 @@ and a datagram's 28-byte sender before its bytes does too. `-v` shows
 them apart: every response on its own line (a peek is one, the read after
 it another), with its position, seconds since the first host time (`-`
 for none), its call, its result (a datagram's bytes alone) and its
-length (with the sender), and its first 32 bytes escaped; `--from N --to
-M` keeps positions N to M-1.
+length (with the sender), and its first 32 bytes escaped.

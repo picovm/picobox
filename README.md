@@ -193,7 +193,7 @@ numbers, in the measurements.
 | `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine; the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output). |
-| `nook journal [-v] [--from <n>] [--to <n>] <file>` | Read a journal without running it: what ran, then its inputs (commands, downloads) at their positions; `-v`, every response. |
+| `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
