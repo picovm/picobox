@@ -60,7 +60,7 @@ fn images() -> Result<(), Box<dyn Error>> {
             }
             // As docker's: a -f from here, its Dockerfile from the context.
             let dockerfile = &file.map_or_else(|| context.join("Dockerfile"), Into::into);
-            let ask = picobox_host::build::Ask {
+            let ask = picobox_host::oci::build::Ask {
                 dockerfile,
                 context,
                 build_args: &build_args,
@@ -68,7 +68,7 @@ fn images() -> Result<(), Box<dyn Error>> {
                 no_cache,
                 memory,
             };
-            let hex = picobox_host::build::build(data, &ask)?;
+            let hex = picobox_host::oci::build::build(data, &ask)?;
             println!("sha256:{hex}");
             Ok(())
         }

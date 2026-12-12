@@ -317,7 +317,7 @@ as `download` copies it, by the size statx gives: empty.
 path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
 into it), as `docker cp` out of a container.
 
-## Building an image (`pbox build`, `picobox-host/src/build.rs`)
+## Building an image (`pbox build`, `picobox-host/src/oci/build.rs`)
 
 `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
 [--no-cache] [-m <size>] <context>` makes an image from a Dockerfile as `docker
@@ -325,7 +325,7 @@ build` does, in pbox, with no docker. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
 gives one; the Dockerfile is the context's unless `-f` names one. It
 takes the instructions and forms agent benchmarks' Dockerfiles use
-(multi-stage ones too) and refuses the rest with a message. `build/dockerfile.rs`
+(multi-stage ones too) and refuses the rest with a message. `oci/build/dockerfile.rs`
 reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
