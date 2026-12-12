@@ -1,8 +1,7 @@
 #!/bin/sh
 # Install what's missing to build, run, test, and measure wl (Ubuntu host
-# with KVM); then `cargo install --locked --path crates/wl`
-# installs it. With
-# --all, also the runtimes ./test.sh --all and the benchmark compare
+# with KVM); then `cargo install --locked --path crates/wl` installs it.
+# With --all, also the runtimes ./test.sh --all and the benchmark compare
 # against: podman and gVisor.
 set -e
 cd "$(dirname "$0")"
