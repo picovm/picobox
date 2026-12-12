@@ -131,8 +131,8 @@ fn main() -> u64 {
         -gone == EPIPE as i64
     );
 
-    // SO_PEERCRED: the peer's ids, on a socketpair our own (tmux's server
-    // lets in only a client of its own uid).
+    // SO_PEERCRED: the peer's ids, on a socketpair our own (dbus-daemon
+    // reads the client's pid and uid by it).
     let (a, _b) = pair(SOCK_STREAM);
     let mut cred = [0u32; 3];
     let mut len = size_of_val(&cred) as u32;

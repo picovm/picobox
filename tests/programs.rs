@@ -75,6 +75,7 @@ fn enosys() {
     let (_, log) = vm_log(&image(program!("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
+    assert!(log.contains("missing /dev/ptmx"), "{log}");
     assert!(log.contains("missing socket(17, 3, 0) (errno 97)"), "{log}");
     assert!(log.contains("missing arch_prctl 0x9999 (EINVAL)"), "{log}");
 }
@@ -135,7 +136,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix pty);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);
 
 /// The kernel makes /dev and /proc's entries at boot, before pid 1, through
 /// whatever the image has there: an absolute symlink (some images' /dev/shm)

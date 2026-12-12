@@ -220,10 +220,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
         // spawns no workers if it fails.
         FIOASYNC => Ok(0),
-        _ => match &f.borrow().node.borrow().kind {
-            Kind::Pty(end) => fs::pty::ioctl(end, req as u32, arg),
-            _ => Err(ENOTTY), // only pseudo-terminals are terminals
-        },
+        _ => Err(ENOTTY), // nothing is a terminal
     }
 }
 

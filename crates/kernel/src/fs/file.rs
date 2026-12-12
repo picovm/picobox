@@ -4,7 +4,7 @@
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
-use crate::{BLOCK, Result, host, user, would_block};
+use crate::{Result, host, user, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -74,9 +74,6 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, fs::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
-        Kind::Dev(Dev::Ptmx) => fs::pty::open_master()?,
-        Kind::Dev(Dev::Tty) => fs::pty::open_tty()?,
-        Kind::Terminal(pty) => fs::pty::open(pty, false),
         _ => node.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -138,10 +135,6 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out.len()
         }
         Kind::Socket(s) => return crate::net::recv(s, out, nonblock, false).map(|r| r.len),
-        Kind::Pty(end) => match end.read(out)? {
-            Some(n) => n,
-            None => return Err(would_block(nonblock)),
-        },
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -193,10 +186,6 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Dev(Dev::Stderr) => host::out(WRITE, STDERR, bytes),
         Kind::Socket(s) => {
             return crate::net::send_to(s, nonblock, bytes, &[], Vec::new(), 0);
-        }
-        Kind::Pty(end) => {
-            let n = end.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
-            return n.map(|n| n as u64);
         }
         _ => {}
     }
@@ -354,7 +343,6 @@ pub fn fd_link(node: &NodeRef) -> Vec<u8> {
         _ if named => fs::path_of(node),
         Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
         Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
-        Kind::Pty(ref end) if !end.master => end.path(),
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
     }
 }

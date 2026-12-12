@@ -22,7 +22,6 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs/file.rs` | open files and the file syscalls | `files.md` |
 | `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
-| `fs/pty.rs` | pseudo-terminals: `/dev/ptmx`, `/dev/pts/N`, the terminal ioctls | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State` | `network.md` |
 | `net/addr.rs` | socket addresses: parsing them, and writing them back | `network.md` |
@@ -67,7 +66,8 @@ What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
 ignored; either way it is logged once (`host::missing`), so a run's log
 says what to add next. Logged: a syscall not there (`ENOSYS`); a path
-under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
+under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
+`/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but for fs's base (`EINVAL`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
@@ -75,8 +75,7 @@ counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `SO_PASSCRED` before
 connecting (no effect); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
-`EINVAL`, for ZeroMQ: `network.md`); a terminal
-ioctl but those `fs/pty.rs` has (`ENOTTY`). What is approximated on
+`EINVAL`, for ZeroMQ: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block asks (`host::LOGGING`: `wl run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not
