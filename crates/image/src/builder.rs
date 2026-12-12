@@ -30,7 +30,8 @@ pub enum Kind {
     Dir,
     Symlink(Vec<u8>),
     /// A file the kernel answers, of type `S_IFCHR` (a device) or the type
-    /// of one of /proc's, by its number (`DEV_NULL`, `PROC_EXE`, ...).
+    /// of one of /proc's, by its number (`DEV_NULL`, ..., or `PROC_FILES`
+    /// and its place in `PROC`).
     Kernel(u32, u32),
     /// The name is gone from lower layers.
     Whiteout,

@@ -74,17 +74,19 @@ pub const DEV_ZERO: u32 = 0x105;
 pub const DEV_RANDOM: u32 = 0x108;
 pub const DEV_URANDOM: u32 = 0x109;
 
-/// /proc's files the kernel answers, which that layer names too, by the
-/// numbers in their `off` naming what makes them: past any offset an
-/// image's metadata holds (a page, a dentry, a name), so `off` tells them from the
-/// rest.
+/// /proc's files the kernel answers, which that layer names too: each
+/// one's path, type, and mode. Its record's `off` is `PROC_FILES` and its
+/// place here, past any offset an image's metadata holds (a page, a
+/// dentry, a name), so `off` tells them from the rest.
+pub const PROC: [(&str, u32, u32); 6] = [
+    ("proc/cpuinfo", S_IFREG, 0o444),
+    ("proc/self/exe", S_IFLNK, 0o777),
+    ("proc/self/fd", S_IFDIR, 0o500),
+    ("proc/self/maps", S_IFREG, 0o444),
+    ("proc/self/task", S_IFDIR, 0o555),
+    ("proc/version", S_IFREG, 0o444),
+];
 pub const PROC_FILES: u32 = 0xffff_ff00;
-pub const PROC_EXE: u32 = PROC_FILES;
-pub const PROC_MAPS: u32 = PROC_FILES + 1;
-pub const PROC_FD: u32 = PROC_FILES + 2;
-pub const PROC_TASK: u32 = PROC_FILES + 3;
-pub const PROC_CPUINFO: u32 = PROC_FILES + 4;
-pub const PROC_VERSION: u32 = PROC_FILES + 5;
 
 /// Whether `dinode` is a file the kernel answers, its number in `off`: a
 /// device, or one of /proc's.

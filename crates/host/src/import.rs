@@ -5,8 +5,8 @@
 
 use crate::store;
 use kernook_image::{
-    Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC_CPUINFO,
-    PROC_EXE, PROC_FD, PROC_MAPS, PROC_TASK, PROC_VERSION, S_IFCHR, S_IFDIR, S_IFLNK, S_IFREG,
+    Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC, PROC_FILES,
+    S_IFCHR,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -107,17 +107,6 @@ const DEVICES: [(&str, u32); 4] = [
     ("dev/urandom", DEV_URANDOM),
 ];
 
-/// /proc's files the kernel answers, by their types, modes and numbers;
-/// /proc/<pid> it makes as each is looked up.
-const PROC: [(&str, u32, u32, u32); 6] = [
-    ("proc/cpuinfo", S_IFREG, 0o444, PROC_CPUINFO),
-    ("proc/self/exe", S_IFLNK, 0o777, PROC_EXE),
-    ("proc/self/fd", S_IFDIR, 0o500, PROC_FD),
-    ("proc/self/maps", S_IFREG, 0o444, PROC_MAPS),
-    ("proc/self/task", S_IFDIR, 0o555, PROC_TASK),
-    ("proc/version", S_IFREG, 0o444, PROC_VERSION),
-];
-
 /// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
 const FD_LINKS: [(&str, &[u8]); 4] = [
     ("dev/fd", b"/proc/self/fd"),
@@ -129,7 +118,8 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
 /// Write `out` the kernel's layer, which every image gets over its own:
 /// /dev's devices the kernel answers (`DEVICES`), /dev/shm (where glibc
 /// keeps POSIX semaphores: Python's multiprocessing), the links into
-/// /proc/self/fd, and /proc's files (`PROC`). /dev and /proc are opaque,
+/// /proc/self/fd, and /proc's files (`kernook_image::PROC`; /proc/<pid>
+/// the kernel makes as each is looked up). /dev and /proc are opaque,
 /// as docker mounts its own over an image's: what an image has there is
 /// never seen.
 pub fn base(out: &mut File) -> io::Result<()> {
@@ -145,7 +135,7 @@ pub fn base(out: &mut File) -> io::Result<()> {
     }
     tree.insert("proc", Node { mode: 0o555, ..opaque });
     tree.insert("proc/self", Node::dir(0o555));
-    for (path, ty, mode, number) in PROC {
+    for (number, (path, ty, mode)) in (PROC_FILES..).zip(PROC) {
         tree.insert(path, Node::new(Kind::Kernel(ty, number), mode));
     }
     tree.finish()?;
@@ -158,7 +148,7 @@ pub fn base(out: &mut File) -> io::Result<()> {
 mod tests {
     use kernook_image::meta::{Dentry, Dinode, Meta, key};
     use kernook_image::{
-        At, IMPLIED, Merged, OPAQUE, PROC_FD, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file,
+        At, IMPLIED, Merged, OPAQUE, PROC_FILES, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, is_kernel_file,
         layer, merge, root,
     };
     use std::collections::HashMap;
@@ -765,7 +755,7 @@ mod tests {
         let null = bare.inode(bare.lookup(&["dev", "null"]).at);
         assert_eq!((null.mode, null.off), (S_IFCHR | 0o666, 0x103));
         let fd = bare.inode(bare.lookup(&["proc", "self", "fd"]).at);
-        assert_eq!((fd.mode, fd.off), (S_IFDIR | 0o500, PROC_FD));
+        assert_eq!((fd.mode, fd.off), (S_IFDIR | 0o500, PROC_FILES + 2));
         assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
         assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
         let own = tar_layer(|t| {

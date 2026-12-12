@@ -19,7 +19,7 @@ as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are a
-cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 15, layers' bytes unchanged, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
+cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), layers' bytes unchanged, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 

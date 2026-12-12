@@ -5,9 +5,9 @@ use crate::file::FileRef;
 use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, UTS_RELEASE, UTS_VERSION, fd, mm, proc};
 use alloc::vec::Vec;
+use kernook_image::PROC_FILES;
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
-use kernook_image::{PROC_CPUINFO, PROC_EXE, PROC_FD, PROC_MAPS, PROC_TASK, PROC_VERSION};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -76,23 +76,23 @@ pub enum ProcFile {
 }
 
 impl ProcFile {
-    /// The file of number `number`, one of the kernel's layer's
-    /// (`import::base`).
+    /// The file of number `number`, one of the kernel's layer's: its place
+    /// in `kernook_image::PROC`, by its path there.
     pub fn numbered(number: u32) -> ProcFile {
-        match number {
-            PROC_EXE => ProcFile::Exe,
-            PROC_MAPS => ProcFile::Text(mm::maps),
-            PROC_FD => ProcFile::Fd,
-            PROC_TASK => ProcFile::Task,
+        match kernook_image::PROC[(number - PROC_FILES) as usize].0 {
+            "proc/self/exe" => ProcFile::Exe,
+            "proc/self/maps" => ProcFile::Text(mm::maps),
+            "proc/self/fd" => ProcFile::Fd,
+            "proc/self/task" => ProcFile::Task,
             // CPU 0, and of its flags only SSE3's ("pni"), without which
             // Debian's chromium launcher won't start.
-            PROC_CPUINFO => ProcFile::Text(|| b"processor\t: 0\nflags\t\t: pni\n\n".to_vec()),
+            "proc/cpuinfo" => ProcFile::Text(|| b"processor\t: 0\nflags\t\t: pni\n\n".to_vec()),
             // As uname says; LibreOffice's launcher takes /proc for not
             // mounted without it.
-            PROC_VERSION => ProcFile::Text(|| {
+            "proc/version" => ProcFile::Text(|| {
                 alloc::format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n").into_bytes()
             }),
-            _ => unreachable!("/proc file {number:#x}"),
+            path => unreachable!("{path}"),
         }
     }
 }
