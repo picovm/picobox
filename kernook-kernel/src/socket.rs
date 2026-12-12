@@ -1090,13 +1090,30 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// also has ::1; it is left out because the guest has no IPv6. (If
 /// another container holds 172.17.0.2, add `--network container:<it>` to
 /// share its network.)
+///
+/// An RTM_GETLINK of one interface by its index (iproute2's `ip route`
+/// names a route's device so) is that interface's message of the dump,
+/// flags 0 (not one of many), cut from it by
+///
+/// ```sh
+/// head -c 1488 rtm_getlink.bin > rtm_getlink_1.bin
+/// tail -c +1489 rtm_getlink.bin | head -c -20 > rtm_getlink_2.bin
+/// printf '\0\0' | dd of=rtm_getlink_N.bin bs=1 seek=6 conv=notrunc
+/// ```
+///
+/// (lo's message is the dump's first 1,488 bytes; the `dd`, for each N,
+/// clears its NLM_F_MULTI).
 const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
+const LINK_1: &[u8] = include_bytes!("../data/rtm_getlink_1.bin");
+const LINK_2: &[u8] = include_bytes!("../data/rtm_getlink_2.bin");
 const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");
 const ROUTES: &[u8] = include_bytes!("../data/rtm_getroute.bin");
 
 /// struct nlmsghdr's size.
 const NLMSG_HDRLEN: usize = 16;
-/// struct nlmsghdr's flags, sequence number, and port id.
+/// struct nlmsghdr's length, type, flags, sequence number, and port id.
+const NLMSG_LEN: Range<usize> = 0..4;
+const NLMSG_TYPE: Range<usize> = 4..6;
 const NLMSG_FLAGS: Range<usize> = 6..8;
 const NLMSG_SEQ: Range<usize> = 8..12;
 const NLMSG_PORT: Range<usize> = 12..16;
@@ -1113,7 +1130,7 @@ const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 /// socket's own port id, 0, whatever port id the request put. glibc sends
 /// one message at a time: those after it are logged and dropped.
 fn route(sent: &[u8]) -> Vec<u8> {
-    let len = sent.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let len = sent.get(NLMSG_LEN).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     if len < NLMSG_HDRLEN || len > sent.len() {
         return Vec::new();
     }
@@ -1121,8 +1138,8 @@ fn route(sent: &[u8]) -> Vec<u8> {
         crate::missing!("netlink messages after a send's first");
     }
     let request = &sent[..len];
-    let ty = u16::from_le_bytes([request[4], request[5]]) as u32;
-    let flags = u16::from_le_bytes([request[6], request[7]]) as u32;
+    let ty = u16::from_le_bytes(request[NLMSG_TYPE].try_into().unwrap()) as u32;
+    let flags = u16::from_le_bytes(request[NLMSG_FLAGS].try_into().unwrap()) as u32;
     if flags & NLM_F_REQUEST == 0 {
         return Vec::new();
     }
@@ -1141,7 +1158,7 @@ fn route(sent: &[u8]) -> Vec<u8> {
     } else if dump && ty == RTM_GETROUTE as u32 {
         of_family(ROUTES)
     } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
-        one
+        one.to_vec()
     } else {
         crate::missing!("netlink route request {ty}, flags {flags:#x}");
         // struct nlmsghdr (no flags; the sequence and port set below), then
@@ -1156,7 +1173,7 @@ fn route(sent: &[u8]) -> Vec<u8> {
         let message = &mut answer[at..];
         message[NLMSG_SEQ].copy_from_slice(&request[NLMSG_SEQ]);
         message[NLMSG_PORT].fill(0);
-        at += u32::from_le_bytes(message[..4].try_into().unwrap()) as usize;
+        at += u32::from_le_bytes(message[NLMSG_LEN].try_into().unwrap()) as usize;
     }
     answer
 }
@@ -1164,21 +1181,12 @@ fn route(sent: &[u8]) -> Vec<u8> {
 /// struct ifinfomsg's index, after its family, padding, and type.
 const IFI_INDEX: Range<usize> = NLMSG_HDRLEN + 4..NLMSG_HDRLEN + 8;
 
-/// The interface a request's struct ifinfomsg names by its index
-/// (iproute2's `ip route` names a route's device so): its message of the
-/// dump, flags 0 (not one of many), or None if there is none.
-fn link(request: &[u8]) -> Option<Vec<u8>> {
-    let index = request.get(IFI_INDEX)?;
-    let mut at = 0;
-    while at < LINKS.len() - DONE_LEN {
-        let len = u32::from_le_bytes(LINKS[at..at + 4].try_into().unwrap()) as usize;
-        let message = &LINKS[at..at + len];
-        if &message[IFI_INDEX] == index {
-            let mut one = message.to_vec();
-            one[NLMSG_FLAGS].fill(0);
-            return Some(one);
-        }
-        at += len;
+/// The interface a request's struct ifinfomsg names by its index, lo's
+/// 1 or eth0's 2: its message, or None if there is none.
+fn link(request: &[u8]) -> Option<&'static [u8]> {
+    match request.get(IFI_INDEX)? {
+        [1, 0, 0, 0] => Some(LINK_1),
+        [2, 0, 0, 0] => Some(LINK_2),
+        _ => None,
     }
-    None
 }
