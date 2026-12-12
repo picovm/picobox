@@ -1537,6 +1537,14 @@ fn snapshot_and_branch() {
     let _cli = Stopping(cli.name().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
+    // `pbox branch --copies` of a snapshot prints each copy's name.
+    let names = pbox(&["branch", snapshot.name(), "--copies", "2"]);
+    let copies: Vec<Stopping> = names.lines().map(|name| Stopping(name.to_owned())).collect();
+    assert_eq!(copies.len(), 2, "{names}");
+    for copy in &copies {
+        assert_eq!(run(&Env::open(&data, &copy.0).unwrap(), "cat /f"), "kept\n");
+    }
+    drop(copies);
 
     snapshot.stop().unwrap();
     assert!(

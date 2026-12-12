@@ -55,6 +55,10 @@ assert at == sorted(set(at)), at
 copy = env.branch()
 assert copy.exec(["test", "-f", "/made"]).exit_code == 0
 copy.stop()
+copies = env.branches(2)
+assert [c.exec(["test", "-f", "/made"]).exit_code for c in copies] == [0, 0]
+for c in copies:
+    c.stop()
 snapshot = env.snapshot()
 env.exec(["rm", "/made"])
 started = snapshot.start()

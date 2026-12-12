@@ -181,6 +181,13 @@ impl Env {
         Ok(Env::of(py.detach(|| self.env.branch()).map_err(ended)?))
     }
 
+    /// `copies` new environments in this one's state, made at one pause
+    /// (`pbox branch --copies`), each as `branch`'s.
+    fn branches(&self, py: Python<'_>, copies: u32) -> PyResult<Vec<Env>> {
+        let made = py.detach(|| self.env.branches(copies)).map_err(ended)?;
+        Ok(made.into_iter().map(Env::of).collect())
+    }
+
     /// A snapshot of this environment's state, which starts copies of it.
     fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
         let snapshot = py.detach(|| self.env.snapshot()).map_err(ended)?;

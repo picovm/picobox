@@ -119,13 +119,22 @@ pub(super) fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     Ok((head[0], payload))
 }
 
+/// The copies a branch's payload asks for, a u32; none if it is no
+/// u32.
+pub(super) fn copies(payload: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(payload.try_into().ok()?))
+}
+
 /// What a client asks of the API socket, its first message's type
-/// (the variant's value: `ask as u8`), its payload empty but an exec's.
+/// (the variant's value: `ask as u8`), its payload empty but an exec's
+/// and a branch's.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Ask {
     /// Run a command (`exec`).
     Exec = EXEC,
+    /// Copies of the environment or snapshot, how many its payload's
+    /// u32 says (`copies`).
     Branch = b'b',
     Snapshot = b'k',
     /// Write a checkpoint (a recorded environment's).
@@ -147,7 +156,8 @@ impl Ask {
 /// (and a counted command's count: `exited`);
 /// a stop's, `Taken` once the server has taken it, `Stopped` once it has
 /// ended, its journal whole, both empty. (A branch's or a snapshot's reply
-/// is the copy's name, and a checkpoint's its stream, as they are.)
+/// is each copy's name, a line each, and a checkpoint's its stream, as
+/// they are.)
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u8)]
 pub(super) enum Reply {

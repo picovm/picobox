@@ -95,14 +95,26 @@ impl Env {
 
     /// A new environment beside this one, in its state between commands.
     pub fn branch(&self) -> io::Result<Env> {
-        Ok(Env { socket: copy_of(&self.socket, Ask::Branch)? })
+        Ok(self.branches(1)?.remove(0))
+    }
+
+    /// `copies` new environments beside this one, each in its state between
+    /// commands, all at one pause (`branches`).
+    pub fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
+        branches(&self.socket, copies)
     }
 
     /// A snapshot of the environment, which makes environments in this
     /// state: it can be branched, checkpointed, or stopped, and runs no
     /// command.
     pub fn snapshot(&self) -> io::Result<Snapshot> {
-        Ok(Snapshot { socket: copy_of(&self.socket, Ask::Snapshot)? })
+        let mut s = ask(&self.socket, Ask::Snapshot, &[])?;
+        let mut name = String::new();
+        s.read_to_string(&mut name)?;
+        match name.trim_end() {
+            "" => Err(io::Error::other("the snapshot failed")),
+            name => Ok(Snapshot { socket: self.socket.with_file_name(format!("{name}.snap")) }),
+        }
     }
 
     /// The environment's state, between commands, as a checkpoint in
@@ -133,7 +145,12 @@ impl Snapshot {
 
     /// A new environment in the snapshot's state.
     pub fn branch(&self) -> io::Result<Env> {
-        Ok(Env { socket: copy_of(&self.socket, Ask::Branch)? })
+        Ok(self.branches(1)?.remove(0))
+    }
+
+    /// `copies` new environments in the snapshot's state (`branches`).
+    pub fn branches(&self, copies: u32) -> io::Result<Vec<Env>> {
+        branches(&self.socket, copies)
     }
 
     /// The snapshot as a checkpoint (`checkpoint`) in `file`, a new one as
@@ -158,7 +175,7 @@ impl Snapshot {
     /// was cut short (the writer failed, or was killed) or refused (an
     /// unrecorded environment's).
     fn write_checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
-        let mut s = ask(&self.socket, Ask::Checkpoint)?;
+        let mut s = ask(&self.socket, Ask::Checkpoint, &[])?;
         let mut buf = vec![0; 1 << 16];
         let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
         loop {
@@ -188,17 +205,24 @@ pub(super) fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()
 }
 
-/// `ask`'s answer from the server at `socket` (a branch or a snapshot),
-/// the name of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
-/// copy failed).
-fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
-    let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
-    let mut name = String::new();
-    self::ask(socket, ask)?.read_to_string(&mut name)?;
-    if name.is_empty() {
-        return Err(io::Error::other(format!("the {what} failed")));
+/// `copies` new environments from the environment or snapshot at `socket`,
+/// once each has answered with its name, a line (a copy's socket is
+/// `<name>.sock`): the server forks them all at one point. If fewer
+/// answer (a fork or a copy failed), those that did are stopped, and the
+/// branch fails.
+fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
+    let mut names = String::new();
+    ask(socket, Ask::Branch, &copies.to_le_bytes())?.read_to_string(&mut names)?;
+    let copy = |name: &str| Env { socket: socket.with_file_name(format!("{name}.sock")) };
+    let made: Vec<Env> = names.lines().map(copy).collect();
+    if made.len() < copies as usize {
+        for env in &made {
+            let _ = env.stop();
+        }
+        let why = format!("the branch failed: {} of {copies} copies made", made.len());
+        return Err(io::Error::other(why));
     }
-    Ok(socket.with_file_name(format!("{name}.{kind}")))
+    Ok(made)
 }
 
 /// A command's replies on `s`, its output to `out` and its errors to `err`
@@ -236,7 +260,7 @@ const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
 fn stop(socket: &Path) -> io::Result<()> {
-    let mut s = ask(socket, Ask::Stop)?;
+    let mut s = ask(socket, Ask::Stop, &[])?;
     let server = peer(&s)?;
     s.set_read_timeout(Some(TAKEN_WITHIN))?;
     match read_message(&mut s) {
@@ -280,11 +304,11 @@ fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
     Ok(socket)
 }
 
-/// Send `ask` (no payload) to the server at `socket`; the connection, for
-/// the answer.
-fn ask(socket: &Path, ask: Ask) -> io::Result<UnixStream> {
+/// Send `ask` with `payload` to the server at `socket`; the connection,
+/// for the answer.
+fn ask(socket: &Path, ask: Ask, payload: &[u8]) -> io::Result<UnixStream> {
     let mut s = connect(socket)?;
-    s.write_all(&message(ask as u8, &[]))?;
+    s.write_all(&message(ask as u8, payload))?;
     s.shutdown(std::net::Shutdown::Write)?;
     Ok(s)
 }

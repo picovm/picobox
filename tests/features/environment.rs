@@ -492,6 +492,39 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A batch's copies (`branches`) are each the original's state at the one
+/// point, its files and its journal index, each going on apart; each
+/// journal replays its own copy.
+#[test]
+fn a_batch_of_branches() {
+    let served = Served::start("batch");
+    let env = &served.env;
+    assert_eq!(run(env, "", &["sh", "-c", "echo kept > /tmp/f"]), out("", 0));
+    let copies: Vec<Branch> = env.branches(3).unwrap().into_iter().map(Branch).collect();
+    let index_after_true = |env: &Env| {
+        let argv = ["true".to_string()];
+        let none = Box::new(io::empty());
+        env.exec("", "", &argv, &[], 0, none, &mut io::sink(), &mut io::sink()).unwrap().1
+    };
+    let at = index_after_true(env);
+    for (i, copy) in copies.iter().enumerate() {
+        assert_eq!(index_after_true(copy), at, "copy {i}");
+        assert_eq!(run(copy, "", &["cat", "/tmp/f"]), out("kept\n", 0));
+        let write = format!("echo {i} > /tmp/f; cat /tmp/f");
+        assert_eq!(run(copy, "", &["sh", "-c", &write]), out(&format!("{i}\n"), 0));
+    }
+    assert_eq!(run(env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
+    let ids: Vec<String> = copies.iter().map(|copy| copy.name().to_owned()).collect();
+    drop(copies);
+    let (dir, record) = (served.dir.clone(), served.record.clone());
+    served.stop();
+    for (i, id) in ids.iter().enumerate() {
+        let replayed = replay(&format!("{record}.{id}"));
+        assert!(replayed.ends_with(&format!("kept\n= 0\n{i}\n= 0\n")), "{replayed}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A restore keeps no host listener (the recorded VM's), nor does a branch
 /// of it: a guest listener whose host side is gone is the guest's alone. A server
 /// polling a blocking TCP listener and a Unix one (Xvfb with `-listen
@@ -713,6 +746,8 @@ fn a_failed_branch_leaves_no_journal() {
     assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
     let Err(err) = env.branch() else { panic!("the copy served") };
     assert!(err.to_string().contains("the branch failed"), "{err}");
+    let Err(err) = env.branches(3) else { panic!("a batch's copies served") };
+    assert!(err.to_string().contains("0 of 3 copies made"), "{err}");
     assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
     let entries = fs::read_dir(&served.dir).unwrap();
     let names: Vec<_> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();

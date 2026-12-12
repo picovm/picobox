@@ -405,7 +405,7 @@ message, then reads the reply until the server closes:
 | Request | Messages | Reply |
 |---|---|---|
 | exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
-| branch | `b` | the copy's name (its socket `<name>.sock`); nothing if the branch failed |
+| branch | `b`, how many copies (u32) | each copy's name, a line each, once all have answered (a copy's socket `<name>.sock`); fewer if a fork or a copy failed |
 | snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
 | stop | `s` | `t` once the server takes it (a server that doesn't within ten seconds is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
@@ -650,6 +650,20 @@ request that fails before the fork (the VM's state unread, no fork)
 fails to its caller alone: the original drops its connection unanswered
 and goes on serving.
 
+`pbox branch <name> --copies <n>` (`Env::branches`, and a snapshot's
+`Snapshot::branches`) makes n copies at one pause: `serve` saves the
+vCPU once and forks n times in a loop, then goes on; each child sets
+itself up (its KVM VM, its socket and record, its journal) in its own
+process while the next is forked, so on several cores they do so at
+once, and each writes its name, a line, to the one connection the
+client reads to its end. Each copy is a branch as above, its journal a
+branch of the original's at the same index. If fewer names come than
+were asked for (a fork failed, which ends the loop, or a copy did), the
+client stops those that came, and the branch fails. Only the fork is
+the original's, about 0.15 ms each: 64 copies of a warm Python
+environment are ready in 14 ms on 15 cores (73 ms on one), and 1,000 in
+0.33 s (2.3 s on one; the measurements).
+
 Costs (the benchmarks; the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies
 page tables (guest RAM is in 2 MiB pages, so they are few), and the copy
@@ -829,7 +843,8 @@ environments with the client `pbox` is, no protocol of its own:
   int, or None without `stat`, or where the count is unavailable or
   multiplexed); `.branch() -> Env` (a port its copy couldn't take on the host is
   served guest-only; the reason is not printed, only in its record's
-  `unreachable`, as `picobox.list()` shows), `.snapshot() -> Snapshot`,
+  `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
+  (`pbox branch --copies`), `.snapshot() -> Snapshot`,
   `.checkpoint(path)`, `.stop()`, and `with ... as env:`, which stops
   it; `Snapshot.start() -> Env`, `.checkpoint(path)`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a

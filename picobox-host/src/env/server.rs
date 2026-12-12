@@ -49,8 +49,8 @@ pub struct Server {
     /// whole.
     stopper: Option<UnixStream>,
     /// What paused the VM, a branch or a snapshot, as the copy's answer
-    /// to the client that asked.
-    paused_by: Option<(Answer, UnixStream)>,
+    /// to the client that asked, and how many copies it asked for.
+    paused_by: Option<(Answer, UnixStream, u32)>,
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
@@ -195,7 +195,7 @@ impl Server {
             let Ok((kind, mut payload)) = read_message(&mut client) else {
                 continue; // a client gone, or its ask cut short: the next one's
             };
-            let answer: Answer = match Ask::from(kind) {
+            let (answer, copies): (Answer, u32) = match Ask::from(kind) {
                 Some(Ask::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     // Init ignores the flag; it goes so that a counted EXEC's
@@ -217,13 +217,16 @@ impl Server {
                     self.stopper = Some(client);
                     return Ok(Some(Input::Read(0))); // end of input: the server exits, and the VM
                 }
-                Some(Ask::Branch) => copy,
-                Some(Ask::Snapshot) => keep,
+                Some(Ask::Branch) => {
+                    let Some(copies) = protocol::copies(&payload) else { continue };
+                    (copy, copies)
+                }
+                Some(Ask::Snapshot) => (keep, 1),
                 // A snapshot's alone (`Env::checkpoint` snapshots first).
                 Some(Ask::Checkpoint) | None => continue,
             };
             // The VM stops for `answer`; it goes on waiting after.
-            self.paused_by = Some((answer, client));
+            self.paused_by = Some((answer, client, copies));
             return Ok(Some(Input::Pause));
         }
     }
@@ -433,20 +436,27 @@ pub fn serve(mut vm: Vm, mut host: Served, journal: Option<String>) -> Result<()
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
-        let (answer, client) = host.host().source.paused_by.take().expect("paused by a client");
+        let paused_by = host.host().source.paused_by.take();
+        let (answer, client, copies) = paused_by.expect("paused by a client");
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
         let Ok(state) = vm.save() else { continue };
-        // Both copies give back their free memory at once, dropping it
-        // (`AfterBranch`).
+        // The original and each copy give back their free memory at once,
+        // dropping it (`AfterBranch`).
         host.host().after_branch = AfterBranch::Cut;
-        // SAFETY: the server is one thread, so the child has every lock and
-        // allocator state as it was.
-        if unsafe { libc::fork() } == 0 {
-            // The child answers and exits, never returning into our code
-            // with our socket to remove.
-            exit(answer(vm.freeze(state), host, journal.clone(), client))
-        } // the parent's client dropped: the child's responds, or none did
+        // One pause for all the copies: each sets itself up in its own
+        // process while the next is forked.
+        for _ in 0..copies {
+            // SAFETY: the server is one thread, so the child has every lock
+            // and allocator state as it was.
+            match unsafe { libc::fork() } {
+                // The child answers and exits, never returning into our
+                // code with our socket to remove.
+                0 => exit(answer(vm.freeze(state), host, journal.clone(), client)),
+                -1 => break, // the client hears fewer names than it asked for
+                _ => {}
+            }
+        } // the parent's client dropped: the children's respond, or none did
     }
     let mut env = host.finish()?;
     let stopper = env.source.stopper.take();
@@ -592,7 +602,8 @@ fn own(
     if source.path.as_ref().is_some_and(|path| path.extension() == Some("sock".as_ref())) {
         source.begin_doing(journal.as_deref(), Some(parent));
     }
-    let _ = client.write_all(name.as_bytes());
+    // A line each: a batch's copies answer on the one connection.
+    let _ = client.write_all(format!("{name}\n").as_bytes());
     Ok(journal)
 }
 
@@ -640,12 +651,15 @@ pub(super) fn hold(
             std::thread::sleep(std::time::Duration::from_millis(100));
             continue;
         };
-        let Ok((kind, _)) = read_message(&mut client) else {
+        let Ok((kind, payload)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
         };
-        let answer = match Ask::from(kind) {
-            Some(Ask::Branch) => copy,
-            Some(Ask::Checkpoint) => write_checkpoint,
+        let (answer, copies): (Answer, u32) = match Ask::from(kind) {
+            Some(Ask::Branch) => {
+                let Some(copies) = protocol::copies(&payload) else { continue };
+                (copy, copies)
+            }
+            Some(Ask::Checkpoint) => (write_checkpoint, 1),
             Some(Ask::Stop) => {
                 let _ = client.write_all(&message(Reply::Taken as u8, &[]));
                 // Our memory freed and socket removed before `client` is
@@ -657,10 +671,14 @@ pub(super) fn hold(
             }
             _ => continue,
         };
-        // The child answers (or fails to fork: nothing).
-        // SAFETY: as `serve`'s fork.
-        if unsafe { libc::fork() } == 0 {
-            exit(answer(snapshot, host, from, client))
+        // Each child answers (or a fork fails: no more are made).
+        for _ in 0..copies {
+            // SAFETY: as `serve`'s fork.
+            match unsafe { libc::fork() } {
+                0 => exit(answer(snapshot, host, from, client)),
+                -1 => break,
+                _ => {}
+            }
         }
     }
 }
