@@ -2,7 +2,7 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use worldline_tests::{Script, boot, image, reference, resident};
+use worldline_tests::{Captured, boot, image, reference, resident};
 use worldline_vmm::Exit;
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
@@ -13,7 +13,7 @@ fn freed_memory_goes_back() {
     let busybox = image(&reference("busybox"));
     let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
-    assert_eq!(vm.run(&mut Script::lines(&[dd])).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut Captured::lines(&[dd])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }
@@ -28,7 +28,7 @@ fn reused_memory_reads_zero() {
     let mut vm = boot(python, &["sh"], &env, "/", true);
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
-    let mut host = Script::lines(&[fill, check]);
+    let mut host = Captured::lines(&[fill, check]);
     while !host.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
     }
@@ -43,7 +43,7 @@ fn reused_memory_reads_zero() {
 fn an_idle_shell_is_small() {
     let busybox = image(&reference("busybox"));
     let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
-    assert_eq!(vm.run(&mut Script::lines(&[])).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     assert!(held < 2 << 10, "the host holds {held} KiB");
 }

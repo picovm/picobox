@@ -24,11 +24,11 @@ doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `wl` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
-forks a process that boots the VM and listens on `run/<id>.sock` in the
-data directory, and prints the id once the VM is up; the child lets go
-of the terminal at once, since harnesses read `docker run -d`'s output
-until it closes (with `--log`, the kernel's log goes to `run/<id>.log`
-beside it).
+forks a process that boots the VM, listens on `run/<id>.sock` in the
+data directory, and serves the environment (`host::env::serve`); `wl`
+prints the id once the VM is up. The child lets go of the terminal at
+once, since harnesses read `docker run -d`'s output until it closes
+(with `--log`, the kernel's log goes to `run/<id>.log` beside it).
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command
@@ -71,9 +71,9 @@ boundary has no way to do: only the guest makes requests.
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
 of its next command (its `Env` answers the read with `Interrupted`), and
-`Vm::fork` forks the host process: the copy's guest RAM is the host's
-copy-on-write copy, so forking copies nothing, and a page is copied when
-either side writes it. KVM keeps a VM to the process that made it, so the
+`Vm::fork` (in `serve`) forks the host process: the copy's guest RAM is
+the host's copy-on-write copy, so forking copies nothing, and a page is
+copied when either side writes it. KVM keeps a VM to the process that made it, so the
 copy makes its own KVM VM over that RAM and a vCPU in the original's
 state: registers, segment and control registers, the `xsave` area, XCR0,
 and the syscall MSRs. They are read after one more `KVM_RUN` with
@@ -83,9 +83,9 @@ What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
 `Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
 The journal (with `--record`) is copied as it stands to `<file>.<id>`,
-which the copy goes on writing, so each branch's journal replays it from
-the start; a journal is written a record at a time, so the copy has all
-of it.
+which the copy goes on writing (and a fork of the copy copies that), so
+each branch's journal replays it from the start; a journal is written a
+record at a time, so the copy has all of it.
 
 Costs (`cargo test --release --test fork -- --ignored --nocapture`):
 the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory

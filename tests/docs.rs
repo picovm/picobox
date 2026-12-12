@@ -20,8 +20,12 @@ fn docs() -> Vec<(PathBuf, String)> {
             paths.push(path);
         }
     }
-    let read = |p: PathBuf| (fs::read_to_string(&p).unwrap(), p);
-    paths.into_iter().map(read).map(|(s, p)| (p, s)).collect()
+    (paths.into_iter())
+        .map(|path| {
+            let text = fs::read_to_string(&path).unwrap();
+            (path, text)
+        })
+        .collect()
 }
 
 /// Files under `dir`, recursively, but for build output and data.
@@ -32,9 +36,10 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') || ["target", "data", "related"].contains(&&*name) {
             continue;
         }
-        match path.is_dir() {
-            true => files(&path, out),
-            false => out.push(path),
+        if path.is_dir() {
+            files(&path, out);
+        } else {
+            out.push(path);
         }
     }
 }
@@ -82,9 +87,10 @@ fn docs_name_what_exists() {
             // Ours: under a top-level directory of the repo (not data/, made at
             // run time), or a source file; other projects' paths are not.
             let first = q.split('/').next().unwrap();
-            let ours = match q.contains('/') {
-                true => first != "data" && root.join(first).is_dir(),
-                false => q.ends_with(".rs") || root.join(q).exists(),
+            let ours = if q.contains('/') {
+                first != "data" && root.join(first).is_dir()
+            } else {
+                q.ends_with(".rs") || root.join(q).exists()
             };
             if is_path && ours && !exists(q) {
                 wrong.push(format!("{doc}: no file {q}"));

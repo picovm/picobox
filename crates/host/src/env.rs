@@ -15,12 +15,15 @@
 //! a zero length and the exit code (i32), and for a fork the new copy's id.
 //!
 //! A fork pauses the VM between commands (`Exit::Paused`) and copies it
-//! (`Vm::fork`); the copy serves its own socket from then on.
+//! (`Vm::fork`); the copy serves its own socket from then on (`serve`).
 
+use crate::journal::Record;
+use std::error::Error;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use worldline_vmm::{Host, Net};
+use worldline_vmm::{Exit, Host, Net, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
@@ -65,9 +68,9 @@ pub struct Env {
     /// Output not yet sent: it may end in part of the marker.
     out: Vec<u8>,
     /// The client that asked to stop, answered when the VM is gone.
-    pub stopper: Option<UnixStream>,
+    stopper: Option<UnixStream>,
     /// The client that asked to fork, answered by the copy.
-    pub forker: Option<UnixStream>,
+    forker: Option<UnixStream>,
     net: Net,
     log: Box<dyn Write>,
 }
@@ -96,7 +99,7 @@ impl Env {
 
     /// In the forked copy: serve at `path` from now on, the parent's
     /// connections reset, and answer who asked with our `id`.
-    pub fn forked(&mut self, id: &str, listener: UnixListener, path: PathBuf) {
+    fn forked(&mut self, id: &str, listener: UnixListener, path: PathBuf) {
         self.listener = listener;
         self.path = path;
         self.net.reset();
@@ -189,8 +192,47 @@ impl Host for Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = fs::remove_file(&self.path);
     }
+}
+
+/// Serve an environment: run its VM until a client stops it, forking it
+/// when one asks. The copy, in a new process, gets a new id and socket
+/// beside ours, and its own journal: `record`'s (if any) so far. Returns
+/// once the VM is gone.
+pub fn serve(
+    mut vm: Vm,
+    mut host: Record<Env, Box<dyn Write>>,
+    mut record: Option<String>,
+) -> Result<(), Box<dyn Error>> {
+    let exit = loop {
+        match vm.run(&mut host)? {
+            Exit::Paused if vm.fork()? => {
+                let id = random_hex(6)?;
+                let path = host.host().path.with_file_name(format!("{id}.sock"));
+                if let Some(file) = &record {
+                    let copy = format!("{file}.{id}");
+                    fs::copy(file, &copy)?;
+                    host.set_out(Box::new(File::options().append(true).open(&copy)?));
+                    record = Some(copy); // a fork of the copy copies its journal
+                }
+                host.host().forked(&id, UnixListener::bind(&path)?, path);
+            }
+            Exit::Paused => host.host().forker = None, // the copy answers
+            exit => break exit,
+        }
+    };
+    let env = host.finish(&exit)?;
+    drop(vm); // gone before `wl stop` returns: dropping `env` answers it
+    drop(env);
+    Ok(())
+}
+
+/// Random hex, for ids and nonces.
+pub fn random_hex(bytes: usize) -> io::Result<String> {
+    let mut buf = vec![0; bytes];
+    File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Run `argv` in directory `cwd` (empty: the environment's) in the
@@ -234,7 +276,7 @@ pub fn stop(socket: &Path) -> io::Result<()> {
             while unsafe { libc::kill(pid, 0) } == 0 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            std::fs::remove_file(socket)
+            fs::remove_file(socket)
         }
         r => r.map(|_| ()),
     }

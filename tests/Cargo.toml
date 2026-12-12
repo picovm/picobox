@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 # The system's tests beyond the unit tests: our test programs (guest/) in
-# the VM and natively, commands from real images (containers.json), forks,
+# the VM and natively, commands from real images (containers.json, long
+# programs in containers/), live environments, forks,
 # memory, the image store, and the repository's own checks (docs.rs,
 # size.rs). The library is what they share, and what the benchmark harness takes its
 # images, podman's commands, and the repo's root from.
@@ -20,6 +21,10 @@ path = "programs.rs"
 [[test]]
 name = "containers"
 path = "containers.rs"
+
+[[test]]
+name = "environment"
+path = "environment.rs"
 
 [[test]]
 name = "fork"

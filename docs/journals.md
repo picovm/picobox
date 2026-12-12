@@ -34,7 +34,8 @@ A journal is inputs and a hash, not readable on its own; `wl replay
 crosses the boundary: the header, each read of stdin (a live
 environment's commands), each write to stdout or stderr, each network
 request decoded (socket, address, the bytes, cut at 400, the answer),
-and the exit.
+and the exit (with `--log`, the kernel's log goes to stderr, as without
+`--trace`).
 The replay makes all of it again from the inputs, and the hash at the end
 proves it is the run that was recorded: a complete, checked account of an
 episode, for people or for an agent auditing another's.

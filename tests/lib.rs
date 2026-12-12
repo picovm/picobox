@@ -2,7 +2,7 @@
 //! and the repo's root from: the images (containers.json, pulled and
 //! mapped as `wl run` does), podman's runs and exports of them, and running
 //! a VM in-process with a host that feeds it input and keeps its output
-//! (`Captured`, `Script`).
+//! (`Captured`).
 
 use host::store::EARLIEST;
 use serde_json::Value;
@@ -132,19 +132,36 @@ pub struct Outcome {
     pub exit: Exit,
 }
 
-/// A VM's host for tests: stdin from a buffer, the output and the
-/// kernel's messages kept, and the network.
+/// A VM's host for tests: stdin from `input`, in chunks, where `None`
+/// pauses the VM (and none left is its end); the output, errors, and
+/// kernel's messages kept; and the network.
 #[derive(Default)]
-pub struct Captured<'a> {
-    pub stdin: &'a [u8],
+pub struct Captured {
+    pub input: VecDeque<Option<Vec<u8>>>,
     pub output: Vec<u8>,
+    pub errors: Vec<u8>,
     pub log: Vec<u8>,
     pub net: Net,
 }
 
-impl Host for Captured<'_> {
+/// fork.rs's name for it.
+pub type Script = Captured;
+
+impl Captured {
+    /// Stdin a line at a time; when they run out, the VM pauses.
+    pub fn lines(lines: &[&str]) -> Captured {
+        let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).chain([None]).collect();
+        Captured { input, ..Captured::default() }
+    }
+}
+
+impl Host for Captured {
     fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.output.extend(bytes);
+        Ok(())
+    }
+    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.errors.extend(bytes);
         Ok(())
     }
     fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -152,9 +169,17 @@ impl Host for Captured<'_> {
         Ok(())
     }
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = buf.len().min(self.stdin.len());
-        buf[..n].copy_from_slice(&self.stdin[..n]);
-        self.stdin = &self.stdin[n..];
+        let Some(next) = self.input.front_mut() else { return Ok(0) };
+        let Some(chunk) = next else {
+            self.input.pop_front();
+            return Err(io::ErrorKind::Interrupted.into());
+        };
+        let n = buf.len().min(chunk.len());
+        buf[..n].copy_from_slice(&chunk[..n]);
+        chunk.drain(..n);
+        if chunk.is_empty() {
+            self.input.pop_front();
+        }
         Ok(n)
     }
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
@@ -210,13 +235,14 @@ pub fn run(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let mut vm = boot(image, cmd, env, cwd, stdin.is_some());
-    let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
+    let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
+    let mut host = Captured { input, ..Captured::default() };
     let exit = vm.run(&mut host).unwrap();
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
 }
 
-/// A guest program of tests/guest/src/bin (hello, ops, ...): its path.
+/// A guest program of tests/guest/src/bin (ops, files, ...): its path.
 /// They are built the first time one is asked for, for the bare-metal
 /// target, into target/guest/ (a directory of their own: the `cargo test`
 /// running this holds target/'s lock), static and not position-independent:
@@ -263,47 +289,6 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     }
     tree.finish().unwrap();
     Mmap::image(&path).unwrap()
-}
-
-/// Stdin in chunks, where `None` pauses the VM; the output kept.
-#[derive(Default)]
-pub struct Script {
-    pub input: VecDeque<Option<Vec<u8>>>,
-    pub output: Vec<u8>,
-}
-
-impl Host for Script {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.output.extend(bytes);
-        Ok(())
-    }
-    fn log(&mut self, _: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(Some(chunk)) = self.input.front_mut() else {
-            self.input.pop_front();
-            return Err(io::ErrorKind::Interrupted.into());
-        };
-        let n = buf.len().min(chunk.len());
-        buf[..n].copy_from_slice(&chunk[..n]);
-        chunk.drain(..n);
-        if chunk.is_empty() {
-            self.input.pop_front();
-        }
-        Ok(n)
-    }
-    fn net(&mut self, _: &[u8], _: &mut [u8]) -> io::Result<usize> {
-        unreachable!()
-    }
-}
-
-impl Script {
-    /// Stdin a line at a time; when they run out, the VM pauses.
-    pub fn lines(lines: &[&str]) -> Script {
-        let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).collect();
-        Script { input, output: Vec::new() }
-    }
 }
 
 /// Run `cmd` on the host with `stdin` as its input.

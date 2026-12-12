@@ -45,6 +45,17 @@ fn log_only_when_asked() {
     assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
 }
 
+/// `wl replay --trace --log` shows the kernel's log, as `--log` does
+/// without `--trace`.
+#[test]
+fn replay_trace_log() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.wl");
+    wl(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
+    let replay = wl_command().args(["replay", "--trace", "--log", journal]).output().unwrap();
+    let stderr = String::from_utf8(replay.stderr).unwrap();
+    assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
+}
+
 /// A step that never ends (a harness gave up on it) doesn't take the
 /// environment hostage: `wl stop` still ends it.
 #[test]

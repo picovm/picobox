@@ -11,7 +11,7 @@ use std::{fs, os::unix};
 use worldline_tests::{Content, Outcome, image_of, native, vm, vm_log};
 use worldline_vmm::{Exit, Mmap};
 
-/// Path of a test program, e.g. `program!("hello")`.
+/// Path of a test program, e.g. `program!("files")`.
 macro_rules! program {
     ($name:expr) => {
         worldline_tests::guest($name).to_str().unwrap()
@@ -122,4 +122,4 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(hello regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);
