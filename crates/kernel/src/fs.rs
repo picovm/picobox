@@ -67,9 +67,6 @@ impl Data {
 #[derive(Clone, Copy)]
 pub enum Dev {
     Null,
-    Zero,
-    /// Deterministic: the same bytes every run.
-    Random,
     /// stdout and stderr; a pipe, as under `docker run` without `-t`.
     Console,
 }
@@ -95,15 +92,7 @@ pub fn init() {
         Ok(dev) => dev,
         Err(_) => insert(&root(), b"dev", S_IFDIR | 0o755, empty_dir()).unwrap(),
     };
-    let devices: [(&[u8], Dev); 4] = [
-        (b"null", Dev::Null),
-        (b"zero", Dev::Zero),
-        (b"random", Dev::Random),
-        (b"urandom", Dev::Random),
-    ];
-    for (name, d) in devices {
-        let _ = insert(&dev, name, S_IFCHR | 0o666, Kind::Dev(d));
-    }
+    let _ = insert(&dev, b"null", S_IFCHR | 0o666, Kind::Dev(Dev::Null));
 }
 
 fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {

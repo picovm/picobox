@@ -158,14 +158,6 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             n
         }
         Kind::Dir { .. } => return Err(EISDIR),
-        Kind::Dev(Dev::Zero) => {
-            out.fill(0);
-            out.len()
-        }
-        Kind::Dev(Dev::Random) => {
-            out.iter_mut().for_each(|b| *b = crate::sys::random_byte());
-            out.len()
-        }
         _ => 0,
     };
     Ok(n as u64)
