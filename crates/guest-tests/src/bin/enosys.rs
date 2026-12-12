@@ -6,5 +6,5 @@
 guest::entry!(main);
 
 fn main() -> u64 {
-    guest::syscall3(999, 0, 0, 0).wrapping_neg()
+    -guest::syscall3(999, 0, 0, 0) as u64
 }

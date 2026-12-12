@@ -3,7 +3,7 @@ members = ["crates/*"]
 # The kernel and guest test programs build for bare-metal targets, so plain
 # `cargo build`/`cargo test` skip them; the VMM's build script and tests
 # build them for their own targets.
-default-members = ["crates/abi", "crates/vmm"]
+default-members = ["crates/abi", "crates/image", "crates/vmm"]
 resolver = "3"
 
 [workspace.package]
@@ -12,6 +12,7 @@ edition = "2024"
 
 [workspace.dependencies]
 worldline-abi = { path = "crates/abi" }
+worldline-image = { path = "crates/image" }
 
 # The kernel and guest programs can't unwind; this also lets editors check
 # them for the host target.

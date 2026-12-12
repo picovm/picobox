@@ -1,0 +1,119 @@
+//! Reading the file system: files, directories, symlinks, `..`, and errors.
+//! Uses relative paths into the test fixture (see tests/programs.rs), so
+//! that it runs natively too.
+
+#![no_std]
+#![no_main]
+
+use guest::errno::*;
+use guest::linux::*;
+use guest::println;
+
+guest::entry!(main);
+
+fn kind(mode: u32) -> &'static str {
+    match mode & S_IFMT {
+        S_IFREG => "file",
+        S_IFDIR => "dir",
+        S_IFLNK => "symlink",
+        _ => "other",
+    }
+}
+
+fn show_stat(path: &core::ffi::CStr, flags: u32) {
+    match guest::stat(path, flags) {
+        Ok(st) if st.st_mode & S_IFMT == S_IFDIR => println!("{path:?}: dir"),
+        Ok(st) => println!(
+            "{path:?}: {} {:o} size {}",
+            kind(st.st_mode),
+            st.st_mode & 0o7777,
+            st.st_size
+        ),
+        Err(e) => println!("{path:?}: error {}", -e),
+    }
+}
+
+fn main() -> u64 {
+    let mut buf = [0u8; 64];
+
+    // Read a file, then seek and read part of it again.
+    let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
+    let n = guest::read(fd, &mut buf) as usize;
+    println!("read {n}: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    println!("at end: {}", guest::read(fd, &mut buf));
+    guest::syscall3(__NR_lseek, fd, 6, SEEK_SET as u64);
+    let n = guest::read(fd, &mut buf[..5]) as usize;
+    println!("after seek: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    guest::close(fd);
+
+    // Metadata, following symlinks or not.
+    show_stat(c"data/hello.txt", 0);
+    show_stat(c"data/sub", 0);
+    show_stat(c"data/link", 0);
+    show_stat(c"data/link", AT_SYMLINK_NOFOLLOW);
+    show_stat(c"data/sub/inner.txt", 0);
+
+    let n = guest::syscall4(
+        __NR_readlinkat,
+        AT_FDCWD as u64,
+        c"data/link".as_ptr() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    ) as usize;
+    println!("link -> {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+
+    // `..` and a symlink in the middle of a path.
+    let fd = guest::open(c"data/sub/../link", O_RDONLY) as u64;
+    let n = guest::read(fd, &mut buf) as usize;
+    println!("via ..: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    guest::close(fd);
+
+    // Errors.
+    println!(
+        "missing: {}",
+        -guest::open(c"data/missing", O_RDONLY) == ENOENT as i64
+    );
+    println!(
+        "not a dir: {}",
+        -guest::open(c"data/hello.txt/x", O_RDONLY) == ENOTDIR as i64
+    );
+    let fd = guest::open(c"data/sub", O_RDONLY) as u64;
+    println!(
+        "read a dir: {}",
+        -guest::read(fd, &mut buf) == EISDIR as i64
+    );
+    guest::close(fd);
+
+    // Directory entries, sorted (the host's order is the file system's).
+    let fd = guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;
+    let mut dents = [0u8; 512];
+    let mut names: [&[u8]; 16] = [b""; 16];
+    let mut count = 0;
+    let n = guest::syscall3(
+        __NR_getdents64,
+        fd,
+        dents.as_mut_ptr() as u64,
+        dents.len() as u64,
+    );
+    let mut off = 0;
+    while off < n as usize {
+        let reclen = u16::from_le_bytes([dents[off + 16], dents[off + 17]]) as usize;
+        let name = &dents[off + 19..off + reclen];
+        names[count] = &name[..name.iter().position(|&b| b == 0).unwrap()];
+        count += 1;
+        off += reclen;
+    }
+    let more = guest::syscall3(
+        __NR_getdents64,
+        fd,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    println!("more entries: {more}");
+    guest::close(fd);
+    names[..count].sort_unstable();
+    for name in &names[..count] {
+        println!("entry {:?}", core::str::from_utf8(name).unwrap());
+    }
+    0
+}

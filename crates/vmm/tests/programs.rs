@@ -1,8 +1,13 @@
 //! Runs the test programs (crates/guest-tests/src/bin/) in the VM. Cargo
 //! builds them for their own target, as an artifact dev-dependency.
+//!
+//! In the VM, a program runs as /prog on an image that also holds FIXTURE
+//! under /; natively, it runs in a temporary directory holding FIXTURE.
+//! Programs use relative paths, so both see the same files.
 
-use std::fs;
 use std::process::Command;
+use std::{env, fs, os::unix};
+use worldline_image::{Builder, Node};
 use worldline_vmm::Exit;
 
 /// Path of a test program, e.g. `program!("hello")`.
@@ -12,6 +17,17 @@ macro_rules! program {
     };
 }
 
+enum Fixture {
+    File(&'static [u8], u32),
+    Symlink(&'static str),
+}
+
+const FIXTURE: &[(&str, Fixture)] = &[
+    ("data/hello.txt", Fixture::File(b"hello world\n", 0o644)),
+    ("data/sub/inner.txt", Fixture::File(b"inner\n", 0o600)),
+    ("data/link", Fixture::Symlink("hello.txt")),
+];
+
 #[derive(Debug, PartialEq)]
 struct Outcome {
     output: String,
@@ -19,8 +35,17 @@ struct Outcome {
 }
 
 fn run_in_vm(program: &str) -> Outcome {
+    let mut tree = Builder::default();
+    tree.insert("prog", Node::file(&fs::read(program).unwrap(), 0o755));
+    for (path, f) in FIXTURE {
+        let node = match f {
+            Fixture::File(data, mode) => Node::file(data, *mode),
+            Fixture::Symlink(target) => Node::symlink(target),
+        };
+        tree.insert(path, node);
+    }
     let mut output = Vec::new();
-    let exit = worldline_vmm::run(&fs::read(program).unwrap(), &mut output).unwrap();
+    let exit = worldline_vmm::run(&tree.build(), &["/prog"], &[], &mut output).unwrap();
     Outcome {
         output: String::from_utf8_lossy(&output).into(),
         exit,
@@ -28,7 +53,21 @@ fn run_in_vm(program: &str) -> Outcome {
 }
 
 fn run_natively(program: &str) -> Outcome {
-    let result = Command::new(program).output().unwrap();
+    let name = program.rsplit('/').next().unwrap();
+    let dir = env::temp_dir().join(format!("worldline-{}-{name}", std::process::id()));
+    for (path, f) in FIXTURE {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        match f {
+            Fixture::File(data, mode) => {
+                fs::write(&path, data).unwrap();
+                fs::set_permissions(&path, unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
+            }
+            Fixture::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
+        }
+    }
+    let result = Command::new(program).current_dir(&dir).output().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
     let code = result.status.code().expect("killed by a signal");
     Outcome {
         output: String::from_utf8_lossy(&result.stdout).into(),
@@ -78,6 +117,11 @@ fn regs() {
 #[test]
 fn bigwrite() {
     assert_same_as_host(program!("bigwrite"));
+}
+
+#[test]
+fn files() {
+    assert_same_as_host(program!("files"));
 }
 
 #[test]

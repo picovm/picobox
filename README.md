@@ -72,12 +72,17 @@ little memory, fast startup.
 
 ## Status
 
-- `crates/vmm`: copies the kernel and one program into guest RAM and runs
-  one vCPU. Its only devices are three MMIO registers: console, exit, panic.
-  The kernel is embedded in it. Also the `wl` command.
-- `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it in
-  user mode, and implements `write` and `exit`; other syscalls return
-  `-ENOSYS`. Arch code (entry, traps, user mode) is in `src/arch/`.
+- `crates/vmm`: maps a file system image read-only into the guest,
+  copies the kernel and the command into guest RAM, and runs one vCPU.
+  Its only devices are four MMIO registers: console, exit, panic, log.
+  The kernel is embedded in it. Also the `wl` command and the OCI
+  importer.
+- `crates/image`: our read-only image format, written by the importer on
+  the host and read in place by the kernel.
+- `crates/kernel`: `no_std` Rust. Runs a static Linux ELF from the image
+  in user mode and implements its syscalls: reading files and directories,
+  `write` to the console, `exit`; other syscalls return `-ENOSYS`. Arch
+  code (entry, traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
@@ -96,11 +101,15 @@ cargo test                 # builds the kernel and guest programs, runs them in 
 ./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```
 
-For example, with the test programs:
+For example, with a test program, and with an image:
 
 ```sh
 cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
 ./wl.sh run target/x86_64-unknown-none/release/hello   # prints Hello, world!
+
+skopeo copy docker://alpine oci:alpine
+./wl.sh import alpine alpine.img
+./wl.sh run alpine.img /bin/busybox echo hi            # not yet: needs task 3
 ```
 
 The kernel and guest programs build for bare-metal targets. The VMM
