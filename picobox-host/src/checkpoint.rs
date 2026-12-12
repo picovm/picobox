@@ -122,8 +122,7 @@ pub fn read(
 }
 
 /// The rest of a checkpoint (after its `header`) as pages: each one's
-/// guest address and bytes to `page`, in order, the vCPU's state skipped
-/// (the benchmark harness diffs successive checkpoints' pages).
+/// guest address and bytes to `page`, in order, the vCPU's state skipped.
 pub fn pages(input: &mut (impl Read + Seek), mut page: impl FnMut(usize, &[u8])) -> io::Result<()> {
     input.read_exact(&mut [0; size_of::<Cpu>()])?;
     let mut bytes = [0; PAGE];

@@ -2,8 +2,8 @@
 
 A sandbox for AI agents. Picobox runs any container image, unmodified,
 in a picoVM: a tiny deviceless VM, its kernel and VMM made for each
-other, that is ready in 3 ms, idles in about 1.3 MB, and copies itself
-while running in about 3 ms.
+other, that cold-starts in 1.58 ms, idles in about 1 MB, and copies
+itself while running in 2.3-3.4 ms.
 
 ![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
@@ -13,28 +13,36 @@ no devices.*
 
 ## Why
 
-- **Fast.** An environment is ready to run a command in 3.3 ms (docker:
-  200 ms), and a command in it runs about as fast as it does natively.
-- **Dense.** An idle environment holds about 1.3 MB of host memory
-  (docker: 19 MB). A thousand start in 0.38 s, and 43,918 fit in 64 GiB.
+- **Fast.** An environment cold-starts in 1.58 ms, and agent benchmark
+  tasks run 1.34 times as fast as under Kata Containers with
+  Firecracker (the median).
+- **Dense.** An idle environment holds 0.99 MB of host memory: 32,100
+  fit in 32 GB, 178 times as many as Kata Containers with Firecracker.
 - **Branchable.** `pbox branch` copies a running environment, its
-  processes and files, in about 3 ms. 64 copies of one state take 19 ms,
-  for rollouts or search from a shared setup.
+  processes and files, in 2.3-3.4 ms (64 MB to 2 GB of RAM), for
+  rollouts or search from a shared setup.
 - **Deterministic.** Time, randomness and scheduling belong to the
   kernel, so a run gives the same result every time. A run can be
   recorded and replayed offline, exactly.
-- **Compatible.** 1,041 of the 1,081 tasks of five agent benchmarks
+- **Compatible.** 98.7% of 1,067 tasks of six agent benchmarks
   (SWE-bench Verified, Aider Polyglot, AppWorld, TUA-Bench,
-  Terminal-Bench 2) pass with their reference solutions; most of the
-  rest fail under docker too.
+  Terminal-Bench 2, and OSWorld Apps' ten desktop sessions) pass with
+  their reference solutions, leaving out the 24 that fail under docker
+  too.
 
-Measured on a two-socket Xeon Silver 4314; [docs/numbers.md](docs/numbers.md)
-says how.
+Measured on a two-socket Xeon Silver 4314.
 
 ## Quick start
 
+It needs an x86-64 host running Linux 6.8 or newer with KVM, and sudo
+for `./setup.sh`, which is written for Ubuntu: it installs gcc, rustup
+and the pinned toolchain, uv and Python 3.12 (the binding's tests), and
+Kani (the ABI's proofs), opens `/dev/kvm` to every user, and sets two
+sysctls (`perf_event_paranoid` 1, for counting the guest's instructions,
+and `ping_group_range`, for the guest's ping sockets).
+
 ```sh
-./setup.sh                                 # installs gcc, curl, and rustup; opens /dev/kvm
+./setup.sh                                 # once (sudo)
 cargo install --locked --path picobox-host # installs pbox
 pbox run python:3-slim python3 -c 'print("hello")'
 ```

@@ -17,8 +17,7 @@ One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's metadata's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
 its one name there by binary search (`fs::lookup_one`; below) and makes that
-vnode alone, so running `/bin/sh` doesn't make busybox's 400 others
-(startup 0.9M to 0.1M guest instructions), and a listing makes none; and
+vnode alone, so running `/bin/sh` doesn't make busybox's 400 others, and a listing makes none; and
 a file's data is its pages: a file from the image is its pages where
 the image is mapped, read in place and never written, until its first
 change copies it whole into frames of its own, as a new file's are
@@ -56,20 +55,19 @@ The rest of an image inode is the body's where it needs it: a file's
 first page in the image while its pages are there (`Pages::Image`), a directory's children
 in the metadata, as a slice made with the vnode, and the first one's place among
 the dirents (`Dir`), a device's number (`Body::Dev`; a terminal's comes
-from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unread by the kernel (only the host's `Meta::walk` reads it, for `..`; it is to go at the format's next change): a
+from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unread by the kernel (only the host's `Meta::walk` reads it, for `..`): a
 vnode's parent is its `Name` (below), the directory the walk found it
 in, which a walk always has in hand. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
-an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
--11%). One table for the image's and the run's (`fs::Fs.perms`): the
+an image has few (a few dozen: `images.md`), which keeps the metadata
+smaller. One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new vnode makes that isn't there, appended (`fs::intern_perm`, a scan;
 `Vnode::perm`, `set_perm`), so an image inode's perm and a changed one's are one
 type. A
 64-byte one, with the runtime fields a vnode needs (holders, a delta's
-handle) in the metadata too, was not taken: 31% more metadata for zeros no
-image has (python:3-slim's 441 to 580 KB), and an in-memory `Vnode` past
-its 128-byte heap class (136 bytes). Deleting removes the
+handle) in the metadata too, would add metadata of zeros no image has,
+and push an in-memory `Vnode` past its 128-byte heap class. Deleting removes the
 name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same vnode, which counts
 its names (a file whose names are all gone, though open, isn't linked
@@ -77,10 +75,8 @@ again: ENOENT, as Linux's `linkat` without O_TMPFILE; nor is a file of
 /proc or an anon file, a pipe's end through /proc/self/fd/N: EXDEV, as
 Linux's other file systems, where a pipe's write end named in a
 directory would stay open for good), and the tree,
-being guest memory, will branch with the VM. Hard links are common: a
-SWE-bench task makes about 6,766 at the median, as the uv Harbor's
-adapter adds links packages from its cache, so `link` must be cheap
-(measured over agents' runs on Linux); a `uv venv` then `rm` makes 763.
+being guest memory, will branch with the VM. Hard links are common (uv
+links packages from its cache), so `link` must be cheap.
 Every call that takes a path walks it with `fs::walk`, from the cwd or
 a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
 not, as Linux's), following the symlinks on
@@ -93,10 +89,8 @@ last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
 if anything: its vnode, made from its image inode if none lives, as is
 each directory the walk passes through. One form, a vnode, from start
-to end: an image file none holds read in place, its vnode not made, had
-been a second form of every walk's state, and dropping it took rm conda
--1.59%, find and walk -0.93%, at startup +0.37% (a stat or access of an
-unheld image file makes and drops its vnode) and git checkout +0.10%. No name is made in a removed directory (`ENOENT`, as
+to end, an image file none holds too (a stat or access of one makes
+and drops its vnode), so a walk's state has one shape. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
 vnode (`fs::lookup_at`), as do stat, statx, access, and readlink; a call that makes or
@@ -104,20 +98,18 @@ changes a name takes the place too (`fs::create`, `link`, `remove`,
 `rename`), so the metadata is searched once a name. The metadata never changes, so a place stays good
 while other names come and go (rename's two, across its removal of what
 was there). The walk hands its end to a closure rather than returning
-it, so that a lookup builds nothing it doesn't use (returned, the walk's
-end had cost every lookup about 20 instructions).
+it, so that a lookup builds nothing it doesn't use.
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
-calls on measured paths have their own: the lookups behind open, stat,
+calls on hot paths have their own: the lookups behind open, stat,
 access, and readlink (`lookup_at`), open's create
-(`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
-through the shared copy). The eight others that change a name (rename's
+(`find_or_create`), exec's (`program_at`), and unlinkat. The eight others that change a name (rename's
 two, mkdir, mknod, symlink, link, a Unix socket's bind, and a pty's
 /dev/pts/N made and removed) share one: `fs::walk_to`
 (from a dirfd) and `walk_from` (from a directory) return the end. None
 of them follows a symlink at the end, so its name is the path's own
 last (`fs::last_name`), and the end borrows the path; fs.rs's `walk_arg`
 lends it to the call rather than moving it out of the `Result`, which
-copied it whole. A
+would copy it whole. A
 path with no last name to make is one Linux has there: ".", "..", and
 "/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`; tar makes "."
 first), and a Unix socket's `bind` `EADDRINUSE`, as Linux's; unlinking
@@ -139,7 +131,7 @@ and named again, to another vnode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
 number (`meta::key`), and the map compares those first, as the metadata
 compares its dirents, so two names of up to eight bytes never compare
-their bytes (a memcmp call per compare had been most of the cost of
+their bytes (a memcmp call per compare would be most of the cost of
 looking up or adding a name); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). Pointers to the vnodes made of the
 image's inodes are one table for the whole tree, by the image inode's place in
@@ -163,21 +155,17 @@ and in a debug build a vnode freed unkept that differs from the image's
 (its stat, pages copied to RAM, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Fs.recent`): fts (rm -rf, find) opens each directory it reads
-twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). The ring is also why an open rarely remakes the
-ancestors of the file it opens: of 28 workloads (the base images'
-commands, pip, git and `import django` on a SWE-bench django image),
-only git status and git checkout, which walk /testbed, remade many
-(about 3,200 each). A vnode an open makes and its close drops costs
-about 219 guest instructions (a directory's 43), at most 0.7% of a
-workload (grep's). A vnode holds where its name is (`fs::Name`: the
+twice, closing the first fd before the second, so without the ring
+each would be made twice. The ring is also why an open rarely remakes the ancestors of the
+file it opens; a vnode an open makes and its close drops costs a few
+hundred guest instructions. A vnode holds where its name is (`fs::Name`: the
 root's; `In` a directory, its parent, strong, and the place among its image
 names of the dirent it was found by;
 or none, an anon file's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
 parents a vnode alone held go as it does, in a loop, not each inside its
-child's drop (20,000 nested directories removed from the bottom overflowed
-the kernel's stack: `deepdirs`). A lookup tries the added names, then
+child's drop, which would overflow the kernel's stack on 20,000 nested
+directories removed from the bottom (`deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first,
 then the one after it, as rm -rf and find look up a directory's names in
 the order they read them: the directory's `hint`, which goes with its
@@ -285,7 +273,7 @@ stream socket (`socket::boot_channel`, `S_IFSOCK`; a known difference from Linux
 CONTROL, read as a host socket's stream is (`inet::read_control`), its
 first message the boot block's, then what a RECV on CONTROL brings (up
 to `MAX_RECV`), kept ahead of the reader: a shell's `read` takes a byte
-a call, and a RECV each cost 17 us a byte; with none yet
+a call, and a RECV each would cost a VM exit a byte; with none yet
 (-EAGAIN) the reader waits on CONTROL as on a host socket, other
 threads running (`environments.md`), or with O_NONBLOCK gets EAGAIN,
 and a poll asks the host whether it is readable (its channel is
@@ -378,11 +366,10 @@ not block or is over 1 MiB (`pipe::WHOLE_WRITE`), and all of it, past
 the 64 KiB, if it may and there is room (a known difference from Linux: a syscall can't
 wait halfway, and Wine's client fails on a short write to its
 server). A buffer such a write grew past 256 KiB shrinks back to 64 KiB
-once a read leaves it under that, its room back to the heap (a pipe
-used to keep its largest buffer); past 256 KiB only, so a pipeline's
+once a read leaves it under that, its room back to the heap; past 256 KiB only, so a pipeline's
 writes don't grow and shrink it each time it fills. With no bound on
-what waits for room, a writer running ahead of its reader filled memory, and
-`yes | head` never let `head` run (the scheduler switches only when a thread
+what waits for room, a writer running ahead of its reader would fill memory, and
+`yes | head` would never let `head` run (the scheduler switches only when a thread
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
 writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a
 read blocks while the
@@ -471,8 +458,7 @@ describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
 otherwise, as Linux's), `fallocate` is missing (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
 (busybox's `touch` creates one then); `utimes` is the same with
-timevals (bullseye's apt sets each fetched file's time so:
-`programs.md`). `open` with `O_CREAT` through a
+timevals (bullseye's apt sets each fetched file's time so). `open` with `O_CREAT` through a
 dangling symlink makes the file at its target, followed from the link's
 directory; with `O_EXCL` too, the link's name is taken (`EEXIST`). With
 `O_CREAT`, a trailing slash, or a directory there, is `EISDIR`, as
@@ -527,8 +513,8 @@ given, a script's and not its interpreter's, a symlink's and not its
 target's, as Linux names it (`pgrep` and `killall` find a script by it),
 or what `PR_SET_NAME` set (`PR_GET_NAME` reads the thread's own), cut to
 15 bytes; a fork's or a new thread's is its creator's. exec's one walk finds
-the program and where it is (`fs::program_at`; it had walked the path
-again for the string: startup -2%, fork -0.5%). It is found before
+the program and where it is (`fs::program_at`), not walking the path
+again for the string. It is found before
 the old program is gone, so an exec of `/proc/self/exe` names the old
 program's file (Chrome execs its helpers so, and finds its data files
 beside that path).
@@ -562,7 +548,7 @@ go). Each process has a directory, `/proc/<pid>`, made as it is looked up
 (a miss in /proc with the number of a process, running or exited but
 not yet reaped) or listed (/proc's listing adds each such process's),
 and in it, made as each is looked up, what procps's `ps`, `pgrep`, and
-`pkill` read (TUA-Bench's 034, 107, and 109 find Chrome and Thunderbird
+`pkill` read (agents' tasks find Chrome and Thunderbird
 so): `exe`, a link to its program's file; `cmdline`, its arguments, each
 ended by a NUL (`pgrep -f`); `comm`, its name and a newline;
 `stat`, Linux's 52 fields with its pid,
@@ -715,9 +701,8 @@ by an `epoll_pwait` that comes to it in its one pass (then with every
 other dead one; one that finds none sweeps nothing), or at an
 `epoll_ctl` naming its fd (another file's now), which then sweeps every
 dead entry out, so a set never waited on doesn't keep them; any other
-`epoll_ctl` sweeps nothing, as one sweeping the set on every call was
-quadratic (Python's 500 pipes and their 1,000 registrations took 21.0M
-guest instructions, 9.3M after).
+`epoll_ctl` sweeps nothing, as one sweeping the set on every call would
+be quadratic in the registrations.
 
 ## In the image and in RAM
 
@@ -781,23 +766,21 @@ once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, in a loop up them
 (the kernel's one stack has no guard page; getcwd of one past PATH_MAX
 gives it, where Linux's is ENAMETOOLONG) that keeps each vnode, then each name
-appended into the path once from the root down (each a `Vec` joined a
-byte at a time cost maps +12%), each vnode's name in
+appended into the path once from the root down, each vnode's name in
 its parent being the image name it was first found by (the place's
 `dirent`, its place among the parent's image names, set as the vnode is
 made or named) while that name is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
-no walk (Chrome's libraries' 593-name directory had made it half the
-kernel's instructions at Chrome's start). A name the program gave has no
+no walk (a large directory's, as Chrome's libraries', would otherwise
+make it much of the kernel's work at Chrome's start). A name the program gave has no
 dirent, but an image file's own name given back (renamed away and back)
 has it again; so a program's hard link beside an image name of the same
 inode prints by whichever of the two the walk finds first (a known difference from Linux).
-Keeping where each open file was opened (Linux's `f_path`) gave a
-hard-linked file the name it was opened by for 80 lines, cut back to
-the program's name alone; a string made at each open instead cost grep
-+10.95%.
+Where each open file was opened (Linux's `f_path`) is not kept: it
+would take many lines, and a string made at each open would slow every
+open.
 
 ### Directories
 

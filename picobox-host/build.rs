@@ -84,14 +84,12 @@ fn main() {
     }
 }
 
-// PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`; the benchmark harness's
-// build.rs is this function too, for its in-process replays), which the benchmark harness
-// checks against the tree's HEAD before it measures, "-dirty" after it if
-// pbox's sources (the core's crates and the build's files) have
-// uncommitted changes, which the benchmarks refuse to measure. Run again when HEAD
-// moves (its file, for a checkout or a detached HEAD; its reflog, for a
-// commit or a reset: a worktree's own two) and when one of those sources
-// changes.
+// PICOBOX_COMMIT, the commit pbox is built from (`pbox --version`),
+// "-dirty" after it if pbox's sources (the core's crates and the build's
+// files) have uncommitted changes, so a build from an edited tree never
+// passes for its commit. Run again when HEAD moves (its file, for a
+// checkout or a detached HEAD; its reflog, for a commit or a reset: a
+// worktree's own two) and when one of those sources changes.
 fn commit() {
     let git = |args: &[&str]| Command::new("git").args(args).output().unwrap().stdout;
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();

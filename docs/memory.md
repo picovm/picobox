@@ -29,14 +29,14 @@ start writes, would take a whole 2 MiB page); the rest of RAM, the
 files' past their first 2 MiB among it, is 2 MiB pages. The cost: the first
 2 MiB of files take 4 KiB at a time, an EPT fault each, where one
 page's fault was all of them. The 2 MiB pages make memory-heavy
-programs 10-20% faster, for about 15 MiB more host memory per VM. The
+programs faster, for some more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places on a 2 MiB boundary. The 4 KiB parts
 are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
 so a host whose THP mode is "always" keeps them off 2 MiB pages too. In a
-process with several VMs (tests, benchmarks), RAM's top and the head of the VM
+process with several VMs (the tests, a harness), RAM's top and the head of the VM
 placed just above, of like flags, may merge into one mapping, which
 smaps counts whole: what measures a VM's memory by smaps
 (tests/features/resident.rs) runs with one VM in the process.
@@ -47,8 +47,8 @@ order a const assert checks), the one source
 of truth for it. In its first 2 MiB: the
 kernel's stack (all the room below the kernel down to the second page,
 which `_start` in the kernel's arch.rs takes: an overflow runs into page 0, which holds nothing, then
-past the kernel's mapping, a fault that ends the VM, where it once
-overwrote the boot page tables below the stack), the
+past the kernel's mapping, a fault that ends the VM, not the boot page
+tables below the stack), the
 kernel's 512 KiB slot (`KERNEL_SLOT`, the boot page tables, `BOOT_PAGE_TABLES`, among its file's pages), and the 512 KiB call area
 (`HYPERCALL_AREA`: `CallArea`, which holds the boot block at boot). The
 host checks the kernel fits its slot as it builds (an assert on
@@ -73,7 +73,7 @@ the two pieces that grow are at the ends, the stack down toward page 0
 and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages grow up from its bottom; programs' pages
-and their page tables (every page table now: the kernel's half is the
+and their page tables (every page table: the kernel's half is the
 boot tables', which nothing extends) are
 allocated from its top down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). A frame is in
@@ -81,15 +81,11 @@ one of three states: untouched (never allocated since boot, so still
 the zero the host gave; `Frames::untouched`, the range between the two
 ends), allocated, or freed (on its end's lists, and zeroed when it is
 allocated again if the caller needs it zero). Files' pages
-are what kept 2 MiB pages from going back: the files a
-step writes outlive the programs that wrote them, and from the same end
-they sat among the programs' freed pages (an allocation trace, since
-removed, showed it). Held after give-back, then the peak,
-before and now: SWE-bench django-16493's patch and tests 94 MB to 23
-(peak 102 to 105, +2%), pip installing numpy and requests twice 229 to
-192 (peak 250 to 268, +7%); the soak, whose steps never idle long
-enough to give back, peaks 75 to 79 (+6%): two ends touch more 2 MiB
-pages before either's freed frames are reused. Freed frames
+have an end of their own because the files a step writes outlive the
+programs that wrote them: among the programs' freed pages they would
+keep 2 MiB pages from going back. The cost is a slightly higher peak,
+as two ends touch more 2 MiB pages before either's freed frames are
+reused. Freed frames
 are listed by their 2 MiB page, each page's reused last freed first
 (linked through the reference counts, which a freed frame doesn't use:
 each freed frame's holds the next's place in the page, so the lists take
@@ -118,45 +114,27 @@ files' data, which is in frames). It is the first GiB's last piece
 through the direct map, so nothing is mapped for it, and
 outside RAM, so `-m` doesn't bound it: RAM is programs' and files'.
 Every allocation comes from a free list for its size class (powers of
-two from 16 bytes), so its cost doesn't move with the order of earlier
-ones, as first fit's did (`linked_list_allocator`, gone). With none
+two from 16 bytes), so its cost doesn't depend on the order of earlier
+ones, as first fit's would. With none
 free, one of up to 4 KiB is cut from a page of its class's own, one
-block at a time (threading a whole page into the list at once cost
-startup 3.3% of its guest instructions); a larger one is whole pages,
+block at a time (threading a whole page into the list at once would cost
+startup more guest instructions); a larger one is whole pages,
 aligned to its size. Both come from one bump pointer up the room
 (`KernelHeap.top`): a freed block stays on its class's list, never
 given back (not fixed), and the room used up ends the run, as RAM used
 up does (`frame::out_of_memory`). The host backs all of the heap a 4 KiB page at a time, as it is
 touched, so the heap holds only the pages it touched (an alignment's
 gap costs room, not host memory). The heap's high-water mark (its room
-handed out at the end) is 36 KB for an idle shell, 88 for `import
-django`, 36-904 KB for the benchmarks' commands but rm conda's 2,272, and
-748-1,440 KB for longer sessions; a 4 KiB page's first touch costs an
-EPT fault, about 3 µs, where a 2 MiB page's costs about 350 µs (the host
-zeroing it) and holds the whole page. All 4 KiB pages, against 2 MiB
-pages past the heap's first 256 KiB (wall time on the timed core, 21
-interleaved pairs; peak host memory): rm conda +1.38 ms
-(+7.9%, its first touches of 2.2 MiB of heap), untar +0.36 (+1.0%), git
-checkout, tar, rm pycache, python and startup within 0.7%, and 1.5-1.9
-MB less held where the heap passes 256 KiB without filling a 2 MiB
-page (rm pycache 24.5 to 22.6 MB, untar 34.4 to 32.9, git checkout
-172.0 to 170.2). The cost is once per environment; the memory, for as
-long as it lives.
+handed out at the end) is tens of KB for an idle shell and up to a few
+MB for heavy commands; a 4 KiB page's first touch costs an EPT fault,
+about 3 µs, where a 2 MiB page's costs about 350 µs (the host zeroing
+it) and holds the whole page for as long as the environment lives.
 And no 2 MiB page of
 RAM holds a heap page, so files deleted leave theirs whole to give
-back: in RAM, the heap's frames, never freed, had kept the 2 MiB pages
-they were in, whether taken among files' (a few of them kept each
-2 MiB page a step's files had) or from runs of their own (the run's
-page, never all free). Held after give-back (`pbox run -d -m 4g`, the
-steps through `pbox exec`, 12 s idle, the serving process's anonymous
-memory less LazyFree), the heap in RAM against the heap here: `pip
-install` of numpy and requests then `pip uninstall` 53.0 to 49.1 MB;
-django-16493's `pip install sympy` then its `rm -rf` 32.2 to 32.5; a
-venv made, `pip install requests` in it, and removed 21.5 to 19.6 (all
-4 KiB pages, the heap all on 4 KiB pages: 48.0, 31.5, 18.0). An idle
-shell 764 to 760 KB (busybox), 760 to 762 (python). /proc/meminfo's `Slab` is the room handed out,
+back: the heap's frames, never freed, would keep the 2 MiB pages they
+were in. /proc/meminfo's `Slab` is the room handed out,
 which the tests that catch the heap keeping what it frees subtract
-from `MemFree` (sysinfo's free RAM no longer sees the heap). The
+from `MemFree` (sysinfo's free RAM doesn't count the heap). The
 scratch frame an absorbed fault maps is a page of the heap's.
 
 Hot paths don't allocate: a syscall a program makes over and over (a
@@ -166,15 +144,13 @@ and freed after: `files.md`), a futex wait, `select`, a poll of a host socket, `
 and a page fault (but a shared file mapping's, or a private one's read
 of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
-what they borrow in place. An allocation on one would show as more
-guest instructions on the workloads measured before a change, and
-`--sample`'s profile names the function (`vmm.md`, "Profiling").
+what they borrow in place. An allocation on one shows as more
+guest instructions, and `--sample`'s profile names the function
+(`vmm.md`, "Profiling").
 
 The counts (and so the free lists) are outside the heap, at fixed
 places with room for their limits; they are reached through
-the direct map, so boot maps nothing for them (on the heap, mapping the
-lists' pages, when they had a table of their own, cost startup 4% in
-guest instructions). Each has room for
+the direct map, so boot maps nothing for them. Each has room for
 its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its freed frames'
 list; 4, a reference count less one, for each of RAM's frames, by its
 place past RAM's start, `frame::refs`, a freed frame's the next freed
@@ -184,8 +160,7 @@ nothing grows when a process frees GBs at once (a doubling would need a
 new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
 bytes (`IMAGE_VNODES_BYTES`) for each of the metadata's inodes. Left as the
 host zeroed it, every slot reads empty, and only pages of slots a vnode
-was made in are backed; on the heap, written at boot, it had been all of
-an idle shell's heap (552 KB on a SWE-bench django image).
+was made in are backed, so boot writes none of it.
 
 When RAM is all used, a program's page fault from user mode that can't
 get a frame (an anonymous page, a copy-on-write copy, a private
@@ -212,20 +187,14 @@ Guest RAM is `MAP_NORESERVE`, so `-m` can exceed what the host backs,
 and if the host runs out first, its OOM killer ends a process chosen by
 the whole host's load (not the same every run, and maybe another
 environment), where the guest running out ends this VM at the same
-instruction every run. Nothing yet makes `-m` the limit hit first (an open question): a conservative default (to
-decide now that files count against `-m`: ruff's build); a warning when
-`-m` exceeds physical memory and the host has no swap or zswap
-(`/proc/meminfo`); each environment in its own cgroup, `memory.max` at
-`-m` plus the kernel's and VMM's own and `memory.high` lower so the host
-reclaims and swaps this VM's cold pages first (e.g. `systemd-run --user
---scope -p MemoryMax=...` where the user's cgroups are delegated, else
-left to the harness, as Docker's `--memory` is). Data larger than
-memory: an image's files are clean file pages the host can drop and
-reread (no swap needed, and a read takes no guest frames); files a run
-writes are anonymous host memory, like tmpfs, so past the host's RAM
-they need the host's swap or zswap. To measure: a Python pass over an
-image file twice `-m`, and writing more than the host's free memory
-under zswap.
+instruction every run. Nothing in picobox makes `-m` the limit hit
+first: that is the harness's, as Docker's `--memory` is (each
+environment in its own cgroup, `memory.max` at `-m` plus the kernel's
+and VMM's own, e.g. `systemd-run --user --scope -p MemoryMax=...`).
+Data larger than memory: an image's files are clean file pages the
+host can drop and reread (no swap needed, and a read takes no guest
+frames); files a run writes are anonymous host memory, like tmpfs, so
+past the host's RAM they need the host's swap or zswap.
 
 RAM's size costs nothing measurable until it is used: a start, an idle
 environment's resident memory, a snapshot, a branch, and a checkpoint
@@ -234,14 +203,14 @@ instructions. What grows with `-m` is
 virtual only: the part of the kernel's tables RAM's frames fill (4 bytes
 a frame and 8 a 2 MiB page, 16 MiB at 16 GiB, backed as filled).
 What a larger `-m` does cost is the limit: past the host's memory over
-the environments running at once (62 GB here, four 16 GiB ones), the
-host's OOM killer, not the guest's, ends a run that grows.
+the environments running at once, the host's OOM killer, not the
+guest's, ends a run that grows.
 
 Untouched frames need no zeroing, and each end's freed ones are reused
 first, so the same run gets the same addresses. They carry a reference count,
 since fork shares them (its holders less one, so a new frame's is the
-zero the host gave it): 32 bits, as one page mapped 65,536 times wrapped a
-16-bit one, which then freed it while mapped.
+zero the host gave it): 32 bits, as a page can be mapped 65,536
+times, which would wrap a 16-bit count and free the page while mapped.
 
 ## The image's frames
 
@@ -252,14 +221,12 @@ each layer from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The
 boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
-pieces of every layer whole, and KVM then map them 2 MiB at a time (a 1.7 GB copy
-from the image 1.78 to 1.03 s, its EPT faults -74%). They cost host
-memory and address space: one cold SWE-bench trial left
-424 MB of its image's layers in the page cache where 4 KiB pieces left
-105 MB (about 4 times as much; shared by every VM that maps the layer,
-and evictable as any clean page cache); and the gaps between files
-(under 2 MiB a file: 1.39 GiB over a store of 129 images,
-56 MiB at most for one) are guest address space the host never backs,
+pieces of every layer whole, and KVM then map them 2 MiB at a time, with
+far fewer EPT faults. They cost host
+memory and address space: a 2 MiB piece of the page cache holds the
+parts of the layer nobody read too (shared by every VM that maps the
+layer, and evictable as any clean page cache); and the gaps between
+files (under 2 MiB a file) are guest address space the host never backs,
 reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
@@ -280,12 +247,10 @@ once written, and a deleted one gives nothing back. When RAM is all used, a writ
 `ENOSPC` (also a write's or truncate's copy that doesn't fit), where a
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a page
-table), so one may end the run: no task has needed
-such a step. An image file's vnode (`fs::Fs.image_vnodes`, by inode number, above)
+table), so one may end the run. An image file's vnode (`fs::Fs.image_vnodes`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
-name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a
-SWE-bench django image, where keeping all of them held 8.6 MB. A
+name (`find -ls`) leaves the directories' nodes alone. A
 vnode in the heap, its `Rc` counts with it, is 120 bytes, in the 128-byte
 class: it holds its `Stat` (24 bytes), not its whole image inode (32), and a
 body holds what of the rest it needs (`files.md`).
@@ -293,14 +258,8 @@ body holds what of the rest it needs (`files.md`).
 A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django
 image's: the few 4 KiB pages it touches in the kernel's part and at
-RAM's top (whole 2 MiB pages there made it 6 MB), however many files the image has
-(`an_idle_shell_is_small` boots one with 300,000). The kernel's tables
-at fixed bases cost it about 12 KB of the serving process's memory at 2
-GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
-pages of the guest's at 2 GiB): the tables no longer share pages
-(measured with a 2-byte count a 2 MiB page; its 8-byte record makes
-that table 8 KiB at 2 GiB, a 4 KiB page more where an idle shell
-touches both its ends).
+RAM's top, however many files the image has
+(`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
@@ -327,10 +286,8 @@ host makes each address from a count's index, within RAM, never the
 kernel's part (the call area's among it). One second is
 shorter than an agent's wait between commands, a model's turn being
 seconds, so an idle environment holds only what its guest uses. A
-command that touches again much of what was given back pays its faults
-(300 MiB touched after a give-back, 275 ms against 147 without), but
-agents' commands mostly don't: replaying real agents' episodes, their
-commands took the same time as with a longer delay (within 0.5%). A
+command that touches again much of what was given back pays its faults,
+but agents' commands mostly don't. A
 command's own wait under a second never gives back; one longer (a
 `sleep 2` within it) does, partway through.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
@@ -342,16 +299,13 @@ the idle wait's give-back goes back a frame at a time too
 its record's `head` through `FRAMES`, walked at most 512 links, each
 checked within the page (the guest's words: a bad list gives back only
 its own top page's frames), and given back with MADV_DONTNEED a frame
-at a time (600-760 us an idle wait with about 450 frames free, once;
-an idle python environment 572 to 448 KiB held, 1.9 MiB less after a
-python step). RAM's first 2 MiB, files' frames, is not walked: after a
-pip install and uninstall and at four tasks' ends it gave back nothing
-more. A run that reads its
+at a time. RAM's first 2 MiB, files' frames, is not walked: walking it
+gave back nothing more after a pip install and uninstall.
+A run that reads its
 stdin (`pbox run -i`) waits for its input in a POLL
 too, so it gives back as an environment does. The VMM frees
 the pages lazily (`madvise(MADV_FREE)`): the host takes them when it is short
-of memory, and until then a step reusing them costs no fault-in (a
-repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
+of memory, and until then a step reusing them costs no fault-in. They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
 overwritten whole (`zero` false): copy-on-write's copy, a private
@@ -366,8 +320,7 @@ host can't take back: resident less `LazyFree`; their host gives back at
 an idle POLL at once, and `a_wait_gives_back_after_its_delay` waits the
 1 s). Files' pages are at the
 other end from programs', so a long-lived file keeps no program's 2 MiB
-page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`;
-pip's did). Asking for memory needs no request: the host gives a
+page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
 
 A branch gives back first: fork shares the freed frames, and a lazily
@@ -380,10 +333,8 @@ replay's snapshot is saved too), drops every page counted free
 fresh page, one fault, not a copy. The pages in use stay shared, and
 while another holder shares a 2 MiB page (the environment branched, or
 a held snapshot) each copy's first write to it copies 4 KiB at a time,
-splitting the page in that copy: a toucher writing 256 MiB in a branch
-of a live environment or of a held snapshot split all 128 of its pages
-(`thp_split_pmd`), 613-620 ms, where in the VM never forked it kept
-them, 107 ms. A page with no other holder stays whole through a write:
+splitting the page in that copy (`thp_split_pmd`), several times
+slower than a write to a page no one shares. A page with no other holder stays whole through a write:
 `pbox branch <checkpoint>`'s branch, its snapshot gone, owns the pages
 the checkpoint was read into (`environments.md`).
 
@@ -458,11 +409,10 @@ mapping: Wine's; an address without either is not taken, a known difference from
 `MAP_32BIT` is ignored, logged as missing); `munmap`, `mprotect`,
 and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
-Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now
-0.1 s). An `mprotect` that makes VMAs alike joins them again
+Linux (malloc maps each big block, which would otherwise leave a VMA
+a block). An `mprotect` that makes VMAs alike joins them again
 (`mm::joins`): glibc's arenas grow a `PROT_NONE` reservation a chunk at
-a time, and eight Python threads allocating left 73 mappings more, now
-9; `PROT_NONE` keeps a page's frame in an entry not present (as
+a time, which would otherwise leave a mapping a chunk; `PROT_NONE` keeps a page's frame in an entry not present (as
 Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
 does; `mremap` (no flag but `MREMAP_MAYMOVE`: the others `EINVAL`, logged)
 shrinks a mapping, grows it in place, or moves its page

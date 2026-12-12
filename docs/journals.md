@@ -102,8 +102,8 @@ not necessarily where it went wrong; but a response must fit its call
 replay fails at it (the journal holds no hash of the output to compare).
 
 A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
-so programs pick the same code there (no second kind of CPU has
-replayed a journal yet).
+so programs pick the same code there (untested on a second kind of
+CPU).
 The table is fixed per `pbox` build, so the journal doesn't name it.
 
 The tests hold every run in the VM to more: each is recorded and

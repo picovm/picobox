@@ -99,7 +99,7 @@ fn main() -> u64 {
         efault(from),
         efault(into)
     );
-    // The programs that pass bad pointers (programs.md), each as it does:
+    // The programs that pass bad pointers, each as it does:
     // numpy 1.16's OpenBLAS asks for its CPU mask into NULL; Rust's
     // standard library probes statx with a NULL path; Chromium checks that
     // a page it made read-only is so by asking getrlimit to write into it,

@@ -3,8 +3,8 @@
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
 
-# The parallel front end: a clean build 18% faster, a kernel edit 1 s
-# slower. Its threads take the jobserver's tokens. Host
+# The parallel front end: a clean build faster, at the cost of a slightly
+# slower kernel edit. Its threads take the jobserver's tokens. Host
 # code and its build scripts and proc-macros alike: static linking is per
 # package (Cargo.toml's profiles; the Python binding, a shared library,
 # can't be), so one set of flags serves them all.
@@ -17,8 +17,8 @@ runner = "tests/data.sh"
 # to apply relocations, so their code needn't be position-independent (the
 # target's default), which costs size and GOT loads; rustc then links them
 # non-PIE too. Fat LTO (the test programs' too, as `lto` can't be a
-# package's profile setting): startup -0.90% guest instructions, a
-# kernel edit's rebuild about +1 s.
+# package's profile setting): fewer guest instructions, for a slower
+# rebuild after a kernel edit.
 [target.x86_64-unknown-none]
 rustflags = ["-Crelocation-model=static", "-Clto=fat", "-Cembed-bitcode=yes", "-Zthreads=8"]
 

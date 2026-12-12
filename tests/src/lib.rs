@@ -510,7 +510,7 @@ pub fn smaps(vm: &Vm) -> String {
     out
 }
 
-/// Where the tests' and the benchmarks' servers on the host listen, and a guest
+/// Where the tests' servers on the host listen, and a guest
 /// dials them: not the host's 127.0.0.1, which in the guest is the
 /// guest's own loopback (docs/network.md). Docker's bridge, docker0,
 /// where the host has it, as a container reaches its host; else the
@@ -565,7 +565,7 @@ fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
 /// environment is up; it must succeed (its errors shown). Its server, this
 /// process's child, serves the environment to the end, waited for by one
 /// thread for all (`reap`), so a stopped one is no zombie in a caller that
-/// starts thousands (the benchmarks); it ends with the thread that started it
+/// starts thousands; it ends with the thread that started it
 /// (PR_SET_PDEATHSIG), which must outlive its use.
 pub fn served(cmd: &mut Command) -> String {
     let mut child = cmd.stdout(process::Stdio::piped()).spawn().unwrap();
@@ -585,7 +585,7 @@ static REAPER: std::sync::Once = std::sync::Once::new();
 
 /// Waits for `SERVERS` as they end, looking once a second; one whose wait
 /// fails is no longer ours to wait for. One thread for all: a thread a
-/// server made every fork of a caller with thousands up (the benchmarks) copy their
+/// server made every fork of a caller with thousands up copy their
 /// stacks' mappings. Not waitpid(-1): it would take the children other
 /// threads wait for.
 fn reap() {

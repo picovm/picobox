@@ -39,8 +39,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | `network.md` |
 
 The files are flat; a call into another file names it (`wait::wake`).
-Imports, across the kernel, the VMM, the abi, the image, the CLI, and
-Style: a type is imported by name (`use crate::fs::Vnode`); a function
+Imports, across the kernel, the VMM, the abi, the image, and the CLI:
+a type is imported by name (`use crate::fs::Vnode`); a function
 is called through its module (`fs::lookup`), except a few small helpers
 (`would_block`, `copy_front`, `xorshift`), a crate root's own
 functions (abi's `read_head`), and the state
@@ -48,7 +48,7 @@ accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
 (`use picobox_abi::*`); and an inline path (`crate::fs::Vnode` written
 in the code) only breaks a clash of two names. The code doesn't follow
-it everywhere yet.
+it everywhere.
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Errno`, except the clocks
@@ -67,13 +67,10 @@ Shared kernel state is a table and a number where a thing's identity
 outlives its holders and something finds it by that identity (vnodes,
 processes, channels), and a counted reference (`Rc`) where its life is
 its holders (pipes, sockets, open file descriptions): there the count is
-the meaning, and `Rc` already keeps it (an object table counting holds
-by hand cost +181 lines). Existing types
-move to the right side when their code is next rewritten, not for their
-own sake.
+the meaning, and `Rc` already keeps it, where an object table would
+count holds by hand.
 
-Looked at from scratch and kept, so not
-reopened without a new reason: blocking by rewinding and retrying the
+Kept on purpose: blocking by rewinding and retrying the
 syscall (SA_RESTART needs the rewind anyway; a kernel stack or a state
 machine per blocked call adds an allocation or a second code shape to
 every syscall); VMAs beside the page tables (Go's and V8's reservations
@@ -219,62 +216,25 @@ What nothing checks, stated plainly:
   for LLVM, so a break is undefined behaviour the optimizer may act on.
 - The program's memory: a slice `user` hands out may cover memory no
   mapping allows, and two of one syscall may overlap (the rules above).
+- An `Fd`'s `Drop` (its record locks' release) calls `process()`, so no
+  fd is dropped while a `&mut` to its process or thread is held:
+  `end_process` closes its fds first and takes the process again after;
+  `begin_new_exec` closes them before taking either; a close from the
+  table takes it afresh.
 
 Where the code breaks the rules, each found by reading, none by a
-failure. Those that stand work as compiled because nothing the optimizer
-did with the pinned nightly happened to depend on the rule: luck, which a
+failure. Each works as compiled because nothing the optimizer did with
+the pinned nightly happens to depend on the rule: luck, which a
 compiler update or an inlining change could end, not a guarantee.
 
-- An `Fd`'s `Drop` (its record locks' release) calls `process()`, a new
-  `&mut` to the process and its thread. `end_process` dropped the
-  process's state (its `Files`) in place, inside the process that
-  `process()` then borrowed again, and used its own `&mut` after;
-  `begin_new_exec` closed the close-on-exec fds between taking its
-  thread and process and writing through both. Fixed: `end_process`
-  closes its fds first, while it is still live, and takes the process
-  again after; `begin_new_exec` closes them before taking either. (An
-  fd closed from the table itself, by `close`, `close_range`,
-  `close_on_exec`, or `install_at`, lives in the table's heap buffer,
-  outside the process, is out of its slot before it drops, and no
-  reference into the process or the table is used after: each fd's
-  close takes the table afresh, so no break.)
 - `paging::move_pages` (mremap) holds `unmap`'s walk's `&mut` to a leaf
   table while `entry_cursor` writes through another to the same table
   when the source and destination share it; the entries written are
-  others than those read, so no value cached is stale. Stands: one `&mut` at a time needs the moved entries buffered, an
+  others than those read, so no value cached is stale. Left so, as one `&mut` at a time needs the moved entries buffered, an
   allocation or a stack array per mremap on the path that moves a
   program's heap.
-- The space held across the VMA list's own changes: `brk`, `mremap`,
-  and `mprotect` held `mm()` while `insert`, `split`, `unmap`,
-  `find_gap`, or `is_free` took it again, and an insert may move the
-  list's buffer. Fixed: those are `Mm`'s methods, on the space the
-  syscall holds (`mmap` and `map_fixed` take it once too).
-- The scheduler's waiters held across a wake: `wake_some`'s retain held a
-  list of `Waiters.waiters` while a wake queued threads
-  through `enqueue`, which took `SCHED` again for the run queue; and
-  `send` and `next_runnable` held the task table across `enqueue`,
-  which takes it. Fixed: the run queue is an `Unchecked` of its own
-  (`Sched.candidates`), and those loops take the table afresh for each thread.
-- `after_syscall` held `SCHED` and its thread across `enlist`, which
-  took `SCHED` again and, sweeping a full list, read the table. Fixed:
-  `SCHED` is a `OneCpu`, its scalars `Cell`s and its lists `Unchecked`s
-  of their own, so a `&mut` reaches one list at a time, never the whole
-  of it; `enlist` works on
-  the table its caller holds (`live` reads the table it is given), and
-  `wait::begin` takes its thread again after it.
-- Two live `&mut` to the task table, `SCHED`, or a process at once:
-  clone held the table while `current()` took it again; switch held its
-  thread across `enqueue`; reschedule held the table and `SCHED` across
-  `fire_alarms`, `poll_blocked`, `next_runnable`, `switch`, and `idle_until_event`;
-  `fire_alarms` held the process list across `signal::send`; and
-  `end_process` held its process across `set_alarm` and across
-  `processes()`, which yields it too. Fixed: clone takes its thread from the table it
-  holds; `fire_alarms` takes each due pid from time.rs, holding nothing; the others use
-  what they hold before the call (reschedule reads `SCHED`'s cells
-  before them, `end_process` a copy of its pid and its own exit,
-  switch its thread, enqueued last) and take the state again after it.
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
-  Stands: sound only while each syscall reads its inputs
+  Sound only while each syscall reads its inputs
   before it writes its outputs, a habit, not a check.
 
 Pipes, sockets, and open file descriptions are no static's: their
@@ -348,7 +308,7 @@ protocol not there (`EAFNOSUPPORT`; netlink's other protocols and types
 `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel writes its console only
 when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
-for `pbox run --console`, the benchmark runners, and the tests; otherwise
+for `pbox run --console` and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The console
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,
 and past them logs each line every time it comes), so

@@ -387,7 +387,7 @@ link()";
 
 /// /proc/self/maps' listing is made at the open's first read, not at the
 /// open: chromedriver's thread that forks Chrome opens it and closes it
-/// unread (`programs.md`), so 200 such opens among 500 mappings cost what
+/// unread, so 200 such opens among 500 mappings cost what
 /// 200 of /proc/version do; and read after 10 more mappings, it has them.
 #[test]
 fn an_unread_listing_is_never_made() {
@@ -1205,7 +1205,7 @@ fn a_large_stdin_leaves_its_server_no_bigger() {
 }
 
 /// Environments started with `served` and stopped leave no zombie behind:
-/// a long-lived caller (the benchmarks, starting thousands) would fill its process
+/// a long-lived caller starting thousands would fill its process
 /// table with them otherwise.
 #[test]
 fn stopped_environments_leave_no_zombie() {
@@ -1222,7 +1222,7 @@ fn stopped_environments_leave_no_zombie() {
 }
 
 /// The servers `served` started are waited for by one thread, not a
-/// thread each: the benchmarks, with thousands up, forked slowly with their stacks.
+/// thread each: a caller with thousands up forked slowly with their stacks.
 /// A thread is named as the one that started it (comm, cut to 15 bytes),
 /// so the threads named as this test's are its own, the reaper perhaps
 /// among them.

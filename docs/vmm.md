@@ -7,7 +7,7 @@ boundary: whatever the guest does, it reaches the host only through those
 hypercalls and that halt, the first of the three interfaces (`design.md`): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
 above them are `running.md`'s and `environments.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
-the tests, and the benchmarks need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`; live.rs's `Live`, `Net`, `HostIo`, `Input`), so the
+and the tests need (`Vm`, `Responder`, `Exit`, `Ran`, `Then`, `VmState`; live.rs's `Live`, `Net`, `HostIo`, `Input`), so the
 boundary's interface is the one `picobox-host` sees. Responding to the guest's calls
 live, stdin and the network, is the VMM's too (`picobox-vmm/src/live.rs`), what a
 `HostIo` of the host's gives it aside. Its code:
@@ -65,14 +65,12 @@ port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `CallArea` at
 `HYPERCALL_AREA`'s start in the kernel's first GiB, is a request area (a `Request`
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
 less the request's head, a `Response` head and its data): 512 KiB, all of
-`HYPERCALL_AREA`, so a larger call moves the layout. 256 KiB, not 64: one
-stream 18.7 to 21.8 Gbit/s guest to host, 24.8 to 36.7 host to guest. The guest puts a request in the request area and
+`HYPERCALL_AREA`, so a larger call moves the layout. 256 KiB, not 64, so
+a stream moves more bytes a call, in both directions. The guest puts a request in the request area and
 writes its length to the port: one VM exit, and when the write completes,
 its response is in the response area, which only the VMM writes. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
-whose instruction it decodes and emulates first, so a call costs about a
-sixth less (measured on a Xeon Silver 4314: 2.91 µs a call
-against 3.46, 16%; a fifth on the Haswell it was first measured on). Not
+whose instruction it decodes and emulates first, so a call costs less. Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
 
@@ -236,7 +234,7 @@ yet (-EAGAIN) the reader waits on CONTROL as on a socket, and a POLL
 listing CONTROL polls `HostIo::stdin_fd` (a live environment's listening
 socket, `pbox run -i`'s fd 0), so while it waits the guest runs on, and
 its memory is given back once idle. A live environment stops after a RECV on CONTROL
-it responds to with -EAGAIN; poll says stdin is always readable (not yet fixed).
+it responds to with -EAGAIN; poll says stdin is always readable (not fixed).
 A LISTEN crosses only its port: the host listens at the environment's address, or
 answers `EACCES` with `--no-publish` (at most 64 a VM, `MAX_LISTENERS`, a
 listen past them `EMFILE`), and an ACCEPT on it
@@ -326,8 +324,8 @@ the request area, then `hypercall`, a stop gone on from as
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a POLL waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `picobox-vmm/tests/fuzz/found` (the inputs that panicked the
-VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
+found is kept in `picobox-vmm/tests/fuzz/found` (inputs that panicked a VMM
+without `decode`'s checks, and a corpus covering what the target reaches),
 which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
 `decode` and refuse each field out of its range, and `lib.rs`'s
@@ -413,8 +411,8 @@ PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's but L3, unshared,
 listed in leaf 4 and by descriptor in leaf 2 too, L3 24 MiB and 24
 ways in both (descriptor 0xec, the nearest to a Haswell's 25 MiB and
 20; glibc's twelve cache queries then find every cache in leaf 2 and walk leaf 4
-for none: 22 CPUID exits a glibc exec, against 55 with leaf 2 as 0xff
-alone (measured with Ubuntu 24.04's `/bin/true`),
+for none, so a glibc exec takes fewer CPUID exits than with leaf 2 as 0xff
+alone,
 and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the direct map's, which the kernel's first GiB, the most RAM and the most image fit in). Hosts are assumed at least that recent, Intel's Core since Haswell
@@ -514,8 +512,8 @@ reason names too),
 maps it 2 MiB at a time, only where the file's offset and the guest's
 and host's addresses agree modulo 2 MiB (`-m` rounds RAM up to whole
 2 MiB pages, so RAM's map whole too; `memory.md`'s "The image's frames" has what it saves and
-costs). A host with `kvm.nx_huge_pages=Y` (this one's: the iTLB
-multihit mitigation, on Cascade Lake) has KVM split a 2 MiB mapping the
+costs). A host with `kvm.nx_huge_pages=Y` (the iTLB
+multihit mitigation, on CPUs it affects, such as Cascade Lake) has KVM split a 2 MiB mapping the
 guest executes from back to 4 KiB pages, so programs' code in the image
 stays at 4 KiB; data read from it doesn't. The
 host allocates only what is touched: the image's pages load on first
@@ -532,23 +530,14 @@ cache. The kernel's tables, in its first GiB, have room for the limits
 read-write host mapping, are one KVM memory slot, and the image
 another, read-only, from `META` to the layers' end, registered at boot
 and again by
-`VmState::resume`; each costs about 30 us (under strace, 23
-to 65, ten starts at load ~7: a slot's registration waits out an SRCU
-grace period, below).
-
-A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
-with KVMGT (Intel GPU virtualization), which keeps two bytes for each
-page of every slot, so a start pays for the slots' size. On Linux 7.0 too a slot's cost grows with its size, less: about 20 µs
-a small one and 52-55 µs at 128 GiB (measured on a Xeon
-Silver 4314, cores 32-47, the performance governor: the slot ioctls'
-time a start by `strace -T`, medians of 30-40 rounds, 40-43 µs for two
-slots, 78 for four with the two extra 1 GiB each, 83 at 8 GiB, 144 at
-128 GiB, on a build with dummy slots), much of it an SRCU grace
-period KVM waits out, asleep, with the callback on CPU 0.
-The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
-a grace period too, which SRCU expedites on a VM that has had none (about
-40 µs); set after the slots, it waited a normal one, 4.0 ms of every
-start (median of 30).
+`VmState::resume`; each costs tens of µs, much of it an SRCU grace
+period KVM waits out, asleep, so two slots, not one a layer. A slot's
+cost also grows with its size, the more on a kernel built with KVMGT
+(Intel GPU virtualization, as Ubuntu 24.04's stock 6.8 is), which keeps
+two bytes for each page of every slot. The MSR filter goes in before the
+slots: `KVM_X86_SET_MSR_FILTER` waits out a grace period too, which SRCU
+expedites on a VM that has had none; after the slots, it would wait a
+normal one, milliseconds of every start.
 
 The kernel's file holds boot page tables at `BOOT_PAGE_TABLES`, in its slot past `_start`'s page (constant bytes, picobox-kernel's `paging::boot_tables`, so the VMM writes none and every VM shares the pages its kernel never writes), that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)

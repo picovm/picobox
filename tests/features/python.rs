@@ -1,5 +1,5 @@
 //! The Python binding against live environments: each call, with
-//! the cases pbox.py's old cross-client test had (stdin, escaped arguments, a
+//! the cases that matter to a client (stdin, escaped arguments, a
 //! directory, a user, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
 //! indexes rising, a replay at an index, a counted exec), and an environment's end
 //! with the Python process that started it.

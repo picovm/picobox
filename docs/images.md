@@ -20,12 +20,12 @@ The registry's files (manifests, configs, and layers, as served and named
 by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
-an OCI layout's index.json, which a run's lookup had to search as text);
+an OCI layout's index.json, which a run's lookup would search as text);
 our layers (blocks and changeset) are one per layer blob. A pull and a
 load convert each layer as they read it (`oci::store_blob`), its bytes
 through the digest check and the converter together, and keep its blob
-only if the converter refuses it (one write an image, not two; a
-SWE-bench image's store 2.60 GiB, not 3.56). A stream's media type is
+only if the converter refuses it (one write an image, not two, and a
+smaller store). A stream's media type is
 in a manifest that may come after it (`docker save` writes the blobs
 first), so a blob is taken for a layer by its look, gzip or a tar's
 `ustar`; one of another look (a pre-POSIX tar; a zstd layer, which
@@ -80,7 +80,7 @@ every image, and `gc`.
 
 `oci` (picobox-host/src/oci/) pulls and resolves references with its own client
 (`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
-where most images the benchmarks use are, GitHub's (`ghcr.io`, which
+where most agent benchmarks' images are, GitHub's (`ghcr.io`, which
 has AppWorld's), and
 registries that let anyone pull without a token (Microsoft's,
 `mcr.microsoft.com`, which has Playwright's). It
@@ -119,9 +119,9 @@ manifest and a provenance attestation (platform unknown/unknown, its
 one layer in-toto JSON): `manifests[0]` names that index, and the load
 takes its linux/amd64 manifest, as a pull does (`oci::amd64`), the
 attestation's blobs left for `pbox gc`. Other registries, and logins to
-them, wait until a benchmark needs them.
+them, are not supported.
 
-Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
+Docker Hub limits anonymous pulls (429s); a login
 lifts that. The token is asked for with the login `docker login` saves
 in `~/.docker/config.json` (`registry::docker_hub_login`), if it is there:
 its `auths` entry for `https://index.docker.io/v1/`, whose `auth` is
@@ -159,8 +159,7 @@ converted. The VMM never parses a layer, nor the metadata. The formats
 between converter and kernel, which are one build, so they have no magic
 or version. Every file starts on a page boundary of the blocks and has
 its pages to itself (zeros after it), so its pages map straight into
-programs (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a
-SWE-bench image 2.79 to 2.86 GiB); the blocks' first page is empty, so
+programs (a few percent more bytes an image); the blocks' first page is empty, so
 they are never an empty file (mmap maps none). The changeset is the
 builder's own tree, serialized by serde as JSON: an object of each
 normalized path (the root is `""`) and its node, its kind (a file's
@@ -168,11 +167,9 @@ place and length in the blocks and its id, which hard links share; a
 directory's opaque and implied markers; a symlink's target; a device's
 number; a whiteout), mode, uid, gid, and mtime; so a path, a symlink's
 target, or a hard link's that isn't UTF-8 fails the conversion, saying
-so (none does yet: every path and link target of the
-112 benchmark images then converted or convertible, 418 layers
-and 1,308,524 entries, was UTF-8). It is written before the blocks are
-put in place, so blocks there are a layer converted. The
-largest, the SWE-bench conda layer's (167,534 paths), is 35 MB.
+so (rare). It is written
+before the blocks are put in place, so blocks there are a layer
+converted.
 
 `store::converted_layers` opens an image's layers if all are converted
 (`pbox`'s, which converts nothing: `store::local` for `pbox run`,
@@ -219,7 +216,7 @@ and an
 inode (32 bytes) its `Stat` (24 bytes, the one the kernel's vnodes keep):
 its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
-after the inodes; an image has 12 to 40, the 64 stored on the test host), link count, mtime (in ns, as the kernel keeps it: tar's
+after the inodes; an image has a few dozen), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and a directory's one parent (`parent`, which the host's `Meta::walk`
 follows for `..`; 0, no inode, for anything else; the kernel's vnodes
@@ -300,8 +297,7 @@ names; images share layers), and the files a killed write left beside
 their place (`.tmp<pid>-<n>`, once old and not locked: a write keeps its
 file young, and a pull's or conversion's holds its file's lock however
 long it stalls). Older versions' directories, and `tree/` (the metadata's in an
-older layout), go whole only with a bare `pbox gc`: they are every image's (a
-harness's `gc <image>` once took a shared store's, 21.3 GiB), so a
+older layout), go whole only with a bare `pbox gc`: they are every image's, so a
 harness's per-image eviction never runs one;
 a bare `pbox gc` also removes the records (`<name>.json`) in `run/` whose
 servers have gone, and the API sockets beside them or beside none, by the
@@ -311,7 +307,7 @@ its journal)
 own; `running.md`), every step cache in `builds/cache/` but its own
 build's (`running.md`), and every kernel in `kernel/` but its own build's.
 Each pbox build that runs writes its kernel there once, about 360 KB
-(`picobox_host::kernel`; 381 of them, 143 MiB, on one store). Removing another build's is safe: a VM keeps its mapping
+(`picobox_host::kernel`). Removing another build's is safe: a VM keeps its mapping
 and its process the open file, a checkpoint maps the kernel of the
 build that restores it, and that build's next run writes its file
 again (within `GRACE` of that write, gc leaves it, below). A
@@ -325,8 +321,8 @@ before the gc stays while younger than `store::GRACE` (10 minutes, by
 its mtime; git gc's grace for loose objects): `pbox build` stores a
 step's layer before the step names it, and a pull or load its
 blobs before naming the manifest, so an eviction beside them (a
-harness evicting each task's image beside another's builds) took a
-layer a build then missed ("a blob of its image is gone"). Every file
+harness evicting each task's image beside another's builds) would take
+a layer a build then misses ("a blob of its image is gone"). Every file
 is written aside and put in place, so its mtime is its last write; a layer
 stored again (the same layer, a rebuild) makes the one there young.
 What a name reached until this

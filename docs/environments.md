@@ -48,10 +48,10 @@ does; without, it lives until it is stopped. The child lets go of the terminal a
 once, since harnesses read `docker run -d`'s output until it closes: its
 stdio /dev/null, in a process group of its own (a Ctrl-C or a hangup to
 its starter's group misses it; not a session, which with Linux's
-scheduler autogroups held about 1 KiB a host CPU, 64 KiB on a 64-CPU
-host; so the servers one session starts share its CPU share),
+scheduler autogroups would cost host memory for each host CPU; so the
+servers one session starts share its CPU share),
 and before booting closes every other fd it inherited (those without
-close-on-exec: a caller's flock'd lock stayed held as long as the
+close-on-exec: a caller's flock'd lock would stay held as long as the
 environment lived) (with `--console`, the kernel's console goes to `run/<name>.console` beside it; `--trace`,
 a line per syscall from outside the guest, is for `pbox run` and `pbox
 replay`, and refused with `-d`, as `--sample` and `--stat` are: replay a daemon's journal with `--trace` instead;
@@ -118,12 +118,11 @@ arguments and the variables to add (`pbox exec -e`'s, the binding's `env`), each
 NUL-ended, the message's length their bound: no
 escaping, as no shell parses it (a NUL in an argument is EINVAL at the
 client, as execve can't pass one). No command waits for the image's.
-Each command is a vfork'd child (`SPAWN`; fork took more instructions)
+Each command is a vfork'd child (`SPAWN`; a fork costs more instructions)
 in a session and process group of its own (setsid), its fds 1 and 2 init's, the stdout and
 stderr channels, its output and errors apart, as `docker exec` keeps
-them (a harness that wants them merged merges them: mini-swe-agent on
-its side, our SWE-bench runner in the command, as SWE-bench's evaluator
-needs). Its stdin is a pipe of its own, which init fills from `STDIN`
+them (a harness that wants them merged merges them, on its side, as
+mini-swe-agent does, or in the command). Its stdin is a pipe of its own, which init fills from `STDIN`
 messages as the command reads, an empty one its end, so a job an
 earlier command left holding its stdin reads its end, never a later
 command's. Init says each STDIN taken (an empty STDIN of its own, on
@@ -200,10 +199,10 @@ it raw), and
 fails as docker's, "the input device is not a TTY", exit 1, with stdin
 no tty. Keystrokes are
 STDIN messages, journaled as any input, so a terminal's session
-replays. A request on the API socket is a step of 0.53 ms (`true`), where a
-`pbox exec` process is 1.8, most of the difference pbox's own exec to
-main: a harness that keeps one connection, as the
-Python binding (below) does, saves about 1.3 ms a step over one that
+replays. A request on the API socket is a step of well under a
+millisecond (`true`); a `pbox exec` process adds pbox's own exec to
+main, so a harness that keeps one connection, as the
+Python binding (below) does, saves that each step over one that
 runs `pbox exec` per step. So a command is the VM's stdin
 and its output the VM's output: `--journal` journals an environment like
 any run, and `pbox replay` replays it with no server at all.
@@ -257,7 +256,7 @@ it, refused, removes both and fails as one for a name that isn't there
 ("no such environment"); `pbox ps` removes them too, and a bare `pbox
 gc` sweeps those (`images.md`); its console stays, the
 evidence of what killed it. The VM's teardown
-(KVM's, 15-20 ms) comes after the answer, as `pbox run` exits before
+(KVM's, some milliseconds) comes after the answer, as `pbox run` exits before
 it: for those milliseconds the stopped VM's memory is still the host's
 (no other VM's: each is its own process's). So stop's answer means the name is free, the socket gone and the journal
 whole, not that the process has exited: a caller that needs that waits on
@@ -300,14 +299,13 @@ before, above), so the client streams its stdin
 while the replies come) and no exec's stdin is held whole; an exec with
 no input (`Env::exec`'s none: `pbox exec` without `-i`, the binding's
 with no stdin) sends the empty STDIN with its EXEC, and makes no
-thread (one cost a warm exec of `true` a third: 196 to 133 µs). A message
+thread, a large part of a short exec's cost. A message
 past `MOST_STDIN` ends the command as a hangup does. Nor is it kept after: a
 command whose messages, from the client or to the guest, grew a buffer
 past `MOST_STDIN` (a large stdin, or a large EXEC) ends with both
 buffers let go and glibc's free heap trimmed (`malloc_trim`), so an
-upload leaves the server no bigger (8 MB through `exec -i`: +120 KiB of
-its own memory, +376 when it kept them). A smaller command's buffers
-stay: a trim each cost the next exec 5 us. The server watches
+upload leaves the server no bigger. A smaller command's buffers
+stay, as a trim each time would slow the next exec. The server watches
 the client while its command runs (`watch`, in the one epoll it keeps
 for every command's client, `command_wait`, so an exec opens no fd): for
 more while the client writes and init has taken its last STDIN, else
@@ -354,8 +352,7 @@ request's are, and `pbox run -d --name` frees a gone one's name so.
 Listing must not touch a guest's journal, which is why there is no
 status request on the API socket, and the listing never connects
 to one: a connect wakes a waiting guest and writes to its journal
-(measured: two responses for each listing, which moved indexes and
-broke the tests that fill a journal's FIFO exactly). `pbox ps` (`ls`
+(two responses for each listing, which would move its indexes). `pbox ps` (`ls`
 too) prints them oldest first, a line each: its name, image, memory,
 and address, and a copy's `from <source> at <index>`, its source there
 or gone; `pbox ps --json` prints a record a line,
@@ -411,7 +408,7 @@ command, the journal holding that response as any.
 Asked for while a busy job runs, the request wakes init's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 10 ms of
-virtual time (1,000 syscalls) each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save_cpu`) and forks the host process:
+virtual time (1,000 syscalls) each. `serve` reads the vCPU's state (`Vm::save_cpu`) and forks the host process:
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
@@ -425,7 +422,7 @@ the original's, since a connection can't be in two places: the copy's
 `Net` responds with `ECONNRESET` for them, and a wait finds them ready at once.
 Its listeners are its own again, at an address of its own, before it
 resumes (`network.md`; with `--no-publish`, the original has none on the host).
-This is decided, and it is what every
+This is what every
 other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends): a program
 that wants the network again reconnects, so a branch point should sit
@@ -453,14 +450,13 @@ client reads to its end. Each copy is a branch as above, its journal a
 branch of the original's at the same index. If fewer names come than
 were asked for (a fork failed, which ends the loop, or a copy did), the
 client stops those that came, and the branch fails; none asked for is
-refused before the ask. Of each copy only its fork is the original's,
-about 0.15 ms; the pause and the resume are once a batch: 64 copies of a warm Python
-environment are ready in 14 ms on 15 cores (73 ms on one), and 1,000 in
-0.33 s (2.3 s on one).
+refused before the ask. Of each copy only its fork is the original's;
+the pause and the resume are once a batch, so the copies' setup runs
+on as many cores as there are.
 
-Costs (on Linux 7.0): the original's `fork` copies
+Costs: the original's `fork` copies
 page tables (guest RAM is in 2 MiB pages, so they are few), and the copy
-is a new KVM VM and vCPU, ready in 1-3 ms. The price comes
+is a new KVM VM and vCPU, ready in milliseconds. The price comes
 after: the first write to a shared page copies it, 4 KiB at a time, in
 the original as in the copy; reading costs nothing extra. So a copy
 costs what it writes, and an original that only serves as a template,
@@ -570,7 +566,7 @@ written into or cut, as a restore kept for branching maps its pages
 child answers `t` and its path, writes the checkpoint into it, answers
 `w`, and exits (`write_checkpoint`), so
 the bytes go once, from the snapshot's memory to the file; and an
-environment checkpointed goes on after the ~1 ms its snapshot takes,
+environment checkpointed goes on after the millisecond or so its snapshot takes,
 having dropped its free memory before the fork, as for any snapshot
 (`memory.md`).
 The child finds the pages with `PAGEMAP_SCAN` (Linux

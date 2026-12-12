@@ -207,7 +207,7 @@ find, and its poll reports them as the host's socket does (`POLLERR`,
 which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
 Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
 `live.rs`'s `NODELAY`), as nearly every client sets it: with it on,
-the second of a request's two writes waited 40 ms for the first's
+the second of a request's two writes would wait 40 ms for the first's
 delayed ACK, and a program's own options never reach
 the host's socket.
 Options are accepted, changing nothing, but kept, each logged as
@@ -461,8 +461,8 @@ Docker's routes (its gateway 172.17.0.1; each line's padding to 127
 characters left out), which `route -n` and `netstat` read.
 
 A socket's ioctls of devices (`netdev.rs`'s `device_ioctl`) answer for
-the same two, those the JDK's `NetworkInterface` asks (Gradle's, in
-`programs.md`): `SIOCGIFCONF` lists lo's and eth0's names and IPv4
+the same two, those the JDK's `NetworkInterface` asks (Gradle's):
+`SIOCGIFCONF` lists lo's and eth0's names and IPv4
 addresses, a struct ifreq each, as many as fit whole in the buffer
 (with none, NULL, the length all take); and of the interface an ifreq
 names (`ENODEV` for another), `SIOCGIFFLAGS` (lo up, loopback, running;

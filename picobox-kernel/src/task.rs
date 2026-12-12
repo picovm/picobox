@@ -581,7 +581,8 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// struct rusage: no usage counted (the benchmarks count instructions).
+/// struct rusage: no usage counted (the host counts the guest's
+/// instructions instead).
 pub fn getrusage(usage: u64) -> Result<u64> {
     user::write_struct(usage, &NO_USAGE)?;
     Ok(0)

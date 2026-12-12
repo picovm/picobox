@@ -155,8 +155,8 @@ beside its `Run`, the slice's start, and the signal and alarm check
 | Reason | When | Then |
 |---|---|---|
 | Yield | `sched_yield` | the others first; alone, it waits up to `YIELD_WAIT` (`sched::idle_until_event`) for the host channels others await, that time passing |
-| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so a poller spinning for another's write ran out its slice each handoff: LMbench's `benchmp` child, polling its pipe for its parent's bytes, reran its setup 263 times a process of `lat_mem_rd 64m` against 5 natively (`handoff.rs`: up to 995 polls a handoff before, one after). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
-| Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::futex_wake`; every other wake leaves the waker running) | as Yield, the woken first: without it, a waker that computes on without syscalls kept them waiting, and node ran twice the instructions, its optimizing compiler's thread never getting to run |
+| Idle | a `poll`, `select` or `epoll_wait` (and their `p` forms) with a zero timeout found nothing ready, another thread queued (`sched::yield_if_others`) | as Yield. A pipe write doesn't yield to the reader it wakes, so without this a poller spinning for another's write would run out its slice each handoff (LMbench's `benchmp` child, polling its pipe for its parent's bytes; `handoff.rs`). A lone poller goes on, as a yield with nothing else to run would wait `YIELD_WAIT` (`handoff.rs` times 100 such polls); a thread queued that can no longer run (it exited) makes the poller wait it once |
+| Handoff | it woke a futex waiter (`FUTEX_WAKE`: `wait::futex_wake`; every other wake leaves the waker running) | as Yield, the woken first: without it, a waker that computes on without syscalls would keep them waiting (node's optimizing compiler's thread would never get to run) |
 | Block | it can't go on: waiting, or exited | the next that can, or `idle_until_event` until one can |
 | Slice | 10 ms of virtual time (`SLICE`: 1,000 syscalls, or emulated rdtscs and rdtscps, at 10 µs each: `after_rdtsc`) since the host channels were last looked at | a look, without waiting, at the host channels blocked threads await (`sched::poll_blocked`), then the next thread, as Linux would preempt it |
 | Signal | a signal it doesn't block, or an alarm, is due | it goes on, and `signal::deliver` acts |
@@ -182,8 +182,8 @@ the next thread whenever a signal kills the current one, in a loop.
 
 The slice is what lets a stuck reader's writer run:
 tox's output readers loop on `select` of a pipe at its end, which returns
-at once, and its main thread waited forever to see the command exit
-(SWE-bench's sphinx tasks run their tests through tox). The look is
+at once, and without the slice its main thread would wait forever to
+see the command exit (SWE-bench's sphinx tasks run their tests through tox). The look is
 what lets a live environment's next command (and a branch's or a
 snapshot's request) in beside a busy job, so the slice is the virtual
 time since the last look, whichever threads spent it: threads
@@ -289,7 +289,7 @@ checks only that it is in no group but its own).
 may take an id it doesn't already have, so a process that dropped all
 three can't come back: apt drops to `_apt` and checks that. `execve` of
 a set-user-ID file makes its owner the effective uid (sudo, run by a
-user, checks it is root: TUA-Bench's 106), and every exec makes the
+user, checks it is root), and every exec makes the
 saved uid the effective one, as POSIX's exec does; a set-group-ID file's
 group isn't taken (logged as missing), no program having needed it. The
 new program's aux vector has the ids as exec left them, and `AT_SECURE`

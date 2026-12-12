@@ -129,8 +129,8 @@ branching simple, while running unmodified images.
 ### Clean-slate kernel–VMM co-design: a kernel we own, behind a deviceless boundary
 
 The guest kernel implements Linux's syscalls as programs need them, and
-returns `ENOSYS` (logged once) for the rest; which come next is driven
-by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-bench). It is not the
+returns `ENOSYS` (logged once) for the rest; which it implements is
+decided by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-bench). It is not the
 security boundary: it trusts the program (its pointers are used
 unchecked, a bad one's fault absorbed for EFAULT: `kernel.md`), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
@@ -377,12 +377,9 @@ frames, and the file system the guest sees is the image plus its own
 writes, in its memory, which branches with it. Files' new pages and
 copies are RAM's, so `-m` bounds programs and files together, as
 Docker's memory cgroup counts tmpfs and the page cache (rather than a
-disk of its own, whose large KVM slot cost most of a start on Linux
-6.8). Hard links are common: a SWE-bench task makes
-about 6,766 at the median, as the uv Harbor's adapter adds links
-packages from its cache, so `link` must be cheap; how often a task
-renames a directory of the image, the costly case for a RUN's layer (`pbox build`),
-is unmeasured.
+disk of its own, whose large KVM slot would cost most of a start on
+Linux 6.8). Hard links are common (uv links packages from its cache),
+so `link` must be cheap.
 
 ### Docker's interface, kept outside the kernel
 
@@ -431,7 +428,6 @@ loopback address (none with `--no-publish`).
 | `running.md` | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
 | `environments.md` | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
-| `programs.md` | what programs depend on: a selection of the Linux behaviors named programs needed, and whether it is specified, documented, or undocumented | |
 
 ## Limits
 
@@ -500,17 +496,14 @@ with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first).
 The host runs Linux
 6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
-6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `pbox
+6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images need: `pbox
 run --console` shows each missing one once (and each missing `/proc` or
-`/sys` path), and runs of real tasks against docker say which come
-next.
+`/sys` path).
 
-Decided, and not reopened without a new reason:
+Choices that bound what picobox protects:
 
-- **Secrets** are to stay on the host, which would make authenticated
-  requests for the guest, journals recording placeholders; this is not
-  built. Today a journal records every command, `exec -e` values (an API
-  key) included, and every network response.
+- **Secrets are journaled**: a journal records every command, `exec -e`
+  values (an API key) included, and every network response.
 - **A guest's network is the host's, unfiltered**: the VMM dials every address a guest
   names as it is, on the host's own sockets, as pbox's user. What the
   host does for a guest is those socket calls (the VMM's `live.rs`,
@@ -524,7 +517,7 @@ Decided, and not reopened without a new reason:
   from a Docker container with no firewall. Not the host's 127.0.0.1: a
   guest's loopback is its own, which its kernel answers and never sends
   out; a kernel taken over could still ask the VMM for the host's
-  loopback, which nothing refuses now. A host that runs untrusted code
+  loopback, which nothing refuses. A host that runs untrusted code
   firewalls what it must (a network namespace, egress rules for pbox's
   user).
 - **The VMM is not confined** (no seccomp filter, no jail;
@@ -537,9 +530,8 @@ Decided, and not reopened without a new reason:
   output could be printed by any process that read its nonce. Guest
   userspace is trusted, so nothing more is built for the output.
 
-Not now, beside what is out of scope above: multiple vCPUs;
-`timer_create`; budgets in guest instructions; lazy or shared image
-layers; an OCI runtime shim; re-grading recorded episodes; a journal
-replayed on a second kind of CPU; sandboxing the importer; an outside
-compatibility suite (LTP, gVisor's syscall tests: traces of agent tasks
-rank what to support instead).
+Not supported, beside what is out of scope above: multiple vCPUs;
+`timer_create`; lazy or shared image layers; an OCI runtime shim; a
+journal replayed on another kind of CPU. The importer is not
+sandboxed. What to support is ranked by traces of agent tasks, not by
+an outside compatibility suite (LTP, gVisor's syscall tests).

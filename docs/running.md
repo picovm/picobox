@@ -20,9 +20,8 @@ local` for an image not here whole (`store::local`: not named here, or
 with a layer not converted), then goes on: as `store::image`, it pulls
 an image not named here, else converts the layers whose blobs a load
 or a build left, pulling nothing. So a start of an image here
-is one exec, as before, and the process a guest talks to links no TLS,
-HTTP, archive or build code: 2.60 MB of text, against 5.50 MB
-for the two in one, and a start and a branch no slower. The tests' `pbox` is the artifact
+is one exec, and the process a guest talks to links no TLS,
+HTTP, archive or build code: about half the text of the two in one. The tests' `pbox` is the artifact
 dependency's, which cargo keeps apart from `pbox-images`: both are
 hard-linked into one directory (`picobox_tests::pbox`).
 
@@ -45,19 +44,19 @@ not in it), the
 environment (the image's, each `-e K=V` setting K; init adds Docker's
 defaults: below), and the working directory, which the boot block
 passes to the kernel (created if missing). Destroying a VM takes
-about 10 ms (KVM waits for RCU grace periods), so `pbox run` exits
+milliseconds (KVM waits for RCU grace periods), so `pbox run` exits
 first: a child inherits the VM and tears it down once every thread of
 `pbox` is gone (a pidfd of it; on Linux 6.x a pidfd of a process is
 readable once its whole thread group has exited, and KVM's huge-page
 recovery thread is in that group: were the child gone before it,
 `pbox`'s exit would wait out the teardown). The child runs at
 `SCHED_IDLE` on any core its cgroup allows, not only `pbox`'s, whatever
-`taskset` or `numactl` pinned `pbox` to: a timed run is pinned to one
-core, and under a loop of runs the children piled up there.
-The child shares `pbox`'s memory (`CLONE_VM`; a fork copied guest
-RAM's page tables, 2 ms), and `pbox` closes its stdio before making
+`taskset` or `numactl` pinned `pbox` to, so a loop of runs pinned to
+one core doesn't pile the children up there.
+The child shares `pbox`'s memory (`CLONE_VM`, so no copy of guest
+RAM's page tables), and `pbox` closes its stdio before making
 it, so a harness reading the output until it closes doesn't wait out
-the teardown (`busybox echo` takes 5 ms end to end).
+the teardown.
 
 The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
@@ -84,8 +83,8 @@ part in it. The fields, in order:
   for a while reads `multiplexed` (JSON `null`, so a measurement
   fails rather than keep it), never a scaled or short number (a
   pinned one would read nothing once it lost its counter). It is opened
-  only under `--stat`: opening and reading it cost a cold `pbox run
-  true` about 28 us, 1.6% of its 1.7 ms.
+  only under `--stat`, as opening and reading it adds to a short run's
+  time.
 - `branches`: the guest's branches retired
   (`profile::BRANCHES`, perf's `branches:G`), by a counter opened as the instructions' is, and
   unavailable where it is. Branches repeat exactly from run to run, the
@@ -236,10 +235,8 @@ from its stdin into the directory, each an ordinary EXEC, its
 cancellation and errors an exec's. What goes in is a command's stdin,
 so the journal keeps it (a large upload, a large journal); what comes
 out is output, not kept. The command reads its stdin straight from the
-VM's, in large pieces (50 MB, 1 s in and 0.3 s out with cat). A 4 KiB
-file in, `write`, takes 104 us in python:3-slim and 108 us in
-busybox, where `sh -c 'cat > "$1"'` took 390 and 372 (medians of 300
-interleaved rounds).
+VM's, in large pieces; a small file in, by `write`, takes a fraction of
+what `sh -c 'cat > "$1"'` does.
 
 Both speak the file stream (`picobox_init::Head`, which init and the host
 share), our own format, as nothing but our code reads it: an entry is a
@@ -307,16 +304,15 @@ into it), as `docker cp` out of a container.
 build` does, in pbox, with no docker. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
 gives one; the Dockerfile is the context's unless `-f` names one. It
-takes the instructions and forms the benchmarks' Dockerfiles use (all
-345 of Aider Polyglot's and TUA-Bench's parse; multi-stage ones too)
-and refuses the rest with a message. `build/dockerfile.rs`
+takes the instructions and forms agent benchmarks' Dockerfiles use
+(multi-stage ones too) and refuses the rest with a message. `build/dockerfile.rs`
 reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
 the ARGs, the config's ENV over them); a RUN's heredocs after its
 command (`cat > f <<'EOF'`) go to the shell with it, a `<<` in quotes
 opening none (`python3 -c "print(1<<8)"`; `<<-`, which strips tabs, is
-refused: none of them uses it). In order:
+refused). In order:
 
 - `FROM <image> [AS <name>]` (only ARGs before the first; a name used
   twice is refused, as BuildKit's): each FROM
@@ -339,8 +335,8 @@ refused: none of them uses it). In order:
   config's environment, in WORKDIR (init makes it if missing), as the
   Dockerfile's USER so far (the exec's user), with `-m`'s RAM (`pbox
   run`'s; its default without), which holds the files it writes too: so
-  a RUN that writes more than it fails with ENOSPC, as TUA-Bench's
-  apt-get installs did in 2 GiB (`a_build_takes_its_runs_memory`); the
+  a RUN that writes more than it fails with ENOSPC (a large `apt-get
+  install` can need more than 2 GiB: `a_build_takes_its_runs_memory`); the
   size is not in the cache's key, as BuildKit's isn't. A command that fails
   ends the build, its exit code in the message, its journal named there:
   the build's record is kept as `builds/failed/<build>/`, so the journal

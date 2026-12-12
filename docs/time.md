@@ -24,16 +24,15 @@ every replay: loops waiting for time to pass end, a loop of syscalls
 main thread sleeps: `spin.rs`; a non-blocking read answering `EAGAIN`)
 lets a sleeper beside it wake, and work raced against a timer can
 lose, as on Linux (Firefox's headless screenshot needs the parent's size
-update, sent on a timer tick, before its page loads: 10 µs a call lets
-it come, 1 µs did not). Work between syscalls (pure compute) still takes
+update, sent on a timer tick, before its page loads, which 10 µs a call
+lets come). Work between syscalls (pure compute) still takes
 no time (below). A `sched_yield` with no other
 thread to run lets 1 ms pass (`sched::YIELD_WAIT`, or less, to the
 soonest deadline), waiting on the sockets other threads await, if any,
 that long (`processes.md`): the charge alone would let 10 µs pass a
 yield, and no real time for the network's answers to come in. `clock_getres` says
 every clock reads to the nanosecond: asyncio fires each timer due within
-the resolution, so a wrong one fires every timeout at once (a garbage
-resolution made Terminal-Bench's chess-best-move time out). `rdtsc` (and `rdtscp`)
+the resolution, so a wrong one fires every timeout at once. `rdtsc` (and `rdtscp`)
 adds seeded noise to it (see Randomness below). Sleeping
 (`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
 threads run, and when none can, the counter jumps to the earliest
@@ -77,8 +76,8 @@ guest waits for the next in a POLL, which takes real time
 (`environments.md`).
 
 CPU time is not counted, only calls: a loop that makes no syscall and
-no `rdtsc` takes no time, and a timer never fires around it (a known difference from Linux;
-a clock of retired branches is the later option for it). There is no vDSO, so libc asks the kernel.
+no `rdtsc` takes no time, and a timer never fires around it
+(a known difference from Linux). There is no vDSO, so libc asks the kernel.
 
 ## Randomness
 
@@ -110,9 +109,9 @@ loops with `rdtsc` and takes the variation as entropy. Its health tests
 first check that the timer isn't stuck: the first, second, and third
 differences of successive readings must not be zero, and the same delta
 must not repeat too often. A counter rising a fixed step per read has a constant
-first difference, so every second difference is zero, and aws-lc gave up
-on its only entropy source and aborted, silently: hf_xet's downloads
-(Terminal-Bench's reshard-c4-data) died with it. A step that varies by a
+first difference, so every second difference is zero, and aws-lc would
+give up on its only entropy source and abort, silently, and hf_xet's
+downloads with it. A step that varies by a
 simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
 later, so the steps need noise that looks random. Noise from a fixed state keeps
 runs repeating (its state is in guest memory, so a branch and a replay go
@@ -125,7 +124,4 @@ The cost: every environment draws the same stream, so N runs, or N
 branches from one point, make the same random choices unless their
 inputs differ (a branch goes on with its parent's state). A write to
 `/dev/urandom`, by a run's command or in each branch (`pbox exec <copy>
-sh -c 'echo N >/dev/urandom'`), gives each a stream of its own. One stream
-shared by every process is no source of reward noise on the tasks
-measured: shifting it by a byte changed no reward on 17 SWE-bench pytest
-tasks.
+sh -c 'echo N >/dev/urandom'`), gives each a stream of its own.
