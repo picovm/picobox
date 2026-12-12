@@ -6,9 +6,26 @@
 
 use core::arch::asm;
 
+#[cfg(target_arch = "x86_64")]
+pub const SYS_WRITE: u64 = 1;
+#[cfg(target_arch = "x86_64")]
+pub const SYS_EXIT: u64 = 60;
+#[cfg(target_arch = "aarch64")]
 pub const SYS_WRITE: u64 = 64;
+#[cfg(target_arch = "aarch64")]
 pub const SYS_EXIT: u64 = 93;
 
+#[cfg(target_arch = "x86_64")]
+pub fn syscall3(nr: u64, a: u64, b: u64, c: u64) -> u64 {
+    let ret;
+    unsafe {
+        asm!("syscall", inlateout("rax") nr => ret, in("rdi") a, in("rsi") b, in("rdx") c,
+             lateout("rcx") _, lateout("r11") _)
+    };
+    ret
+}
+
+#[cfg(target_arch = "aarch64")]
 pub fn syscall3(nr: u64, a: u64, b: u64, c: u64) -> u64 {
     let ret;
     unsafe { asm!("svc #0", in("x8") nr, inlateout("x0") a => ret, in("x1") b, in("x2") c) };

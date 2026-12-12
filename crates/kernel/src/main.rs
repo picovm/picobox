@@ -1,13 +1,10 @@
-//! A tiny guest "OS": loads one static Linux program, runs it at EL0, and
-//! implements its syscalls.
-//!
-//! The VMM enters `_start` at EL1 with the MMU off (virtual == physical),
-//! with x0/x1 = address/length of the program's ELF file in guest RAM.
+//! A tiny guest "OS": loads one static Linux program, runs it in user mode,
+//! and implements its syscalls. Architecture-specific code (entry, traps,
+//! entering user mode) is in arch/; the VMM enters `_start` there.
 
 #![no_std]
 #![no_main]
 
-use core::arch::{asm, global_asm};
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::{ptr, slice};
@@ -17,69 +14,15 @@ const CONSOLE: *mut u8 = worldline_abi::CONSOLE as *mut u8;
 const EXIT: *mut u8 = worldline_abi::EXIT as *mut u8;
 const PANIC: *mut u8 = worldline_abi::PANIC as *mut u8;
 
-global_asm!(
-    r#"
-    .section .boot, "ax"        // placed first, at 0x100000 (see .cargo/config.toml)
-    .global _start
-_start:
-    adr     x2, _start          // kernel stack grows down from our image
-    mov     sp, x2
-    b       kmain               // x0, x1 pass through as arguments
+#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
+#[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
+mod arch;
 
-    // Exception vectors: 16 entries of 0x80 bytes, 2 KiB aligned. All of
-    // them go to `trap`; handle_trap reads ESR_EL1 to see what happened.
-    .balign 0x800
-    .global vectors
-vectors:
-    .rept   16
-    b       trap
-    .balign 0x80
-    .endr
-
-    // Save the registers a Rust function may clobber (x0-x18, x30) as a
-    // TrapFrame, handle it in Rust, restore, and return to the program
-    // (ELR_EL1 already points past the svc). Rust preserves x19-x29 itself.
-trap:
-    stp     x0, x1, [sp, #-160]!
-    stp     x2, x3, [sp, #16]
-    stp     x4, x5, [sp, #32]
-    stp     x6, x7, [sp, #48]
-    stp     x8, x9, [sp, #64]
-    stp     x10, x11, [sp, #80]
-    stp     x12, x13, [sp, #96]
-    stp     x14, x15, [sp, #112]
-    stp     x16, x17, [sp, #128]
-    stp     x18, x30, [sp, #144]
-
-    mov     x0, sp
-    bl      handle_trap
-
-    ldp     x2, x3, [sp, #16]
-    ldp     x4, x5, [sp, #32]
-    ldp     x6, x7, [sp, #48]
-    ldp     x8, x9, [sp, #64]
-    ldp     x10, x11, [sp, #80]
-    ldp     x12, x13, [sp, #96]
-    ldp     x14, x15, [sp, #112]
-    ldp     x16, x17, [sp, #128]
-    ldp     x18, x30, [sp, #144]
-    ldp     x0, x1, [sp], #160
-    eret
-"#
-);
+use arch::{TrapFrame, nr};
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain(elf: *const u8, elf_len: usize) -> ! {
-    unsafe {
-        asm!(
-            "adr {t}, vectors",
-            "msr vbar_el1, {t}",     // exceptions (incl. svc) go to `vectors`
-            "msr cpacr_el1, {fpen}", // let the program use FP/SIMD
-            "msr cntkctl_el1, xzr",  // no timer/counter access from EL0
-            t = out(reg) _,
-            fpen = in(reg) 3u64 << 20,
-        );
-    }
+    arch::init();
 
     let elf = unsafe { slice::from_raw_parts(elf, elf_len) };
     let entry = load_elf(elf);
@@ -90,22 +33,10 @@ extern "C" fn kmain(elf: *const u8, elf_len: usize) -> ! {
     let sp = (elf.as_ptr() as usize - 32) as *mut u64;
     unsafe { ptr::write_bytes(sp, 0, 4) };
 
-    // "Return" to the program at EL0.
-    unsafe {
-        asm!(
-            "msr sp_el0, {sp}",
-            "msr elr_el1, {entry}",
-            "msr spsr_el1, {spsr}",
-            "eret",
-            sp = in(reg) sp,
-            entry = in(reg) entry,
-            spsr = in(reg) 0x3c0u64, // EL0, interrupts masked
-            options(noreturn),
-        )
-    }
+    arch::enter_user(entry, sp)
 }
 
-/// Copy each PT_LOAD segment to its address (physical, since the MMU is off),
+/// Copy each PT_LOAD segment to its address (virtual == physical),
 /// zero the rest of it (.bss), and return the entry point.
 fn load_elf(elf: &[u8]) -> u64 {
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
@@ -143,28 +74,15 @@ fn load_elf(elf: &[u8]) -> u64 {
     u64_at(24) // e_entry
 }
 
-/// The program's registers x0-x18 and x30, saved by `trap`.
-#[repr(C)]
-struct TrapFrame {
-    x: [u64; 19],
-    _x30: u64,
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn handle_trap(frame: &mut TrapFrame) {
-    let esr: u64;
-    unsafe { asm!("mrs {}, esr_el1", out(reg) esr) };
-    if esr >> 26 != 0x15 {
-        panic!("unexpected exception, ESR_EL1={esr:#x}");
-    }
-
-    // Linux syscall ABI: number in x8, arguments in x0-x5, result in x0.
-    let x = &frame.x;
-    frame.x[0] = match x[8] {
-        64 => sys_write(x[1] as *const u8, x[2] as usize),
-        93 | 94 => sys_exit(x[0]), // exit, exit_group
-        _ => -38i64 as u64,        // -ENOSYS
+/// Called by the arch code for every syscall.
+fn syscall(frame: &mut TrapFrame) {
+    let [a0, a1, a2, ..] = frame.args();
+    let ret = match frame.syscall_nr() {
+        nr::WRITE => sys_write(a1 as *const u8, a2 as usize),
+        nr::EXIT | nr::EXIT_GROUP => sys_exit(a0),
+        _ => -38i64 as u64, // -ENOSYS
     };
+    frame.set_ret(ret);
 }
 
 /// write(fd, buf, len): every fd goes to the console.

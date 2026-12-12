@@ -75,20 +75,21 @@ little memory, fast startup.
 - `crates/vmm`: copies the kernel and one program into guest RAM and runs
   one vCPU. Its only devices are three MMIO registers: console, exit, panic.
   The kernel is embedded in it. Also the `wl` command.
-- `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it at EL0
-  with the MMU off, and implements `write` and `exit`; other syscalls return
-  `-ENOSYS`.
+- `crates/kernel`: `no_std` Rust. Loads a static Linux ELF, runs it in
+  user mode, and implements `write` and `exit`; other syscalls return
+  `-ENOSYS`. Arch code (entry, traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
 
-On this host (KVM nested in an Apple Silicon VM), a syscall handled in the
-guest costs about 33 ns and a VM exit about 31 µs.
+Development is on x86-64; the arm64 code is kept as a second backend. On
+the earlier arm64 host (KVM nested in an Apple Silicon VM), a syscall
+handled in the guest cost about 33 ns and a VM exit about 31 µs.
 
 ## Build and test
 
 ```sh
-./setup.sh                 # clang, lld, rustup; the toolchain comes from rust-toolchain.toml
+./setup.sh                 # clang, lld, rustup, the pinned toolchain and targets
 cargo test                 # builds the kernel and guest programs, runs them in VMs
 ./wl.sh run <program>      # build wl if needed and run a static Linux program
 ```
@@ -96,8 +97,8 @@ cargo test                 # builds the kernel and guest programs, runs them in 
 For example, with the test programs:
 
 ```sh
-cargo build --release -p worldline-guest-tests --target aarch64-unknown-none
-./wl.sh run target/aarch64-unknown-none/release/hello   # prints Hello, world!
+cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
+./wl.sh run target/x86_64-unknown-none/release/hello   # prints Hello, world!
 ```
 
 The kernel and guest programs build for bare-metal targets. The VMM

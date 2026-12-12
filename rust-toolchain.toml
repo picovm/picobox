@@ -1,12 +1,8 @@
-# rustup installs this toolchain and these targets automatically on the
-# first cargo command in this repo. Nightly for artifact dependencies
-# (`bindeps`, see .cargo/config.toml). Pinned to a date: the kernel binary is
+# setup.sh installs this toolchain and the bare-metal targets for the host's
+# architecture. Nightly for artifact dependencies (`bindeps`, see
+# .cargo/config.toml). Pinned to a date: the kernel binary is
 # part of an environment's identity, so the compiler should not drift.
 [toolchain]
 channel = "nightly-2026-10-16"
 profile = "minimal"
 components = ["rustfmt", "clippy", "rust-src"] # rust-src for editors
-targets = [
-    "aarch64-unknown-none-softfloat", # the kernel: no FP/SIMD in kernel code
-    "aarch64-unknown-none",           # guest test programs
-]

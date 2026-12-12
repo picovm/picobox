@@ -1,12 +1,12 @@
-//! Minimal arm64 KVM VMM. Copies our guest kernel and one program file into
-//! guest RAM and starts the kernel, which does everything else. The memory
-//! map and devices are defined in `worldline-abi`.
+//! Minimal KVM VMM (x86-64; arm64 as a second backend). Copies our guest
+//! kernel and one program file into guest RAM and starts the kernel, which
+//! does everything else. The memory map and devices are defined in
+//! `worldline-abi`; arch/ sets up the vCPU.
 
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit};
 use std::error::Error;
 use std::io::Write;
-use std::mem::offset_of;
 use std::slice;
 use worldline_abi::{CONSOLE, EXIT, KERNEL_ADDR, PANIC, PROGRAM_ADDR, RAM_SIZE};
 
@@ -22,19 +22,14 @@ pub enum Exit {
     KernelPanic,
 }
 
-/// KVM needs guest RAM page-aligned; 64 KiB covers every arm64 page size.
+#[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
+#[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
+mod arch;
+
+/// KVM needs guest RAM page-aligned; 64 KiB covers every page size.
 #[derive(Clone)]
 #[repr(C, align(65536))]
 struct Page([u8; 0x1_0000]);
-
-/// KVM_SET_ONE_REG id of a core register, given its offset in `kvm_regs`.
-fn core_reg(offset: usize) -> u64 {
-    KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM_CORE as u64 | (offset / 4) as u64
-}
-
-fn x_reg(n: usize) -> u64 {
-    core_reg(offset_of!(kvm_regs, regs.regs) + n * 8)
-}
 
 /// Run `program` in a fresh VM, sending its output to `console`.
 pub fn run(program: &[u8], console: &mut dyn Write) -> Result<Exit, Box<dyn Error>> {
@@ -59,17 +54,9 @@ pub fn run(program: &[u8], console: &mut dyn Write) -> Result<Exit, Box<dyn Erro
         })?;
     }
 
-    // One vCPU, initialized as the host's CPU type.
-    let mut vcpu = vm.create_vcpu(0)?;
-    let mut init = kvm_vcpu_init::default();
-    vm.get_preferred_target(&mut init)?;
-    vcpu.vcpu_init(&init)?;
-
-    // Start in the kernel at EL1, telling it where the program file is.
-    let pc = core_reg(offset_of!(kvm_regs, regs.pc));
-    vcpu.set_one_reg(pc, &KERNEL_ADDR.to_le_bytes())?;
-    vcpu.set_one_reg(x_reg(0), &PROGRAM_ADDR.to_le_bytes())?;
-    vcpu.set_one_reg(x_reg(1), &(program.len() as u64).to_le_bytes())?;
+    // Start the kernel, telling it where the program file is.
+    let args = [PROGRAM_ADDR, program.len() as u64];
+    let mut vcpu = arch::create_vcpu(&kvm, &vm, ram, KERNEL_ADDR, args)?;
 
     loop {
         match vcpu.run()? {

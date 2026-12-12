@@ -5,3 +5,6 @@ edition.workspace = true
 
 [dependencies]
 worldline-abi.workspace = true
+
+[build-dependencies]
+worldline-abi.workspace = true

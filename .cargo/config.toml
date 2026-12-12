@@ -1,18 +1,17 @@
 # Link host programs (the VMM and build scripts) with clang and lld, not gcc.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
 [target.aarch64-unknown-linux-gnu]
 linker = "clang"
 rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 
-# The kernel (the only crate built for this target). Our layout: it lives at
-# 0x100000, starting with `_start` (the .boot section), so the first byte of
-# the image is the entry point.
-[target.aarch64-unknown-none-softfloat]
-rustflags = [
-    "-C", "link-arg=--image-base=0x100000",
-    "-C", "link-arg=--section-start=.boot=0x100000",
-    "-C", "link-arg=-zmax-page-size=4096", # no 64 KiB gaps between sections
-    "-C", "link-arg=--oformat=binary",     # a flat binary is what the VMM loads
-]
+# The kernel and the guest test programs. The target defaults to PIE, but
+# nobody applies relocations: the kernel is a flat binary, and the test
+# programs are static. The kernel's link flags are in crates/kernel/build.rs.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]
 
 # Artifact dependencies (nightly): the VMM depends on the kernel and the
 # guest test programs as binaries built for their own targets.
