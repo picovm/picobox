@@ -1012,11 +1012,14 @@ fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// A named pipe alone (valgrind's vgdb): no program makes anything else.
 pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
-    if mode & S_IFMT != S_IFIFO {
-        return Err(crate::unsupported!(EPERM, "mknod of a file not a FIFO"));
-    }
-    let fifo = Kind::Fifo(crate::pipe::Pipe::fifo());
-    let mode = S_IFIFO | mode & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, fifo))?;
+    // A FIFO, or an empty regular file (of type 0 too: Python's
+    // os.mknod(path) asks so).
+    let (ty, kind) = match mode & S_IFMT {
+        S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
+        0 | S_IFREG => (S_IFREG, Kind::File(fs::Pages::Frames(Vec::new()))),
+        _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
+    };
+    let mode = ty | mode & 0o7777 & !files().umask;
+    walk(dirfd, path, |w| fs::create(w, mode, kind))?;
     Ok(0)
 }

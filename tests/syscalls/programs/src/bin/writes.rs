@@ -299,6 +299,16 @@ fn main() -> u64 {
         none == ENOENT as i64
     );
 
+    // mknod of a regular file, or of type 0, makes an empty regular file
+    // (Python's os.mknod(path) asks so, its default mode 0o600).
+    for (path, ty) in [(c"data/w/node", S_IFREG), (c"data/w/node0", 0)] {
+        let made =
+            syscall4(__NR_mknodat, AT_FDCWD as u64, path.as_ptr() as u64, (ty | 0o600) as u64, 0);
+        let st = guest::stat(path, 0).map(|st| (st.st_mode & S_IFMT == S_IFREG, st.st_size));
+        println!("mknod of type {ty:#o}: {made}, a regular file of {st:?}");
+        at(__NR_unlinkat, path, 0);
+    }
+
     // Relative paths after chdir.
     println!("chdir: {}", syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0));
     show(c"b.txt");

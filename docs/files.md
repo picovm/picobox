@@ -292,8 +292,9 @@ opened a read waits rather than ending, and until a reader has a write
 goes in rather than failing. A new pipe starts once both ends have
 opened and all have closed, as on Linux, and not before: a writer done
 before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
-then the end, as Linux's waiting open would. `mknod` makes nothing else
-(a file or device is `EPERM`, logged as missing).
+then the end, as Linux's waiting open would. `mknod` makes an empty
+regular file too, of type `S_IFREG` or 0 (Python's `os.mknod(path)`), and
+nothing else (a device or a socket is `EPERM`, logged as missing).
 
 Pseudo-terminals (`pty.rs`): opening /dev/ptmx (5:2) makes one, its
 terminal /dev/pts/N (136:N), named until both ends close (then

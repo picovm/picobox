@@ -69,13 +69,13 @@ fn main() -> u64 {
         exchange,
         0,
     );
-    // A regular file, which mknod makes only as a FIFO. Its directory
-    // isn't there, so the host makes no file either.
+    // A device, which mknod doesn't make (a FIFO and a regular file it
+    // does). Its directory isn't there, so the host makes no file either.
     let _ = guest::syscall6(
         __NR_mknodat,
         at,
         c"/no-such-dir/file".as_ptr() as u64,
-        (S_IFREG | 0o600) as u64,
+        (S_IFCHR | 0o600) as u64,
         0,
         0,
         0,

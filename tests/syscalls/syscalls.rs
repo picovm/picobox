@@ -129,7 +129,7 @@ fn enosys() {
         "missing prctl 47",
         "missing prctl 2", // PR_GET_PDEATHSIG
         "missing renameat2's flags 0x2",
-        "missing mknod of a file not a FIFO",
+        "missing mknod of a device or a socket",
         "missing syscall 197", // removexattr
         "missing syscall 284", // eventfd
         "missing syscall 125", // capget
