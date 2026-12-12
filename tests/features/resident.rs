@@ -190,6 +190,51 @@ fn a_recorded_give_back_replays() {
     assert!(held < 64, "the replay's host holds {held} MiB");
 }
 
+/// What each WAIT tells the host it could get back (`frame::freed`): the
+/// frames freed since the last give-back, less those taken again. A
+/// program of 150 MiB, then one of 100 MiB taking its frames again, leave
+/// about 150 MiB freed (the first's buffer, a few frames more), not 250
+/// (a take not counted), 100 (one counted twice), or none, under a host
+/// that never asks (so no give-back starts the count again). The host's
+/// view alone: it measures no memory.
+#[test]
+fn the_freed_count_takes_off_frames_taken_again() {
+    use cli::{Host, Then};
+    use kernook_abi::{Hypercall, Response};
+    /// The most frames any WAIT said were freed.
+    struct MostFreed(Live<Idle>, u32);
+    impl Host for MostFreed {
+        fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+            self.0.output(stream, bytes)
+        }
+        fn respond(
+            &mut self,
+            call: Hypercall,
+            data: &mut [u8],
+        ) -> io::Result<(Response, usize, Then)> {
+            if let Hypercall::Wait { freed, .. } = call {
+                self.1 = self.1.max(freed);
+            }
+            self.0.respond(call, data)
+        }
+        fn drop_released(&self) -> bool {
+            self.0.drop_released()
+        }
+    }
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = cli::boot(busybox, &run, true).unwrap();
+    let dd = |mib| format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null");
+    let programs = format!("{}; {}; echo $?\n", dd(150), dd(100));
+    let mut host = MostFreed(Idle::lines(&[&programs, "echo $?\n"], Duration::MAX), 0);
+    while !host.0.source.lines.input.is_empty() {
+        assert_eq!(cli::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.0.source.lines.output), "0\n0\n");
+    let freed = (host.1 as u64 * 4096) >> 20;
+    assert!((140..200).contains(&freed), "{freed} MiB freed");
+}
+
 /// A shell on busybox with `ram` runs a program of 150 MiB, then waits
 /// idle (`Idle`) under the host's policy `give_back`: the VM after.
 fn give_back_in(ram: u64, give_back: Duration) -> Vm {

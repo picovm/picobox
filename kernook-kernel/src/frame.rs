@@ -77,9 +77,8 @@ struct FreeLists {
     slots: &'static mut [u64],
     /// Each list's length, by end.
     len: [usize; 2],
-    /// How many frames were free at the last give-back, or fewer since
-    /// (taken again): those past it are `freed`.
-    released: usize,
+    /// `freed`'s count.
+    freed: usize,
 }
 
 impl FreeLists {
@@ -89,17 +88,13 @@ impl FreeLists {
         &mut self.slots[at]
     }
 
-    fn total(&self) -> usize {
-        self.len[BOTTOM] + self.len[TOP]
-    }
-
     /// A frame freed at `end`, zeroed if `zero`: given back or not, it may
     /// hold old data.
     fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
         let len = self.len[end].checked_sub(1)?;
         self.len[end] = len;
         let frame = *self.slot(end, len);
-        self.released = self.released.min(self.total());
+        self.freed = self.freed.saturating_sub(1);
         if zero {
             bytes(frame).fill(0);
         }
@@ -113,6 +108,7 @@ impl FreeLists {
         let len = self.len[end];
         *self.slot(end, len) = frame;
         self.len[end] = len + 1;
+        self.freed += 1;
     }
 }
 
@@ -137,7 +133,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     let slots = unsafe { slice::from_raw_parts_mut(phys(list).cast(), frames) };
     let table = list + (frames * size_of::<u64>()) as u64;
     let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
-    let free = FreeLists { slots, len: [0; 2], released: 0 };
+    let free = FreeLists { slots, len: [0; 2], freed: 0 };
     FRAMES.set(Frames { unused: start..ram, ram, end, free, extra_refs });
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
@@ -167,7 +163,8 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 /// RAM not in use: never handed out, and freed.
 pub fn free_bytes() -> u64 {
     let Frames { unused, free, .. } = FRAMES.get();
-    unused.end - unused.start + free.total() as u64 * PAGE
+    let listed = free.len[BOTTOM] + free.len[TOP];
+    unused.end - unused.start + listed as u64 * PAGE
 }
 
 /// A zeroed frame for `pool`.
@@ -369,8 +366,7 @@ fn heap_frame() -> u64 {
 /// each WAIT tells the host (its policy decides when: docs/memory.md).
 /// Only the kernel sees a frame reused between two WAITs.
 pub fn freed() -> usize {
-    let free = &FRAMES.get().free;
-    free.total() - free.released
+    FRAMES.get().free.freed
 }
 
 /// The host's 2 MiB pages, what give-back gives back whole.
@@ -415,7 +411,7 @@ pub fn give_back() {
         }
     }
     crate::hypercall::give_back(&batch[..n]);
-    lists.released = lists.total();
+    lists.freed = 0;
 }
 
 /// The free lists have a slot for every frame, and the frames the lists
