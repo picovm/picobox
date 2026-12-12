@@ -270,12 +270,12 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
         // Waiting on files: poll.rs
-        __NR_ppoll => poll::poll(a0, a1, poll::Wait(time::timeout(a2)?, a3)),
+        __NR_ppoll => poll::unmasked(poll::poll(a0, a1, poll::Wait(time::timeout(a2)?, a3))),
         __NR_poll => poll::poll(a0, a1, poll::Wait(time::timeout_ms(a2), 0)),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
             let set = if a5 == 0 { 0 } else { mm::read_struct::<u64>(a5)? };
-            poll::select(a0, [a1, a2, a3], poll::Wait(time::timeout(a4)?, set))
+            poll::unmasked(poll::select(a0, [a1, a2, a3], poll::Wait(time::timeout(a4)?, set)))
         }
         __NR_select => poll::select(a0, [a1, a2, a3], poll::Wait(time::timeval(a4)?, 0)),
         __NR_epoll_create1 => poll::epoll_create1(a0),
@@ -284,7 +284,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_epoll_create if (a0 as i32) <= 0 => Err(EINVAL),
         __NR_epoll_create => poll::epoll_create1(0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
-        __NR_epoll_pwait => poll::epoll_pwait(a0, a1, a2, poll::Wait(time::timeout_ms(a3), a4)),
+        __NR_epoll_pwait => {
+            poll::unmasked(poll::epoll_pwait(a0, a1, a2, poll::Wait(time::timeout_ms(a3), a4)))
+        }
         __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, poll::Wait(time::timeout_ms(a3), 0)),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
 

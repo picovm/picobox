@@ -46,6 +46,17 @@ fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
     Ok(found)
 }
 
+/// What ppoll, pselect6, and epoll_pwait return: one with a mask that fails
+/// when run again, before its wait (its fd closed meanwhile), puts the
+/// thread's own mask back too, as one that ends does (`found_or_wait`); a
+/// signal's EINTR keeps it for the handler's return (`rt_sigsuspend`).
+pub fn unmasked(ret: Result<u64>) -> Result<u64> {
+    if ret.is_err_and(|e| e != BLOCK && e != EINTR) {
+        signal::unmask();
+    }
+    ret
+}
+
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// RLIMIT_NOFILE's (`fd::MAX_FDS`), as Linux's.
 pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
