@@ -162,7 +162,7 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
-    let exit = exited(host::trace::run(&mut vm, &mut host, &mut trace).unwrap());
+    let exit = exited(host::run_with(&mut vm, &mut host, Some(&mut trace), None).unwrap());
     let (outcome, log) = outcome(host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }

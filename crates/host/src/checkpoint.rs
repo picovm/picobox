@@ -5,7 +5,7 @@
 //! length and its bytes, `Header`: the image's digest and the run's boot
 //! block, RAM's size among it), the journal so far (a u64 length and its
 //! bytes; empty for an environment that wasn't recorded), the vCPU's
-//! state (a u32 length and its bytes), then extents of guest memory, each
+//! state (`Cpu`'s bytes), then extents of guest memory, each
 //! its guest physical address and page count (u64s) and those pages'
 //! bytes, ended by `END`, an extent of no pages at an address no extent
 //! has, so that a client sees a stream cut short. The extents are RAM's present pages but those
@@ -17,7 +17,7 @@
 //! Nothing checks a checkpoint came from this build: one from another may
 //! misbehave (by design).
 
-use crate::journal::{self, Header};
+use crate::journal::{self, Header, SoFar};
 use kernook_abi::*;
 use kernook_vmm::{Cpu, Mmap, State};
 use std::error::Error;
@@ -31,12 +31,13 @@ const PAGE: usize = PAGE_SIZE as usize;
 /// A checkpoint's last 16 bytes: address `u64::MAX`, no pages.
 pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// Write `snapshot`, of a run of `header` and its `journal` so far, to
-/// `out`. The pages are found before anything is written.
+/// Write `snapshot`, of a run of `header` and its `journal` so far (none:
+/// an unrecorded run's), to `out`. The pages are found before anything is
+/// written.
 pub fn write(
     out: &mut dyn Write,
     header: &Header,
-    journal: &[u8],
+    journal: Option<SoFar>,
     snapshot: &State,
 ) -> io::Result<()> {
     let ram = &snapshot.memory[..snapshot.ram as usize];
@@ -44,7 +45,7 @@ pub fn write(
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_record(header))?;
     write_journal(&mut out, journal)?;
-    out.write_all(&journal::framed(bytes(&snapshot.cpu)))?;
+    out.write_all(bytes(&snapshot.cpu))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
@@ -54,10 +55,33 @@ pub fn write(
     out.flush()
 }
 
-/// A checkpoint's header and its journal so far (empty for none), its
-/// first parts: what the rest needs to be read (`read`), the image mapped.
-pub fn header(input: &mut dyn Read) -> Result<(Header, Vec<u8>), Box<dyn Error>> {
-    Ok((journal::header(&read_field(input)?)?, read_journal(input)?))
+/// A checkpoint's header and its journal so far's length (0 for none),
+/// its first parts. Next comes the journal (`journal` or `journal_is`),
+/// then, with the image mapped, the snapshot (`read`).
+pub fn header(input: &mut dyn Read) -> Result<(Header, u64), Box<dyn Error>> {
+    Ok((journal::header(&read_field(input)?)?, u64_of(input)?))
+}
+
+/// The journal so far, the `len` bytes of `input` after its `header`.
+pub fn journal(input: &mut dyn Read, len: u64) -> io::Result<Vec<u8>> {
+    let mut journal = vec![0; len as usize];
+    input.read_exact(&mut journal)?;
+    Ok(journal)
+}
+
+/// Whether the journal so far, after `header` in `input`, is `prefix`
+/// (`header`'s length long), streamed: read a chunk at a time up to the
+/// first that differs.
+pub fn journal_is(input: &mut dyn Read, prefix: &[u8]) -> io::Result<bool> {
+    let mut chunk = vec![0; 1 << 20];
+    for expected in prefix.chunks(chunk.len()) {
+        let read = &mut chunk[..expected.len()];
+        input.read_exact(read)?;
+        if read != expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
@@ -66,7 +90,9 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Vec<u8>), Box<dyn Error>>
 /// guest's next writes).
 pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<State> {
     let ram = header.run.ram;
-    let cpu = from_bytes(&read_field(input)?);
+    let mut cpu = [0; size_of::<Cpu>()];
+    input.read_exact(&mut cpu)?;
+    let cpu = from_bytes(&cpu);
     let mut memory = Mmap::memory(ram as usize, &crate::image(image))?;
     loop {
         let at = u64_of(input)? as usize;
@@ -86,8 +112,7 @@ fn bytes(cpu: &Cpu) -> &[u8] {
 }
 
 /// The state `bytes` (`bytes`'s) hold.
-fn from_bytes(bytes: &[u8]) -> Cpu {
-    assert_eq!(bytes.len(), size_of::<Cpu>());
+fn from_bytes(bytes: &[u8; size_of::<Cpu>()]) -> Cpu {
     unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
 }
 
@@ -97,16 +122,14 @@ fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(word))
 }
 
-/// The journal so far, after a u64 length: a journal may pass 4 GiB.
-fn write_journal(out: &mut dyn Write, journal: &[u8]) -> io::Result<()> {
-    out.write_all(&(journal.len() as u64).to_le_bytes())?;
-    out.write_all(journal)
-}
-
-fn read_journal(input: &mut dyn Read) -> io::Result<Vec<u8>> {
-    let mut journal = vec![0; u64_of(input)? as usize];
-    input.read_exact(&mut journal)?;
-    Ok(journal)
+/// The journal so far (none, empty), after a u64 length: a journal may
+/// pass 4 GiB. Copied 1 MiB at a time (`BufReader`'s, which `io::copy`
+/// reads into).
+fn write_journal(out: &mut dyn Write, journal: Option<SoFar>) -> io::Result<()> {
+    let Some(journal) = journal else { return out.write_all(&0u64.to_le_bytes()) };
+    out.write_all(&journal.len.to_le_bytes())?;
+    io::copy(&mut io::BufReader::with_capacity(1 << 20, journal), out)?;
+    Ok(())
 }
 
 fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -199,18 +222,16 @@ const _: () = assert!(size_of::<PmScanArg>() == 96);
 mod tests {
     use super::*;
 
-    /// A journal past 4 GiB keeps its whole length: written as a u64, and
-    /// read back as one (a stream holding fewer bytes is cut short, not a
-    /// shorter journal). Its bytes are a sparse mapping, never touched.
+    /// A journal past 4 GiB keeps its whole length: written as a u64, its
+    /// bytes streamed from the file, and read back as one (a stream holding
+    /// fewer bytes is cut short, not a shorter journal). Its file is sparse.
     #[test]
     fn a_journal_past_4_gib_keeps_its_length() {
         let len = (1 << 32) + 3;
-        let journal = unsafe {
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-            let at = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, flags, -1, 0);
-            assert_ne!(at, libc::MAP_FAILED);
-            std::slice::from_raw_parts(at.cast::<u8>(), len)
-        };
+        let path = std::env::temp_dir().join(format!("kernook-journal-{}", std::process::id()));
+        File::create(&path).unwrap().set_len(len as u64).unwrap();
+        let journal = Some(SoFar::open(path.to_str().unwrap()).unwrap());
+        std::fs::remove_file(&path).unwrap();
         /// The first bytes written, and how many.
         struct Head(Vec<u8>, usize);
         impl Write for Head {
@@ -228,7 +249,9 @@ mod tests {
         write_journal(&mut head, journal).unwrap();
         assert_eq!(head.1, 8 + len);
         let mut stream = &[&head.0[..], b"abc"].concat()[..];
-        let cut = read_journal(&mut stream).unwrap_err();
+        let read = u64_of(&mut stream).unwrap();
+        assert_eq!(read, len as u64);
+        let cut = super::journal(&mut stream, read).unwrap_err();
         assert_eq!(cut.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

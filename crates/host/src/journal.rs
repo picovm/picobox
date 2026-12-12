@@ -18,7 +18,9 @@ use kernook_abi::*;
 use kernook_vmm::{Call, Host, Then};
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::FileExt;
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,9 +40,9 @@ pub fn header_record(header: &Header) -> Vec<u8> {
     framed(&[header.image.as_bytes(), &[0], &header.run.boot_block(0, false)].concat())
 }
 
-/// `bytes` framed as a journal's records and a checkpoint's parts are:
+/// `bytes` framed as a journal's records are (a checkpoint's header too):
 /// their length (u32), then them (read back by `field`).
-pub fn framed(bytes: &[u8]) -> Vec<u8> {
+fn framed(bytes: &[u8]) -> Vec<u8> {
     [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
 }
 
@@ -89,6 +91,40 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         // One write: a response is in the file whole or not at all.
         self.out.write_all(&framed(&response[..n]))?;
         Ok((n, then))
+    }
+}
+
+/// A journal so far: the file `name`, open, and its length then. A live
+/// environment's copy's journal starts as that much of it (`env::own`), a
+/// branch's now, a snapshot's copies' later, and a checkpoint holds it.
+/// Open, so the prefix is that file's even if its name is replaced
+/// meanwhile; it only grows past the length. It reads (`Read`) from the
+/// start to the length, streamed, never whole in memory, at offsets of its
+/// own (`at`): a snapshot's copies share the file's position.
+pub struct SoFar {
+    pub name: String,
+    file: File,
+    pub len: u64,
+    at: u64,
+}
+
+impl SoFar {
+    /// The journal `name` as it is now.
+    pub fn open(name: &str) -> io::Result<SoFar> {
+        let file = File::open(name)?;
+        let len = file.metadata()?.len();
+        Ok(SoFar { name: name.into(), file, len, at: 0 })
+    }
+}
+
+/// Read whole, as far as asked: a file found shorter than its length is
+/// an error, not a shorter journal.
+impl Read for SoFar {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = (self.len - self.at).min(buf.len() as u64) as usize;
+        self.file.read_exact_at(&mut buf[..n], self.at)?;
+        self.at += n as u64;
+        Ok(n)
     }
 }
 
@@ -448,6 +484,15 @@ mod tests {
         Ok(replay.finish()?.output)
     }
 
+    /// A journal's record of a response to `op` on `channel`: `result`,
+    /// at `time`, and `data`.
+    fn response(op: u32, channel: u32, result: i64, time: u64, data: &[u8]) -> Vec<u8> {
+        let mut response = vec![0; RESPONSE_HEAD];
+        write_head(&mut response, Response { op, channel, result, time });
+        response.extend(data);
+        framed(&response)
+    }
+
     /// One call of a replay of `records`, with a buffer of `size`.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
         let mut buf = vec![0; size];
@@ -579,15 +624,12 @@ mod tests {
     /// handing the bytes to the kernel as a peer's address.
     #[test]
     fn an_accept_given_no_connection_is_caught() {
-        let response = |op, channel, result: i64, data: &[u8]| {
-            let mut response = vec![0; RESPONSE_HEAD];
-            write_head(&mut response, Response { op, channel, result, time: 1 });
-            response.extend(data);
-            framed(&response)
-        };
-        let journal =
-            [header_record(&header()), response(DIAL, 4, 0, b""), response(RECV, 4, 5, b"hello")]
-                .concat();
+        let journal = [
+            header_record(&header()),
+            response(DIAL, 4, 0, 1, b""),
+            response(RECV, 4, 5, 1, b"hello"),
+        ]
+        .concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let mut buf = [0; 64];
         let mut ask = |op, arg, call| {
@@ -605,12 +647,6 @@ mod tests {
     /// with -v, each response, here from position 2 to 4.
     #[test]
     fn a_journal_shows() {
-        let response = |op, channel, result: i64, time, data: &[u8]| {
-            let mut response = vec![0; RESPONSE_HEAD];
-            write_head(&mut response, Response { op, channel, result, time });
-            response.extend(data);
-            framed(&response)
-        };
         let s = 1_000_000_000;
         let journal = [
             header_record(&header()),
@@ -642,6 +678,31 @@ responses 7, 14 bytes in, over 2.000 s
        3      1.000 RECV on 4             5      5 hello
 ";
         assert_eq!(show(&journal, true, 2, 4).unwrap(), head + every);
+    }
+
+    /// A journal so far reads its bytes up to its length when opened, at
+    /// offsets of its own: not what was written since, whatever the
+    /// file's position (shared with a snapshot's other copies); and fails
+    /// if the file is found shorter.
+    #[test]
+    fn a_journal_so_far_reads_to_its_length() {
+        use std::io::Seek;
+        let path = std::env::temp_dir().join(format!("kernook-so-far-{}", std::process::id()));
+        std::fs::write(&path, b"abcdef").unwrap();
+        let mut so_far = SoFar::open(path.to_str().unwrap()).unwrap();
+        File::options().append(true).open(&path).unwrap().write_all(b"gh").unwrap();
+        so_far.file.seek(io::SeekFrom::Start(4)).unwrap();
+        let mut bytes = vec![0; 2];
+        so_far.read_exact(&mut bytes).unwrap();
+        so_far.file.seek(io::SeekFrom::Start(1)).unwrap();
+        so_far.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abcdef");
+        // A file found shorter than its length is an error, not less.
+        let mut cut = SoFar::open(path.to_str().unwrap()).unwrap();
+        File::options().write(true).open(&path).unwrap().set_len(3).unwrap();
+        let err = cut.read_to_end(&mut Vec::new()).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

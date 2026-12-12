@@ -12,7 +12,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `kernel_memory`), and the `State` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `guest_memory`), and the `State` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy) |
 | `crates/host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
@@ -38,6 +38,8 @@ reads it back with abi's `read_boot`), and the image's files: its
 layers, then its metadata, as `Image` (each file's fd and length, and
 the metadata's inode count, which the host reads: the host's `Layer`
 holds each open and mapped), which the VMM maps without reading. The
+host checks RAM's size (64 MiB at least, `MEMORY_MAX` with the image)
+and the boot block's length (`host::boot`); the VMM takes them as given. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
 in the VM's own RAM (the image's files mapped private and read-only after it, one after another), so nothing on the host changes under it and
@@ -156,7 +158,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `net.rs`'s `send` | `arg`, a datagram's sockaddr's length | `parse`: within the request's data |
 | `net.rs`'s `recv` | `arg`, the most to take | `parse`: at most MAX_RECV, the response's room past a datagram's sender's |
 | `release` (RELEASE) | each frame's address | aligned and below RAM's end, each before runs are made |
-| `kernel_memory` (the profiler's `walk`, the trace) | an address in the kernel's half, a length | `kernel_slice`: within guest memory, or None |
+| the host's `kernel_word` (the profiler's `walk`, the trace) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
 `crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
@@ -169,7 +171,7 @@ memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
 HYPERCALL_BUF, then `hypercall`, a stop gone on from as
 `Vm::run` does; a step that once walked made-up registers is skipped: the
-walk is the host's now, through `kernel_memory`). Every sockaddr points
+walk is the host's now, through `kernel_word`). Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 response is checked, and the VM's sockets are all closed after. What it
@@ -284,7 +286,7 @@ The sampling profiler (`nook run --profile`; the measurements, "How it's
 measured", says how to use it) is the host's (`crates/host/src/profile.rs`),
 the VMM's part two calls: `Vm::signal_mask` lets a signal reach KVM_RUN,
 which then returns `EINTR` and `run` with `Ran::Signal`, and `regs` and
-`kernel_memory` let the host look. What sends the signal is a perf
+`guest_memory` let the host look (its `kernel_word`). What sends the signal is a perf
 counter of the thread's guest instructions that overflows every N of
 them. SIGPROF is blocked in the thread but inside
 KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no

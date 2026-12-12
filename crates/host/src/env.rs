@@ -30,7 +30,7 @@
 //! it holds to the client and exits.
 
 use crate::checkpoint;
-use crate::journal::Record;
+use crate::journal::{Record, SoFar};
 use crate::respond::{Live, Net, Source};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
@@ -38,7 +38,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -298,7 +297,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let ready = (|| -> Result<_, Box<dyn Error>> {
             let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
             // Here, before we go on and may journal more.
-            let from = so_far(&record)?;
+            let from = record.as_deref().map(SoFar::open).transpose()?;
             Ok((path, from, vm.save()?))
         })();
         // A request that fails (its journal gone, say) fails alone: its
@@ -327,16 +326,14 @@ fn respond(
     ask: u8,
     snapshot: kernook_vmm::State,
     host: Served,
-    from: Option<(String, File, u64)>,
+    from: Option<SoFar>,
     path: PathBuf,
     mut client: UnixStream,
 ) -> ! {
     let done = match ask {
         b'b' => copy(snapshot, host, from, path, client),
         b'k' => keep(snapshot, host, from, path, client),
-        _ => journal_so_far(&from)
-            .and_then(|journal| checkpoint::write(&mut client, host.header(), &journal, &snapshot))
-            .map_err(Into::into),
+        _ => checkpoint::write(&mut client, host.header(), from, &snapshot).map_err(Into::into),
     };
     process::exit(if done.is_ok() { 0 } else { 1 })
 }
@@ -352,32 +349,12 @@ fn disown(host: &mut Served) {
     live.net = Net::default(); // a copy's servers are its own (no address)
 }
 
-/// The journal `record` (if any), open, and its length now: a copy's
-/// journal starts as that much of it (`own`), a branch's now, a
-/// snapshot's copies' later. Open, so the prefix is that file's even if
-/// its name is replaced meanwhile; it only grows past the length.
-fn so_far(record: &Option<String>) -> io::Result<Option<(String, File, u64)>> {
-    let Some(name) = record else { return Ok(None) };
-    let file = File::open(name)?;
-    let len = file.metadata()?.len();
-    Ok(Some((name.clone(), file, len)))
-}
-
-/// The journal `so_far` names, as long as it was then (a checkpoint's
-/// copy); none, empty.
-fn journal_so_far(from: &Option<(String, File, u64)>) -> io::Result<Vec<u8>> {
-    let Some((_, file, len)) = from else { return Ok(Vec::new()) };
-    let mut journal = vec![0; *len as usize];
-    file.read_exact_at(&mut journal, 0)?;
-    Ok(journal)
-}
-
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
 /// socket, until it is stopped.
 fn copy(
     snapshot: kernook_vmm::State,
     mut host: Served,
-    from: Option<(String, File, u64)>,
+    from: Option<SoFar>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
@@ -395,12 +372,12 @@ fn copy(
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
 /// socket, from now on, journaling (a copy, with `from`) to
 /// `<journal>.<id>` (returned), which starts as `from`'s journal up to its
-/// length (`so_far`'s); then answer `client` with the id, `path`'s stem.
+/// length; then answer `client` with the id, `path`'s stem.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
 fn own(
     host: &mut Served,
-    from: Option<(String, File, u64)>,
+    from: Option<SoFar>,
     path: PathBuf,
     mut client: UnixStream,
 ) -> io::Result<Option<String>> {
@@ -409,18 +386,10 @@ fn own(
     server.listener = UnixListener::bind(&path)?;
     server.path = path;
     let journal = match from {
-        Some((name, file, len)) => {
-            let journal = format!("{name}.{id}");
+        Some(from) => {
+            let journal = format!("{}.{id}", from.name);
             let mut out = private_file(&journal)?;
-            // At offsets: a snapshot's copies share the file's position.
-            let mut chunk = vec![0; 1 << 20];
-            let mut at = 0;
-            while at < len {
-                let n = chunk.len().min((len - at) as usize);
-                file.read_exact_at(&mut chunk[..n], at)?;
-                out.write_all(&chunk[..n])?;
-                at += n as u64;
-            }
+            io::copy(&mut io::BufReader::with_capacity(1 << 20, from), &mut out)?;
             host.set_out(Box::new(out));
             Some(journal)
         }
@@ -442,7 +411,7 @@ fn own(
 fn keep(
     snapshot: kernook_vmm::State,
     mut host: Served,
-    from: Option<(String, File, u64)>,
+    from: Option<SoFar>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {

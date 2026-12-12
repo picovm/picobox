@@ -575,6 +575,23 @@ fn a_stuck_command_ends_the_environment() {
     assert_eq!((status.status.success(), after.status.success()), (false, false));
 }
 
+/// A VM's RAM below 64 MiB, or a command past the boot block's 256 KiB,
+/// fails before the VM is made, saying why (`host::boot`).
+#[test]
+fn ram_and_command_must_fit() {
+    let fails = |args: &[&str]| {
+        let out = nook_command().arg("run").args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, why) = fails(&["-m", "32m", &pinned("busybox"), "true"]);
+    assert_eq!(code, Some(1));
+    assert!(why.contains("a VM's RAM is 64 MiB or more"), "{why}");
+    let long = "x".repeat(100 << 10);
+    let (code, why) = fails(&[&pinned("busybox"), "true", &long, &long, &long]);
+    assert_eq!(code, Some(1));
+    assert!(why.contains("the command and its environment are too long"), "{why}");
+}
+
 /// Out of memory (`-m 128m`), the run ends, killed (137), whether a
 /// program or the kernel (a read into its memory) touches the page: not a
 /// kernel panic. Files are in that memory too, as Docker's memory cgroup
@@ -875,6 +892,16 @@ fn branch_a_recorded_checkpoint() {
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
     let cut = nook_command().args(["branch", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
+    // One whose journal so far isn't this journal's start (its last byte
+    // changed) is passed over, never read on: the branch boots.
+    let header = 4 + u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let len = u64::from_le_bytes(bytes[header..][..8].try_into().unwrap()) as usize;
+    let mut other = bytes[..bytes.len() - 16].to_vec();
+    other[header + 8 + len - 1] ^= 1;
+    std::fs::write(&checkpoint, other).unwrap();
+    let booted = nook(&["branch", &journal, "--at", &two]);
+    assert_eq!(nook(&["exec", booted.trim(), "cat", "/f"]), "one\ntwo\n");
+    nook(&["stop", booted.trim()]);
     let start = nook(&["branch", &journal, "--at", "0"]);
     nook(&["stop", start.trim()]);
     for file in [journal, checkpoint] {

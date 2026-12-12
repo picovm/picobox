@@ -753,7 +753,7 @@ fn kernel_pages_are_global() {
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-    let ram = vm.memory().start;
+    let ram = place(&vm).start;
     let table = |phys: u64| unsafe {
         std::slice::from_raw_parts((ram + phys as usize) as *const u64, TABLE_ENTRIES)
     };
@@ -771,7 +771,7 @@ fn kernel_pages_are_global() {
 #[test]
 fn ram_is_aligned_for_2_mib_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-    assert_eq!(vm.memory().start % (2 << 20), 0);
+    assert_eq!(place(&vm).start % (2 << 20), 0);
 }
 
 /// A VM's memory is mappings of its own, so smaps (`resident`) counts its
@@ -792,7 +792,7 @@ fn a_vms_mappings_are_its_own() {
 #[test]
 fn the_next_vms_memory_is_not_its_own() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
-    let below = vm.memory().start - 4096;
+    let below = place(&vm).start - 4096;
     let prot = libc::PROT_READ | libc::PROT_WRITE;
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     let fixed = flags | libc::MAP_FIXED_NOREPLACE;
@@ -802,9 +802,15 @@ fn the_next_vms_memory_is_not_its_own() {
     unsafe { libc::munmap(at, 4096) };
 }
 
+/// Where `vm`'s guest memory (RAM, then the image) is in this process.
+fn place(vm: &Vm) -> std::ops::Range<usize> {
+    let memory = vm.guest_memory().as_ptr_range();
+    memory.start as usize..memory.end as usize
+}
+
 /// Every mapping smaps gives for `vm` lies in its memory.
 fn mappings_are_its_own(vm: &Vm) {
-    let memory = vm.memory();
+    let memory = place(vm);
     for line in smaps(vm).lines() {
         let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
             continue;
@@ -853,7 +859,7 @@ pub fn kb(smaps: &str, field: &str) -> usize {
 /// mappings, and what the host holds of it.
 pub fn smaps(vm: &Vm) -> String {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let memory = vm.memory();
+    let memory = place(vm);
     let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
     let mut out = String::new();
     let mut inside = false;

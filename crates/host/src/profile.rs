@@ -42,7 +42,7 @@ impl Profile {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
         let regs = vm.regs()?;
-        let word = |at| vm.kernel_memory(at, 8).map(read_head::<u64>);
+        let word = |at| crate::kernel_word(vm.guest_memory(), at);
         self.samples.push(walk(word, regs.rip, regs.rsp, regs.rbp));
         Ok(())
     }
@@ -179,7 +179,7 @@ mod tests {
     use super::*;
 
     /// Over wild registers (a taken-over kernel's: any rip, rsp, and rbp),
-    /// a walk ends where a word can't be read (`Vm::kernel_memory`'s None)
+    /// a walk ends where a word can't be read (`kernel_word`'s None)
     /// or leaves the kernel's image and stack; over a chain it follows
     /// each frame up, 16 at most; a frame that points down or at itself
     /// ends it.

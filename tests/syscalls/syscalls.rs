@@ -198,7 +198,7 @@ fn a_trace_changes_nothing() {
         let mut vm = host::boot(&image, &header.run, false).unwrap();
         let mut trace = Vec::new();
         let ran = if traced {
-            host::trace::run(&mut vm, &mut record, &mut trace)
+            host::run_with(&mut vm, &mut record, Some(&mut trace), None)
         } else {
             host::run(&mut vm, &mut record)
         };

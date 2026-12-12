@@ -166,7 +166,7 @@ The journal (with `--record`) is copied as it stands to `<file>.<id>`,
 which the copy goes on writing (and a branch of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
 record at a time, so the copy has all of it. The original takes its
-length at the stop (`so_far`), and the copy copies that much once its
+length at the stop (`journal::SoFar`), and the copy copies that much once its
 socket is bound (`own`), so a copy that fails before it serves leaves no
 journal. A request that fails before the fork (its journal moved or
 removed, the VM's state unread, no fork) fails to its caller alone: the
@@ -215,8 +215,8 @@ snapshot stays for the next:
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--record`). A snapshot has none: it keeps the environment's journal
-open and its length at the snapshot (`so_far`), and each copy copies that
-much of it (as a branch's is, `own`, 1 MiB at a time, at offsets since
+open and its length at the snapshot (`journal::SoFar`), and each copy copies that
+much of it (as a branch's is, `own`, streamed, at offsets of its own since
 the copies share the file's position) to `<file>.<id>`; so a branch of a snapshot
 replays from the start, without the commands the environment ran after
 the snapshot, and the snapshot costs the same whatever the journal's
@@ -262,7 +262,8 @@ file, a pipe, `aws s3 cp - s3://...` in theory). The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
 the environment's journal so far (after a u64 length, as a journal may
-pass 4 GiB; empty if it isn't recorded), the vCPU's state (`kernook_vmm::State`, KVM's structs as they
+pass 4 GiB; empty if it isn't recorded; written streamed from its
+file, as a copy's is), the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull

@@ -3,11 +3,9 @@
 //! them by (`store::layers`).
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
-use crate::store;
 use kernook_image::{
     Builder, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE,
 };
-use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, BufWriter};
@@ -46,19 +44,16 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 ", 0o444),
 ];
 
-/// Write `out` the layer `descriptor` (a manifest's) names, in the store
-/// `data` (see `store`): decompressed as read, file contents straight to
-/// `out`.
-pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<dyn Error>> {
-    let media_type = descriptor["mediaType"].as_str().unwrap_or("");
+/// Write `out` the layer in the file `blob` (a pulled one, of `media_type`,
+/// a manifest's descriptor's): decompressed as read, file contents straight
+/// to `out`.
+pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dyn Error>> {
     // OCI's and Docker's names for the same thing.
     if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
         return Err(format!("unsupported layer type {media_type}").into());
     }
-    // The pull checked every blob's digest.
-    let hex = store::sha256_hex(descriptor["digest"].as_str().unwrap()).unwrap();
     let mut tree = Builder::new(BufWriter::new(out))?;
-    let layer = flate2::read::GzDecoder::new(File::open(store::blob(data, hex))?);
+    let layer = flate2::read::GzDecoder::new(File::open(blob)?);
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();

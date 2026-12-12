@@ -101,7 +101,9 @@ whatever call that was, mid-command too. `nook branch <journal> --at
 recorded one was after its n-th response: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` whose journal is the start of this
-one), or boots, replays the journal on (`Replay::from`, `Replay::until`),
+one, compared a chunk at a time as it streams in, not read whole:
+`checkpoint::journal_is`), or boots, replays the journal on
+(`Replay::from`, `Replay::until`),
 stops after that response, and from there serves as any environment
 does, journaling to `<journal>.<id>`: the recording up to there, then its
 own responses (`Replay::record`, which writes the journal as far as the

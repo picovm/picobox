@@ -536,7 +536,8 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
                 return Err(error.into());
             }
             eprintln!("nook: converting a layer to our format (once per layer)");
-            let written = write_aside(&path, |f| import::layer(data, descriptor, f));
+            let media_type = descriptor["mediaType"].as_str().unwrap_or("");
+            let written = write_aside(&path, |f| import::layer(&blob(data, hex), media_type, f));
             if !path.exists() {
                 written?;
             }
@@ -851,7 +852,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (12, "de716b9b845e9a11"));
-        assert_eq!((META, digest(&meta).as_str()), (25, "73a14d9acec6e6ba"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (12, "c09a1808137dcb94"));
+        assert_eq!((META, digest(&meta).as_str()), (25, "302b2c39736766f1"));
     }
 }
