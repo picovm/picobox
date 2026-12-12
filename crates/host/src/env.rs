@@ -336,18 +336,9 @@ fn disown(host: &mut Served) {
 /// any) so far, copied to `<journal>.new` (`own` renames it), where
 /// `<journal>` is `<record>.<id>`, which a branch of it copies in turn.
 fn new_journal(record: &Option<String>, path: &Path) -> io::Result<Option<String>> {
-    let id = path.file_stem().unwrap().to_string_lossy();
-    copy_journal(record, |file| format!("{file}.{id}"))
-}
-
-/// `record` (if any) copied to `<journal>.new`, `journal` naming it from
-/// `record`'s name.
-fn copy_journal(
-    record: &Option<String>,
-    journal: impl FnOnce(&str) -> String,
-) -> io::Result<Option<String>> {
     let Some(file) = record else { return Ok(None) };
-    let journal = journal(file);
+    let id = path.file_stem().unwrap().to_string_lossy();
+    let journal = format!("{file}.{id}");
     fs::copy(file, format!("{journal}.new"))?;
     Ok(Some(journal))
 }
