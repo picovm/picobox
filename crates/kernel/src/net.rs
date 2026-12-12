@@ -32,12 +32,18 @@ use linux_raw_sys::net::*;
 /// the measurements, "An idle Chrome").
 static CHANNELS: Global<Vec<Option<Known>>> = Global::new(Vec::new());
 
+/// The host channels' edges so far, all of them: each edge's number. A
+/// socket's next channel (a connect after a refusal, a datagram's lost
+/// one dialed again) never repeats a number its EPOLLET entry saw, as a
+/// count per channel from 0 did, taking the new channel's edge for none.
+static EDGES: Global<u64> = Global::new(0);
+
 /// A channel as `CHANNELS` knows it.
 #[derive(Default)]
 struct Known {
-    /// Its edges so far (WAIT's EDGE), for EPOLLET: an edge on a channel
-    /// ready already is new bytes (or room), which no change of what it
-    /// is ready for shows.
+    /// Its last edge's number (WAIT's EDGE; `EDGES`), for EPOLLET: an
+    /// edge on a channel ready already is new bytes (or room), which no
+    /// change of what it is ready for shows.
     edge: u64,
     /// The VMM no longer knows it (a branch's copy of one): its reset's
     /// EDGE was its last edge. The VMM answers EDGE for it at every WAIT
@@ -390,7 +396,8 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         }
         if edge {
             if !channel.gone {
-                channel.edge += 1;
+                *EDGES.get() += 1;
+                channel.edge = *EDGES.get();
             }
             channel.gone |= events & POLLNVAL != 0;
         }
@@ -399,8 +406,8 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     Some(ready)
 }
 
-/// Channel `id`'s edges so far: an EPOLLET entry on its socket reports
-/// what is ready again once they moved.
+/// Channel `id`'s last edge's number: an EPOLLET entry on its socket
+/// reports what is ready again once it moved.
 pub fn edges(id: u32) -> u64 {
     CHANNELS.get()[id as usize].as_ref().unwrap().edge
 }

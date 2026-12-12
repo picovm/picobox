@@ -153,6 +153,36 @@ print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
     drop(serving.join().unwrap());
 }
 
+/// An EPOLLET entry on a socket whose connect was refused, then
+/// connected again (a new host channel): the new connection's edge is
+/// news, though the new channel has had as many edges as the old one had
+/// when the refusal was reported. Counted per channel from 0, it matched
+/// the entry's count and was taken for nothing new.
+#[test]
+fn an_edge_on_a_sockets_next_channel_is_news() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let script = format!(
+        "import select, socket
+s = socket.socket(); s.setblocking(False)
+ep = select.epoll()
+s.connect_ex(('127.0.0.1', {closed}))
+ep.register(s, select.EPOLLIN | select.EPOLLOUT | select.EPOLLET)
+print(bool(ep.poll(5)), s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0)
+s.connect_ex(('127.0.0.1', {}))
+q = socket.create_connection(('127.0.0.1', {}))
+select.select([q], [], [], 0.3)
+print([e & select.EPOLLOUT != 0 for _, e in ep.poll(2)])",
+        server.local_addr().unwrap().port(),
+        quiet.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || (server.accept().unwrap().0, quiet.accept().unwrap().0));
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    assert_eq!(got, Outcome { output: "True True\n[True]\n".into(), exit: Exit::Code(0) });
+    drop(serving.join().unwrap());
+}
+
 /// A thread receiving on, or polling, a datagram socket that has sent
 /// nothing yet (no host channel, so nothing to wait on) is woken by
 /// another thread's send from it, and gets the reply: on Linux the send
