@@ -17,11 +17,15 @@ pub fn exec(
     path: &[u8],
     mut argv: Vec<Vec<u8>>,
     envp: Vec<Vec<u8>>,
+<<<<<<< Updated upstream
     search: bool,
 ) -> Result<(u64, u64, Vec<u8>)> {
+=======
+    mut search: bool,
+) -> Result<(u64, u64)> {
+>>>>>>> Stashed changes
     let envp: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
     let mut path = path.to_vec();
-    let mut search = search;
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let (node, found) = loop {
@@ -156,23 +160,32 @@ struct Loaded {
     end: u64,
 }
 
-/// Copy each PT_LOAD segment to its address, zero the rest of it (.bss),
-/// and give it its permissions. A position-independent file goes at
+/// Map each PT_LOAD segment at its address with its permissions, zeroing
+/// the rest of it (.bss). A position-independent file goes at
 /// `dyn_base(span)`.
 fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
+<<<<<<< Updated upstream
     let elf = bytes(node);
     let u64_at = |o: usize| at(elf, o, 8);
     let loads = || headers(elf).filter(|&ph| at(elf, ph, 4) == 1); // PT_LOAD
+=======
+    let elf = Elf(bytes(node));
+    let loads = || elf.headers().filter(|&ph| elf.u32(ph) == 1); // PT_LOAD
+>>>>>>> Stashed changes
     let page_range = |ph: usize| {
-        let start = u64_at(ph + 16);
+        let start = elf.u64(ph + 16);
         (
             start & !(frame::PAGE - 1),
-            (start + u64_at(ph + 40)).next_multiple_of(frame::PAGE),
+            (start + elf.u64(ph + 40)).next_multiple_of(frame::PAGE),
         )
     };
     let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
     let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
+<<<<<<< Updated upstream
     let base = match at(elf, 16, 2) {
+=======
+    let base = match elf.u16(16) {
+>>>>>>> Stashed changes
         2 => 0,                      // ET_EXEC
         3 => dyn_base(hi - lo) - lo, // ET_DYN
         _ => panic!("not an executable"),
@@ -181,10 +194,14 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     // first touch, in place if they are whole image pages. Two segments
     // sharing a page are not supported.
     for ph in loads() {
+<<<<<<< Updated upstream
         let flags = at(elf, ph + 4, 4) as u32; // PF_X 1, PF_W 2, PF_R 4
+=======
+        let flags = elf.u32(ph + 4); // PF_X 1, PF_W 2, PF_R 4
+>>>>>>> Stashed changes
         let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
-        let addr = base + u64_at(ph + 16);
-        let (offset, filesz, memsz) = (u64_at(ph + 8), u64_at(ph + 32), u64_at(ph + 40));
+        let addr = base + elf.u64(ph + 16);
+        let (offset, filesz, memsz) = (elf.u64(ph + 8), elf.u64(ph + 32), elf.u64(ph + 40));
         let start = addr & !(frame::PAGE - 1);
         let file_end = (addr + filesz).next_multiple_of(frame::PAGE);
         let end = (addr + memsz).next_multiple_of(frame::PAGE);
@@ -208,26 +225,40 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
     // segment that maps the file from offset 0 has them at e_phoff.
+<<<<<<< Updated upstream
     let phdr = match headers(elf).find(|&ph| at(elf, ph, 4) == 6) {
         Some(ph) => u64_at(ph + 16),
+=======
+    let phdr = match elf.headers().find(|&ph| elf.u32(ph) == 6) {
+        Some(ph) => elf.u64(ph + 16),
+>>>>>>> Stashed changes
         None => {
             let first = loads()
-                .find(|&ph| u64_at(ph + 8) == 0)
+                .find(|&ph| elf.u64(ph + 8) == 0)
                 .expect("headers not loaded");
+<<<<<<< Updated upstream
             u64_at(first + 16) + u64_at(32)
+=======
+            elf.u64(first + 16) + elf.u64(32)
+>>>>>>> Stashed changes
         }
     };
     Loaded {
         base,
-        entry: base + u64_at(24),
+        entry: base + elf.u64(24),
         phdr: base + phdr,
+<<<<<<< Updated upstream
         phnum: at(elf, 56, 2),
+=======
+        phnum: elf.u16(56) as u64,
+>>>>>>> Stashed changes
         end: base + hi,
     }
 }
 
 /// The path in PT_INTERP, if any.
 fn elf_interp(elf: &[u8]) -> Option<&[u8]> {
+<<<<<<< Updated upstream
     let ph = headers(elf).find(|&ph| at(elf, ph, 4) == 3)?; // PT_INTERP
     let path = &elf[at(elf, ph + 8, 8) as usize..][..at(elf, ph + 32, 8) as usize];
     Some(path.strip_suffix(b"\0").unwrap_or(path))
@@ -244,4 +275,34 @@ fn at(elf: &[u8], o: usize, n: usize) -> u64 {
 fn headers(elf: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let (phoff, size) = (at(elf, 32, 8) as usize, at(elf, 54, 2) as usize);
     (0..at(elf, 56, 2) as usize).map(move |i| phoff + i * size)
+=======
+    let elf = Elf(elf);
+    let ph = elf.headers().find(|&ph| elf.u32(ph) == 3)?; // PT_INTERP
+    let path = &elf.0[elf.u64(ph + 8) as usize..][..elf.u64(ph + 32) as usize];
+    Some(path.strip_suffix(b"\0").unwrap_or(path))
+}
+
+/// An ELF file's little-endian fields.
+#[derive(Clone, Copy)]
+struct Elf<'a>(&'a [u8]);
+
+impl Elf<'_> {
+    fn u16(self, o: usize) -> u16 {
+        u16::from_le_bytes(self.0[o..o + 2].try_into().unwrap())
+    }
+
+    fn u32(self, o: usize) -> u32 {
+        u32::from_le_bytes(self.0[o..o + 4].try_into().unwrap())
+    }
+
+    fn u64(self, o: usize) -> u64 {
+        u64::from_le_bytes(self.0[o..o + 8].try_into().unwrap())
+    }
+
+    /// The offsets of its program headers.
+    fn headers(self) -> impl Iterator<Item = usize> {
+        let (off, size) = (self.u64(32) as usize, self.u16(54) as usize);
+        (0..self.u16(56) as usize).map(move |i| off + i * size)
+    }
+>>>>>>> Stashed changes
 }
