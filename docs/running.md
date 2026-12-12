@@ -795,12 +795,17 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (`pbox branch --copies`), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.stop()`, and `with ... as env:`, which stops
-  it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
+  `.checkpoint(name) -> path`, `.cp(path, dest)` (`pbox cp
+  <name>:<path> <dest>`: a file or a tree copied out), `.stop()`, and
+  `with ... as env:`, which stops it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it (above);
   `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start
-  of `image` runs, from the store's names, or None. `exec` with `env`
+  of `image` runs, from the store's names, or None; `picobox.gc(image)
+  -> int` (`pbox gc <image>`: the name forgotten and the files no name
+  reaches removed, the bytes it removed; `Error` for an image not
+  there); `picobox.commit()`, the commit the module was built from, as
+  `pbox --version` says its own. `exec` with `env`
   runs the command under `env K=V...`, as `pbox exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `pbox exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped
@@ -814,7 +819,7 @@ environments with the client `pbox` is, no protocol of its own:
   (`pbox`'s error), an environment not there or ended ("no such
   environment", "the command ended unfinished"), and `picobox.Timeout`
   (an `Error`); `OSError`, with its errno, for the rest of the socket's
-  and files' errors. From `exec`, an `Error` (a `Timeout` too) carries
+  and files' errors, but `cp`'s and `gc`'s, which are `Error`s. From `exec`, an `Error` (a `Timeout` too) carries
   `stdout` and `stderr`, bytes, as far as the command's had come: what
   an agent reads next.
 
@@ -833,8 +838,9 @@ server when the thread that spawned it ends, not the process, so every
 start is spawned by one thread of the module's that never ends
 (asyncio's pool threads do: the signal is what ends a server busy with
 a command, which its idle wait wouldn't see); the binding waits for an
-attached server once it is stopped. Everything else is a request on the API socket, in the
-calling thread, with the GIL released.
+attached server once it is stopped. Everything else but `gc` and
+`commit` (the store's, and the build's) is a request on the API socket,
+in the calling thread, with the GIL released.
 
 Built for Python with `uv tool run maturin build --release -m
 picobox-py/Cargo.toml` (its pyproject.toml names the module `picobox`, the

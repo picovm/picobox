@@ -35,6 +35,9 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// The commit this was built from (build.rs), "-dirty" after it for a
+/// tree with changes: `pbox --version`'s, the binding's `commit()`.
+pub const COMMIT: &str = env!("PICOBOX_COMMIT");
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `pbox` always runs the kernel it was built with.
 pub const KERNEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-kernel.bin"));

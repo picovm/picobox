@@ -244,6 +244,44 @@ time.sleep(600)
     }
 }
 
+/// What a harness asked the CLI for: the commit (`pbox --version`'s), a
+/// file and a tree copied out (`pbox cp`), a path not there an Error,
+/// and an image's name forgotten and its files removed (`pbox gc`): one
+/// made here from a live environment (`pbox image`), so no other test's.
+#[test]
+fn commit_cp_and_gc() {
+    let script = r#"
+import os, subprocess, sys, picobox
+image, dir, commit = sys.argv[1:]
+assert picobox.commit() == commit, picobox.commit()
+made = f"localhost/py-gc-{os.getpid()}"
+with picobox.run(image) as env:
+    env.exec(["sh", "-c", "mkdir -p /out/d && echo one > /out/a && echo two > /out/d/b"])
+    env.cp("/out/a", os.path.join(dir, "a"))
+    env.cp("/out", os.path.join(dir, "out"))
+    try:
+        env.cp("/nosuch", os.path.join(dir, "x"))
+        raise AssertionError("copied a path not there")
+    except picobox.Error:
+        pass
+    pbox = os.environ["PICOBOX_PBOX"]
+    subprocess.run([pbox, "image", env.name, made], check=True, stdout=subprocess.DEVNULL)
+assert open(os.path.join(dir, "a")).read() == "one\n"
+assert open(os.path.join(dir, "out", "d", "b")).read() == "two\n"
+assert picobox.digest(made) is not None
+assert picobox.gc(made) > 0, "nothing removed"
+assert picobox.digest(made) is None, "its name is left"
+print("ok")
+"#;
+    let dir = scratch("cp");
+    let mut python = python();
+    python.args(["-c", script]).arg(reference("busybox")).arg(&dir);
+    let ran = python.arg(picobox_host::COMMIT).output().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "ok");
+}
+
 /// An environment stopped through another handle (`Env.open`), then by
 /// the Env that started it: that stop raises, as the environment is gone,
 /// and its server, this process's child, is reaped all the same, not left

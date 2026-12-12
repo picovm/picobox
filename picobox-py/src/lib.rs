@@ -96,6 +96,24 @@ fn digest(image: &str) -> PyResult<Option<String>> {
     Ok(hex.map(|hex| format!("sha256:{hex}")))
 }
 
+/// The commit this module was built from (`pbox --version`'s for its tree).
+#[pyfunction]
+fn commit() -> &'static str {
+    picobox_host::COMMIT
+}
+
+/// Forget `image` and remove the files no image left needs (`pbox gc
+/// <image>`): the bytes removed.
+#[pyfunction]
+fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
+    let data = picobox_host::store::data_dir();
+    let gone = py.detach(|| {
+        picobox_host::store::gc(&data, &[image], false, false).map_err(|e| e.to_string())
+    });
+    let gone = gone.map_err(Error::new_err)?;
+    Ok(gone.iter().map(|(_, size)| size).sum())
+}
+
 #[pymethods]
 impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
@@ -111,12 +129,11 @@ impl Env {
 
     /// Run `argv` (in `cwd`, or the image's directory; as `user`, docker's
     /// `--user`, or the image's USER; with `env`'s variables added),
-    /// `stdin` its input, as `pbox exec` does. Past
-    /// `timeout` seconds the environment is stopped and `Timeout` raised:
-    /// a client that hangs up ends its command's process group, but a
-    /// command spinning without syscalls isn't ended until the host stops
-    /// the environment (a busy loop under a guest
-    /// timer). A command that didn't finish
+    /// `stdin` its input, as `pbox exec` does. Past `timeout` seconds the
+    /// whole environment is stopped, not the command alone, and `Timeout`
+    /// raised: a hang-up can't end a command spinning without syscalls,
+    /// which runs until the host stops the environment (a known difference,
+    /// "a busy loop under a guest timer"). A command that didn't finish
     /// raises with its `stdout` and `stderr` as far as they came.
     /// With `stat`, its guest instructions are counted (`instructions`).
     #[pyo3(signature = (argv, cwd=None, env=None, stdin=Vec::new(), timeout=None, user=None, stat=false))]
@@ -174,6 +191,13 @@ impl Env {
         raised.setattr("stdout", PyBytes::new(py, &out))?;
         raised.setattr("stderr", PyBytes::new(py, &err))?;
         Err(failed)
+    }
+
+    /// `path` in the environment copied out to `dest` on the host, a file
+    /// or a tree (`pbox cp <name>:<path> <dest>`).
+    fn cp(&self, py: Python<'_>, path: &str, dest: PathBuf) -> PyResult<()> {
+        let copied = py.detach(|| self.env.cp(path, &dest).map_err(|e| e.to_string()));
+        copied.map_err(Error::new_err)
     }
 
     /// A new environment in this one's state, live and independent: it
@@ -550,5 +574,7 @@ fn ended(e: io::Error) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{Env, Error, Ran, Snapshot, Timeout, digest, list, replay, restore, run};
+    use super::{
+        Env, Error, Ran, Snapshot, Timeout, commit, digest, gc, list, replay, restore, run,
+    };
 }
