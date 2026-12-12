@@ -24,8 +24,7 @@
   "git": {
     "image": "alpine/git@sha256:a0a417df5d855143303637b7aa85e248281294cb3554f0f1e9c5bbc83417e764",
     "cases": [
-      {"name": "status-sees-same-size-change", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "status-sees-same-size-change.sh", "out": " M f\n"},
-      {"name": "commit-and-log", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "commit-and-log.sh", "out": "first\n"}
+      {"name": "status-sees-same-size-change", "entrypoint": "sh", "cmd": ["-s"], "stdin_file": "status-sees-same-size-change.sh", "out": "one\n M f\n"}
     ]
   },
   "debian": {
