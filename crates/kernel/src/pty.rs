@@ -1,0 +1,205 @@
+//! Pseudo-terminals, as little as tmux needs (Terminal-Bench's
+//! headless-terminal; its harness's Terminus drives agents through tmux):
+//! opening /dev/ptmx makes one and gives its master end, /dev/pts/N its
+//! terminal end. A pseudo-terminal is two pipes, what is typed and what is
+//! shown, the line discipline applied as a write goes in: `\r` typed is
+//! read as `\n` (ICRNL), typing is echoed (ECHO), ^C interrupts the
+//! foreground group (ISIG), and output's `\n` becomes `\r\n` (ONLCR);
+//! termios is otherwise only kept for programs to read back. Faked
+//! (a known difference from Linux): no canonical mode (what is typed is readable at once);
+//! no sessions or controlling terminal: TIOCSCTTY only sets the foreground
+//! group; numbers are not reused.
+
+use crate::fs::{self, InodeRef, Kind};
+use crate::pipe::{Ends, Pipe, PipeRef};
+use crate::{Global, Result, mm};
+use alloc::rc::{Rc, Weak};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use kernook_image::DEV_PTMX;
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
+use linux_raw_sys::ioctl::*;
+
+/// The terminals' device numbers (major << 8 | minor), Linux's: 136:N.
+const TERMINAL_RDEV: u32 = 136 << 8;
+
+/// Linux's for a new terminal, as programs read it back.
+const NEW_TERMIOS: termios = termios {
+    c_iflag: ICRNL | IXON,
+    c_oflag: OPOST | ONLCR,
+    c_cflag: B38400 | CS8 | CREAD | HUPCL,
+    c_lflag: ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN,
+    c_line: 0,
+    c_cc: [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0],
+};
+
+/// The next pseudo-terminal's number.
+static NEXT: Global<u32> = Global::new(0);
+
+pub struct Pty {
+    n: u32,
+    termios: termios,
+    winsize: winsize,
+    /// The foreground group, which ^C interrupts; 0 for none.
+    pgrp: u32,
+    /// What is typed, and what is shown.
+    input: PipeRef,
+    output: PipeRef,
+}
+
+/// An open end of a pseudo-terminal: its pipes' ends, read and polled as a
+/// pipe's (the master reads `output` and writes `input`).
+pub struct End {
+    pub ends: Ends,
+    pty: Rc<RefCell<Pty>>,
+    master: bool,
+}
+
+fn path(n: u32) -> Vec<u8> {
+    alloc::format!("/dev/pts/{n}").into_bytes()
+}
+
+/// Walk to /dev/pts/N in the tree itself, not from the caller's root: the
+/// last end may close as its process exits, its root going.
+fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
+    let pts = fs::mkdir_p(b"dev/pts", 0o755);
+    fs::walk(pts, alloc::format!("{n}").as_bytes(), false, &mut 0, last)
+}
+
+/// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
+/// master end.
+pub fn open_master() -> Result<InodeRef> {
+    let n = *NEXT.get();
+    *NEXT.get() += 1;
+    let pty = Rc::new(RefCell::new(Pty {
+        n,
+        termios: NEW_TERMIOS,
+        winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
+        pgrp: 0,
+        input: Pipe::fifo(),
+        output: Pipe::fifo(),
+    }));
+    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Kind::Terminal(Rc::downgrade(&pty))))?;
+    node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
+    Ok(open(&pty, true, DEV_PTMX))
+}
+
+/// /dev/pts/N (inode `ino`) opened: its terminal end, with its inode
+/// number, as ttyname compares them.
+pub fn open_terminal(pty: &Weak<RefCell<Pty>>, ino: u64) -> Result<InodeRef> {
+    let pty = pty.upgrade().ok_or(EIO)?;
+    let inode = open(&pty, false, TERMINAL_RDEV | pty.borrow().n);
+    inode.borrow_mut().ino = ino;
+    Ok(inode)
+}
+
+/// An end of `pty`, a node of its own, as a pipe's ends are.
+fn open(pty: &Rc<RefCell<Pty>>, master: bool, rdev: u32) -> InodeRef {
+    let p = pty.borrow();
+    let (rx, tx) = if master { (&p.output, &p.input) } else { (&p.input, &p.output) };
+    let end = End { ends: Ends::open(rx, tx), pty: pty.clone(), master };
+    let inode = fs::new_inode(S_IFCHR | 0o620, Kind::Pty(end));
+    inode.borrow_mut().dinode.off = rdev;
+    inode
+}
+
+/// Both ends closed: /dev/pts/N goes.
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = at_pts(self.n, |w| fs::remove(&w, false));
+    }
+}
+
+impl End {
+    /// The terminal's path, /dev/pts/N (readlink of its fd: ttyname).
+    pub fn path(&self) -> Option<Vec<u8>> {
+        (!self.master).then(|| path(self.pty.borrow().n))
+    }
+
+    /// A read, as a pipe's; but the terminal closed, the master's is EIO,
+    /// as Linux's (Python's pty and pexpect take it for the end).
+    pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
+        let n = self.ends.recv(out, nonblock, false, false)?.0;
+        if n == 0 && self.master && !out.is_empty() { Err(EIO) } else { Ok(n) }
+    }
+
+    /// Write `bytes` through the line discipline: typed at the master, or
+    /// shown by the terminal. What fits goes, else it waits as a pipe's
+    /// write; with the other end closed, EIO (Linux's, not EPIPE).
+    pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
+        let eio = |e| if e == EPIPE { EIO } else { e };
+        let room = self.ends.room();
+        // No room, it waits as a pipe's write; no reader (room's
+        // usize::MAX), the send fails, EPIPE, given as EIO.
+        if room == 0 || room == usize::MAX {
+            return self.ends.send(bytes, Vec::new(), nonblock).map_err(eio);
+        }
+        // A byte goes in as at most two (ONLCR's), so what is taken fits
+        // whole (or, two bytes at a room of one, waits as a pipe's would).
+        let fits = (room / 2).max(1);
+        let take = bytes.len().min(fits);
+        let bytes = &bytes[..take];
+        let p = self.pty.borrow();
+        let t = &p.termios;
+        let (mut sent, mut echo, mut interrupt) = (Vec::new(), Vec::new(), false);
+        for &b in bytes {
+            if !self.master {
+                p.show(&mut sent, b);
+            } else if t.c_lflag & ISIG != 0 && b == t.c_cc[VINTR as usize] {
+                interrupt = true;
+            } else {
+                let b = if b == b'\r' && t.c_iflag & ICRNL != 0 { b'\n' } else { b };
+                if t.c_lflag & ECHO != 0 {
+                    p.show(&mut echo, b);
+                }
+                sent.push(b);
+            }
+        }
+        crate::pipe::put(&p.output, &echo);
+        self.ends.send(&sent, Vec::new(), nonblock).map_err(eio)?;
+        if interrupt && p.pgrp != 0 {
+            let pgrp = p.pgrp as i64;
+            // kill's negative pid names a process group.
+            let group = -pgrp as u64;
+            let _ = crate::signal::kill(group, SIGINT as u64);
+        }
+        Ok(bytes.len())
+    }
+}
+
+impl Pty {
+    /// Put `b` in `out` as shown: `\n` as `\r\n` with ONLCR.
+    fn show(&self, out: &mut Vec<u8>, b: u8) {
+        if b == b'\n' && self.termios.c_oflag & (OPOST | ONLCR) == OPOST | ONLCR {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+}
+
+/// The terminal ioctls, on either end (fd::ioctl has the others); others
+/// are logged and ENOTTY.
+pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
+    let mut p = end.pty.borrow_mut();
+    match req {
+        TCGETS => mm::write_struct(arg, &p.termios)?,
+        TCSETS | TCSETSW | TCSETSF => p.termios = mm::read_struct(arg)?,
+        TIOCGWINSZ => mm::write_struct(arg, &p.winsize)?,
+        TIOCSWINSZ => p.winsize = mm::read_struct(arg)?,
+        TIOCGPTN if end.master => mm::write_struct(arg, &p.n)?,
+        TIOCSPTLCK if end.master => {} // never locked
+        // No controlling terminals; but the caller's group becomes the
+        // foreground one, as on Linux, or bash runs without job control
+        // and ^C reaches no one.
+        TIOCSCTTY => p.pgrp = crate::proc::getpgid(0)? as u32,
+        // None set: not its controlling terminal, as Linux says (bash then
+        // runs without job control rather than waiting to be foreground);
+        // not logged, as nothing is missing.
+        TIOCGPGRP if p.pgrp == 0 => return Err(ENOTTY),
+        TIOCGPGRP => mm::write_struct(arg, &p.pgrp)?,
+        TIOCSPGRP => p.pgrp = mm::read_struct(arg)?,
+        _ => return Err(crate::unsupported!(ENOTTY, "terminal ioctl {req:#x}")),
+    }
+    Ok(0)
+}

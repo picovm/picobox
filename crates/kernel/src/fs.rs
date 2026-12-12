@@ -83,6 +83,10 @@ pub enum Kind {
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
+    /// An end of a pseudo-terminal.
+    Pty(crate::pty::End),
+    /// /dev/pts/N: opening it gives its terminal end.
+    Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
 }
 
 /// A directory: its children in the metadata (its inode's dinode's, sorted by
@@ -645,7 +649,7 @@ pub struct Walk<'a> {
 /// ended to `last`: the one walk, and the only place a symlink is
 /// followed. A closure, not a value returned, so that a lookup builds
 /// nothing it doesn't use, and a name in a symlink's target needs no copy.
-fn walk<T>(
+pub fn walk<T>(
     start: InodeRef,
     path: &[u8],
     follow: bool,

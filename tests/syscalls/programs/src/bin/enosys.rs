@@ -18,8 +18,8 @@ guest::entry!(main);
 fn main() -> u64 {
     let _ = guest::stat(c"/proc/no-such-file", 0);
     let _ = guest::stat(c"/proc/no-such-file", 0);
-    // No terminals: tmux and expect would fail here.
-    let _ = guest::stat(c"/dev/ptmx", 0);
+    // No /dev/tty: no controlling terminals.
+    let _ = guest::stat(c"/dev/tty", 0);
     let _ = guest::syscall3(__NR_socket, AF_PACKET as u64, SOCK_RAW as u64, 0);
     let mut fds = [0u32; 2];
     let (inet, stream) = (AF_INET as u64, SOCK_STREAM as u64);

@@ -5,8 +5,8 @@
 
 use crate::store;
 use kernook_image::{
-    Builder, DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC, PROC_FILES,
-    S_IFCHR,
+    Builder, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_URANDOM, DEV_ZERO, Kind, Node, OPAQUE, PROC,
+    PROC_FILES, S_IFCHR,
 };
 use serde_json::Value;
 use std::error::Error;
@@ -84,11 +84,12 @@ pub fn layer(data: &Path, descriptor: &Value, out: &mut File) -> Result<(), Box<
 }
 
 /// The kernel's devices, by their numbers.
-const DEVICES: [(&str, u32); 4] = [
+const DEVICES: [(&str, u32); 5] = [
     ("dev/null", DEV_NULL),
     ("dev/zero", DEV_ZERO),
     ("dev/random", DEV_RANDOM),
     ("dev/urandom", DEV_URANDOM),
+    ("dev/ptmx", DEV_PTMX),
 ];
 
 /// Links into /proc/self/fd: bash's `<(...)` hands a pipe on as /dev/fd/N.
@@ -119,6 +120,7 @@ pub fn ours(out: &mut File) -> io::Result<()> {
         tree.insert(path, Node::new(Kind::Kernel(S_IFCHR, number), 0o666));
     }
     tree.insert("dev/shm", Node::dir(0o1777));
+    tree.insert("dev/pts", Node::dir(0o755)); // pseudo-terminals' (pty.rs)
     for (path, target) in FD_LINKS {
         tree.insert(path, Node::new(Kind::Symlink(target.into()), 0o777));
     }
@@ -741,7 +743,10 @@ mod tests {
     #[test]
     fn kernel_dev_over_the_image() {
         let bare = build("dev-bare", GZIP, &[tar_layer(|t| file(t, "f", b"x"))]).unwrap();
-        let dev = ["fd", "null", "random", "shm", "stderr", "stdin", "stdout", "urandom", "zero"];
+        let dev = [
+            "fd", "null", "ptmx", "pts", "random", "shm", "stderr", "stdin", "stdout", "urandom",
+            "zero",
+        ];
         assert_eq!(bare.names(&["dev"]), dev);
         assert_eq!(bare.names(&["proc"]), ["cpuinfo", "self", "version"]);
         assert_eq!(bare.names(&["proc", "self"]), ["exe", "fd", "maps", "task"]);

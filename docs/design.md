@@ -260,9 +260,11 @@ one run: journaled, replayable, and branchable like any other. Commands
 are the interface, as `docker exec`'s: each one a request with no stdin
 and no terminal, its output and exit code the answer, so a step is one
 request with a clear end, where branches, snapshots, and a journal's
-steps fall. An interactive terminal (tmux, a REPL) is left out (the
-user, 2026-11-03): only Terminal-Bench's agent drives one, and its steps
-would have no end to mark.
+steps fall. An interactive terminal at the interface (`docker exec -t`)
+is left out: its steps would have no end to mark.
+Inside, programs make their own pseudo-terminals,
+which is how Terminal-Bench's Terminus drives tmux: each
+`send-keys` and `capture-pane` is a command, a step with an end.
 
 ### The network at the socket level
 
@@ -281,7 +283,7 @@ that runs untrusted code firewalls what it must).
 | `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `vmm.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `proc.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
-| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `poll.rs` |
+| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
@@ -310,8 +312,9 @@ true today and relied on: one file system and no mounts (every path's
 `link` never `EXDEV`, `mount` `ENOSYS`); /dev and /proc the kernel's
 alone, as docker's mounts make them (an image's names there are hidden,
 and /proc's fixed names are in our layer, so boot makes nothing);
-no `/sys` (a path under it is `ENOENT`, logged); no terminal (no /dev/tty or /dev/pts, every terminal
-ioctl `ENOTTY`); one user (ids kept and permission bits reported, but
+no `/sys` (a path under it is `ENOENT`, logged); pseudo-terminals as
+tmux needs them, two pipes and a line discipline on write (no
+canonical mode, sessions, or /dev/tty); one user (ids kept and permission bits reported, but
 none enforced, it being one user's sandbox, but for an execute bit at
 exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
 (one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,

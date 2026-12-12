@@ -66,7 +66,8 @@ Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
 and opaque directories in its tree; every image gets one more layer,
 ours, written once for all, over the image's: the kernel's /dev
-(null, zero, random, and urandom as character devices, `shm`, and the
+(null, zero, random, urandom, and ptmx as character devices, an empty
+`pts`, `shm`, and the
 links into /proc/self/fd) and /proc (cpuinfo, version, and self's exe,
 fd, maps, and task, each a record whose `off` names the kernel's file:
 `files.md`), both opaque, so an image's names there are hidden, as

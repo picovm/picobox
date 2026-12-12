@@ -109,7 +109,7 @@ fn enosys() {
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // Each line says only what isn't there: the error is the code's.
     for line in [
-        "missing /dev/ptmx",
+        "missing /dev/tty",
         "missing socket(17, 3, 0)",
         "missing socketpair(2, 1)",
         "missing a datagram socket's bind (datagrams to it are lost)",
@@ -314,7 +314,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask pipehup);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask pipehup pty);
 
 /// epoll.rs, given a host server's port: each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds

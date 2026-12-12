@@ -36,6 +36,7 @@ mod pipe;
 mod poll;
 mod proc;
 mod pseudo;
+mod pty;
 mod sched;
 mod signal;
 mod socket;

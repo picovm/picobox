@@ -14,6 +14,7 @@ use crate::fd::{self, install};
 use crate::fs::{self, InodeRef, Kind, Pages, Walk, path_at};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
+use crate::pty::End;
 use crate::time::SEC;
 use crate::{Result, mm, socket, vmm, would_block};
 use alloc::rc::Rc;
@@ -21,6 +22,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use kernook_abi::STDIN;
+use kernook_image::DEV_PTMX;
 use kernook_image::meta::Dinode;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -67,6 +69,7 @@ impl OpenFile {
             Kind::Channel(STDIN) => vmm::stdin_read(out),
             Kind::Channel(_) => 0, // stdout's or stderr's, reopened to read
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
+            Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Epoll(_) => return Err(EINVAL),
@@ -98,6 +101,7 @@ impl OpenFile {
             Kind::Pipe(ends) => {
                 crate::signal::sigpipe(ends.send(bytes, Vec::new(), nonblock).map(|n| n as u64))?
             }
+            Kind::Pty(end) => end.write(bytes, nonblock)? as u64,
             Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
             // An epoll fd's (a directory isn't opened to write).
@@ -111,7 +115,7 @@ impl OpenFile {
     /// ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.inode.borrow().kind {
-            Kind::Pipe(ends) => {
+            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => {
                 let broken = ends.broken() && self.writable();
                 (ends.ready(), if broken { POLLERR } else { 0 })
             }
@@ -138,7 +142,7 @@ impl OpenFile {
     /// asks a UDP socket, and copes).
     pub fn unread(&self) -> Result<usize> {
         match &self.inode.borrow().kind {
-            Kind::Pipe(ends) => Ok(ends.unread()),
+            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => Ok(ends.unread()),
             Kind::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
@@ -148,7 +152,7 @@ impl OpenFile {
     /// no limit for anything else.
     fn room(&self) -> usize {
         match &self.inode.borrow().kind {
-            Kind::Pipe(ends) => ends.room(),
+            Kind::Pipe(ends) | Kind::Pty(End { ends, .. }) => ends.room(),
             Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
         }
@@ -168,7 +172,7 @@ impl OpenFile {
 
     /// Whether the file is a stream, with no position: a pipe or a socket.
     fn is_stream(&self) -> bool {
-        matches!(self.inode.borrow().kind, Kind::Pipe(_) | Kind::Socket(_))
+        matches!(self.inode.borrow().kind, Kind::Pipe(_) | Kind::Socket(_) | Kind::Pty(_))
     }
 }
 
@@ -184,12 +188,17 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
     // Some files open as another: a /proc text file (`ProcFile::Text`:
     // /proc/self/maps, cpuinfo, version) as one of its own, its text made at
-    // its first read (`make_text`); a named pipe as an end of its pipe.
+    // its first read (`make_text`); a named pipe as an end of its pipe;
+    // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
+    // terminal (pty.rs).
+    let (off, ino) = (inode.borrow().dinode.off, inode.borrow().ino);
     let inode = match &mut inode.borrow_mut().kind {
         Kind::Proc(text @ ProcFile::Text(_)) => fs::new_inode(S_IFREG | 0o444, Kind::Proc(*text)),
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
+        Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
+        Kind::Terminal(pty) => crate::pty::open_terminal(pty, ino)?,
         _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;

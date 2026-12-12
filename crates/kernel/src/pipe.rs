@@ -154,6 +154,13 @@ pub struct Ends {
 }
 
 impl Ends {
+    /// Ends reading `rx` and writing `tx` (a pseudo-terminal's).
+    pub fn open(rx: &PipeRef, tx: &PipeRef) -> Ends {
+        rx.borrow_mut().open(true, false);
+        tx.borrow_mut().open(false, true);
+        Ends { rx: Some(rx.clone()), tx: Some(tx.clone()) }
+    }
+
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
     /// its first byte. A read goes up to a message with files and through
@@ -182,7 +189,7 @@ impl Ends {
         let Pipe { buf, messages, seqpacket, .. } = &mut *pipe;
         // A writer may wait for room: one under `PIPE_BUF` (`send`, `room`),
         // or a seqpacket's message.
-        let writer_may_wait = *seqpacket || CAPACITY - buf.len() < PIPE_BUF;
+        let writer_may_wait = *seqpacket || CAPACITY.saturating_sub(buf.len()) < PIPE_BUF;
         let end = match messages {
             Some(messages) => {
                 let cred = messages.front().unwrap().cred;
@@ -246,7 +253,7 @@ impl Ends {
         if pipe.seqpacket && bytes.len() > CAPACITY {
             return Err(EMSGSIZE);
         }
-        let room = CAPACITY - pipe.buf.len();
+        let room = CAPACITY.saturating_sub(pipe.buf.len());
         let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
         if room == 0 || (whole && bytes.len() > room) {
             sched::waits_on(write_bit(tx));
@@ -273,7 +280,9 @@ impl Ends {
     /// fails, EPIPE), the write side waited on whatever it finds (a poll's
     /// writable, a splice's room).
     pub fn room(&self) -> usize {
-        let room = |p: &Pipe| if p.no_reader() { usize::MAX } else { CAPACITY - p.buf.len() };
+        let room = |p: &Pipe| {
+            if p.no_reader() { usize::MAX } else { CAPACITY.saturating_sub(p.buf.len()) }
+        };
         let Some(tx) = &self.tx else { return 0 };
         sched::waits_on(write_bit(tx));
         room(&tx.borrow())
@@ -299,6 +308,13 @@ impl Ends {
         });
         (read, self.room() >= PIPE_BUF) // or no reader left: EPIPE
     }
+}
+
+/// Bytes put in by the kernel, past `CAPACITY` if need be (no room then
+/// until it is read below): a terminal's echo.
+pub fn put(pipe: &PipeRef, bytes: &[u8]) {
+    pipe.borrow_mut().buf.extend(bytes);
+    sched::wake(read_bit(pipe));
 }
 
 /// Closing an end may unblock a reader or writer on the other.

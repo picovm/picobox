@@ -201,6 +201,7 @@ fn fd_link(inode: &InodeRef) -> InodeRef {
         _ if named => fs::path_of(inode),
         Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
         Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
+        Kind::Pty(ref end) if let Some(path) = end.path() => path,
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
     };
     new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))

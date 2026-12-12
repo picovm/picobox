@@ -123,7 +123,8 @@ listed if it sorts after that one. A directory's link count is kept on
 its inode (the metadata's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/shm`,
+`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/ptmx`
+and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
 /proc's own files are in the metadata, from our layer over every
@@ -200,10 +201,17 @@ before the reader opens (`echo hi > p & cat p`) leaves what it wrote,
 then the end, as Linux's waiting open would. `mknod` makes nothing else
 (a file or device is `EPERM`, logged as missing).
 
-There are no terminals: no /dev/ptmx, /dev/pts, or /dev/tty (an open
-of a missing /dev path is logged, as /proc's and /sys's are), so a
-program wanting one fails to open it, as in a container without devpts
-(apt only warns).
+Pseudo-terminals (`pty.rs`): opening /dev/ptmx (5:2) makes one, its
+terminal /dev/pts/N (136:N), named until both ends close. A
+pseudo-terminal is two pipes, what is typed and what is shown, each end
+a pipe's ends to read and poll; a write goes through the line
+discipline first: typed `\r` read as `\n`, echo, ^C as SIGINT to the
+foreground group (TIOCSPGRP; TIOCSCTTY sets it to the caller's), and
+shown `\n` as `\r\n`. Termios and the window size are kept for programs
+to read back. The terminal closed, the master reads `EIO`; the master
+closed, the terminal reads the end and writes `EIO`. What is faked is
+in the known differences from Linux. There is no /dev/tty (an open of a missing /dev path is
+logged, as /proc's and /sys's are).
 
 A pipe (`pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
@@ -220,8 +228,8 @@ how much a read would get from a pipe or a socket connected in the guest
 (glibc's resolver asks a UDP socket, and copes; an answer of 0 broke
 it). `ioctl(FIOASYNC)` and
 `fcntl(F_SETOWN)` succeed, though no SIGIO ever comes (nginx's master
-spawns no worker without them). Any terminal ioctl is `ENOTTY`, as on
-a pipe (every `isatty` asks one: not logged).
+spawns no worker without them). A terminal ioctl is `ENOTTY` on
+anything but a pseudo-terminal (every `isatty` asks one: not logged).
 
 A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each

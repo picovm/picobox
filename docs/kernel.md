@@ -21,6 +21,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
+| `pty.rs` | pseudo-terminals: two pipes and a line discipline (tmux) | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix sockets, socketpairs); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
 | `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
@@ -153,8 +154,7 @@ says what to add next. The log line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
 it (`unsupported!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
 (`(ignored)`, `(shares them)`). Logged: a syscall not there (`ENOSYS`); a path
-under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
-`/dev/ptmx`, `/dev/tty`); `kill(-1)` (`ESRCH`);
+under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: `/dev/tty`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but setting fs's or gs's base (`EINVAL`); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` but of a FIFO
