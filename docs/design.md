@@ -155,9 +155,11 @@ interception.
   threads running, and the idle wait's WAIT awaits STDIN among the
   sockets. The guest has no preemption, so it takes an input only
   at a kernel entry: where input arrives is a journaled answer at a
-  call, exact on replay with no count of work. A branch or a snapshot is
-  taken at a read of stdin. The guest is a function of the image, the
-  command, and those inputs.
+  call, exact on replay with no count of work. A VM stops only after an
+  answer, so a stopped one has no call in flight and is its memory and
+  vCPU alone: a branch or a snapshot is taken after a read of stdin that
+  found nothing yet (-EAGAIN), and a replay can stop after any answer.
+  The guest is a function of the image, the command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
@@ -197,7 +199,7 @@ full, and costs nothing per syscall.
 
 ### Branch the whole environment
 
-An environment pauses between commands (at its read of the next one), and
+An environment stops between commands (after its read of the next one), and
 `nook branch` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives

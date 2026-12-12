@@ -20,12 +20,12 @@ impl Host for Input {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let chunk = self.0.remove(0);
         let n = chunk.len().min(buf.len());
         buf[..n].copy_from_slice(&chunk[..n]);
         self.1 += 1;
-        Ok(Reply::Bytes(n))
+        Ok(Some(n))
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(7)
@@ -87,9 +87,9 @@ impl Host for Piped {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(Reply::Bytes(n as usize)) }
+        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(Some(n as usize)) }
     }
     fn input(&self) -> i32 {
         self.0

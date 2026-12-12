@@ -8,7 +8,7 @@ pub mod cases;
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
-use host::{Exit, Host, Mmap, Ran, Reply, Run, Vm};
+use host::{Exit, Host, Mmap, Ran, Run, Vm};
 use kernook_abi::*;
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
@@ -84,11 +84,11 @@ impl Host for Captured {
         to.extend(bytes);
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
-        let Some(next) = self.input.front_mut() else { return Ok(Reply::Bytes(0)) };
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        let Some(next) = self.input.front_mut() else { return Ok(Some(0)) };
         let Some(chunk) = next else {
             self.input.pop_front();
-            return Ok(Reply::Pause);
+            return Ok(None);
         };
         let n = buf.len().min(chunk.len());
         buf[..n].copy_from_slice(&chunk[..n]);
@@ -96,7 +96,7 @@ impl Host for Captured {
         if chunk.is_empty() {
             self.input.pop_front();
         }
-        Ok(Reply::Bytes(n))
+        Ok(Some(n))
     }
     /// No real time: the same run twice reads the same clock.
     fn now(&mut self) -> io::Result<u64> {

@@ -4,26 +4,26 @@
 //! the VM with an error, never a panic.
 
 use kernook_abi::*;
-use kernook_vmm::{Guest, Host, Mmap, Net, Ran, Reply, walk};
+use kernook_vmm::{Guest, Host, Mmap, Net, Ran, walk};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::OnceLock;
 
-/// Stdin: a few bytes a read, every third read pausing the VM instead.
+/// Stdin: a few bytes a read, every third read none, stopping the VM.
 struct Stdin(usize);
 
 impl Host for Stdin {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         self.0 += 1;
         if self.0.is_multiple_of(3) {
-            return Ok(Reply::Pause);
+            return Ok(None);
         }
         let n = buf.len().min(3);
         buf[..n].fill(7);
-        Ok(Reply::Bytes(n))
+        Ok(Some(n))
     }
 }
 
@@ -49,7 +49,7 @@ const RAM: usize = 2 << 20;
 /// byte): its port write (a length byte, below 9, and those bytes), then
 /// bytes written at HYPERCALL_BUF (a u16 length, and those bytes; the
 /// rest of the buffer as the last step left it). The VM ends at its
-/// first exit or error; a pause is resumed, as `Vm::run` does.
+/// first exit or error; a stop is gone on from, as `Vm::run` does.
 pub fn steps(mut bytes: &[u8]) {
     let (tcp, _, peer) = peers();
     // Connections accepted before are bytes to read, then the end.
@@ -59,7 +59,7 @@ pub fn steps(mut bytes: &[u8]) {
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
     let memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut guest = Guest { memory, ram: RAM as u64, net: Net::default(), paused: false };
+    let mut guest = Guest { memory, ram: RAM as u64, net: Net::default() };
     let guard = unsafe { guest.memory.as_mut_slice().as_mut_ptr().add(RAM) };
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Stdin(0);
@@ -88,16 +88,10 @@ pub fn steps(mut bytes: &[u8]) {
             let timeout = u64::from_le_bytes(data[..8].try_into().unwrap());
             data[..8].copy_from_slice(&(timeout % 1_000_000).to_le_bytes());
         }
+        // A stop comes after an answer: the VM goes on as from any.
         match guest.hypercall(&mut host, &port) {
-            Ok(None) => {}
-            Ok(Some(Ran::Paused)) => {
-                while std::mem::take(&mut guest.paused) {
-                    if guest.call(&mut host, REQUEST_HEAD).is_err() {
-                        return;
-                    }
-                }
-            }
-            Ok(Some(_)) | Err(_) => return,
+            Ok(None | Some(Ran::Paused)) => {}
+            Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
         let Answer { result, .. } = read_head(&guest.memory[HYPERCALL_BUF as usize..]);
         assert!(result >= -4095, "{result}");

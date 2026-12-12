@@ -690,11 +690,18 @@ fn branch_a_checkpoint() {
     assert!(why.contains("no such environment"), "{why}");
 }
 
-/// A recorded environment branched at its k-th command (`nook branch
-/// <journal> --at <k>`): after the first of two, the branch has what that
+/// The answers `journal` holds so far: a position after the commands
+/// that have returned.
+fn position(journal: &str) -> usize {
+    let bytes = std::fs::read(journal).unwrap();
+    host::journal::answers(host::journal::parse(&bytes).unwrap().1)
+}
+
+/// A recorded environment branched at a position (`nook branch <journal>
+/// --at <n>`): after the first of two commands, the branch has what that
 /// one left and goes on apart, and its journal replays the recording's
 /// first command and its own, and branches in turn; at 0, it is as it
-/// started; past the last command, or past any, there is no such step;
+/// started; past the last answer, or past any, there is no such answer;
 /// and a run's journal, not an environment's, can't be branched.
 #[test]
 fn branch_a_recording() {
@@ -702,21 +709,23 @@ fn branch_a_recording() {
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
+    let one = position(&journal).to_string();
     nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
     nook(&["stop", id]);
-    let branch = nook(&["branch", &journal, "--at", "1"]);
+    let branch = nook(&["branch", &journal, "--at", &one]);
     let branch = branch.trim();
+    let branched = format!("{journal}.{branch}");
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
     assert_eq!(nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]), "one\nthree\n");
+    let three = position(&branched).to_string();
     nook(&["stop", branch]);
-    let replay = nook_command().args(["replay", &format!("{journal}.{branch}")]).output().unwrap();
+    let replay = nook_command().args(["replay", &branched]).output().unwrap();
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
     let replayed = String::from_utf8(replay.stdout).unwrap();
     assert!(replayed.contains("one\n") && replayed.contains("one\nthree\n"), "{replayed}");
     assert!(!replayed.contains("two"), "{replayed}");
-    // The branch's journal numbers its steps on from the recording's: its
-    // third command was its own second.
-    let again = nook(&["branch", &format!("{journal}.{branch}"), "--at", "3"]);
+    // The branch's journal counts its answers on from the recording's.
+    let again = nook(&["branch", &branched, "--at", &three]);
     let again = again.trim();
     assert_eq!(nook(&["exec", again, "cat", "/f"]), "one\nthree\n");
     nook(&["stop", again]);
@@ -725,13 +734,14 @@ fn branch_a_recording() {
     let start = start.trim();
     assert_eq!(nook(&["exec", start, "sh", "-c", "test -e /f || echo none"]), "none\n");
     nook(&["stop", start]);
-    let past = nook_command().args(["branch", &journal, "--at", "3"]).output().unwrap();
+    let past = (position(&journal) + 1).to_string();
+    let past = nook_command().args(["branch", &journal, "--at", &past]).output().unwrap();
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
-    assert!(why.contains("no step 3"), "{why}");
+    assert!(why.contains("no answer"), "{why}");
     let huge = nook_command().args(["branch", &journal, "--at", &usize::MAX.to_string()]).output();
-    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no step"));
-    // A run's journal, not an environment's, has no steps.
+    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no answer"));
+    // A run's journal, not an environment's, can't be branched.
     let run = format!("{journal}.run");
     nook(&["run", "--record", &run, &pinned("busybox"), "echo", "hi"]);
     let not = nook_command().args(["branch", &run, "--at", "0"]).output().unwrap();

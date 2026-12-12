@@ -33,7 +33,7 @@
 
 use crate::checkpoint;
 use crate::journal::Record;
-use kernook_vmm::{Host, Ran, Reply, Vm};
+use kernook_vmm::{Host, Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -218,7 +218,7 @@ impl Host for Server {
 
     /// The server asks for its next command: a client's, if one is
     /// there; if not, the guest runs on and waits for one (`input`).
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         while self.request.is_empty() {
             let mut waiting = libc::pollfd { fd: self.input(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
@@ -245,11 +245,12 @@ impl Host for Server {
                 Some((b's', _)) => {
                     let _ = client.write_all(&[TAKEN]);
                     self.stopper = Some(client);
-                    return Ok(Reply::Bytes(0)); // end of input: the server exits, and the VM
+                    return Ok(Some(0)); // end of input: the server exits, and the VM
                 }
                 Some((&ask @ (b'b' | b'k' | b'c'), _)) => {
+                    // Nothing yet, and the VM stops: it goes on waiting.
                     self.paused_by = Some((ask, client));
-                    return Ok(Reply::Pause);
+                    return Ok(None);
                 }
                 _ => {}
             }
@@ -257,7 +258,7 @@ impl Host for Server {
         let n = buf.len().min(self.request.len());
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
-        Ok(Reply::Bytes(n))
+        Ok(Some(n))
     }
 
     fn input(&self) -> i32 {

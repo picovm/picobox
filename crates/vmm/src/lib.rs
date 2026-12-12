@@ -66,10 +66,11 @@ pub trait Host {
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
     /// of it: 0 at its end (at once for a run with none). A host with an
     /// `input` answers at once, `WouldBlock` for nothing yet, which the
-    /// guest then awaits in a WAIT; one without blocks (the VM waits); or
-    /// `Pause`, which pauses the VM there (`Ran::Paused`).
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<Reply> {
-        Ok(Reply::Bytes(0))
+    /// guest then awaits in a WAIT; one without blocks (the VM waits).
+    /// `None` is nothing yet too, and the VM stops once that is answered
+    /// (`Ran::Paused`).
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
+        Ok(Some(0))
     }
     /// What a WAIT awaiting STDIN polls: an fd readable once `read` would
     /// not be `WouldBlock` (-1 for a host whose `read` never is).
@@ -89,10 +90,10 @@ pub trait Host {
     }
     /// A call whose answer comes from outside the VM (all but output,
     /// RELEASE, and EXIT), unless the host answers it itself (a replay,
-    /// from its journal): a RECV of stdin here, read by `read` (it may
-    /// pause the VM there), with the time from `now`; the rest from
-    /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The
-    /// answer goes in `answer`; returns its length, or a pause.
+    /// from its journal): a RECV of stdin here, read by `read` (which may
+    /// stop the VM), with the time from `now`; the rest from `net`, the
+    /// VM's host sockets, a WAIT polling `input` for STDIN. The answer goes
+    /// in `answer`; returns its length, and whether the VM stops after it.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         let call = parse(request).map_err(io::Error::other)?;
         let Call::Stdin(most) = call else {
@@ -101,14 +102,18 @@ pub trait Host {
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
+        let mut none_yet = || {
+            write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
+            ANSWER_HEAD
+        };
         let n = match self.read(&mut bytes[..most]) {
-            // A host with nothing to poll (`input`) has no "none yet".
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(Reply::Stop(none_yet())),
+            // A host with nothing to poll (`input`) has no "none yet" else.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.input() >= 0 => {
-                write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
-                return Ok(Reply::Bytes(ANSWER_HEAD));
+                return Ok(Reply::Bytes(none_yet()));
             }
-            Ok(Reply::Bytes(n)) => n,
-            paused_or_failed => return paused_or_failed,
+            Err(e) => return Err(e),
         };
         answer[ANSWER_HEAD..][..n].copy_from_slice(&bytes[..n]);
         write_head(answer, Answer { result: n as i64, time: self.now()? });
@@ -116,17 +121,18 @@ pub trait Host {
     }
 }
 
-/// What a `Host` gives a read or a call: this many bytes, or a pause (the
-/// VM stops at that RECV of stdin, for a branch or a snapshot).
-#[derive(Debug, PartialEq, Eq)]
+/// What a `Host` gives a call: its answer's length, and whether the VM
+/// goes on or stops after it (for a branch or a snapshot). A VM stops only
+/// after an answer, so no call is ever in flight in a stopped one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     Bytes(usize),
-    Pause,
+    Stop(usize),
 }
 
-/// How a run stopped: the guest ended, or the host paused it at a RECV of
-/// stdin (`run` resumes it, with the RECV, and `save` reads it for a
-/// branch or snapshot).
+/// How a run stopped: the guest ended, or the host stopped it after an
+/// answer (`run` goes on from there, and `save` reads it for a branch or
+/// snapshot).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
     Exited(Exit),
@@ -251,9 +257,6 @@ pub struct Guest {
     /// RAM's size: where the image starts.
     pub ram: u64,
     pub net: Net,
-    /// Paused at a RECV of stdin (a head alone), still in the buffer:
-    /// nothing writes there before the resume answers it.
-    pub paused: bool,
 }
 
 impl Vm {
@@ -291,7 +294,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        let guest = Guest { memory, ram, net: Net::default(), paused: false };
+        let guest = Guest { memory, ram, net: Net::default() };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 
@@ -302,8 +305,8 @@ impl Vm {
         memory.ptr as usize..memory.ptr as usize + memory.len
     }
 
-    /// The state of this paused VM's vCPU, read here, where its KVM VM was
-    /// made.
+    /// The state of this stopped VM's vCPU, read here, where its KVM VM
+    /// was made.
     pub fn save(&mut self) -> Result<State, Box<dyn Error>> {
         arch::save(&mut self.vcpu)
     }
@@ -314,7 +317,6 @@ impl Vm {
     /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
     pub fn snapshot(self, state: State) -> Snapshot {
-        assert!(self.guest.paused, "the VM isn't paused");
         Snapshot { memory: self.guest.memory, ram: self.guest.ram, state }
     }
 
@@ -348,12 +350,9 @@ impl Vm {
         Ok(())
     }
 
-    /// Run until the program exits, the kernel panics, or `host` pauses
+    /// Run until the program exits, the kernel panics, or `host` stops
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
-        if std::mem::take(&mut self.guest.paused) && !self.guest.call(host, REQUEST_HEAD)? {
-            return Ok(Ran::Paused);
-        }
         loop {
             let exit = match self.vcpu.run() {
                 Err(e) if e.errno() == libc::EINTR && self.samples.is_some() => {
@@ -395,24 +394,14 @@ impl Guest {
             }
             Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
             _ => {
-                return Ok((!self.call(host, len)?).then_some(Ran::Paused));
+                let request = request.to_vec();
+                let reply = host.call(&mut self.net, &request, buf)?;
+                return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
             }
         };
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
         write_head(buf, Answer { result: taken as i64, time: 0 });
         Ok(None)
-    }
-
-    /// Answer the guest's call, the buffer's first `len` bytes, by `host`;
-    /// false if `host` paused the VM instead (at a RECV of stdin).
-    pub fn call(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
-        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
-        let request = buf[..len].to_vec();
-        let paused = host.call(&mut self.net, &request, buf)? == Reply::Pause;
-        if paused {
-            self.paused = true;
-        }
-        Ok(!paused)
     }
 }
 
@@ -522,8 +511,8 @@ fn sigprof() -> libc::sigset_t {
     set
 }
 
-/// A paused VM without a KVM VM: its memory (RAM, then the image), the
-/// vCPU's state (paused at a RECV of stdin); not its host sockets: in
+/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
+/// vCPU's state; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
@@ -538,7 +527,7 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let guest = Guest { memory: self.memory, ram: self.ram, net: Net::default(), paused: true };
+        let guest = Guest { memory: self.memory, ram: self.ram, net: Net::default() };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 }

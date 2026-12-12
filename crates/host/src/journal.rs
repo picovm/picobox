@@ -127,8 +127,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.out(channel, bytes)
     }
 
-    /// Once answered (a call that pauses the VM comes again on resuming),
-    /// a step marked first where the host begins to wait for a command:
+    /// Every answer, a stop's too; a step marked first where the host begins to wait for a command:
     /// once, though the wait goes on over RECVs that find none yet and
     /// the WAITs between them, until a RECV takes something.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
@@ -138,14 +137,13 @@ impl<H: Host, W: Write> Host for Record<H, W> {
             self.mark()?;
             self.marked = true;
         }
-        let Reply::Bytes(n) = self.host.call(net, request, answer)? else {
-            return Ok(Reply::Pause);
-        };
+        let reply = self.host.call(net, request, answer)?;
+        let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
         if stdin && read_head::<Answer>(answer).result >= 0 {
             self.marked = false;
         }
         self.record(b'R', &[&answer[..n]])?;
-        Ok(Reply::Bytes(n))
+        Ok(reply)
     }
 }
 
@@ -187,6 +185,21 @@ pub fn complete(mut records: &[u8]) -> bool {
     false
 }
 
+/// How many answers a journal's records (after its header) hold, whole:
+/// a position (`Replay::until`), such as after the commands so far of a
+/// journal still being written.
+pub fn answers(mut records: &[u8]) -> usize {
+    let mut n = 0;
+    while let Ok(tag) = take(&mut records, 1) {
+        match tag {
+            b"R" if field(&mut records).is_ok() => n += 1,
+            b"C" => {}
+            _ => break,
+        }
+    }
+    n
+}
+
 /// The next `n` bytes of `records`.
 fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if records.len() < n {
@@ -208,7 +221,7 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
-    /// The steps (`C` records) to pass before pausing (`until`).
+    /// The answers left to give before the VM stops (`until`).
     until: Option<usize>,
 }
 
@@ -221,10 +234,11 @@ impl<'a, H: Host> Replay<'a, H> {
         Replay { host, records, until: None }
     }
 
-    /// Pause the run at its `step`-th step (`Ran::Paused`), the journal
-    /// read up to and including it: then `rest` is what is left of it.
-    pub fn until(self, step: usize) -> Self {
-        Replay { until: Some(step), ..self }
+    /// Stop the run after its `position`-th answer (`Ran::Paused`), at
+    /// whatever call that was, the journal read up to it: then `rest` is
+    /// what is left of it. A position is a count of answers (`answers`).
+    pub fn until(self, position: usize) -> Self {
+        Replay { until: Some(position), ..self }
     }
 
     pub fn rest(&self) -> &'a [u8] {
@@ -257,26 +271,19 @@ impl<H: Host> Host for Replay<'_, H> {
     }
 
     /// From the journal, whatever the request: the VM's sockets are never
-    /// used (the outside world isn't there). A step's mark comes before
-    /// the RECV of its command, the one call a run pauses at.
-    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+    /// used (the outside world isn't there).
+    fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         while self.records.first() == Some(&b'C') {
             self.records = &self.records[1..];
-            if let Some(left) = &mut self.until {
-                *left -= 1;
-                if *left == 0 {
-                    let Request { op, channel, .. } = read_head(request);
-                    if (op, channel) != (RECV, STDIN) {
-                        return Err(diverged("another call at a step"));
-                    }
-                    return Ok(Reply::Pause);
-                }
-            }
         }
         let bytes = self.next(b'R', "the program asked for input past its end")?;
         let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
-        Ok(Reply::Bytes(bytes.len()))
+        let left = self.until.as_mut().map(|left| {
+            *left -= 1;
+            *left
+        });
+        Ok(if left == Some(0) { Reply::Stop(bytes.len()) } else { Reply::Bytes(bytes.len()) })
     }
 }
 
@@ -440,18 +447,20 @@ mod tests {
         assert!(err.to_string().ends_with("another exit code"), "{err}");
     }
 
-    /// A journal with steps replays through them, and pauses at one when
-    /// asked (a branch there): its second mark read, the second command's
-    /// answer next.
+    /// A replay stops after its n-th answer when asked (a branch there),
+    /// the rest of the journal after it; the journal's answers are
+    /// positions, as many as are whole.
     #[test]
-    fn a_replay_pauses_at_a_step() {
-        let journal = record(true);
-        assert_eq!(replay(&journal).unwrap(), b"> x\n> yz\n");
+    fn a_replay_stops_at_a_position() {
+        let journal = record(false);
         let records = parse(&journal).unwrap().1;
-        let mut paused = Replay::new(Fake::default(), records).until(2);
-        assert_eq!(guest(&mut paused).unwrap(), Ran::Paused);
-        assert_eq!(paused.host.output, b"> x\n");
-        assert_eq!(paused.rest()[..5], [b'R', 3, 0, 0, 0]);
+        let mut stopped = Replay::new(Fake::default(), records).until(2);
+        assert_eq!(guest(&mut stopped).unwrap(), Ran::Paused);
+        assert_eq!(stopped.host.output, b"> x\n");
+        assert_eq!(stopped.rest()[..5], [b'R', 0, 0, 0, 0]);
+        assert_eq!(answers(records), 3);
+        // The end's 9 bytes, then 3 of the last record's 5.
+        assert_eq!(answers(&records[..records.len() - 12]), 2);
     }
 
     /// A live environment's host between commands: each call answered
@@ -495,17 +504,6 @@ mod tests {
             tags.push(tag);
         }
         assert_eq!(tags, b"CRRRRRCRRE");
-    }
-
-    /// A replay that diverged into another call at the step it pauses at
-    /// fails there, not pauses at that call.
-    #[test]
-    fn a_pause_at_another_call_is_caught() {
-        let journal = record(true);
-        let records = parse(&journal).unwrap().1;
-        let mut paused = Replay::new(Fake::default(), records).until(1);
-        let err = paused.call(&mut Net::default(), &request(WAIT, 0), &mut [0; 16]).unwrap_err();
-        assert!(err.to_string().ends_with("another call at a step"), "{err}");
     }
 
     /// A journal killed before its end, or while it wrote its last

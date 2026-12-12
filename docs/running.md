@@ -132,8 +132,10 @@ same name. There is no restore in place (Snapshot's branch, below).
 
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
-in, and the two go on apart. The environment pauses at the server's read
-of its next command (its `Server` answers the read with `Reply::Pause`).
+in, and the two go on apart. The environment stops at the server's read
+of its next command: its `Server` answers it -EAGAIN, nothing yet, and
+stops the VM (`read`'s `None`), so each side goes on waiting for a
+command, the journal holding that answer as any.
 Asked for while a busy job runs, the request wakes the server's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000
@@ -144,7 +146,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which completes the paused RECV's `out` first.
+`immediate_exit`, which completes the answered RECV's `out` first.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's
@@ -158,11 +160,11 @@ The journal (with `--record`) is copied as it stands to `<file>.<id>`,
 which the copy goes on writing (and a branch of the copy copies that), so
 each branch's journal replays it from the start; a journal is written a
 record at a time, so the copy has all of it. The original takes its
-length at the pause (`so_far`), and the copy copies that much once its
+length at the stop (`so_far`), and the copy copies that much once its
 socket is bound (`own`), so a copy that fails before it serves leaves no
 journal. A recorded environment can also be branched
-after it is gone, from its journal at any step (`nook branch <journal>
---at <k>`, `journals.md`).
+after it is gone, from its journal at any answer (`nook branch
+<journal> --at <n>`, `journals.md`).
 
 Costs (the benchmarks; the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies
@@ -176,7 +178,7 @@ never run again, costs nothing.
 ## Snapshot (`Env::snapshot`, `nook snapshot`)
 
 `snapshot` keeps an environment's state, between commands, to come back
-to: what assistants (taking back a step), RL, and tree search want. The environment pauses as for a
+to: what assistants (taking back a step), RL, and tree search want. The environment stops as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
@@ -257,7 +259,7 @@ from). Nothing checks it came from the same build of `nook` (the user's
 call: no versions between our own components, so one from another build
 may misbehave), and nothing calls `fsync`.
 
-Writing: an environment pauses as for a snapshot, and its child writes
+Writing: an environment stops as for a snapshot, and its child writes
 the checkpoint to the client and exits (`answer`, which a branch's and a
 snapshot's child go through too), so the environment
 goes on after the ~1 ms a snapshot takes; a snapshot forks such a child

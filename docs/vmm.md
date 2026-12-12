@@ -50,15 +50,15 @@ reaches the userspace VMM with no decoding at all.
 ## The calls: byte channels
 
 The guest and the host exchange bytes on numbered channels, by seven
-calls, each synchronous: the guest stops while the host acts, so the
-only call a branch has in flight is a paused RECV of stdin, made again
-when it resumes (it may find no command then, -EAGAIN), and every call
-is one request and
+calls, each synchronous: the guest stops while the host acts, and a VM
+stops (for a branch, a snapshot, or a replay's end) only after an
+answer, so a stopped one has no call in flight; every call is one
+request and
 one answer, each a fixed head and bytes (`Request`: the op, a channel, an
 argument, flags, the last two each op's own; `Answer`: a result, a count or -errno, and the host's
 time, on answers that bring something from outside: a WAIT's, a RECV's
 that isn't -errno; 0 on the rest). Only WAIT waits, for time to pass or
-a channel (STDIN too); a run pauses at a RECV of stdin. There are no messages and no queues: a channel's bytes wait in
+a channel (STDIN too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
@@ -92,8 +92,8 @@ yet (-EAGAIN) the reader waits on STDIN as on a socket, and a WAIT
 listing STDIN polls `Host::input` (a live environment's listening
 socket), so between commands the guest runs on. `nook run -i`'s
 terminal is read blocking still (`Host::input` none): its whole VM
-waits at the RECV, as before. A live environment pauses at a RECV of
-stdin; poll says stdin is always readable (a known gap).
+waits at the RECV, as before. A live environment stops after a RECV of
+stdin it answers -EAGAIN; poll says stdin is always readable (a known gap).
 Frames go back by RELEASE, a call of its own (a list of frame
 addresses, wherever they are), not with an input. There is no listen
 or accept: no inbound connections, by decision (`design.md`); loopback
@@ -135,8 +135,8 @@ AddressSanitizer, outside the workspace, on the tree's pinned nightly:
 VMM but the exit's kind, with no KVM (`crates/vmm/tests/fuzz`): a
 `Guest` of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
-HYPERCALL_BUF, then `Guest::hypercall`, a pause resumed as `Vm::run`
-does) or a profiler's walk of made-up registers. Every sockaddr points
+HYPERCALL_BUF, then `Guest::hypercall`, a stop gone on from as
+`Vm::run` does) or a profiler's walk of made-up registers. Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 answer is checked, and the VM's sockets are all closed after. What it
@@ -178,15 +178,15 @@ otherwise: tests say none); the rest from the VM's `Net`,
 with the host's clock. A journal wrapping the `Host` records each answer, and a
 replay gives the recorded one, the `Net` never serving it; so only the
 journals know of journals, and no `Host` holds sockets. A `Host` can
-pause the VM at a RECV of stdin (answering `Reply::Pause`, and `run`
-returns `Ran::Paused`, not an `Exit`); `run` resumes it with that RECV,
-still in the hypercall buffer (nothing writes it in between; the VM
-keeps only that it is paused). A live environment's also says when a RECV of stdin waits
-for a command (`Host::waits`): a step, which its journal marks. A branch or snapshot copies a paused VM:
+stop the VM after any answer it gives (`Reply::Stop`, and `run` returns
+`Ran::Paused`, not an `Exit`; a `read` of stdin's `None`, answered
+-EAGAIN, as nothing yet); the next `run` goes on from there, the guest
+finding that answer as any, so a stopped VM is its memory and vCPU and
+nothing else. A branch or snapshot copies a stopped VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the image, the
-state; the RECV is in RAM; not the channels, whose connections
+state; not the channels, whose connections
 stay the original's: the copy finds them reset),
 which `Snapshot::resume` makes a VM again in the process that calls it:
 a branch's child at once, a snapshot's for each copy. Its parts are
