@@ -211,7 +211,7 @@ it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
 mapped (a known difference from Linux). A syscall that fills a buffer whose length the
 program alone bounds (`/dev/zero`'s read, `getrandom`'s) fills it a page
-at a time and stops at the first absorbed (`mm::absorbed`), or a huge
+at a time and stops at the first page absorbed (`mm::absorbed`), or a huge
 buffer over a gap would grow the record until RAM ran out.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was

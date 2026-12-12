@@ -638,7 +638,8 @@ fn stat_found(found: &Found) -> stat {
 /// The file whose mode, ids, or time a call changes: the file at `path`
 /// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path (an object's
 /// made for the call, `pseudo::as_inode`); an object has none to change,
-/// EOPNOTSUPP, as Linux's anonymous inode.
+/// EOPNOTSUPP (Linux's anonymous inode's answer; not a pipe's, a socket's,
+/// or a terminal's: a known gap).
 fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
@@ -651,7 +652,7 @@ fn record_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
 }
 
 /// `inode`, if its record may change: an object's, walked to through
-/// /proc/self/fd/N, has none (EOPNOTSUPP, as Linux's anonymous inode).
+/// /proc/self/fd/N, has none (EOPNOTSUPP, as `record_at` says).
 fn changeable(inode: InodeRef) -> Result<InodeRef> {
     if let Kind::Object(_) = inode.borrow().kind {
         return Err(EOPNOTSUPP);
