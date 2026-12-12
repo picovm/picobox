@@ -26,7 +26,7 @@ VM exit:
 | Register | Meaning |
 |---|---|
 | `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
-| `LOG` | kernel messages, the same way, to stderr |
+| `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1` or `--profile`, so a program's output is its own, as under docker |
 | `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
 | `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why) |
@@ -218,7 +218,8 @@ auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
 Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
 (`madvise`, `fsync`), or the error Linux would give in our situation
 (`rseq`, `socket`) when programs cope with it. Anything else returns
-`ENOSYS` and logs. Numbers, errno values, and structs come from
+`ENOSYS` and logs it, once per syscall (programs often try one and fall
+back, as glibc does from `clone3` to `clone`). Numbers, errno values, and structs come from
 `linux-raw-sys`.
 
 ## Time and randomness (`time.rs`, `sys.rs`)

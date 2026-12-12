@@ -222,7 +222,11 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_exit => proc::exit(a0),
             __NR_exit_group => proc::exit_group(a0),
             nr => arch::syscall(nr, a).unwrap_or_else(|| {
-                log!("unimplemented syscall {nr}");
+                // Once each: programs often try one and fall back.
+                static LOGGED: Global<[bool; 512]> = Global::new([false; 512]);
+                if !core::mem::replace(&mut LOGGED.get()[nr as usize % 512], true) {
+                    log!("unimplemented syscall {nr}");
+                }
                 Err(ENOSYS)
             }),
         },

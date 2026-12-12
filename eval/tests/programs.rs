@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
-use worldline_eval::{Outcome, native, vm};
+use worldline_eval::{Outcome, native, vm, vm_log};
 use worldline_image::{Builder, Node};
 use worldline_vmm::{Exit, Mmap};
 
@@ -31,7 +31,12 @@ const FIXTURE: &[(&str, Fixture)] = &[
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    // Written to a file and mapped, as wl run does with images.
+    vm(&image_of(program), &["/prog"])
+}
+
+/// An image with `program` as /prog and FIXTURE: written to a file and
+/// mapped, as wl run does with images.
+fn image_of(program: &str) -> Mmap {
     let name = program.rsplit('/').next().unwrap();
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.image"));
     let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
@@ -45,7 +50,7 @@ fn run_in_vm(program: &str) -> Outcome {
         tree.insert(path, node);
     }
     tree.finish().unwrap();
-    vm(&Mmap::image(&path).unwrap(), &["/prog"])
+    Mmap::image(&path).unwrap()
 }
 
 fn run_natively(program: &str) -> Outcome {
@@ -89,6 +94,9 @@ fn hello() {
 #[test]
 fn enosys() {
     assert_same_as_host(program!("enosys"));
+    // Called twice, logged once.
+    let (_, log) = vm_log(&image_of(program!("enosys")), &["/prog"], &[], "/", None);
+    assert_eq!(log.matches("unimplemented syscall 999").count(), 1, "{log}");
 }
 
 #[test]

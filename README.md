@@ -148,8 +148,9 @@ echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
 ./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```
 
-The kernel logs syscalls it doesn't implement to stderr (`unimplemented
-syscall N`); most programs carry on without them.
+With `WL_LOG=1`, the kernel's messages go to stderr, among them each
+syscall it doesn't implement (`unimplemented syscall N`); most programs
+carry on without them.
 
 `data/oci/` is one OCI layout holding every pulled image (compressed, the
 source of truth); `data/images/<digest>` is each flattened for the
