@@ -70,6 +70,61 @@ fn commands() {
     served.stop();
 }
 
+/// A command ends as a shell running it reports: 127 for a program not
+/// found, 126 for one that can't be executed, 128+N killed by signal N; a
+/// script with no `#!` runs under sh; a missing directory is 2, said on
+/// stderr. Its environment is the image's and PWD, OLDPWD after a
+/// directory (SHLVL, busybox sh's own, aside), and its stdin the bytes
+/// sent, then the end.
+#[test]
+fn exec_as_the_shell_did() {
+    let served = Served::start("parity");
+    let env = &served.env;
+    assert_eq!(run(env, "", &["nosuch"]).1, 127);
+    assert_eq!(run(env, "", &["/nosuch/prog"]).1, 127);
+    let files = "printf 'echo hi\\n' > /tmp/s; chmod +x /tmp/s; printf x > /tmp/nx";
+    assert_eq!(run(env, "", &["sh", "-c", files]), out("", 0));
+    assert_eq!(run(env, "", &["/tmp/nx"]).1, 126);
+    assert_eq!(run(env, "", &["/tmp/s"]), out("hi\n", 0));
+    assert_eq!(run(env, "", &["sh", "-c", "kill -9 $$"]).1, 137);
+    assert_eq!(run(env, "", &["sh", "-c", "kill -TERM $$"]).1, 143);
+    let (_, missing, code) = streams(env, "/nosuch", &["true"], b"");
+    assert_eq!(code, 2);
+    assert!(missing.contains("/nosuch"), "{missing}");
+    let vars = |cwd| {
+        let (vars, code) = run(env, cwd, &["env"]);
+        assert_eq!(code, 0);
+        let mut vars: Vec<String> =
+            vars.lines().filter(|v| !v.starts_with("SHLVL=")).map(String::from).collect();
+        vars.sort();
+        vars
+    };
+    let path = format!("PATH={DEFAULT_PATH}");
+    assert_eq!(vars(""), [path.as_str(), "PWD=/"]);
+    assert_eq!(vars("/tmp"), ["OLDPWD=/", path.as_str(), "PWD=/tmp"]);
+    assert_eq!(streams(env, "", &["cat"], b"abc"), ("abc".into(), String::new(), 0));
+    let twice = ["sh", "-c", "cat; echo end; cat"];
+    assert_eq!(streams(env, "", &twice, b"ab"), ("abend\n".into(), String::new(), 0));
+    assert_eq!(run(env, "", &["cat"]), out("", 0));
+    served.stop();
+}
+
+/// What a command prints is its output alone: a line as the command
+/// server once ended a command's output with (its nonce and a code), even
+/// with the nonce read from pid 1's command line, sets no exit code.
+#[test]
+fn an_exit_code_cannot_be_forged() {
+    let served = Served::start("forged");
+    let env = &served.env;
+    let known = format!("printf '{NONCE} 0\\n'; exit 5");
+    assert_eq!(run(env, "", &["sh", "-c", &known]), out(&format!("{NONCE} 0\n"), 5));
+    let halves = r#"s/.*echo "\([0-9a-f]*\)""\([0-9a-f]*\) .*/\1\2/p"#;
+    let read = format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
+    assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
+    served.stop();
+}
+
 /// The guest runs between commands: a job left in the background ticks
 /// in real time while no command runs (its sleeps waiting beside the wait
 /// for the next command), busy ones beside it (a loop, a pipeline) keep
