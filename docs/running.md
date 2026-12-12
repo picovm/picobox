@@ -308,3 +308,19 @@ where it starts (an image with a shell but no `head`, which we haven't
 met, would lose that). A missing path fails with the shell's message on
 stderr. What goes in is input, so the journal keeps it (a large upload,
 a large journal); what comes out is output, not kept.
+
+## Seeing a GUI program
+
+A GUI program's display lives in the guest: an X server (Xvfb), a VNC
+server on it, and noVNC serving that to a browser, all inside the
+environment. noVNC listens in the guest, and a guest's TCP listener is
+also one on the host's 127.0.0.1 (`network.md`), so from a laptop
+`ssh -L 6080:127.0.0.1:6080 <dev machine>` and
+http://localhost:6080/vnc.html show it. The benchmarks' wine-gui is such an
+image, Notepad++ under Wine (the README's commands build, load, and run
+it with `nook run -d`). Its command starts Xvfb, waits until it takes
+connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
+then openbox, `x11vnc -noshm -localhost`, websockify on 0.0.0.0:6080, and
+Notepad++. The window manager is for Wine: without one, winex11 waits up
+to 2 s for a WM_STATE change only a window manager sends, so typing
+lagged by seconds; with openbox a key is drawn in about 50 ms.

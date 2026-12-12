@@ -57,6 +57,19 @@ and process list; [`docs/programs.md`](docs/programs.md) has the Wine entry.
 
 ![Notepad++ under Wine on Kernook](docs/images/wine-notepad.png)
 
+To use it yourself: on the dev machine, build the image
+(a Wine image), load it, and start it
+
+```sh
+docker build -t localhost/kernook/wine-gui wine-gui
+mkdir /tmp/wine-gui && docker save localhost/kernook/wine-gui | tar -x -C /tmp/wine-gui
+nook load /tmp/wine-gui localhost/kernook/wine-gui
+nook run -d localhost/kernook/wine-gui     # prints its id; nook stop <id> ends it
+```
+
+then on your laptop `ssh -L 6080:127.0.0.1:6080 <dev machine>` and open
+http://localhost:6080/vnc.html.
+
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and
 [`tests/apps/apps.json`](tests/apps/apps.json), each with the output docker gives.
