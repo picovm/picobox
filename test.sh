@@ -27,9 +27,9 @@
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
 # touches socket.rs, net.rs, or picobox's respond.rs. Harbor's trials of a
-# task built by docker (two sharing its image, one cancelled in its build)
+# task built by docker (one cancelled in its build, one evicted as it stops)
 # run on the host's docker and its load: `cargo test --release -p
-# <benchmark crate> --lib -- --ignored attempts_at_one_task an_image_whose`,
+# <benchmark crate> --lib -- --ignored an_image_whose an_evicted_image`,
 # before a push that touches the benchmark harness or how pbox.py tags its images.
 set -e
 cd "$(dirname "$0")"
