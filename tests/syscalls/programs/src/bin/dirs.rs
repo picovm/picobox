@@ -188,7 +188,40 @@ fn main() -> u64 {
     dots();
     moved();
     faulted();
+    held();
     0
+}
+
+/// An image directory read a record at a time, held open across its first
+/// change: after its first name, a name not yet read removed and one added.
+/// Each other name is listed once, the removed one not at all (the added
+/// one may be or not, on Linux too, so not counted).
+fn held() {
+    let names = ["big", "big2", "hello.txt", "link", "one", "sub", "two"];
+    let fd = guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;
+    let (mut dents, mut seen, mut removed) = ([0u8; 32], [0; 7], None);
+    loop {
+        let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
+        if n <= 0 {
+            break;
+        }
+        records(&dents, n as usize, |name, _| {
+            let Some(which) = names.iter().position(|&n| n == name) else { return };
+            seen[which] += 1;
+            if removed.is_none() {
+                // The next file after it (not "sub", a directory).
+                let mut next = (1..names.len()).map(|i| (which + i) % names.len());
+                let other = next.find(|&i| names[i] != "sub").unwrap();
+                at(__NR_unlinkat, &path!("data/{}", names[other]), 0);
+                write_file(&path!("data/c"), b"c\n");
+                removed = Some(other);
+            }
+        });
+    }
+    guest::close(fd);
+    let removed = removed.unwrap();
+    let once = (0..names.len()).filter(|&i| i != removed).all(|i| seen[i] == 1);
+    println!("held across its first change: each once {once}, the removed {}", seen[removed]);
 }
 
 /// A directory removed as it is read, a record a read, with a read into

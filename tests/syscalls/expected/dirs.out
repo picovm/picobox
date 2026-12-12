@@ -320,3 +320,4 @@ its ..: true
 its child's ..: true
 up two: true
 removed as read, a bad read after each: 6 names
+held across its first change: each once true, the removed 0

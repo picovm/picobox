@@ -24,12 +24,10 @@ fn read<'a>(pid: i64, file: &str, buf: &'a mut [u8; 512]) -> Option<&'a [u8]> {
     Some(&buf[..n.max(0) as usize])
 }
 
-/// Whether /proc lists `pid`.
-fn listed(pid: i64) -> bool {
+/// Whether /proc lists `name`.
+fn listed(name: &[u8]) -> bool {
     let fd = guest::open(c"/proc", O_RDONLY | O_DIRECTORY) as u64;
     let mut buf = [0u8; 8192];
-    let name = path!("{pid}");
-    let name = name.cstr().to_bytes();
     let mut found = false;
     loop {
         let n = syscall3(__NR_getdents64, fd, buf.as_mut_ptr() as u64, buf.len() as u64);
@@ -86,9 +84,9 @@ fn show(pid: i64, when: &str) {
         256,
     );
     let exe = n > 0 && link[..n as usize].ends_with(name);
+    let listed = listed(path!("{pid}").cstr().to_bytes());
     println!(
-        "{when}: listed {}, stat {stat:?}, parent {status:?}, cmdline {cmdline:?}, exe {exe}",
-        listed(pid)
+        "{when}: listed {listed}, stat {stat:?}, parent {status:?}, cmdline {cmdline:?}, exe {exe}"
     );
 }
 
@@ -107,6 +105,8 @@ fn main() -> u64 {
     let n = guest::read(selfs, &mut buf);
     let selfs = buf[..n.max(0) as usize].starts_with(path!("{me} (").cstr().to_bytes());
     println!("no /proc/-1 {mine}; its own {own}; /proc/self/stat its own {selfs}");
+    // Its names in the image too, beside the processes.
+    println!("/proc lists self {}, cpuinfo {}", listed(b"self"), listed(b"cpuinfo"));
     for round in ["first", "second"] {
         let (r, w) = guest::pipe(0);
         let child = guest::fork();
@@ -141,7 +141,8 @@ fn main() -> u64 {
         show(child, "exited");
         guest::wait(child);
         let gone = guest::stat(path!("/proc/{child}").cstr(), 0).is_err();
-        println!("reaped: /proc/<pid> gone {gone}, listed {}", listed(child));
+        let listed = listed(path!("{child}").cstr().to_bytes());
+        println!("reaped: /proc/<pid> gone {gone}, listed {listed}");
     }
     0
 }

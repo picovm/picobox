@@ -1,5 +1,6 @@
 exit 0
 no /proc/-1 true; its own true; /proc/self/stat its own true
+/proc lists self true, cpuinfo true
 first: listed true, stat Some((true, false, true)), parent Some(true), cmdline Some(true), exe true
 exited: listed true, stat Some((true, true, true)), parent Some(true), cmdline Some(false), exe false
 reaped: /proc/<pid> gone true, listed false
