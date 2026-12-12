@@ -397,9 +397,11 @@ on another CPU a run could take other paths, and its journal diverge.
 The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
 user features: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES,
 PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's, unshared,
-listed in leaf 4 and, but for L3, by descriptor in leaf 2 too (glibc's
-twelve cache queries then walk leaf 4 only for L3 and L4: 41 CPUID exits
-a glibc exec, not 57, the measurements); 48
+listed in leaf 4 and by descriptor in leaf 2 too, L3 there as 24 MiB
+and 24 ways (the nearest descriptor to leaf 4's 25 MiB and 20; glibc's
+twelve cache queries then find every cache in leaf 2 and walk leaf 4
+for none: with the highest leaf below 0x14 and `AT_MINSIGSTKSZ`, 22
+CPUID exits a glibc exec, not 57, the measurements); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
@@ -412,11 +414,12 @@ paravirtual leaves (kvmclock reads host time); a brand string, which
 nothing has needed; and the TSC's frequency (leaves 0x15 and 0x16, zero:
 not enumerated, so programs calibrate). Past the highest leaf KVM
 answers as Intel's CPUs do, with the highest's bytes, so leaf 0 names
-0x16, a leaf the table hasn't, and every leaf past the table's is zero.
-A Haswell's own highest is 0xd; leaf 0 says 0x16 on purpose, and set
+0x13, a leaf the table hasn't, and every leaf past the table's is zero.
+A Haswell's own highest is 0xd; leaf 0 says 0x13 on purpose, and set
 back to 0xd it would give leaf 0xd's bytes again for 0xe on, the TSC's
 leaves among them (`tests/syscalls`' `cpuid_is_pinned` fails then);
-leaves 0xe to 0x16 read zeros. Hiding a feature doesn't disable it, but for
+leaves 0xe on read zeros. Not 0x14 or more: glibc asks leaf 0x14
+(processor trace) when the highest reaches it, a CPUID exit an exec. Hiding a feature doesn't disable it, but for
 AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
 without asking CPUID still runs where the host has them, and faults
 where it doesn't. The table is fixed per build, as the kernel

@@ -589,11 +589,13 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     // Leaf 0: the highest basic leaf there is, and the vendor string in
     // ebx, edx, ecx: "Genu" "ineI" "ntel", as little-endian ASCII. Past
     // the highest, KVM answers as Intel's CPUs do, with the highest's
-    // bytes, so it is 0x16, absent from the table, which makes every leaf
+    // bytes, so it is 0x13, absent from the table, which makes every leaf
     // past ours zero: 0x15 and 0x16 (the TSC's frequency, which programs
     // then calibrate; with 0xd they said 832/7 on an 832 Hz crystal), the
-    // hypervisor leaves, and those past 0x8000_0008.
-    leaf(0, 0, [0x16, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
+    // hypervisor leaves, and those past 0x8000_0008. Not 0x14 or more: glibc
+    // asks 0x14 (processor trace) when the highest reaches it, one CPUID
+    // exit an exec.
+    leaf(0, 0, [0x13, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
     // Leaf 1: eax is the CPU's version, ebx bits 8-15 clflush's line in
     // 8-byte units (8: 64 bytes), ecx and edx the classic feature bits.
     // Family 6, model 0x3f, stepping 2. ecx: SSE3,
@@ -604,17 +606,19 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     leaf(1, 0, [0x0003_06f2, 0x0800, 0x36d8_3203, 0x078b_a97d]),
     // Leaf 2, the old cache descriptors (the 01: one call gives all): L1
     // data 0x2c, L1 instruction 0x30, and L2 0x21, the same caches as leaf
-    // 4's, then 0xff, "read leaf 4 for the rest" (L3, which no descriptor
-    // has). glibc asks for each cache's size, ways, and line apart, and
-    // finds L1's and L2's here: 16 fewer CPUID exits an exec than 0xff
-    // alone, which walks leaf 4 for every one.
-    leaf(2, 0, [0x2130_2c01, 0xff, 0, 0]),
+    // 4's, and in ebx L3 0xec, 24 MiB, 24 ways, 64-byte lines (no
+    // descriptor has leaf 4's 25 MiB, 20 ways). glibc asks for each
+    // cache's size, ways, and line apart (L1 to L4) and finds them all
+    // here: 33 fewer CPUID exits an exec than 0xff alone ("read leaf 4"),
+    // which walks leaf 4 for every one. The cost: glibc sizes its
+    // thresholds by a 24 MiB L3, where leaf 4 says 25.
+    leaf(2, 0, [0x2130_2c01, 0xec, 0, 0]),
     // Leaf 4, one subleaf per cache: eax its type and level, ebx (ways - 1)
     // << 22 | (line size - 1), ecx sets - 1; size = ways x sets x line.
     // Unshared (eax's sharing bits 0): one core sees all of each. L1 data
     // and instruction 32 KiB, 8 ways; L2 256 KiB, 8 ways; L3 25 MiB, 20
-    // ways; 64-byte lines. glibc sizes memcpy's thresholds by them, so they
-    // must be fixed too.
+    // ways; 64-byte lines. oneDNN's xbyak and the like read them, and glibc
+    // for a cache leaf 2 doesn't name, so they must be fixed too.
     leaf(4, 0, [0x121, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 1, [0x122, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 2, [0x143, 0x01c0_003f, 0x1ff, 0]),
