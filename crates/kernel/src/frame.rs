@@ -51,8 +51,8 @@ const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as
 /// Freed frames, reused last freed first.
 struct FreeList {
     free: Vec<u64>,
-    /// free[..released] went back to the host, lazily: they read as their
-    /// old data or as zero.
+    /// How many frames were free, less `KEEP`, at the last give-back
+    /// (`to_give_back` waits for more); never more than are free now.
     released: usize,
 }
 
@@ -312,8 +312,7 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 /// too: the host may hold them again since (a frame reused, then freed).
 /// The free list stays as it was, and nothing comes from the heap: which
 /// frames the heap gets moves its blocks' addresses, which the kernel
-/// shows (wake bits, a pipe's inode number), so a run's journal would
-/// differ.
+/// shows (a pipe's inode number), so a run's journal would differ.
 pub fn give_back() {
     let pool = FREE.get();
     let pages = ram().div_ceil(HUGE) as usize;
