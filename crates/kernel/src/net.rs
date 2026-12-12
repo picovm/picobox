@@ -392,12 +392,12 @@ impl Outbound {
     /// kept, for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
-        let Some(id) = self.channel().map(|c| c.id) else {
+        let Some(channel) = self.channel() else {
             self.awaits_channel();
             return ((false, true), 0);
         };
-        let events = CHANNELS.get()[id as usize].as_ref().unwrap().response;
-        awaits(id, (POLLIN | POLLOUT) & !events);
+        let events = channel.known().response;
+        awaits(channel.id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
     }
 }
