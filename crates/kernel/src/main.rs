@@ -192,11 +192,13 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_madvise => mm::madvise(a0, a1, a2),
             __NR_mincore => mm::mincore(a0, a1, a2),
 
-            // Time: time.rs; sleeping, proc.rs
+            // Time and randomness: time.rs; sleeping, proc.rs
             __NR_clock_gettime => time::clock_gettime(a0, a1),
             __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
             __NR_gettimeofday => time::gettimeofday(a0),
+            __NR_clock_getres => time::clock_getres(a1),
+            __NR_getrandom => time::getrandom(a0, a1),
 
             // Processes and threads: proc.rs, proc/exec.rs
             __NR_futex => proc::futex(a0, a1, a2, a3),
@@ -269,13 +271,11 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_prctl => sys::prctl(a0, a1),
             __NR_capget => sys::capget(a1),
             __NR_uname => sys::uname(a0),
-            __NR_getrandom => sys::getrandom(a0, a1),
             __NR_prlimit64 => sys::prlimit64(a1, a3),
             __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
             __NR_sysinfo => sys::sysinfo(a0),
             __NR_getcpu => sys::getcpu(a0, a1),
             __NR_getrusage => sys::getrusage(a1),
-            __NR_clock_getres => sys::clock_getres(a1),
 
             // Optional for a file system; callers fall back (Go's linker
             // ftruncates instead).

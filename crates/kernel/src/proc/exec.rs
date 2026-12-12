@@ -129,7 +129,7 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
 fn build_stack(argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
-    crate::sys::random(user::bytes_mut(random, 16));
+    crate::time::random(user::bytes_mut(random, 16));
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = random - strings as u64;
     let auxv = [

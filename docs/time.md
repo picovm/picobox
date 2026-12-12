@@ -47,7 +47,7 @@ syscall takes no time. There is no vDSO, so libc asks the kernel.
 Every source a program can draw on gives the same values every run:
 
 - `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64 from a
-  fixed seed (`sys::random`).
+  fixed seed (`time::random`).
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
   guard from: the next 16 of the same stream, so each program has its own
   (`proc/exec.rs`).

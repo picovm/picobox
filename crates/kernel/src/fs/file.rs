@@ -138,7 +138,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             out.len()
         }
         Kind::Dev(Dev::Random) => {
-            crate::sys::random(out);
+            crate::time::random(out);
             out.len()
         }
         Kind::Inet(s) => return crate::net::recv(s, out, nonblock).map(|(n, _)| n),

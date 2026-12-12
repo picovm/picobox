@@ -1,4 +1,5 @@
-//! Virtual time: the clocks programs read, and the deadlines of waits.
+//! Virtual time (the clocks programs read, and the deadlines of waits),
+//! and randomness: both the same every run.
 
 use crate::{Global, Result, user};
 use linux_raw_sys::general::*;
@@ -53,7 +54,7 @@ static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    now_ns() + crate::sys::xorshift(NOISE.get()) % 1000
+    now_ns() + xorshift(NOISE.get()) % 1000
 }
 
 /// The wall clock now, in ns since 1970 (a file's times).
@@ -116,4 +117,32 @@ pub fn time(t: u64) -> Result<u64> {
     let secs = wall_ns() as u64 / SEC;
     user::write_u64s(t, &[secs]);
     Ok(secs)
+}
+
+/// Every clock reads to the nanosecond.
+pub fn clock_getres(res: u64) -> Result<u64> {
+    user::write_u64s(res, &[0, 1]);
+    Ok(0)
+}
+
+pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
+    random(user::bytes_mut(buf, len as usize));
+    Ok(len)
+}
+
+/// The same bytes every run (from a fixed seed, until there is a seed per
+/// environment), for getrandom, /dev/urandom, and AT_RANDOM.
+pub fn random(out: &mut [u8]) {
+    static STATE: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
+    for b in out {
+        *b = xorshift(STATE.get()) as u8;
+    }
+}
+
+/// xorshift64's next state: cheap, and looks random.
+pub fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
 }
