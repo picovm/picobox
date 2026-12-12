@@ -106,9 +106,8 @@ is, so a journal doesn't carry it. The kernel enables the extended state
 the table has (`CR4.OSXSAVE`; kernook-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/syscalls/syscalls.rs`
-checks every leaf a program sees, `tests/features/fork.rs` that a fork's copy (a
-new vCPU) sees them too, and `tests/features/images.rs` what glibc makes of
-them.
+checks every leaf a program sees (all glibc chooses by), and
+`tests/features/fork.rs` that a fork's copy (a new vCPU) sees them too.
 
 On an AMD host the Intel vendor string has a cost, not a difference: KVM
 then intercepts the guest's invalid-opcode faults (#UD), to emulate what

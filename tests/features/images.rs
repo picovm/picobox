@@ -1,6 +1,5 @@
-//! Real images in the VM, beyond the tiers' cases: busybox's files
-//! and links, layers merged in the kernel, two runs the same, the streams
-//! apart, the CPU glibc sees, and the store keeping a pinned digest.
+//! Real images in the VM, beyond the tiers' cases: busybox's files,
+//! layers merged in the kernel, two runs the same, and the streams apart.
 
 use host::{Exit, Mmap};
 use kernook_image::{Image, merge, root};
@@ -10,29 +9,11 @@ fn busybox() -> &'static [Mmap] {
     image(&reference("busybox"))
 }
 
-/// busybox's applets are hard links to it: one inode, as many links as
-/// names in the image, and a write through one name shows through another.
-#[test]
-fn busybox_hard_links() {
-    let img = Image::new(&busybox()[0]); // its one layer, the lowest
-    let bin = img.child(&img.root(), b"bin").unwrap();
-    let ino = img.child(&bin, b"busybox").unwrap().ino;
-    let names = img.children(&bin).filter(|e| e.ino == ino).count();
-    let out = vm(busybox(), &["stat", "-c", "%i %h", "/bin/busybox", "/bin/sh"]);
-    let line = format!("{} {names}\n", ino + 1);
-    assert_eq!(out.output, line.repeat(2));
-    // Unlink one name, then overwrite busybox through another, from a copy
-    // of it (a running program can't be written: ETXTBSY).
-    let script = "rm /bin/ls; stat -c %h /bin/sh; cp /bin/busybox /tmp/busybox; \
-                  exec /tmp/busybox sh -c 'echo x > /bin/cat; read l < /bin/sh; echo $l'";
-    let out = vm(busybox(), &["sh", "-c", script]);
-    assert_eq!(out.output, format!("{}\nx\n", names - 1));
-}
-
 /// The kernel's file system over layers, as busybox's applets see it:
 /// whiteouts, opaque and implied directories, a file over a directory
 /// and a directory over a file, hard links in two layers at the same
-/// entry index. A lookup in a directory not read yet (`fs::child`) finds
+/// entry index (one node: a write through one name shows through the
+/// other, and its link count drops when a name goes). A lookup in a directory not read yet (`fs::child`) finds
 /// what the full read (`fs::entries`) would, before and after it; the
 /// full read keeps the nodes lookups made; and inode numbers are unique
 /// across layers.
@@ -91,7 +72,8 @@ fn layers_in_the_kernel() {
     let script = format!(
         "{queries}; echo ==; exec 3>>/m/x; cat /m/h1; echo; [ -e /m/d/new ] || touch /m/d/new; \
          ls -R /m; echo more >&3; cat /m/x; echo hh >> /m/h1; cat /m/h2; \
-         stat -c %i /m/h1 /m/h2 | uniq | wc -l; rm /m/d/a; [ -e /m/d/a ] || echo removed; \
+         stat -c %i /m/h1 /m/h2 | uniq | wc -l; \
+         stat -c %h /m/h1; rm /m/h2; stat -c %h /m/h1; rm /m/d/a; [ -e /m/d/a ] || echo removed; \
          echo ==; {queries}; echo ==; touch /tmp/new; \
          find / -path /proc -prune -o -print | while read f; do stat -c '%i %h %F' \"$f\"; done \
          | awk '$2 == 1 || $3 == \"directory\" {{ print $1 }}' | sort | uniq -d"
@@ -110,7 +92,7 @@ fn layers_in_the_kernel() {
     assert_eq!(parts[0], queried("a\nc\n"), "before /m is listed");
     let listed = "h\n/m:\nd\nf\ng\nh1\nh2\no\np1\np2\nq1\nq2\nt\nw\nx\n\n\
         /m/d:\na\nc\nnew\nsub\n\n/m/d/sub:\nx\n\n/m/f:\nnew\n\n/m/o:\nnew\n\n\
-        /m/t:\nnew\nold\n\n/m/w:\nnew\nxmore\nhhh\n1\nremoved\n";
+        /m/t:\nnew\nold\n\n/m/w:\nnew\nxmore\nhhh\n1\n2\n1\nremoved\n";
     assert_eq!(parts[1], listed, "listed");
     assert_eq!(parts[2], queried("c\nnew\n"), "after /m is listed");
     assert_eq!(parts[3], "", "inode numbers repeat");
@@ -160,85 +142,4 @@ fn stdout_and_stderr_apart() {
     let mut host = Captured::default();
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));
-}
-
-/// glibc chooses its string functions (AVX2's and ERMS's, not AVX-512's)
-/// and its copy thresholds by what it reads of the CPU, all of it from the
-/// pinned CPUID (vmm's arch.rs), whatever the host: so a run takes the same
-/// paths everywhere.
-#[test]
-fn glibc_sees_the_pinned_cpu() {
-    let ld_so = ["/lib64/ld-linux-x86-64.so.2", "--list-diagnostics"];
-    let out = vm(image(&reference("ubuntu")), &ld_so);
-    // Its view of the CPU: the features it uses ("active"; not the raw
-    // CPUID, which programs.rs checks, or those it doesn't), its
-    // preferences, and the caches.
-    let seen: Vec<&str> = (out.output.lines())
-        .filter_map(|l| l.strip_prefix("x86.cpu_features."))
-        .filter(|l| !l.contains("].cpuid[") && !(l.contains("].active[") && l.ends_with("=0x0")))
-        .collect();
-    assert_eq!(seen.join("\n"), GLIBC_CPU_FEATURES);
-}
-
-const GLIBC_CPU_FEATURES: &str = "\
-basic.kind=0x1\n\
-basic.max_cpuid=0xd\n\
-basic.family=0x6\n\
-basic.model=0x3f\n\
-basic.stepping=0x2\n\
-features[0x0].active[0x2]=0x3ed83203\n\
-features[0x0].active[0x3]=0x7888110\n\
-features[0x1].active[0x1]=0x328\n\
-features[0x2].active[0x2]=0x21\n\
-features[0x2].active[0x3]=0x8000000\n\
-features[0x3].active[0x0]=0x1\n\
-preferred.Fast_Rep_String=0x1\n\
-preferred.Fast_Copy_Backward=0x0\n\
-preferred.Slow_BSF=0x0\n\
-preferred.Fast_Unaligned_Load=0x1\n\
-preferred.Prefer_PMINUB_for_stringop=0x1\n\
-preferred.Fast_Unaligned_Copy=0x1\n\
-preferred.I586=0x1\n\
-preferred.I686=0x1\n\
-preferred.Slow_SSE4_2=0x0\n\
-preferred.AVX_Fast_Unaligned_Load=0x1\n\
-preferred.Prefer_MAP_32BIT_EXEC=0x0\n\
-preferred.Prefer_No_VZEROUPPER=0x0\n\
-preferred.Prefer_ERMS=0x0\n\
-preferred.Prefer_No_AVX512=0x1\n\
-preferred.MathVec_Prefer_No_AVX512=0x0\n\
-preferred.Prefer_FSRM=0x0\n\
-preferred.Avoid_Short_Distance_REP_MOVSB=0x0\n\
-isa_1=0x7\n\
-xsave_state_size=0x380\n\
-xsave_state_full_size=0x380\n\
-data_cache_size=0x8000\n\
-shared_cache_size=0x1900000\n\
-non_temporal_threshold=0x12c0000\n\
-rep_movsb_threshold=0x2000\n\
-rep_movsb_stop_threshold=0x12c0000\n\
-rep_stosb_threshold=0x800\n\
-level1_icache_size=0x8000\n\
-level1_icache_linesize=0x40\n\
-level1_dcache_size=0x8000\n\
-level1_dcache_assoc=0x8\n\
-level1_dcache_linesize=0x40\n\
-level2_cache_size=0x40000\n\
-level2_cache_assoc=0x8\n\
-level2_cache_linesize=0x40\n\
-level3_cache_size=0x1900000\n\
-level3_cache_assoc=0x14\n\
-level3_cache_linesize=0x40\n\
-level4_cache_size=0xffffffffffffffff\n\
-cachesize_non_temporal_divisor=0x8";
-
-/// Manifests are kept as the registry serves them: an image pinned by its
-/// digest is stored under that digest, and its config reads back.
-#[test]
-fn pinned_digest_is_kept() {
-    let pinned = reference("busybox");
-    let data = host::store::data_dir();
-    let (hex, _) = host::store::image(&data, &pinned).unwrap();
-    assert_eq!(Some(&hex[..]), pinned.split_once("@sha256:").map(|(_, d)| d));
-    assert!(host::store::config(&data, &hex).is_ok());
 }

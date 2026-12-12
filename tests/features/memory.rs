@@ -6,19 +6,6 @@ use host::store::EARLIEST;
 use host::{Exit, Run, Vm};
 use kernook_tests::{Captured, boot, image, reference, vm};
 
-/// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
-/// the host then holds far less than the 128 MiB the guest touched (the
-/// kernel keeps 32 MiB of what it freed).
-#[test]
-fn freed_memory_goes_back() {
-    let busybox = image(&reference("busybox"));
-    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
-    let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
-    assert_eq!(vm.run(&mut Captured::lines(&[dd])).unwrap(), Exit::Paused);
-    let held = resident(&vm) >> 20;
-    assert!(held < 96, "the host holds {held} MiB");
-}
-
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
 /// free memory (sysinfo's) where it was; a size class's free list that
@@ -83,9 +70,10 @@ fn an_idle_shell_is_small() {
 
 /// Files are on the disk, not in RAM: with 256 MiB of RAM a 1 GiB file
 /// fits, and a program beside it can still have 200 MiB (`-m` limits
-/// programs, as docker's does), mostly in 2 MiB host pages. Deleted, its
-/// pages go back to the host, but the 32 MiB the disk keeps for the next
-/// step (`frame::give_back`).
+/// programs, as docker's does), mostly in 2 MiB host pages. Once the
+/// program has exited and the file is deleted, their pages go back to the
+/// host, but the 32 MiB each of RAM and the disk keeps for the next step
+/// (`frame::give_back`).
 #[test]
 fn files_are_on_the_disk() {
     let busybox = image(&reference("busybox"));

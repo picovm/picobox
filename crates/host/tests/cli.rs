@@ -181,40 +181,14 @@ fn out_of_memory() {
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
-/// The Rust client (`host::env::Env`), as `nook`'s commands use it: an
-/// environment started, a command's exit code and output, and a branch
-/// that goes on apart.
-#[test]
-fn rust_client() {
-    use host::env::Env;
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
-    let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
-    let run = |env: &Env, cmd: &str| {
-        let mut out = Vec::new();
-        let argv = ["sh".into(), "-c".into(), cmd.into()];
-        let code = env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
-        (code, String::from_utf8(out).unwrap())
-    };
-    assert_eq!(run(&env, "echo a > /f; echo out; exit 3"), (3, "out\n".into()));
-    let copy = env.branch().unwrap();
-    assert_eq!(run(&copy, "echo b >> /f; cat /f"), (0, "a\nb\n".into()));
-    // `nook branch` prints the copy's id.
-    let cli = Env::open(&host::store::data_dir(), nook(&["branch", copy.id()]).trim()).unwrap();
-    assert_eq!(run(&cli, "cat /f"), (0, "a\nb\n".into()));
-    cli.stop().unwrap();
-    assert_eq!(run(&env, "cat /f"), (0, "a\n".into()));
-    copy.stop().unwrap();
-    env.stop().unwrap();
-    assert!(Env::open(&host::store::data_dir(), env.id()).is_err(), "still there");
-}
-
 /// A snapshot keeps an environment's state, memory and files: restored
 /// (twice), the environment is back in it in place, its next pid the
 /// same; a restore that names no environment fails, leaving the snapshot
 /// and the environment as they were; another environment restores to it
-/// too; a branch of the snapshot starts in it and goes on apart; a restore
-/// ends a command that never would; a stopped snapshot is gone, and it was
-/// never an environment.
+/// too; a branch of the snapshot starts in it and goes on apart (and
+/// `nook branch` of that prints an id the client opens); a restore ends a
+/// command that never would; a stopped snapshot is gone, and it was never
+/// an environment; nor is a stopped environment.
 #[test]
 fn snapshot_and_restore() {
     use host::env::{Env, Snapshot};
@@ -251,6 +225,10 @@ fn snapshot_and_restore() {
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "again\n");
+    // `nook branch` of an environment prints the copy's id.
+    let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
+    assert_eq!(run(&cli, "cat /f"), "copy\n");
+    cli.stop().unwrap();
 
     let endless = std::thread::spawn({
         let env = Env { socket: env.socket.clone() };
@@ -270,6 +248,7 @@ fn snapshot_and_restore() {
     assert_eq!(run(&copy, "cat /f"), "copy\n");
     copy.stop().unwrap();
     env.stop().unwrap();
+    assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
 /// A restored environment's journal is the snapshot's, the commands since
