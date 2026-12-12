@@ -371,9 +371,27 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
+    run(frame, sig);
+}
+
+/// Act on `sig` for the current thread: run its handler, or end the
+/// process if that is the default.
+fn run(frame: &mut TrapFrame, sig: u32) {
+    let t = cur();
     let Action([handler, flags, restorer, mask]) = t.actions.borrow()[sig as usize - 1];
+    if handler == 0 && fatal(sig) {
+        // Killed: the process ends, and the next thread runs (and maybe
+        // gets a signal of its own).
+        let pid = t.pid;
+        for t in PROCS.get().list.iter_mut().filter(|t| t.pid == pid) {
+            t.exited = true;
+        }
+        let _ = end_process(sig);
+        reschedule(frame);
+        return deliver(frame);
+    }
     if handler <= 1 {
-        return; // SIG_DFL or SIG_IGN: for SIGCHLD, nothing happens
+        return; // SIG_DFL (one that does nothing) or SIG_IGN
     }
     // Woken from a wait, the thread's syscall ends first; else the handler's
     // first syscall (Go's rt_sigreturn) would end with its result.
@@ -518,6 +536,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
             break cur;
         }
         let waiting = procs.list.iter().enumerate();
+        let waiting = waiting.filter(|(_, t)| !t.exited); // a killed process's
         let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
         // A yielding thread only looks: it may be waiting on no socket.
         let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
@@ -711,7 +730,7 @@ pub fn exit(code: u64) -> Result<u64> {
         event();
         return Ok(0);
     }
-    end_process(code)
+    end_process((code as u32 & 0xff) << 8)
 }
 
 /// exit_group: every thread of the process ends.
@@ -720,18 +739,23 @@ pub fn exit_group(code: u64) -> Result<u64> {
     for t in PROCS.get().list.iter_mut().filter(|t| t.pid == pid) {
         t.exited = true;
     }
-    end_process(code)
+    end_process((code as u32 & 0xff) << 8)
 }
 
-fn end_process(code: u64) -> Result<u64> {
+/// The current process ends with wait `status`: an exit code, or the
+/// signal that killed it. When pid 1 ends, the VM does (128 + the signal,
+/// as a shell reports it).
+fn end_process(status: u32) -> Result<u64> {
     let pid = cur().pid;
     if pid == 1 {
-        sys_exit(code);
+        sys_exit(match status & 0x7f {
+            0 => status >> 8,
+            sig => 128 + sig,
+        } as u64);
     }
     mm::exit();
     fd::exit();
     release_vfork_parent();
-    let status = (code as u32 & 0xff) << 8;
     let parent = cur().ppid;
     for t in &mut PROCS.get().list {
         if t.tid == pid {
@@ -753,37 +777,97 @@ pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) -> bool {
     if t.actions.borrow()[sig as usize - 1].0[0] <= 1 || t.sigmask & bit(sig) != 0 {
         return false;
     }
-    t.pending |= bit(sig);
     t.fault = (code, addr);
-    deliver(frame);
+    run(frame, sig);
     true
 }
 
-/// SIGCHLD for `parent` (to a thread that doesn't block it, else its
-/// first), if it handles it: by default SIGCHLD is ignored.
-fn sigchld(parent: u32, child: u32, status: u32) {
-    let list = &mut PROCS.get().list;
-    let mine = |t: &&mut Thread| t.pid == parent && !t.exited;
-    let Some(first) = list.iter().position(|t| t.tid == parent) else {
-        return;
-    };
-    if list[first].actions.borrow()[SIGCHLD as usize - 1].0[0] <= 1 {
-        return;
+/// Whether a signal's default action ends the process (the rest's ignore
+/// it, or would stop it, which nothing here does).
+fn fatal(sig: u32) -> bool {
+    !matches!(
+        sig,
+        SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH
+    )
+}
+
+/// `sig` for process `pid` (to thread `tid` if given, else to the current
+/// thread if it is one of its and doesn't block it, else to one that
+/// doesn't, else to any), unless the process ignores it, or it is pid 1
+/// and would end (as Linux spares a namespace's init); that thread's index.
+fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
+    let procs = PROCS.get();
+    let list = &mut procs.list;
+    let live = |t: &Thread| t.pid == pid && !t.exited && tid.is_none_or(|tid| t.tid == tid);
+    let first = list.iter().position(live)?;
+    // rt_sigaction leaves SIGKILL's action the default.
+    let handler = list[first].actions.borrow()[sig as usize - 1].0[0];
+    if handler == 1 || handler == 0 && (!fatal(sig) || pid == 1) {
+        return None;
     }
-    let sig = bit(SIGCHLD);
-    let i = (list.iter_mut().enumerate())
-        .filter(|(_, t)| mine(t) && t.sigmask & sig == 0)
-        .map(|(i, _)| i)
-        .next()
-        .unwrap_or(first);
-    list[i].pending |= sig;
-    list[i].child = (child, status);
-    // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
-    // asleep runs the handler, then the syscall again, from the start.
+    let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
+    let i = match open(&list[procs.current]) {
+        true => procs.current,
+        false => list.iter().position(open).unwrap_or(first),
+    };
     let t = &mut list[i];
+    t.pending |= bit(sig);
+    // A thread waiting in a futex (tokio's, for its self-pipe's reader) or
+    // asleep runs the handler (or ends), then the syscall again, from the
+    // start; one blocked looks again.
     if t.wait.take().is_some() {
         (t.timeout, t.blocked) = (None, None);
     }
+    event();
+    Some(i)
+}
+
+/// SIGCHLD for `parent`, if it handles it: by default it is ignored.
+fn sigchld(parent: u32, child: u32, status: u32) {
+    if let Some(i) = send(parent, SIGCHLD, None) {
+        PROCS.get().list[i].child = (child, status);
+    }
+}
+
+/// kill: a signal for a process (pid > 0: process groups aren't kept, and
+/// one holding every process would take in pid 1 and the harness's shell,
+/// so a group is ESRCH). Signal 0 only checks it is there (a zombie still
+/// is).
+pub fn kill(pid: u64, sig: u64) -> Result<u64> {
+    let (pid, sig) = (pid as i32, sig as u32);
+    if sig > 64 {
+        return Err(EINVAL);
+    }
+    let procs = PROCS.get();
+    let there = procs
+        .list
+        .iter()
+        .any(|t| t.tid == t.pid && t.pid as i32 == pid);
+    if pid <= 0 || !there {
+        return Err(ESRCH);
+    }
+    if sig != 0 {
+        send(pid as u32, sig, None);
+    }
+    Ok(0)
+}
+
+/// tgkill and tkill: a signal for one thread (glibc's raise and abort).
+pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
+    let sig = sig as u32;
+    if sig > 64 {
+        return Err(EINVAL);
+    }
+    let t = PROCS
+        .get()
+        .list
+        .iter()
+        .find(|t| t.tid == tid as u32 && !t.exited);
+    let pid = t.ok_or(ESRCH)?.pid;
+    if sig != 0 {
+        send(pid, sig, Some(tid as u32));
+    }
+    Ok(0)
 }
 
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {

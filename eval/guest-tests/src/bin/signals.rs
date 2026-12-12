@@ -5,12 +5,13 @@
 //! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
 //! futex, and one runs as its thread wakes from a futex wait. A read of
 //! address 0 is a SIGSEGV whose handler can skip it (the JVM's null
-//! checks), all registers kept.
+//! checks), all registers kept. kill: a child's handler runs, or by
+//! default it ends, killed.
 
 #![no_std]
 #![no_main]
 
-use guest::errno::EINTR;
+use guest::errno::{EINTR, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -104,6 +105,17 @@ extern "C" fn segv(_: i32, info: *const u64, uc: *mut u64) {
         *uc.add(5 + 13) = 42;
         *uc.add(5 + 16) += 8;
     }
+}
+
+extern "C" fn usr1(_: i32) {
+    guest::exit(5);
+}
+
+// A thread that sleeps, then ends its process: it must be killed first.
+extern "C" fn sleeper() {
+    let ten = [10u64, 0];
+    syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+    syscall6(__NR_exit_group, 9, 0, 0, 0, 0, 0);
 }
 
 // Where the handler returns: rt_sigreturn.
@@ -289,6 +301,84 @@ fn main() -> u64 {
     println!(
         "then SIGCHLD: signal {sig}, from the child: {}, status {status}",
         from == pid
+    );
+
+    // kill: a sleeping child, by default, ends; one with a handler runs it.
+    let act = [0, 0, 0, 0];
+    syscall6(
+        __NR_rt_sigaction,
+        SIGCHLD as u64,
+        act.as_ptr() as u64,
+        0,
+        8,
+        0,
+        0,
+    );
+    let child = |handle: bool| {
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            if handle {
+                let act = [usr1 as *const () as u64, SA_RESTORER as u64, restorer, 0];
+                syscall6(
+                    __NR_rt_sigaction,
+                    SIGUSR1 as u64,
+                    act.as_ptr() as u64,
+                    0,
+                    8,
+                    0,
+                    0,
+                );
+            }
+            let ten = [10u64, 0];
+            syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
+            guest::exit(9); // not killed
+        }
+        // Let it run up to its sleep.
+        let ms = [0u64, 10_000_000];
+        syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        pid as u64
+    };
+    let status = |pid: u64| {
+        let mut status = 0u32;
+        syscall6(__NR_wait4, pid, &raw mut status as u64, 0, 0, 0, 0);
+        status
+    };
+    let pid = child(false);
+    let alive = syscall6(__NR_kill, pid, 0, 0, 0, 0, 0);
+    let r = syscall6(__NR_kill, pid, SIGTERM as u64, 0, 0, 0, 0);
+    println!("kill {alive} {r}: status {:#x}", status(pid));
+    let pid = child(true);
+    syscall6(__NR_kill, pid, SIGUSR1 as u64, 0, 0, 0, 0);
+    println!("kill, handled: status {:#x}", status(pid));
+    let gone = syscall6(__NR_kill, pid, 0, 0, 0, 0, 0);
+    println!("kill of a reaped child: ESRCH {}", -gone == ESRCH as i64);
+
+    // A process of two threads, killed: once its first has exited, and
+    // through its second while the first sleeps with the signal blocked.
+    let threads = |leader_exits: bool| {
+        let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+        if pid == 0 {
+            let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
+            let (null, f) = (core::ptr::null_mut(), sleeper as extern "C" fn());
+            let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
+            unsafe { guest::spawn(flags as u64, top, null, null, f) };
+            if leader_exits {
+                syscall6(__NR_exit, 0, 0, 0, 0, 0, 0);
+            }
+            mask(SIG_BLOCK, 1 << (SIGTERM - 1));
+            let twenty = [20u64, 0];
+            syscall6(__NR_nanosleep, twenty.as_ptr() as u64, 0, 0, 0, 0, 0);
+            guest::exit(8);
+        }
+        let ms = [0u64, 10_000_000];
+        syscall6(__NR_nanosleep, ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+        syscall6(__NR_kill, pid as u64, SIGTERM as u64, 0, 0, 0, 0);
+        status(pid as u64)
+    };
+    println!("killed, its first thread gone: status {:#x}", threads(true));
+    println!(
+        "killed, through its second thread: status {:#x}",
+        threads(false)
     );
     0
 }

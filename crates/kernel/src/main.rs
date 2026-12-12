@@ -205,7 +205,9 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_sched_yield => proc::sched_yield(),
             __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
             __NR_sigaltstack => proc::sigaltstack(a0, a1),
-            __NR_tgkill | __NR_tkill => Ok(0), // only SIGCHLD is sent yet
+            __NR_tgkill => proc::tkill(a1, a2),
+            __NR_tkill => proc::tkill(a0, a1),
+            __NR_kill => proc::kill(a0, a1),
             __NR_getpgrp | __NR_getpgid => Ok(1), // one process group
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
             __NR_socket => net::socket(a0, a1),

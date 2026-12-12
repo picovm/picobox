@@ -81,5 +81,12 @@ handler itself) it still panics the kernel. A syscall returns by `iretq`
 when rcx and r11 must keep their own values (`sysretq` loads rip and
 rflags from them), as Linux decides: back from a handler, into one, or a
 new program. A rip the program sets that isn't canonical becomes 0, where
-it faults. Nothing else sends signals yet (`tgkill` is accepted and does
-nothing).
+it faults. `kill` sends a signal to a process (pid > 0: process groups aren't
+kept, and one holding every process would take in pid 1, so a group is
+`ESRCH`; signal 0 checks it is there), `tgkill` and `tkill` to a thread
+(glibc's `raise` and `abort`). It goes to the current thread if that is
+one of the process's and doesn't block it, else to one that doesn't, and
+stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
+whose default is to end the process ends it when one of its threads next
+runs, with that signal as its wait status (SIGKILL always does), but pid
+1, which Linux spares as a namespace's init.
