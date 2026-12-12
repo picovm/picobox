@@ -82,8 +82,8 @@ nothing else is runnable, where a container waits it out.
 | Start (`busybox true`) | a runtime's setup | a sandbox's, and its Go runtime's | a Linux boot | — | milliseconds: no boot to speak of |
 | Overhead on real work | none (pip) | some (pip) | little | DetTrace: several times, on builds (ptrace) | none (pip) |
 
-(the benchmark harness shows what the benches measured, the measurements
-says how; the rest is from the related-work notes.)
+(The benches' rows in the data directory hold what they measured,
+the measurements say how; the rest is from the related-work notes.)
 
 The closest systems each give up something we keep:
 
