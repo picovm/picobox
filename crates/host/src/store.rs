@@ -22,6 +22,7 @@
 use crate::import;
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::ffi::OsString;
@@ -67,19 +68,23 @@ fn name(data: &Path, name: &str, mut descriptor: Value) -> Result<(), Box<dyn Er
     let lock = File::create(data.join("oci/index.lock"))?;
     lock.lock()?; // released when `lock` is dropped
     let path = data.join("oci/index.json");
-    let mut index = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            json!({"schemaVersion": 2, "manifests": []})
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let manifests = (index.get_mut("manifests").and_then(Value::as_array_mut))
-        .ok_or("index.json without manifests")?;
+    let mut index: Value =
+        index(data)?.unwrap_or_else(|| json!({"schemaVersion": 2, "manifests": []}));
+    let manifests = index["manifests"].as_array_mut().unwrap();
     manifests.retain(|m| m["annotations"][REF_NAME] != name);
     descriptor["annotations"] = json!({ REF_NAME: name });
     manifests.push(descriptor);
     write_aside(&path, |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
+}
+
+/// The OCI layout's index.json as `T` (only wl writes it); None if no
+/// image was pulled yet.
+fn index<T: DeserializeOwned>(data: &Path) -> Result<Option<T>, Box<dyn Error>> {
+    match fs::read(data.join("oci/index.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// An image on Docker Hub, named as docker names it: `library/` before a
@@ -290,11 +295,7 @@ pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn E
         name: Option<String>,
     }
     let name = Reference::parse(reference)?.qualified();
-    let index: Index = match fs::read(data.join("oci/index.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
+    let Some(index) = index::<Index>(data)? else { return Ok(None) };
     let named = |m: &&Named| m.annotations.as_ref().and_then(|a| a.name.as_ref()) == Some(&name);
     let Some(manifest) = index.manifests.iter().find(named) else { return Ok(None) };
     Ok(Some(sha256_hex(&manifest.digest)?.to_owned()))
