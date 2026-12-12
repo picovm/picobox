@@ -281,8 +281,8 @@ pub fn events(mut events: &[u8]) -> impl Iterator<Item = Event<'_>> {
     })
 }
 
-/// The commands among a journal's events, as `pbox ui`'s history draws
-/// them: each RECV on CONTROL (the kernel's, for init's read) that begins
+/// The commands among a journal's events, as a history of them would
+/// show them: each RECV on CONTROL (the kernel's, for init's read) that begins
 /// with an EXEC message, at its index, its host time (ns since 1970),
 /// with its arguments. The server
 /// gives one message at a time, so a RECV starts at one; an EXEC longer

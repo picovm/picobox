@@ -155,7 +155,7 @@ impl Server {
 
     /// A line of what it runs (`doing_of`), in one write; one that fails
     /// to be written is lost: what it says is for people (`pbox ps
-    /// --json`, `pbox ui`).
+    /// --json`).
     fn note(&mut self, line: Value) {
         if let Some(doing) = &mut self.doing {
             let _ = doing.write_all(format!("{line}\n").as_bytes());

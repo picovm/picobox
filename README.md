@@ -246,7 +246,6 @@ numbers, in the measurements.
 | `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] <context>` | Build an image from a Dockerfile as `docker build` does, in pbox (each RUN in an environment, its changes a layer and its journal kept; no docker, no build cache); print its digest. The forms the benchmarks use, multi-stage builds among them; the rest are refused (`docs/running.md`). |
 | `pbox stop <name>`, `pbox rm -f <name>` | End an environment, or free a snapshot. |
 | `pbox ps [--json]`, `pbox ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the index it was copied at; a source gone, marked so), each with its image, age, memory, and address (where its servers are on the host); `--json`, their records (`docs/running.md`). |
-| `pbox ui [--listen <address>:<port>]` | Serve a page at 127.0.0.1:8216 (or `--listen`'s address), with a token it prints, that lists the environments and snapshots as `pbox ps` does, each with its CPU, memory, journal, and commands, and acts on them: exec, branch, snapshot, checkpoint, stop, and a desktop's screen in noVNC (`docs/running.md`). |
 | `pbox replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--sample <samples>` samples it and `--stat` counts it as `pbox run`'s do. |
 | `pbox report <samples>` | Print a run's or replay's samples (`--sample`) by kernel function, the names pbox's own (only the pbox that wrote them reads them). |
 | `pbox journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their indexes; `-v`, every event. |
@@ -305,8 +304,7 @@ the related work.
 | `picobox-abi` | the memory map, the nine hypercalls (`Hypercall`, its `encode` and `decode`) and their heads, and how an internet address reads, shared by VMM and kernel | ~400 |
 | `picobox-image` | a layer's blocks (its files' data) and changeset, and an image's metadata, its layers' changesets merged: written on the host, mapped privately into each VM's memory after its RAM, each from a 2 MiB boundary | ~600 |
 | `picobox-host` | the host's side but for the VMM: images, journals, live environments, and the kernel a VM boots | ~2,200 |
-| `picobox-cli` | the `pbox` command over them, and `pbox-images`, its image commands (pull, load, build, gc, image, cp, ui), which `pbox` execs (`docs/running.md`) | ~300 |
-| `picobox-ui` | `pbox ui`, a page over the live environments and recordings, and its assets (`docs/running.md`, "pbox ui") | ~500, and a page |
+| `picobox-cli` | the `pbox` command over them, and `pbox-images`, its image commands (pull, load, build, gc, image, cp), which `pbox` execs (`docs/running.md`) | ~300 |
 | `picobox-py` | the Python binding, `picobox.Env` and `picobox.Snapshot` over `picobox`'s client (`docs/running.md`, "Python") | ~300 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against what they give natively, `tests/syscalls/expected`; host checks those files still are the host's), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), pbox's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,300, and ~7,500 of test programs |
 

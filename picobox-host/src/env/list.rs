@@ -119,7 +119,7 @@ pub(super) fn published(
 
 /// Remove the API socket `socket` and, first, its record (`publish`),
 /// and what it has run (`doing_of`) unless it was recorded: a
-/// recording's stays, for `pbox ui` to find.
+/// recording's stays.
 pub(super) fn unpublish(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
     let data = socket.parent().and_then(Path::parent).unwrap();

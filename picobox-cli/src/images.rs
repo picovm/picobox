@@ -1,8 +1,8 @@
 //! `pbox-images`: the commands of images, `pbox pull`, `load`, `build`,
-//! `gc`, `image`, `cp` and `ui`, which `pbox` (main.rs) execs this binary
+//! `gc`, `image` and `cp`, which `pbox` (main.rs) execs this binary
 //! for, with its own arguments, and `pbox run` runs for a pull of an image
 //! not here. Apart, so `pbox`, which serves every VM, links none of their
-//! code: TLS, HTTP, archives, the UI (running.md).
+//! code: TLS, HTTP, archives (running.md).
 
 mod args;
 
@@ -105,9 +105,6 @@ fn images() -> Result<(), Box<dyn Error>> {
             let Some((name, path)) = from.split_once(':') else { usage() };
             Env::open(data, name)?.cp(path, Path::new(dest))
         }
-        ["ui"] => picobox_ui::serve(data, "127.0.0.1:8216"),
-        ["ui", "--listen", listen] => picobox_ui::serve(data, listen),
-
         _ => usage(),
     }
 }
