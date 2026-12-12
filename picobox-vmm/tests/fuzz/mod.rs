@@ -74,7 +74,9 @@ pub fn steps(mut bytes: &[u8]) {
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     let map =
         Mmap::new(RAM_START as usize + RAM_LEN + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM_LEN as u64);
+    // No image: a page reserved where it would be.
+    let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
+    let mut memory = Memory::over(map, RAM_LEN as u64, no_image);
     let guard = memory.writable_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));

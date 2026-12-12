@@ -55,7 +55,9 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     let map = Mmap::new(RAM_START as usize + RAM_LEN, rw, private, -1).unwrap();
-    let mut memory = Memory::over(map, RAM_LEN as u64);
+    // No image: a page reserved where it would be.
+    let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
+    let mut memory = Memory::over(map, RAM_LEN as u64, no_image);
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(CallArea, response);
     let response = response_start..area + size_of::<CallArea>();

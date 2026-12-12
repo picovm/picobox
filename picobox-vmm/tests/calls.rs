@@ -186,7 +186,9 @@ fn the_largest_poll() {
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let ram = 2 << 20;
     let map = Mmap::new(RAM_START as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
-    let mut memory = Memory::over(map, ram as u64);
+    // No image: a page reserved where it would be.
+    let no_image = Mmap::new(PAGE_SIZE as usize, libc::PROT_NONE, private, -1).unwrap();
+    let mut memory = Memory::over(map, ram as u64, no_image);
     let area = HYPERCALL_AREA.0 as usize;
     let mut host = Live::new(Input(vec![], 0));
     let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };

@@ -200,7 +200,7 @@ impl Vm {
     /// Where the image's mapping is in this process, for the tests to
     /// measure what the host holds of it.
     pub fn image_place(&self) -> std::ops::Range<*const u8> {
-        let image = self.memory.image.as_ref().expect("a VM's memory has its image");
+        let image = &self.memory.image;
         image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
     }
 
@@ -419,8 +419,9 @@ pub struct Mmap {
 pub struct Memory {
     map: Mmap,
     ram: u64,
-    /// From META: none in a fuzz target's (`over`).
-    image: Option<Mmap>,
+    /// From META: the image's files (`map_image`), or a fuzz target's or a
+    /// test's page reserved, unreadable.
+    image: Mmap,
     /// The ranges `map_file` mapped (a restore's), whose pages untouched
     /// are the file's: a checkpoint reads them in (picobox-host's
     /// checkpoint.rs).
@@ -486,15 +487,16 @@ impl Memory {
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
         sys(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) } == libc::MAP_FAILED)?;
-        Ok(Memory { image: Some(map_image(image)?), ..Memory::over(m, ram) })
+        Ok(Memory::over(m, ram, map_image(image)?))
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
-    /// RAM: `new`'s, or a fuzz target's mapping of those alone. The one way
-    /// to make a Memory.
-    pub fn over(map: Mmap, ram: u64) -> Self {
+    /// RAM, and `image` from META: `new`'s, or a fuzz target's mapping of
+    /// those alone, with a page reserved for its image. The one way to make
+    /// a Memory.
+    pub fn over(map: Mmap, ram: u64, image: Mmap) -> Self {
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
-        Memory { map, ram, image: None, mapped: Vec::new() }
+        Memory { map, ram, image, mapped: Vec::new() }
     }
 
     /// The kernel's part and RAM, all the guest writes, to read.
@@ -683,7 +685,7 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     // a VM with none yet is expedited (40 us); after the slots' it was a
     // normal one, 4 ms of every start (`vmm.md`).
     msr_filter(&vm)?;
-    let image = memory.image.as_ref().expect("a VM's memory has its image");
+    let image = &memory.image;
     for (slot, base, map, flags) in [(0, 0, &memory.map, 0), (1, META, image, KVM_MEM_READONLY)] {
         let region = kvm_userspace_memory_region {
             slot,
@@ -921,13 +923,17 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    /// A test's image: a page reserved, as a fuzz target's.
+    fn no_image() -> Mmap {
+        reserve(PAGE_SIZE as usize, libc::PROT_NONE).unwrap()
+    }
+
     /// A VM over 2 MiB of RAM and no kernel or image: its vCPU `create_vcpu`'s,
     /// at the kernel's start, never run.
     fn bare_vm() -> Vm {
         let huge = HUGE_PAGE_SIZE as usize;
         let map = reserve(RAM_START as usize + huge, RW).unwrap();
-        let image = Some(reserve(huge, RW).unwrap());
-        let memory = Memory { image, ..Memory::over(map, huge as u64) };
+        let memory = Memory::over(map, huge as u64, no_image());
         let vcpu = create_vcpu(&kvm_vm(&memory).unwrap()).unwrap();
         Vm { vcpu, memory }
     }
@@ -951,7 +957,7 @@ mod tests {
     fn ram_past_the_mapping_is_refused() {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize, RW, flags, -1);
-        Memory::over(map.unwrap(), PAGE_SIZE);
+        Memory::over(map.unwrap(), PAGE_SIZE, no_image());
     }
 
     /// A response is handed to the guest only if it fits its call: a
@@ -1062,7 +1068,7 @@ mod tests {
         let huge = HUGE_PAGE_SIZE as usize;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + PAGES * huge, RW, flags, -1);
-        let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
+        let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64, no_image());
         memory.writable_mut()[..huge].fill(1);
         memory.writable_mut()[RAM_START as usize..].fill(1);
         for (page, count) in [0, 1, 0, u16::MAX, 0, 0].into_iter().enumerate() {
@@ -1092,7 +1098,7 @@ mod tests {
         let huge = HUGE_PAGE_SIZE as usize;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + huge, RW, flags, -1);
-        let mut memory = Memory::over(map.unwrap(), huge as u64);
+        let mut memory = Memory::over(map.unwrap(), huge as u64, no_image());
         // SAFETY: a new fd, owned by the File alone.
         let mut file =
             unsafe { std::fs::File::from_raw_fd(libc::memfd_create(c"page".as_ptr(), 0)) };
@@ -1117,7 +1123,8 @@ mod tests {
         let top = (PAGES - 1) * page_frames;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let map = Mmap::new(RAM_START as usize + PAGES * HUGE_PAGE_SIZE as usize, RW, flags, -1);
-        let mut memory = Memory::over(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64);
+        let mut memory =
+            Memory::over(map.unwrap(), (PAGES * HUGE_PAGE_SIZE as usize) as u64, no_image());
         let head = HUGE_PAGES.0 as usize + (PAGES - 1) * HUGE_PAGE_BYTES as usize + 2;
         // The top page's places given back by a list of `links` (place to
         // place, each plus one), its head the first's.
