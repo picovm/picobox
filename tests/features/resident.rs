@@ -261,7 +261,7 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
         { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
     let mut host = Idle::lines(&[program, "echo $?\n"], POLICY);
     while !host.source.lines.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
     // The file's 78 MiB, and what the program and the shell left.
