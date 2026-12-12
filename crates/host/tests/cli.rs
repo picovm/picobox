@@ -453,33 +453,41 @@ if os.fork() == 0:
 
 /// `nook run -d` lets go of the fds its caller left open: a launcher's
 /// build lock (fd 10, flock'd, not close-on-exec) stayed held for as long
-/// as the environment lived.
+/// as the environment lived. The file is this run's own and the check is
+/// the server's fd table, not the lock: a lock could be held by anything
+/// else that has the file open (another run's nook, a test's fork).
 #[test]
 fn an_environment_drops_inherited_fds() {
-    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
-    let lock = concat!(env!("CARGO_TARGET_TMPDIR"), "/inherited.lock");
-    std::fs::File::create(lock).unwrap();
     let id = format!("inherited-{}", std::process::id());
+    let file = format!("{}/{id}", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::File::create(&file).unwrap();
     let mut run = nook_command();
     run.args(["run", "-d", "--name", &id, &pinned("busybox")]);
-    // Opened and locked in nook's process alone: a copy of it in a test
-    // running beside this one (forked, not yet exec'd) would hold it too.
-    let path = std::ffi::CString::new(lock).unwrap();
-    let take = move || unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
-        let locked = libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0;
-        match locked && libc::dup2(fd, 10) == 10 {
-            true => Ok(()),
-            false => Err(io::Error::last_os_error()),
-        }
+    const INHERITED: i32 = 77; // not one a launcher's shell picks (10 up)
+    // Opened in nook's process alone, so no fork of ours has it.
+    let path = std::ffi::CString::new(file.as_str()).unwrap();
+    let open = move || match unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) } {
+        -1 => Err(io::Error::last_os_error()),
+        fd => match unsafe { libc::dup2(fd, INHERITED) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        },
     };
-    unsafe { run.pre_exec(take) };
+    unsafe { run.pre_exec(open) };
     assert!(run.output().unwrap().status.success());
-    let file = std::fs::File::open(lock).unwrap();
-    let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    let server = Command::new("pgrep").args(["-f", "--", &format!("--name {id} ")]).output();
+    let server = String::from_utf8(server.unwrap().stdout).unwrap();
+    let inode = |m: &std::fs::Metadata| (m.dev(), m.ino());
+    let ours = inode(&std::fs::metadata(&file).unwrap());
+    let fds = std::fs::read_dir(format!("/proc/{}/fd", server.trim())).map(|fds| {
+        let open = fds.filter_map(|fd| std::fs::metadata(fd.ok()?.path()).ok());
+        open.filter(|m| inode(m) == ours).count()
+    });
     nook(&["stop", &id]);
-    assert!(free, "the environment holds the caller's lock");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(fds.unwrap(), 0, "the environment holds the caller's file");
 }
 
 /// `nook exec`'s options, as mini-swe-agent passes them: `-w` the
