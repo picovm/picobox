@@ -11,7 +11,7 @@
 
 use crate::sched::{self, Key};
 use crate::socket::{self, Received};
-use crate::{Global, Result, frame, hypercall, proc, would_block};
+use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
@@ -74,7 +74,7 @@ pub fn init() {
 /// its next EDGE): what its thread waits on if it blocks (`wait`), and
 /// so its key (`sched::listen`).
 pub fn awaits(channel: u32, events: u32) {
-    proc::current().awaits.push(Await { channel, events });
+    process::current().awaits.push(Await { channel, events });
 }
 
 /// An internet socket's connection, which the VMM holds, in its phases: a

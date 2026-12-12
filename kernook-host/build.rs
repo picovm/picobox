@@ -66,7 +66,7 @@ fn main() {
     for (env, path) in [
         ("HANDLE_SYSCALL", "14handle_syscall"),
         ("MONOTONIC_NS", "4time12MONOTONIC_NS"),
-        ("TASKS", "4proc5TASKS"),
+        ("TASKS", "7process5TASKS"),
         ("RESCHEDULE", "5sched10reschedule"),
     ] {
         println!("cargo:rustc-env=KERNOOK_{env}={}", symbol(path).unwrap().1);

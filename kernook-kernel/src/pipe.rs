@@ -5,7 +5,7 @@
 use crate::fd::install_target;
 use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key};
-use crate::{Result, copy_front, mm, proc, would_block};
+use crate::{Result, copy_front, mm, process, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -383,7 +383,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
-        messages.push_back(Message { len: n, files, cred: proc::ucred() });
+        messages.push_back(Message { len: n, files, cred: process::ucred() });
     }
     pipe.writes += 1;
     sched::wake(pipe.read_side());

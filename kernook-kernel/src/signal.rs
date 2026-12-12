@@ -3,8 +3,8 @@
 //! process.
 
 use crate::arch::{Context, Regs};
-use crate::proc::threads_of;
-use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
+use crate::process::threads_of;
+use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Key, Run, enqueue, reschedule, wait_on, wait_until, wake};
 use crate::{Result, mm, time};
 use alloc::vec::Vec;
@@ -396,8 +396,8 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
 /// Whether the child is to be reaped now, as Linux does when the parent
 /// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
 pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
-    let p = crate::proc::find(parent).unwrap();
-    p.child_exit = crate::proc::ChildExit { pid: child, status };
+    let p = crate::process::find(parent).unwrap();
+    p.child_exit = crate::process::ChildExit { pid: child, status };
     let action = *p.actions.get(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
@@ -436,7 +436,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pid = pid as i32;
     let pids: Vec<u32> = match pid {
-        1.. => crate::proc::find(pid as u32).map(|p| p.pid).into_iter().collect(),
+        1.. => crate::process::find(pid as u32).map(|p| p.pid).into_iter().collect(),
         -1 => {
             crate::missing!("kill(-1)");
             Vec::new()

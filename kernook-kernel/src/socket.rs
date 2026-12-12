@@ -15,7 +15,7 @@ use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
 use crate::net::{self, Channel, Outbound};
 use crate::pipe::{self, Pipe, PipeEnd};
-use crate::{Global, Result, fd, mm, proc, sched, would_block};
+use crate::{Global, Result, fd, mm, process, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -419,7 +419,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // The peer's credentials: the caller's own, one user's sandbox's
         // (dbus-daemon reads the client's pid and uid by it).
         (SOL_SOCKET, SO_PEERCRED) => {
-            let c = crate::proc::ucred();
+            let c = crate::process::ucred();
             mm::write_with_len(&[c.pid, c.uid, c.gid].map(u32::to_le_bytes).concat(), val, len)?;
             return Ok(0);
         }
@@ -634,7 +634,7 @@ static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     // An abstract name's bind fails too (`unix_path`).
     let path = unix_path(addr).map_err(|_| EINVAL)?;
-    let mode = S_IFSOCK | (0o777 & !proc::files().umask);
+    let mode = S_IFSOCK | (0o777 & !process::files().umask);
     fs::walk_to(AT_FDCWD as u64, path)
         .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;

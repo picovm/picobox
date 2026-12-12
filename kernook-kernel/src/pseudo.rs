@@ -3,7 +3,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
-use crate::{Global, Result, fd, mm, proc};
+use crate::{Global, Result, fd, mm, process};
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -89,7 +89,7 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 pub fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
-        return Dir::of(proc::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
+        return Dir::of(process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
     }
     let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
     Dir::of(SELF_NAMES.iter().filter_map(file))
@@ -99,12 +99,12 @@ pub fn proc_entries(which: usize) -> Dir {
 /// process it numbers; in /proc/self (1), the running process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
-        return pid_file(proc::getpid()? as u32, name);
+        return pid_file(process::getpid()? as u32, name);
     }
     let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
     // A process's number as Linux writes it: "+1" and "01" aren't.
     let named = |&pid: &u32| name == alloc::format!("{pid}").as_bytes();
-    let pid = pid.filter(named).filter(|&pid| proc::find(pid).is_some());
+    let pid = pid.filter(named).filter(|&pid| process::find(pid).is_some());
     Ok(pid_dir(pid.ok_or(ENOENT)?))
 }
 
@@ -116,12 +116,12 @@ fn pid_dir(pid: u32) -> InodeRef {
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
 /// and task only the running process's.
 fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
-    let p = proc::find(pid).ok_or(ENOENT)?;
+    let p = process::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
-        proc::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
+        process::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
         _ => None, // a zombie's
     };
-    let mine = pid == proc::getpid()? as u32;
+    let mine = pid == process::getpid()? as u32;
     let (mode, body) = match name {
         b"exe" => {
             let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
@@ -137,18 +137,18 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
 
 /// /proc/<pid>'s cmdline, stat, or status (`name`), of process `p`, whose
 /// space is `space` (none for a zombie), as a file of its text.
-fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
+fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
     let pid = p.pid;
     // Its first thread's name (once that has exited, another's, where
     // Linux keeps the first's; none once all have).
-    let first = proc::threads_of(pid).find(|t| t.tid == pid);
-    let thread = first.or_else(|| proc::threads_of(pid).next());
+    let first = process::threads_of(pid).find(|t| t.tid == pid);
+    let thread = first.or_else(|| process::threads_of(pid).next());
     let comm = thread.map(|t| t.comm).unwrap_or_default();
     let comm = comm.split(|&b| b == 0).next().unwrap();
     let comm = core::str::from_utf8(comm).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).
-    let state = if matches!(p.state, proc::State::Zombie(_)) { 'Z' } else { 'S' };
-    let (ppid, pgid, threads) = (p.ppid, p.pgid, proc::threads_of(pid).count());
+    let state = if matches!(p.state, process::State::Zombie(_)) { 'Z' } else { 'S' };
+    let (ppid, pgid, threads) = (p.ppid, p.pgid, process::threads_of(pid).count());
     let argv = space.map_or(&[][..], |s| &s.argv[..]);
     let text = match name {
         // Each argument ended by a NUL.
@@ -199,7 +199,7 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
         }
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
-            tid.filter(|&tid| proc::is_thread(tid)).ok_or(ENOENT)?;
+            tid.filter(|&tid| process::is_thread(tid)).ok_or(ENOENT)?;
             Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }

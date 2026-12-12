@@ -28,7 +28,7 @@ mod net;
 mod paging;
 mod pipe;
 mod poll;
-mod proc;
+mod process;
 mod pseudo;
 mod pty;
 mod sched;
@@ -130,7 +130,7 @@ extern "C" fn kmain() -> ! {
     time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
     fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len()));
-    proc::init(fd::init());
+    process::init(fd::init());
     net::init();
     pseudo::init_proc(&meta);
 
@@ -185,26 +185,26 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_msync => Ok(0), // nothing to persist
 
         // Processes: proc.rs, exec.rs, arch.rs, sched.rs, signal.rs
-        __NR_clone => proc::clone(regs, a0 & proc::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
-        __NR_clone3 => proc::clone3(regs, a0, a1),
-        __NR_fork => proc::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
-        __NR_vfork => proc::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
+        __NR_clone => process::clone(regs, a0 & process::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
+        __NR_clone3 => process::clone3(regs, a0, a1),
+        __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
+        __NR_vfork => process::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
-        __NR_exit => proc::exit(a0),
-        __NR_exit_group => proc::end_process(proc::exited_with(a0)), // every thread
-        __NR_wait4 => proc::wait4(a0, a1, a2),
-        __NR_waitid => proc::waitid(a0, a1, a2, a3),
-        __NR_set_tid_address => proc::set_tid_address(a0),
-        __NR_getpid => proc::getpid(),
-        __NR_gettid => proc::gettid(),
-        __NR_getppid => proc::getppid(),
-        __NR_getpgid => proc::getpgid(a0),
-        __NR_getpgrp => proc::getpgid(0),
+        __NR_exit => process::exit(a0),
+        __NR_exit_group => process::end_process(process::exited_with(a0)), // every thread
+        __NR_wait4 => process::wait4(a0, a1, a2),
+        __NR_waitid => process::waitid(a0, a1, a2, a3),
+        __NR_set_tid_address => process::set_tid_address(a0),
+        __NR_getpid => process::getpid(),
+        __NR_gettid => process::gettid(),
+        __NR_getppid => process::getppid(),
+        __NR_getpgid => process::getpgid(a0),
+        __NR_getpgrp => process::getpgid(0),
         // One session is kept (see setsid): its group stands in.
-        __NR_getsid => proc::getpgid(a0),
-        __NR_setpgid => proc::setpgid(a0, a1),
-        __NR_setsid => proc::setsid(),
-        __NR_arch_prctl => arch::arch_prctl(&mut proc::current().arch, a0, a1),
+        __NR_getsid => process::getpgid(a0),
+        __NR_setpgid => process::setpgid(a0, a1),
+        __NR_setsid => process::setsid(),
+        __NR_arch_prctl => arch::arch_prctl(&mut process::current().arch, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.
@@ -213,28 +213,28 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
-        __NR_prlimit64 => proc::prlimit64(a1, a2, a3),
-        __NR_getrlimit => proc::prlimit64(a0, 0, a1),
-        __NR_setrlimit => proc::prlimit64(a0, a1, 0),
-        __NR_getrusage => proc::getrusage(a1),
-        __NR_prctl => proc::prctl(a0, a1),
-        __NR_capget => proc::capget(a0, a1),
+        __NR_prlimit64 => process::prlimit64(a1, a2, a3),
+        __NR_getrlimit => process::prlimit64(a0, 0, a1),
+        __NR_setrlimit => process::prlimit64(a0, a1, 0),
+        __NR_getrusage => process::getrusage(a1),
+        __NR_prctl => process::prctl(a0, a1),
+        __NR_capget => process::capget(a0, a1),
         __NR_capset => Ok(0),
-        __NR_getuid => Ok(proc::process().cred.ruid as u64),
-        __NR_geteuid => Ok(proc::process().cred.euid as u64),
-        __NR_getgid => Ok(proc::process().cred.rgid as u64),
-        __NR_getegid => Ok(proc::process().cred.egid as u64),
-        __NR_getresuid => proc::getresid(proc::IdKind::User, [a0, a1, a2]),
-        __NR_getresgid => proc::getresid(proc::IdKind::Group, [a0, a1, a2]),
-        __NR_setuid => proc::setid(proc::IdKind::User, a0),
-        __NR_setgid => proc::setid(proc::IdKind::Group, a0),
-        __NR_setresuid => proc::setresid(proc::IdKind::User, [a0, a1, a2]),
-        __NR_setresgid => proc::setresid(proc::IdKind::Group, [a0, a1, a2]),
+        __NR_getuid => Ok(process::process().cred.ruid as u64),
+        __NR_geteuid => Ok(process::process().cred.euid as u64),
+        __NR_getgid => Ok(process::process().cred.rgid as u64),
+        __NR_getegid => Ok(process::process().cred.egid as u64),
+        __NR_getresuid => process::getresid(process::IdKind::User, [a0, a1, a2]),
+        __NR_getresgid => process::getresid(process::IdKind::Group, [a0, a1, a2]),
+        __NR_setuid => process::setid(process::IdKind::User, a0),
+        __NR_setgid => process::setid(process::IdKind::Group, a0),
+        __NR_setresuid => process::setresid(process::IdKind::User, [a0, a1, a2]),
+        __NR_setresgid => process::setresid(process::IdKind::Group, [a0, a1, a2]),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).
         __NR_getgroups => Ok(0),
-        __NR_setgroups if proc::process().cred.euid == 0 => {
+        __NR_setgroups if process::process().cred.euid == 0 => {
             missing!("supplementary groups (not kept)");
             Ok(0)
         }

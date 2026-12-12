@@ -105,7 +105,7 @@ pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<End> {
 /// /dev/tty opened: the caller's controlling terminal's terminal end;
 /// with none, ENXIO, as Linux's.
 pub fn open_tty() -> Result<End> {
-    let tty = crate::proc::process().tty.upgrade().ok_or(ENXIO)?;
+    let tty = crate::process::process().tty.upgrade().ok_or(ENXIO)?;
     Ok(open(&tty, DEV_TTY))
 }
 
@@ -230,8 +230,8 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {
-            crate::proc::process().tty = Rc::downgrade(&end.pty);
-            p.pgrp = Some(crate::proc::getpgid(0)? as u32);
+            crate::process::process().tty = Rc::downgrade(&end.pty);
+            p.pgrp = Some(crate::process::getpgid(0)? as u32);
         }
         // None set: not its controlling terminal, as Linux says (bash then
         // runs without job control rather than waiting to be foreground);

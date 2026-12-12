@@ -18,7 +18,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
-| `proc.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
+| `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`) | `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
@@ -43,7 +43,7 @@ fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
 the program's memory (`time.rs`'s clocks and timers, `arch.rs`'s look at
 a faulting instruction), through `mm.rs`'s helpers.
-Threads and processes (`TASKS`) are touched only in `proc.rs`,
+Threads and processes (`TASKS`) are touched only in `process.rs`,
 `sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
 the rest go through their functions.
 
@@ -99,7 +99,7 @@ as the run goes:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `keys`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `keys`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
 | The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
@@ -216,7 +216,7 @@ in the run's log (not at the fault, which may come in the middle of a
 copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`mm::absorbing`, around every syscall: a result or
-a wait), and as a process ends (`proc::end_process`, before its space
+a wait), and as a process ends (`process::end_process`, before its space
 is let go or handed back to a vfork parent), the entries are put back;
 as it returns, the frame is zeroed too (but not after a process ended
 in it: a known gap), and the syscall fails, `EFAULT`, however many pages

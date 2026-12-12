@@ -86,7 +86,7 @@ pub type MmRef = Rc<Global<Mm>>;
 
 /// The running process's space.
 fn mm() -> &'static mut Mm {
-    crate::proc::mm_slot().as_ref().unwrap().get()
+    crate::process::mm_slot().as_ref().unwrap().get()
 }
 
 impl Mm {
@@ -130,7 +130,7 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     new.activate();
-    *crate::proc::mm_slot() = Some(Rc::new(Global::new(new)));
+    *crate::process::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
 fn insert(start: u64, end: u64, prot: u32, map: Map) {
@@ -497,7 +497,7 @@ pub fn absorb(addr: u64) -> bool {
 }
 
 /// Put back every page the running syscall absorbed: as it returns, and
-/// as its process ends (`proc::end_process`), before its space is let go
+/// as its process ends (`process::end_process`), before its space is let go
 /// or handed back (a vfork parent's).
 pub fn put_all_back() {
     for (page, e) in core::mem::take(&mut seen().kept) {

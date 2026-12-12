@@ -5,7 +5,7 @@
 //! made `SLICE` syscalls.
 
 use crate::arch::Regs;
-use crate::proc::{State, TASKS, Thread, current, process, processes};
+use crate::process::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
 use crate::{BLOCK, Global, Result, hypercall, mm, net, signal};
 use alloc::collections::VecDeque;
@@ -13,7 +13,7 @@ use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// The scheduler's own state; the threads themselves are `proc::TASKS`'s.
+/// The scheduler's own state; the threads themselves are `process::TASKS`'s.
 struct Sched {
     /// The threads that may run, other than the running one, by slot, in
     /// the order they were queued (`enqueue`).

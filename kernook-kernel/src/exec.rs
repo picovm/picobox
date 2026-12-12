@@ -3,7 +3,7 @@
 
 use crate::arch::{Regs, TASK_SIZE_MAX};
 use crate::fs::{self, Body, InodeRef, Program};
-use crate::{Result, frame, mm, proc};
+use crate::{Result, frame, mm, process};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -65,9 +65,9 @@ pub fn exec(
 
     let argv = Rc::new(argv);
     // From the old space, before it goes (`path` is in it).
-    proc::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
+    process::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
-    proc::exec_ids(&elf.inode.borrow());
+    process::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, at);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -137,7 +137,7 @@ fn build_stack(
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = execfn_at - strings as u64;
     // The ids as exec's set-user-ID step left them.
-    let cred = proc::process().cred;
+    let cred = process::process().cred;
     let auxv = [
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
@@ -324,9 +324,9 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
     let Some((entry, sp)) = exec(mm::path(path)?, argv, envp, false)? else {
-        return proc::end_process(SIGSEGV); // killed by it, as Linux's
+        return process::end_process(SIGSEGV); // killed by it, as Linux's
     };
-    proc::begin_new_exec();
+    process::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)
 }

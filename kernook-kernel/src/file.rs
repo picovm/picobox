@@ -15,7 +15,7 @@ use crate::fd::{self, install};
 use crate::fs::{self, Body, Found, InodeRef, Pages, Walk, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
-use crate::proc::files;
+use crate::process::files;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
 use crate::time::SEC;
@@ -757,7 +757,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     if let Body::Proc(file) = n.body {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
-            st.st_nlink = 2 + crate::proc::thread_count() as u64;
+            st.st_nlink = 2 + crate::process::thread_count() as u64;
         }
     }
     st

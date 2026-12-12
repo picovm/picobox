@@ -5,7 +5,7 @@ starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
-## Processes and threads (`proc.rs`, `sched.rs`, `arch.rs`)
+## Processes and threads (`process.rs`, `sched.rs`, `arch.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
@@ -57,7 +57,7 @@ audit):
 
 A thread's exit, not its process's last, wakes its joiner (its tid's
 futex) and queues the thread its process's signals go on to
-(`proc::exit`); nothing else waits on it.
+(`process::exit`); nothing else waits on it.
 
 A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or
@@ -205,7 +205,7 @@ thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 `exit_group` ends them all. `execve` replaces the program after checking
 it can (errors leave the old one; `exec.rs`), then ends the other
 threads, closes fds marked close-on-exec, and starts with the initial
-FPU state and no TLS pointer (the process's part, `proc::begin_new_exec`). An
+FPU state and no TLS pointer (the process's part, `process::begin_new_exec`). An
 exited process stays a zombie for `wait4` (a pid, or any child for pid
 ≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
@@ -232,7 +232,7 @@ succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`, logged as missing (Wine's server
 reads and writes a child's memory so; a known gap).
 
-Whom a process acts as (`proc.rs`'s `Cred`): its user and group ids, each
+Whom a process acts as (`process.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
 thread, but glibc and musl change every thread's at once) and copied by
 `fork`; root at first. There are no supplementary groups: `getgroups`
@@ -249,10 +249,10 @@ new program's aux vector has the ids as exec left them, and `AT_SECURE`
 when the effective ones aren't the real ones, as Linux sets it: glibc's
 ld.so then ignores `LD_PRELOAD` and the like, in a set-user-ID program
 only. Nothing else reads them but `getuid` and the like, a socketpair's
-credentials (`proc::ucred`), and no permission is checked against them: files'
+credentials (`process::ucred`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
-Signals (`signal.rs`, which sees the threads, as `proc.rs` and `sched.rs` do) go
+Signals (`signal.rs`, which sees the threads, as `process.rs` and `sched.rs` do) go
 as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
 for ignored ones, as is the alternate signal stack), with their

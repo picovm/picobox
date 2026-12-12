@@ -4,7 +4,7 @@
 
 use crate::file::{OpenFile, OpenFileRef, Target, open_file};
 use crate::fs::{self, InodeRef};
-use crate::proc::{self, files};
+use crate::process::{self, files};
 use crate::sched::{self, Key};
 use crate::{BLOCK, Global, Result, mm};
 use alloc::vec::Vec;
@@ -110,7 +110,7 @@ pub fn dir_inode(fd: u64) -> Result<InodeRef> {
 pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= proc::process().nofile {
+    if fd >= process::process().nofile {
         return Err(EMFILE);
     }
     install_at(fd, file, cloexec);
@@ -194,7 +194,7 @@ pub fn dup2(fd: u64, new: u64) -> Result<u64> {
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     let file = get(fd)?;
-    if new >= proc::process().nofile as u64 {
+    if new >= process::process().nofile as u64 {
         return Err(EBADF);
     }
     if fd == new {
@@ -316,7 +316,7 @@ impl Drop for Fd {
         let Some(ino) = self.file.borrow().inode().map(|inode| inode.borrow().ino) else {
             return;
         };
-        let pid = proc::process().pid;
+        let pid = process::process().pid;
         let before = locks.len();
         locks.retain(|l| l.ino != ino || l.pid != pid);
         if locks.len() < before {
@@ -344,7 +344,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     if cmd != F_GETLK {
         access_for(f, l_type)?;
     }
-    let (pid, ino) = (proc::process().pid, f.inode().map(|inode| inode.borrow().ino));
+    let (pid, ino) = (process::process().pid, f.inode().map(|inode| inode.borrow().ino));
     let base = match (asked.l_whence as u32, &f.target) {
         (SEEK_SET, _) => 0,
         (SEEK_CUR, Target::File { pos, .. } | Target::Dir { pos, .. }) => *pos,
