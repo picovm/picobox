@@ -27,8 +27,8 @@ kernel, a changed image, a bug) fails the replay. A different kind of
 request (a read where the journal has a network answer) fails it at once;
 other differences, at the end. A replay on another machine should run
 the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
-so programs pick the same code there, and a host without its features
-refuses to start (no second kind of CPU has replayed a journal yet).
+so programs pick the same code there (no second kind of CPU has
+replayed a journal yet).
 The table is fixed per `wl` build, so the journal doesn't name it.
 
 ## Reading one (`trace.rs`)

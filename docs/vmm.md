@@ -79,26 +79,27 @@ same on every host: glibc picks its string functions and copy
 thresholds by CPUID, and OpenSSL, numpy, and OpenBLAS their kernels, so
 on another CPU a run could take other paths, and its journal diverge.
 The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
-features cut to x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT) plus
-AES and PCLMULQDQ, which every such CPU has, Intel's Core since Haswell
-and AMD's since Zen; its caches are Haswell's, unshared; 48 virtual and
-39 physical address bits (the fewest such a CPU has, and enough for the
-disk's end at 512 GiB). Left out: AVX-512, ERMS, ADX, and the like,
-which hosts vary in having; RDRAND and RDSEED (KVM then makes them
-invalid instructions, but AMD's KVM can't trap RDRAND, so there it still
-works), which are inputs a journal couldn't record; the hypervisor bit
-and KVM's paravirtual leaves (kvmclock reads host time); a brand string,
-which nothing has needed. Hiding a feature doesn't disable it, but for
+user features: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES,
+PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's, unshared; 48
+virtual and 39 physical address bits (the fewest such a CPU has, and
+enough for the disk's end at 512 GiB). Hosts are assumed at least that recent, Intel's Core since Haswell
+or AMD's since Zen 3, which have all of it; nothing checks: on an older
+host a program would fault on an instruction the guest was told exists.
+Left out: AVX-512, ADX, and the like, which current hosts vary in having
+(Haswell lacks them); RDRAND and RDSEED (KVM then makes them invalid
+instructions, but AMD's KVM can't trap RDRAND, so there it still works),
+which are inputs a journal couldn't record; the hypervisor bit and KVM's
+paravirtual leaves (kvmclock reads host time); a brand string, which
+nothing has needed. Hiding a feature doesn't disable it, but for
 AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
 without asking CPUID still runs where the host has them, and faults
-where it doesn't. The VM refuses to start on a host that lacks one of
-the table's features (`wl` names the leaf and bits), rather than run
-where a program would fault. The table is fixed per build, as the kernel
+where it doesn't. The table is fixed per build, as the kernel
 is, so a journal doesn't carry it. The kernel enables the extended state
 the table has (`CR4.OSXSAVE`; worldline-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
-XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs` checks every leaf a program sees, and
-`tests/containers.rs` what glibc makes of them.
+XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs`
+checks every leaf a program sees, and `tests/containers.rs` what glibc
+makes of them.
 
 ## Memory map and boot
 

@@ -222,8 +222,8 @@ impl Vm {
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
         let disk = Mmap::disk(image)?;
-        let (kvm, vm) = kvm_vm(&ram, &disk)?;
-        let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice())?;
+        let vm = kvm_vm(&ram, &disk)?;
+        let vcpu = arch::create_vcpu(&vm, ram.as_mut_slice())?;
         Ok(Vm { vcpu, _vm: vm, ram, disk, paused: None })
     }
 
@@ -329,8 +329,8 @@ pub struct Snapshot {
 impl Snapshot {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
-        let (kvm, vm) = kvm_vm(&self.ram, &self.disk)?;
-        let vcpu = arch::restore(&kvm, &vm, &self.state)?;
+        let vm = kvm_vm(&self.ram, &self.disk)?;
+        let vcpu = arch::restore(&vm, &self.state)?;
         Ok(Vm { vcpu, _vm: vm, ram: self.ram, disk: self.disk, paused: self.paused })
     }
 }
@@ -355,12 +355,11 @@ fn release(mut frames: Vec<u64>, ram: &Mmap, disk: &Mmap) {
 
 /// A KVM VM with `ram` and the disk in its memory, a slot each: on 7.0 a
 /// slot costs the same whatever its size (`docs/vmm.md`).
-fn kvm_vm(ram: &Mmap, disk: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
-    let kvm = Kvm::new()?;
-    let vm = kvm.create_vm()?;
+fn kvm_vm(ram: &Mmap, disk: &Mmap) -> Result<VmFd, Box<dyn Error>> {
+    let vm = Kvm::new()?.create_vm()?;
     map(&vm, 0, 0, ram)?;
     map(&vm, 1, DISK, disk)?;
-    Ok((kvm, vm))
+    Ok(vm)
 }
 
 /// Map `memory` into `vm` at `at`, as memory slot `slot`.
