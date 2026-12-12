@@ -313,10 +313,8 @@ panics and writes nothing of guest memory but the response area, every
 request `decode` refuses is Refused, and every response `check_response` refuses
 is an `Err`, never handed to the guest.
 `calls` makes bytes all a guest hands the
-VMM and a live host but the exit's kind, with no KVM (`picobox-host/tests/fuzz`, included
-by path, since the fuzz cannot depend on the picobox-host crate, whose
-build.rs refuses the sanitizer's RUSTFLAGS; the live host is
-`picobox_vmm::live`): a
+VMM and a live host but the exit's kind, with no KVM (`picobox-vmm/tests/fuzz`;
+the live host is `picobox_vmm::live`): a
 memory of 2 MiB of RAM, a page no one may touch past it, and steps,
 each a hypercall (the port write's bytes, then bytes written at
 the request area, then `hypercall`, a stop gone on from as
@@ -324,9 +322,9 @@ the request area, then `hypercall`, a stop gone on from as
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a POLL waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `picobox-host/tests/fuzz/found` (the inputs that panicked the
+found is kept in `picobox-vmm/tests/fuzz/found` (the inputs that panicked the
 VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
-which `picobox-host/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
+which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and
 `decode` and refuse each field out of its range, and `lib.rs`'s
 `free_runs_are_whole_pages_of_ram_past_the_first` tries every way 12

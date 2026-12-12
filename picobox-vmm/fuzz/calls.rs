@@ -1,11 +1,9 @@
-//! All a guest hands the VMM, from any bytes (picobox-host/tests/fuzz, by
-//! path: the fuzz can't depend on the picobox-host crate, whose build.rs
-//! refuses a RUSTFLAGS such as the sanitizer's), and a live host's
-//! responses to it (`picobox_vmm::live`), its sockets all closed once
+//! All a guest hands the VMM, from any bytes (tests/fuzz), and a live
+//! host's responses to it (`picobox_vmm::live`), its sockets all closed once
 //! the VM is gone.
 #![no_main]
 
-#[path = "../../picobox-host/tests/fuzz/mod.rs"]
+#[path = "../tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {

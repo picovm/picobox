@@ -5,14 +5,13 @@
 //! outside carry the host's time.
 
 use picobox_abi::*;
-use picobox_host::{Host, Live, Source, Then};
-use picobox_vmm::{Exit, Memory, Mmap, Ran, hypercall};
+use picobox_vmm::live::{self, Live, Source};
+use picobox_vmm::{Exit, Host, Memory, Mmap, Ran, Then, hypercall};
 use std::io::{self, Read, Write};
 use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-use picobox_vmm::live;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
