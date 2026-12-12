@@ -254,7 +254,7 @@ fn rouse(i: usize) -> bool {
 fn walk(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
     let mut count = 0;
     SCHED.get().waiters[bucket(key)].retain(|w| {
-        let live = live(w);
+        let live = live(&TASKS.get().threads, w);
         let wake = live && w.on == key && count < n;
         if wake && woken(w.slot) {
             count += 1;
@@ -267,8 +267,8 @@ fn walk(key: Key, n: u64, mut woken: impl FnMut(usize) -> bool) -> u64 {
 /// Whether `w` is its thread's wait still. Nothing else marks it stale: a
 /// thread's number changes only as it waits again, so an ended wait (the
 /// syscall done, an unpark, an exit) is told by the thread's `Run`.
-fn live(w: &Waiter) -> bool {
-    let t = &TASKS.get().threads[w.slot];
+fn live(threads: &[Thread], w: &Waiter) -> bool {
+    let t = &threads[w.slot];
     t.wait_id == w.wait_id && matches!(t.run, Run::Blocked { .. } | Run::Parked { .. })
 }
 
@@ -292,18 +292,19 @@ const BUCKETS: usize = 256;
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// a list's stale waiters gone first if it would grow. Out of line: inlined
-/// in `syscall_done`, its registers cost every syscall's exit.
+/// in `syscall_done`, its registers cost every syscall's exit. It takes
+/// no `Global`: it works on its caller's `SCHED` and threads.
 #[inline(never)]
-fn enlist(slot: usize, t: &mut Thread) {
-    let sched = SCHED.get();
+fn enlist(sched: &mut Sched, threads: &mut [Thread], slot: usize) {
     sched.last_wait = sched.last_wait.wrapping_add(1);
-    t.wait_id = sched.last_wait;
+    threads[slot].wait_id = sched.last_wait;
+    let t = &threads[slot];
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
     let channels = t.sched.awaits.iter().map(|a| Key::Channel(a.channel));
     for on in t.sched.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {
-            list.retain(live);
+            list.retain(|w| live(threads, w));
         }
         list.push_back(Waiter { slot, wait_id: t.wait_id, on });
     }
@@ -329,18 +330,22 @@ const YIELD_WAIT: u64 = 1_000_000;
 /// or its slice is up: then `reschedule`, and `signal::deliver` for the
 /// thread that runs next.
 pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
-    let (sched, t) = (SCHED.get(), current());
-    match ret {
+    let sched = SCHED.get();
+    let t = match ret {
         Err(BLOCK) => {
             regs.rewind_syscall();
-            match &mut t.run {
+            let tasks = TASKS.get();
+            let slot = tasks.current;
+            match &mut tasks.threads[slot].run {
                 Run::Blocked { woken, .. } => *woken = false,
                 Run::Parked { .. } => {} // until unparked
                 run => *run = Run::Blocked { woken: false, deadline: None, restartable: true },
             }
-            enlist(TASKS.get().current, t);
+            enlist(sched, &mut tasks.threads, slot);
+            current() // taken again, after `enlist`'s use of the table
         }
         _ => {
+            let t = current();
             // A retry that ended, or one about to wait whose fault was
             // absorbed (`user::absorbing`).
             if let Run::Blocked { .. } | Run::Parked { .. } = t.run {
@@ -349,8 +354,9 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             regs.set_result(ret);
             t.reset_waits();
             sched.syscalls += 1;
+            t
         }
-    }
+    };
     let alarm = sched.next_alarm.is_some_and(|w| w <= monotonic());
     let signal = t.pending() & !t.signals.mask != 0;
     if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {

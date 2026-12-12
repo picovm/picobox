@@ -216,13 +216,15 @@ compiler update or an inlining change could end, not a guarantee.
   `send` and `next_runnable` held the task table across `enqueue`,
   which takes it. Fixed: the run queue is a static of its own
   (`QUEUE`), and those loops take the table afresh for each thread.
+- `syscall_done` held `SCHED` and its thread across `enlist`, which
+  took `SCHED` again and, sweeping a full list, read the table. Fixed:
+  `enlist` works on the `SCHED` and table its caller holds (`live`
+  reads the table it is given), and `syscall_done` takes its thread
+  again after it.
 - Two live `&mut` to the task table or `SCHED` at once in clone,
-  switch (its thread held across `enqueue`), reschedule (the table and
-  `SCHED` held across `fire_alarms`, `look`, `next_runnable`, `switch`,
-  and `idle`), and `syscall_done` (`SCHED` and the thread held across
-  `enlist`, which takes `SCHED` and, sweeping a full list, reads the
-  table). Stand (a known gap); `syscall_done`'s is on every syscall's
-  exit, so its fix waits for an instruction count.
+  switch (its thread held across `enqueue`), and reschedule (the table
+  and `SCHED` held across `fire_alarms`, `look`, `next_runnable`,
+  `switch`, and `idle`). Stand (a known gap).
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
   Stands (a known gap): sound only while each syscall reads its inputs
   before it writes its outputs, a habit, not a check.
