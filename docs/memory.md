@@ -2,8 +2,8 @@
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and of `FRAME_REFS`.
 - **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
-- **run**: a range of RAM's frames the kernel takes its own from (`frame::kernel`: the heap's, the scratch frame's): 64 frames at first, then up to two 2 MiB pages (a VM's run, boot to end, is the other sense).
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
+- **run**: a VM's, from boot to its end, and nothing else.
 
 Guest physical memory is the kernel's first GiB, then one pool of
 frames, RAM and the image, each from a fixed base (`RAM_START` at 1 GiB, the
@@ -57,8 +57,8 @@ counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count
 4 MiB (`FRAME_REFS`, through which the free lists are linked), and the
 vnode of each image inode, if made, at 512 MiB (`VNODE_OF`).
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
-`KERNEL_VIRT`: files' pages and the kernel's own page tables, and in
-runs of their own the kernel heap's frames (and the scratch frame an
+`KERNEL_VIRT`: files' pages and the kernel's own page tables, and,
+apart, the kernel heap's frames (and the scratch frame an
 absorbed fault maps), grow up from its bottom; programs' pages and their page tables are
 handed out from its top down (RAM's size comes in the boot block: 2 GiB,
 or `pbox run -m`). The caller says which (`frame::Pool`). Files' pages
@@ -90,13 +90,13 @@ pages mapped at the heap's own place in the kernel's half, as many as
 its class, and they stay mapped when it is freed, so a block reused needs
 no mapping (unmapping them at each free cost rm conda 0.8%: a
 directory's listing copies its names past 4 KiB). Either way a page of
-it is a frame of the kernel's own run at the bottom (`frame::kernel`),
+it is one of the heap's own frames at the bottom (`frame::kernel`),
 apart from files' pages: the heap never frees its frames, so taken
 among files' (freed ones first, as before), a few of them kept each
-2 MiB page a step's files had once the step deleted them. The first run
-is 64 frames at RAM's start (an idle shell's, beside files' first, in
-the 2 MiB page the host backs by 4 KiB pages). Each time a run is used
-up, the next is the rest of the 2 MiB page files have reached and the
+2 MiB page a step's files had once the step deleted them. The heap's
+first frames are 64 at RAM's start (an idle shell's, beside files' first, in
+the 2 MiB page the host backs by 4 KiB pages). Each time they are used
+up, the next are the rest of the 2 MiB page files have reached and the
 whole page after it, taken from its end down, so that the page it
 shares with files is the last taken; files take theirs past it. Once
 the two ends meet, the heap takes a frame as files do. (Grown straight
@@ -106,7 +106,7 @@ with most of RAM free.) Held after give-back, before and now: `pip
 install` of numpy and requests then `pip uninstall` 95.4 MB to 53.4;
 django-16493's `pip install sympy` then its `rm -rf` 110.2 to 32.6; a
 venv made, `pip install requests` in it, and removed 32.2 to 21.7; the
-pip install alone 124.5 to 126.6 (+2%, the run's page). Files' freed
+pip install alone 124.5 to 126.6 (+2%, the 2 MiB page the heap holds back). Files' freed
 frames now go back to files, which zero them, where the heap had taken
 them unzeroed and files had fresh ones: reading /proc/self/maps 300
 times (a file made at each read) costs 0.17% more guest instructions.
@@ -416,7 +416,7 @@ Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
 does; `mremap` (no flag but `MREMAP_MAYMOVE`: the others `EINVAL`, logged)
 shrinks a mapping, grows it in place, or moves its page
 table entries to a new range, in the walk that unmaps them, filling the
-new range's a leaf table at a time (one walk of its tables a 2 MiB run,
+new range's a leaf table at a time (one walk of its tables each 2 MiB,
 as fork's). Walks of
 the page tables (fork's, unmapping, `mprotect`, `mremap`) visit only the entries in their range, skip missing
 tables, and in a leaf table pass over each cache line of eight empty
