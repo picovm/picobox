@@ -22,7 +22,7 @@
 
 #![no_std]
 
-pub const RAM_SIZE: u64 = 16 << 20;
+pub const RAM_SIZE: u64 = 256 << 20;
 
 pub const PAGE_TABLES: u64 = 0x1000;
 /// The kernel's link address (see crates/kernel/build.rs).

@@ -33,42 +33,62 @@ pub enum Exit {
     KernelPanic,
 }
 
-/// KVM needs guest memory page-aligned; 64 KiB covers every page size.
-#[derive(Clone)]
-#[repr(C, align(65536))]
-struct Page([u8; 0x1_0000]);
-
-/// Zeroed, page-aligned host memory of at least `len` bytes.
-fn guest_memory(len: usize) -> Vec<Page> {
-    vec![Page([0; 0x1_0000]); len.div_ceil(size_of::<Page>())]
+/// Page-aligned host memory from `mmap`, unmapped on drop. Untouched pages
+/// cost nothing, so guest RAM can be generous.
+pub struct Mmap {
+    ptr: *mut u8,
+    len: usize,
 }
 
-/// Map an image file read-only, rounded up to whole pages, for `run`. The
-/// guest reads it in place: pages load on first touch, and VMs running the
-/// same image share them in the host's page cache. The mapping is never
-/// unmapped.
-pub fn map_image(path: &Path) -> io::Result<&'static [u8]> {
-    let file = File::open(path)?;
-    let len = (file.metadata()?.len() as usize).next_multiple_of(4096);
-    let ptr = unsafe {
-        libc::mmap(
-            ptr::null_mut(),
-            len,
-            libc::PROT_READ,
-            libc::MAP_PRIVATE,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if ptr == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
+impl Mmap {
+    /// Zeroed memory of at least `len` bytes.
+    fn anon(len: usize) -> io::Result<Self> {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)
     }
-    Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len) })
+
+    /// An image file, read-only, rounded up to whole pages. The guest reads
+    /// it in place: pages load on first touch, and VMs running the same
+    /// image share them in the host's page cache.
+    pub fn image(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len() as usize;
+        Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())
+    }
+
+    fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
+        let len = len.next_multiple_of(4096);
+        let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Mmap {
+            ptr: ptr as *mut u8,
+            len,
+        })
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl std::ops::Deref for Mmap {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        unsafe { slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for Mmap {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+    }
 }
 
 /// Run `cmd` (argv) with environment `env` in a fresh VM whose file system
 /// is `image` (worldline-image format), sending its output to `console`.
-/// Kernel messages go to stderr. An image from `map_image` is used in
+/// Kernel messages go to stderr. An image from `Mmap::image` is used in
 /// place; any other is copied into page-aligned memory first.
 pub fn run(
     image: &[u8],
@@ -77,17 +97,16 @@ pub fn run(
     console: &mut dyn Write,
 ) -> Result<Exit, Box<dyn Error>> {
     // Guest memory: declared first so that it outlives the VM.
-    let mut ram = guest_memory(RAM_SIZE as usize);
-    let ram_ptr = ram.as_mut_ptr() as *mut u8;
-    let ram = unsafe { slice::from_raw_parts_mut(ram_ptr, RAM_SIZE as usize) };
-    let mut copy: Vec<Page>; // outlives the VM, like `ram`
-    let image = if image.as_ptr() as usize % 4096 == 0 && image.len() % 4096 == 0 {
+    let mut ram = Mmap::anon(RAM_SIZE as usize)?;
+    let ram_ptr = ram.ptr;
+    let ram = ram.as_mut_slice();
+    let mut copy: Mmap;
+    let image: &[u8] = if image.as_ptr() as usize % 4096 == 0 && image.len() % 4096 == 0 {
         image
     } else {
-        copy = guest_memory(image.len());
-        let mem = unsafe { slice::from_raw_parts_mut(copy.as_mut_ptr() as *mut u8, image.len()) };
-        mem.copy_from_slice(image);
-        unsafe { slice::from_raw_parts(mem.as_ptr(), size_of_val(&copy[..])) }
+        copy = Mmap::anon(image.len())?;
+        copy.as_mut_slice()[..image.len()].copy_from_slice(image);
+        &copy
     };
 
     ram[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);

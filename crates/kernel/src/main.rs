@@ -10,7 +10,8 @@
 
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use core::{ptr, slice};
+use core::slice;
+use linux_raw_sys::auxvec::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use worldline_abi::BOOT;
@@ -25,12 +26,18 @@ const LOG: *mut u8 = worldline_abi::LOG as *mut u8;
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
 mod arch;
 mod fs;
+mod mm;
+mod sys;
 
 use arch::TrapFrame;
 
 /// Kernel messages, which are not program output.
+#[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => { let _ = writeln!(Log, $($arg)*); };
+    ($($arg:tt)*) => {{
+        use core::fmt::Write as _;
+        let _ = writeln!($crate::Log, $($arg)*);
+    }};
 }
 
 #[unsafe(no_mangle)]
@@ -62,9 +69,9 @@ extern "C" fn kmain() -> ! {
             sys_exit(127) // like a shell's "command not found"
         }
     };
-    let entry = load_elf(fs::image().data(&file));
-    let sp = build_stack(BOOT as usize, argv, envp);
-    arch::enter_user(entry, sp)
+    let elf = load_elf(fs::image().data(&file));
+    let sp = build_stack(mm::STACK_TOP, argv, envp, &elf);
+    arch::enter_user(elf.entry, sp as *mut u64)
 }
 
 /// The program file for a command, searching PATH if it has no slash.
@@ -100,30 +107,67 @@ fn find_program(cmd: &[u8], envp: &[&[u8]]) -> fs::Result<worldline_image::Entry
 }
 
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
-/// NULL-terminated, with the strings above them. Build that below `top`.
-fn build_stack(top: usize, argv: &[&[u8]], envp: &[&[u8]]) -> *mut u64 {
+/// NULL-terminated, with the strings and the 16 AT_RANDOM bytes above them.
+/// Build that below `top`.
+fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded) -> u64 {
+    // Not random: the same bytes every run (from a seed, once there is one).
+    let random = top - 16;
+    user_bytes_mut(random, 16).copy_from_slice(b"worldline random");
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
-    let mut str_at = top - strings;
-    let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2; // auxv: just AT_NULL
-    let sp = (str_at - slots * 8) & !15;
-    let words = unsafe { slice::from_raw_parts_mut(sp as *mut u64, slots) };
-    words.fill(0);
-    words[0] = argv.len() as u64;
-    let ptrs = (1..=argv.len()).chain(argv.len() + 2..argv.len() + 2 + envp.len());
-    for (s, slot) in argv.iter().chain(envp).zip(ptrs) {
-        unsafe {
-            ptr::copy_nonoverlapping(s.as_ptr(), str_at as *mut u8, s.len());
-            (str_at as *mut u8).add(s.len()).write(0);
+    let mut str_at = random - strings as u64;
+    let auxv = [
+        (AT_PHDR, elf.phdr),
+        (AT_PHENT, 56),
+        (AT_PHNUM, elf.phnum),
+        (AT_PAGESZ, 4096),
+        (AT_BASE, 0),
+        (AT_ENTRY, elf.entry),
+        (AT_UID, 0),
+        (AT_EUID, 0),
+        (AT_GID, 0),
+        (AT_EGID, 0),
+        (AT_SECURE, 0),
+        (AT_CLKTCK, 100),
+        (AT_RANDOM, random),
+        (AT_NULL, 0),
+    ];
+    let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
+    let sp = (str_at - slots as u64 * 8) & !15;
+    let words = user_bytes_mut(sp, slots * 8);
+    let mut slot = 0;
+    let mut push = |v: u64| {
+        words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
+        slot += 1;
+    };
+    push(argv.len() as u64);
+    for list in [argv, envp] {
+        for s in list {
+            let mem = user_bytes_mut(str_at, s.len() + 1);
+            mem[..s.len()].copy_from_slice(s);
+            mem[s.len()] = 0;
+            push(str_at);
+            str_at += s.len() as u64 + 1;
         }
-        words[slot] = str_at as u64;
-        str_at += s.len() + 1;
+        push(0);
     }
-    sp as *mut u64
+    for (key, value) in auxv {
+        push(key as u64);
+        push(value);
+    }
+    sp
 }
 
-/// Copy each PT_LOAD segment to its address (virtual == physical),
-/// zero the rest of it (.bss), and return the entry point.
-fn load_elf(elf: &[u8]) -> u64 {
+/// What `load_elf` tells the program through the auxv.
+struct Loaded {
+    entry: u64,
+    phdr: u64,
+    phnum: u64,
+}
+
+/// Copy each PT_LOAD segment to its address (virtual == physical), plus
+/// PIE_BASE for a position-independent program, and zero the rest of it
+/// (.bss). The heap starts after the last segment.
+fn load_elf(elf: &[u8]) -> Loaded {
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
@@ -132,21 +176,25 @@ fn load_elf(elf: &[u8]) -> u64 {
         elf.starts_with(b"\x7fELF\x02"),
         "program is not a 64-bit ELF file"
     );
-    assert!(
-        u16_at(16) == 2,
-        "only static, non-PIE programs (ET_EXEC) for now"
-    );
+    let base = match u16_at(16) {
+        2 => 0,            // ET_EXEC
+        3 => mm::PIE_BASE, // ET_DYN: static-pie (no PT_INTERP support yet)
+        _ => panic!("program is not an executable"),
+    };
     let phoff = u64_at(32) as usize;
     let phentsize = u16_at(54) as usize;
     let phnum = u16_at(56) as usize;
 
+    let mut end = 0;
     for i in 0..phnum {
         let ph = phoff + i * phentsize;
-        if u32_at(ph) != 1 {
-            continue; // not PT_LOAD
+        match u32_at(ph) {
+            1 => {} // PT_LOAD
+            3 => panic!("dynamically linked programs (PT_INTERP) are not supported yet"),
+            _ => continue,
         }
         let offset = u64_at(ph + 8) as usize;
-        let addr = u64_at(ph + 16) as *mut u8;
+        let addr = base + u64_at(ph + 16);
         let filesz = u64_at(ph + 32) as usize;
         let memsz = u64_at(ph + 40) as usize;
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
@@ -155,17 +203,24 @@ fn load_elf(elf: &[u8]) -> u64 {
         } else {
             &elf[offset..offset + filesz]
         };
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), addr, filesz);
-            ptr::write_bytes(addr.add(filesz), 0, memsz - filesz);
-        }
+        let mem = user_bytes_mut(addr, memsz);
+        mem[..filesz].copy_from_slice(data);
+        mem[filesz..].fill(0);
+        end = end.max(addr + memsz as u64);
     }
-    u64_at(24) // e_entry
+    mm::init(end);
+    Loaded {
+        entry: base + u64_at(24),
+        // The program headers, assuming the first PT_LOAD maps the file
+        // from offset 0 (true for what linkers produce).
+        phdr: base + phoff as u64,
+        phnum: phnum as u64,
+    }
 }
 
 /// Called by the arch code for every syscall.
 fn syscall(frame: &mut TrapFrame) {
-    let [a0, a1, a2, a3, ..] = frame.args();
+    let [a0, a1, a2, a3, a4, a5] = frame.args();
     let ret = match frame.syscall_nr() as u32 {
         __NR_read => fs::read(a0, a1, a2),
         __NR_write => fs::write(a0, a1, a2),
@@ -178,6 +233,24 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_getdents64 => fs::getdents64(a0, a1, a2),
         __NR_readlinkat => fs::readlinkat(a0, a1, a2, a3),
         __NR_faccessat => fs::faccessat(a0, a1, a2),
+        __NR_writev => sys::writev(a0, a1, a2),
+        __NR_sendfile => fs::sendfile(a0, a1, a2, a3),
+        __NR_ioctl => fs::ioctl(a0, a1),
+        __NR_fcntl => fs::fcntl(a0, a1, a2),
+        __NR_dup => fs::dup(a0, 0),
+        __NR_dup3 => fs::dup2(a0, a1),
+        __NR_brk => mm::brk(a0),
+        __NR_mmap => mm::mmap(a0, a1, a3, a4, a5),
+        __NR_munmap | __NR_mprotect | __NR_madvise => Ok(0), // nothing to free or protect yet
+        __NR_clock_gettime => sys::clock_gettime(a0, a1),
+        __NR_gettimeofday => sys::gettimeofday(a0),
+        __NR_uname => sys::uname(a0),
+        __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
+        __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
+        __NR_getcwd => sys::getcwd(a0),
+        __NR_set_tid_address | __NR_getpid | __NR_gettid => Ok(1),
+        __NR_getppid => Ok(0),
+        __NR_getuid | __NR_geteuid | __NR_getgid | __NR_getegid => Ok(0), // root
         __NR_exit | __NR_exit_group => sys_exit(a0),
         // x86-64's older forms of the calls above.
         #[cfg(target_arch = "x86_64")]
@@ -190,6 +263,12 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_readlink => fs::readlinkat(AT_FDCWD as u64, a0, a1, a2),
         #[cfg(target_arch = "x86_64")]
         __NR_access => fs::faccessat(AT_FDCWD as u64, a0, a1),
+        #[cfg(target_arch = "x86_64")]
+        __NR_dup2 => fs::dup2(a0, a1),
+        #[cfg(target_arch = "x86_64")]
+        __NR_time => sys::time(a0),
+        #[cfg(target_arch = "x86_64")]
+        __NR_arch_prctl => arch::arch_prctl(a0, a1),
         nr => {
             log!("unimplemented syscall {nr}");
             Err(ENOSYS)
@@ -205,13 +284,17 @@ fn sys_exit(code: u64) -> ! {
 }
 
 /// The program's memory, at an address it passed us. Virtual == physical
-/// and the program may access all of RAM, so there is nothing to check yet.
+/// and the program may access all of RAM, so there is nothing to check yet
+/// (an empty range may come with a NULL pointer).
 fn user_bytes(addr: u64, len: usize) -> &'static [u8] {
-    unsafe { slice::from_raw_parts(addr as *const u8, len) }
+    user_bytes_mut(addr, len)
 }
 
 fn user_bytes_mut(addr: u64, len: usize) -> &'static mut [u8] {
-    unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) }
+    match len {
+        0 => &mut [],
+        _ => unsafe { slice::from_raw_parts_mut(addr as *mut u8, len) },
+    }
 }
 
 /// A NUL-terminated path from the program.
@@ -244,7 +327,7 @@ fn unreachable_vm_stopped() -> ! {
     }
 }
 
-struct Log;
+pub struct Log;
 
 impl Write for Log {
     fn write_str(&mut self, s: &str) -> fmt::Result {

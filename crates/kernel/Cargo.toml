@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 worldline-image.workspace = true
-linux-raw-sys = { version = "0.12.1", default-features = false, features = ["errno", "general", "no_std"] }
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "errno", "general", "ioctl", "no_std"] }
 worldline-abi.workspace = true
 
 [build-dependencies]

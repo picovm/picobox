@@ -79,10 +79,11 @@ little memory, fast startup.
   importer.
 - `crates/image`: our read-only image format, written by the importer on
   the host and read in place by the kernel.
-- `crates/kernel`: `no_std` Rust. Runs a static Linux ELF from the image
-  in user mode and implements its syscalls: reading files and directories,
-  `write` to the console, `exit`; other syscalls return `-ENOSYS`. Arch
-  code (entry, traps, user mode) is in `src/arch/`.
+- `crates/kernel`: `no_std` Rust. Runs a static Linux program (including
+  static-pie) from the image in user mode and implements what busybox
+  needs: reading files and directories, console output, `brk`/`mmap`,
+  TLS, virtual time; other syscalls return `-ENOSYS`. Arch code (entry,
+  traps, user mode) is in `src/arch/`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
@@ -107,9 +108,13 @@ For example, with a test program, and with an image:
 cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
 ./wl.sh run target/x86_64-unknown-none/release/hello   # prints Hello, world!
 
+skopeo copy docker://busybox:musl oci:busybox
+./wl.sh import busybox busybox.img
+./wl.sh run busybox.img ls -l /etc
+
 skopeo copy docker://alpine oci:alpine
 ./wl.sh import alpine alpine.img
-./wl.sh run alpine.img /bin/busybox echo hi            # not yet: needs task 3
+./wl.sh run alpine.img /bin/busybox echo hi            # not yet: alpine's busybox is dynamic
 ```
 
 The kernel and guest programs build for bare-metal targets. The VMM

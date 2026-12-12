@@ -7,6 +7,7 @@ command -v clang >/dev/null || missing="$missing clang"
 # lld as clang finds it: Ubuntu's versioned lld-N is enough.
 [ -x "$(clang -print-prog-name=ld.lld 2>/dev/null)" ] || missing="$missing lld"
 command -v curl >/dev/null || missing="$missing curl"
+command -v skopeo >/dev/null || missing="$missing skopeo" # the tests fetch images
 if [ -n "$missing" ]; then
 	sudo apt-get update
 	sudo apt-get install -y $missing

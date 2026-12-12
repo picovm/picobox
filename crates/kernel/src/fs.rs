@@ -5,6 +5,7 @@ use crate::{console_write, user_bytes, user_bytes_mut, user_cstr};
 use core::mem::size_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::ioctl::{FIOCLEX, FIONCLEX};
 use worldline_image::{Entry, Image};
 
 pub type Result<T> = core::result::Result<T, u32>;
@@ -315,4 +316,63 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         return Err(EACCES);
     }
     Ok(0)
+}
+
+/// Copy from a file to any fd, as read + write. `offset`, if not NULL,
+/// replaces the file position.
+pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
+    let mut buf = [0u8; 4096];
+    let ptr = buf.as_mut_ptr() as u64;
+    let len = count.min(buf.len() as u64);
+    let n = if offset == 0 {
+        read(input, ptr, len)?
+    } else {
+        let off = user_bytes_mut(offset, 8);
+        let pos = u64::from_le_bytes(off[..].try_into().unwrap());
+        let n = pread64(input, ptr, len, pos)?;
+        off.copy_from_slice(&(pos + n).to_le_bytes());
+        n
+    };
+    write(out, ptr, n)
+}
+
+/// Nothing is a terminal; close-on-exec is moot without execve.
+pub fn ioctl(n: u64, req: u64) -> Result<u64> {
+    fd(n)?;
+    match req as u32 {
+        FIOCLEX | FIONCLEX => Ok(0),
+        _ => Err(ENOTTY),
+    }
+}
+
+pub fn fcntl(n: u64, cmd: u64, arg: u64) -> Result<u64> {
+    let f = *fd(n)?;
+    match cmd as u32 {
+        F_DUPFD | F_DUPFD_CLOEXEC => dup(n, arg),
+        F_GETFD | F_SETFD | F_SETFL => Ok(0),
+        F_GETFL => Ok(if matches!(f, Fd::Console) {
+            O_WRONLY
+        } else {
+            O_RDONLY
+        } as u64),
+        _ => Err(EINVAL),
+    }
+}
+
+/// Duplicate `n` into the lowest free fd >= `min`.
+pub fn dup(n: u64, min: u64) -> Result<u64> {
+    let f = *fd(n)?;
+    let free = fds()
+        .iter()
+        .skip(min as usize)
+        .position(|f| matches!(f, Fd::Closed));
+    let new = min as usize + free.ok_or(EMFILE)?;
+    fds()[new] = f;
+    Ok(new as u64)
+}
+
+pub fn dup2(n: u64, new: u64) -> Result<u64> {
+    let f = *fd(n)?;
+    *fds().get_mut(new as usize).ok_or(EBADF)? = f;
+    Ok(new)
 }
