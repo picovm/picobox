@@ -10,7 +10,6 @@ pub(crate) mod import;
 mod layer;
 mod registry;
 
-pub(crate) use config::created;
 pub use config::{Config, EARLIEST, config};
 pub use layer::manifest;
 pub(crate) use layer::{Manifest, changes, host_files, join, layered, name_stored, store_tar};

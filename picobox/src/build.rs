@@ -17,6 +17,7 @@ use crate::store;
 use dockerfile::{Instruction, command, instructions, words};
 use picobox_image::meta::{Meta, ROOT};
 use picobox_image::{S_IFDIR, S_IFMT};
+use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
@@ -59,6 +60,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     }
     let record = store::aside(&data.join("builds/build"));
     fs::create_dir_all(&record)?;
+    let mut named = Vec::new();
     let built = (|| -> Result<String, Box<dyn Error>> {
         let mut all = all.iter().inspect(|i| {
             let first = i.args.lines().next().unwrap_or_default();
@@ -82,9 +84,9 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         let image = image.map_err(|e| at(from, e))?;
         let context = fs::canonicalize(ask.context)?;
         let workdirs = Vec::new();
-        let (record, runs, no_cache) = (&record, Vec::new(), ask.no_cache);
+        let (record, runs, no_cache, named) = (&record, Vec::new(), ask.no_cache, &mut named);
         let mut b =
-            Building { data, context, image, given, args, workdirs, record, runs, no_cache };
+            Building { data, context, image, given, args, workdirs, record, runs, no_cache, named };
         for i in all {
             b.step(i).map_err(|e| at(i, e))?;
         }
@@ -95,6 +97,9 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         fs::write(record.join("runs"), b.runs.concat())?;
         Ok(hex)
     })();
+    for name in &named {
+        let _ = oci::forget(data, name); // the image itself named, or not wanted
+    }
     let hex = built.inspect_err(|_| {
         let _ = fs::remove_dir_all(&record);
     })?;
@@ -153,8 +158,10 @@ struct Building<'a> {
     /// The record's `runs`, a line a RUN: the journal index after its
     /// command, its layer's hex, and its journal's name.
     runs: Vec<String>,
-    /// `--no-cache`: every RUN runs (and is cached for the next build).
+    /// `--no-cache`: every step is made again (and cached for the next build).
     no_cache: bool,
+    /// The names given the images so far (`stored`), forgotten as it ends.
+    named: &'a mut Vec<String>,
 }
 
 impl Building<'_> {
@@ -202,8 +209,14 @@ impl Building<'_> {
     }
 
     /// The image so far stored: its manifest's hex and its files, mapped.
+    /// It is named, `localhost/pbox-build/<build>:<n>`, until the build ends
+    /// (`build`), so that no `pbox gc` at once takes it mid-build.
     fn stored(&mut self) -> Result<(String, Vec<crate::Layer>), Box<dyn Error>> {
         let hex = self.image.store(self.data)?;
+        let build = self.record.file_name().unwrap().to_string_lossy();
+        let name = oci::qualified(&format!("localhost/pbox-build/{build}:{}", self.named.len()))?;
+        oci::name_stored(self.data, &name, &hex)?;
+        self.named.push(name);
         let layers = store::layers(self.data, &hex)?;
         Ok((hex, layers))
     }
@@ -244,15 +257,7 @@ impl Building<'_> {
             Some(hit) => hit,
             None => {
                 let (at, layer) = self.live(&argv, &vars, &journal)?;
-                // Written aside and renamed, so an entry is whole; one there
-                // (another build's at once, or --no-cache's) stays.
-                let aside = store::aside(&cached);
-                fs::create_dir_all(&aside)?;
-                fs::hard_link(&journal, aside.join("journal"))?;
-                fs::write(aside.join("entry"), format!("{at} {} {}", layer.0, layer.1))?;
-                if fs::rename(&aside, &cached).is_err() {
-                    let _ = fs::remove_dir_all(&aside);
-                }
+                remember(&cached, &format!("{at} {} {}", layer.0, layer.1), Some(&journal))?;
                 (at, layer)
             }
         };
@@ -309,11 +314,21 @@ impl Building<'_> {
         let ran = env.exec("", argv, vars, false, Box::new(io::empty()), out, err);
         let at = match ran {
             Ok((0, at)) => at,
-            ran => {
+            Ok((code, _)) => {
                 let _ = env.stop();
+                // Kept, the record going with the build: its replay is the failure.
+                let build = self.record.file_name().unwrap().to_string_lossy();
+                let line = Path::new(journal).file_name().unwrap().to_string_lossy();
+                let kept = self.data.join("builds/failed").join(format!("{build}-{line}"));
+                fs::create_dir_all(kept.parent().unwrap())?;
+                fs::rename(journal, &kept)?;
                 return Err(
-                    ran.map_or_else(Box::from, |(code, _)| format!("exit code {code}").into())
+                    format!("exit code {code}; its journal kept: {}", kept.display()).into()
                 );
+            }
+            Err(e) => {
+                let _ = env.stop();
+                return Err(e.into());
             }
         };
         Ok((at, changed_then_stop(&env, self.data, &hex)?))
@@ -343,8 +358,23 @@ impl Building<'_> {
         // A symlink copied by its own name, not its target's.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let target = if into { join(&at, &name) } else { at };
-        let mtime = oci::created(&self.image.config) as i64;
-        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, mtime, out))?;
+        // Cached as BuildKit caches it: by the image so far and the files'
+        // names, modes and contents (their tar with every time 0), not their
+        // times, so a new checkout of the same files is a hit, its layer
+        // the earlier build's, with the times its files had then.
+        let mut content = Hashing(Context::new(&SHA256));
+        oci::host_files(&real, &target, Some(0), &mut content)?;
+        let content = oci::hex(content.0.finish());
+        let key = oci::sha256(format!("{}\n{target}\n{content}", self.image.hex()?).as_bytes());
+        let cached = self.data.join("builds/cache").join(&key);
+        let entry = fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache);
+        let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
+        if let Some((hex, size)) = hit.filter(|(hex, _)| oci::here(self.data, hex)) {
+            eprintln!("pbox build: cached, sha256:{hex}");
+            return self.image.push((hex.to_owned(), size.parse()?));
+        }
+        let layer = oci::store_tar(self.data, |out| oci::host_files(&real, &target, None, out))?;
+        remember(&cached, &format!("{} {}", layer.0, layer.1), None)?;
         self.image.push(layer)
     }
 
@@ -438,6 +468,36 @@ fn set_env(config: &mut Value, key: &str, value: &str) {
     }
 }
 
+/// Keep a step in the cache at `cached`: its `entry` and a RUN's `journal`,
+/// written aside and renamed, so an entry is whole; one there (another
+/// build's at once, or --no-cache's) stays.
+fn remember(cached: &Path, entry: &str, journal: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let aside = store::aside(cached);
+    fs::create_dir_all(&aside)?;
+    if let Some(journal) = journal {
+        fs::hard_link(journal, aside.join("journal"))?;
+    }
+    fs::write(aside.join("entry"), entry)?;
+    if fs::rename(&aside, cached).is_err() {
+        let _ = fs::remove_dir_all(&aside);
+    }
+    Ok(())
+}
+
+/// A writer that hashes what it is given (COPY's cache key).
+struct Hashing(Context);
+
+impl Write for Hashing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `env::start` and `env::replay` fork, so this process must have one
 /// thread: an exec's stdin thread (`Env::exec`'s) ends just after its
 /// command, so wait for it.
@@ -466,6 +526,7 @@ mod tests {
             record: Path::new("/nowhere"),
             runs: Vec::new(),
             no_cache: false,
+            named: Box::leak(Box::default()),
         }
     }
 

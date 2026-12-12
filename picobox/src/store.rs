@@ -32,9 +32,11 @@
 //! builds/<hex>/            `pbox build`'s record of the image of manifest
 //!                          <hex>: its RUNs' journals and the images they
 //!                          ran on (`build.rs`)
-//! builds/cache/<key>/      a RUN step cached: `entry`, its journal index,
-//!                          layer and size, and `journal`; `gc` keeps
-//!                          builds/ as it is
+//! builds/cache/<key>/      a step cached: `entry`, a RUN's journal index,
+//!                          layer and size and its `journal`, or a COPY's
+//!                          layer and size
+//! builds/failed/           a failed RUN's journal; `gc` keeps builds/ as
+//!                          it is
 //! ```
 //!
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.

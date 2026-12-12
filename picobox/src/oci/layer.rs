@@ -226,14 +226,14 @@ pub(crate) fn join(path: &str, name: &str) -> String {
 /// Write to `out` a layer of the host's file or directory `path` (followed,
 /// if a symlink) as `name` (`pbox build`'s COPY), a directory as what is in
 /// it, not itself (its place keeps the image's directory, or is made 0755).
-/// Entries are root's, of their file's mode, their time `mtime` (ns), by
-/// name: the same names, modes and contents make the same layer, however
-/// new the host's copies (a checkout's), as docker's cache keys COPY; symlinks under a directory stay
-/// symlinks; sockets, fifos and devices are left out.
+/// Entries are root's, of their file's mode and time (`mtime`, in ns, in
+/// place of each file's if given: `pbox build`'s cache key, 0), by name;
+/// symlinks under a directory stay symlinks; sockets, fifos and devices are
+/// left out.
 pub(crate) fn host_files(
     path: &Path,
     name: &str,
-    mtime: i64,
+    mtime: Option<i64>,
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
     let mut tar = tar::Builder::new(out);
@@ -242,7 +242,8 @@ pub(crate) fn host_files(
     let mut todo = vec![(path.to_owned(), fs::metadata(path)?, name.to_owned(), true)];
     while let Some((path, meta, name, top)) = todo.pop() {
         let perm = Perm { mode: meta.mode(), uid: 0, gid: 0 };
-        let mut header = header(&perm, mtime);
+        let own = meta.mtime() * 1_000_000_000 + meta.mtime_nsec();
+        let mut header = header(&perm, mtime.unwrap_or(own));
         if meta.is_dir() {
             if !top {
                 header.set_entry_type(tar::EntryType::Directory);

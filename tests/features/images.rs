@@ -630,13 +630,15 @@ fn a_dockerfile_builds_and_replays() {
     remove(&dir);
     let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
     fs::create_dir_all(dir.join("tree/sub")).unwrap();
-    fs::write(dir.join("hello"), "hi\n").unwrap();
+    // Its own bytes, so no earlier run's COPY is a hit (a hit keeps its times).
+    let hi = format!("hi {}", std::process::id());
+    fs::write(dir.join("hello"), format!("{hi}\n")).unwrap();
     fs::write(dir.join("tree/sub/f"), "deep\n").unwrap();
     let dockerfile = format!(
         "FROM {}\nARG GREETING=hello\nENV A=1 B=\"two words\"\nWORKDIR /w\nCOPY hello .\nWORKDIR /app\nCOPY hello ./\n\
         COPY tree/ /opt/tree/\nRUN echo \"$GREETING $A $B\" > out && rm /etc/group\n\
         RUN cat hello >> out && pwd >> out\nRUN cat >> out <<'EOS'\n$HOME\nEOS\n\
-        ENTRYPOINT [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; ls /etc/group\"]\n",
+        ENTRYPOINT [\"sh\", \"-c\", \"cat out /opt/tree/sub/f /w/hello; stat -c %Y /w/hello; ls /etc/group\"]\n",
         reference("busybox")
     );
     fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
@@ -647,7 +649,9 @@ fn a_dockerfile_builds_and_replays() {
     let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(["run", &image]).output();
     let ran = ran.unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);
-    assert_eq!(out, "hello 1 two words\nhi\n/app\n$HOME\ndeep\nhi\n");
+    // A copied file keeps its time, as docker's COPY.
+    let mtime = fs::metadata(dir.join("hello")).unwrap().mtime();
+    assert_eq!(out, format!("hello 1 two words\n{hi}\n/app\n$HOME\ndeep\n{hi}\n{mtime}\n"));
     assert!(String::from_utf8_lossy(&ran.stderr).contains("/etc/group: No such file"));
     drop(owned);
     let data = picobox::store::data_dir();
@@ -668,7 +672,7 @@ fn builds_share_their_steps() {
     remove(&dir);
     let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("hello"), "hi\n").unwrap();
+    fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
     // The shared RUN's output is this test's alone, so its layer is too.
     let prefix = format!(
         "FROM {}\nARG X=1\nCOPY hello /h\nRUN echo shared-$X-{} > /s\n",
@@ -711,17 +715,17 @@ fn builds_share_their_steps() {
     let b_file = dir.join("B");
     let b_args = ["-f", b_file.to_str().unwrap()];
     let (b, cached, _) = build(&b_args);
-    assert_eq!(cached, 1, "the shared RUN");
+    assert_eq!(cached, 2, "the COPY and the shared RUN");
     let shared = a.len() - 1;
     assert_eq!(a[..shared], b[..shared], "the shared steps' layers");
     let (_, cached, _) = build(&["--no-cache", b_args[0], b_args[1]]);
     assert_eq!(cached, 0, "--no-cache");
     let (_, cached, _) = build(&["--build-arg", "X=2", b_args[0], b_args[1]]);
-    assert_eq!(cached, 0, "a changed ARG");
+    assert_eq!(cached, 1, "a changed ARG: the COPY alone");
     fs::write(dir.join("hello"), "changed\n").unwrap();
     let (_, cached, _) = build(&b_args);
     assert_eq!(cached, 0, "a changed file copied before it");
-    fs::write(dir.join("hello"), "hi\n").unwrap();
+    fs::write(dir.join("hello"), format!("hi {}\n", std::process::id())).unwrap();
     // The shared RUN's layer gone (this test's alone), then built again.
     let gone = &a[shared - 1];
     let converted = picobox::store::converted(&data, gone);
@@ -730,7 +734,7 @@ fn builds_share_their_steps() {
         fs::remove_file(file).unwrap();
     }
     let (again, cached, err) = build(&b_args);
-    assert_eq!(cached, 2, "{err}");
+    assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
     assert!(err.contains("made again from its journal"), "{err}");
     assert_eq!(again, b, "the image made again");
     // Its RUNs, both cached, replayed from the journals the cache kept, the
@@ -749,6 +753,31 @@ fn builds_share_their_steps() {
     for hex in built {
         let _ = fs::remove_dir_all(data.join("builds").join(hex));
     }
+}
+
+/// A RUN that fails ends the build, the journal of its environment kept
+/// and named in the error: replayed, it runs the command that failed
+/// again, its output the same.
+#[test]
+fn a_failing_run_keeps_its_journal() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-failing-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    let said = format!("failing-{}", std::process::id());
+    let dockerfile = format!("FROM {}\nRUN echo {said} && exit 3\n", reference("busybox"));
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    let pbox_bin = env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox");
+    let built = Command::new(pbox_bin).arg("build").arg(&dir).output().unwrap();
+    assert!(!built.status.success());
+    let err = String::from_utf8_lossy(&built.stderr);
+    let kept = err.split("its journal kept: ").nth(1).expect("the journal named").trim();
+    assert!(err.contains("line 2: RUN: exit code 3"), "{err}");
+    let journal = pbox(&["journal", kept]);
+    assert!(journal.contains(&format!("echo {said} && exit 3")), "{journal}");
+    assert!(pbox(&["replay", kept]).contains(&said), "the replay runs it again");
+    drop(owned);
+    fs::remove_file(kept).unwrap();
 }
 
 /// `pbox`'s output, once it has succeeded.

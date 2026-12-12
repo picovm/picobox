@@ -755,12 +755,17 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   missing (as `pbox run` finds one); the reference and the digest it
   resolved to go in the record (`from`).
 - `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
-  the image so far is stored and converted (as a pull's) and started as
+  the image so far is stored and converted (as a pull's; named
+  `localhost/pbox-build/<build>:<n>` until the build ends, so that no
+  `pbox gc` at once takes it) and started as
   an environment, the command run in it by an exec with the ARGs and the
   config's environment, in WORKDIR (init makes it if missing). Under a
   USER other than root it runs by the image's `runuser -u <user> --`,
   which sets HOME and the rest from /etc/passwd. A command that fails
-  ends the build, its exit code in the message. Its changes are then the
+  ends the build, its exit code in the message, its journal kept as
+  `builds/failed/<build>-<line>.journal` and named there, the record
+  going with the build: replayed (`pbox replay`), it runs the command
+  that failed again (`a_failing_run_keeps_its_journal`). Its changes are then the
   next layer, as `pbox image`'s (`Env::changed`, `oci::changes`), its
   files' times the build's own, as docker's. The environment stops; its
   journal, `<line>.journal`, is the build's record. (`env::start` forks,
@@ -778,18 +783,19 @@ command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
   into the record; if the layer has left the store, it is made again
   from the journal (`replay_run`, below), the same digest, so the later
   steps' keys still match, and if that replay fails (a kernel since that
-  runs it otherwise) the entry goes and the RUN runs. COPY needs no
-  entry: its layer, made again on the host, is the same. So Dockerfiles
-  that share a prefix build it once.
+  runs it otherwise) the entry goes and the RUN runs. A COPY is cached
+  by the image so far and its files' names, modes and contents (their
+  tar with every time 0), not their times, so a new checkout of the same
+  files is a hit, its layer the earlier one with the times its files had
+  then, as docker's; its `entry` is the layer's digest and size alone, and
+  one whose layer has left the store is made again from the context. So
+  Dockerfiles that share a prefix build it once.
 - `COPY <src> <dest>`: a layer the host makes from the context
   (`oci::host_files`), no guest. A directory's contents go into `<dest>`;
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
   WORKDIR or a directory of the image. A relative `<dest>` is from
   WORKDIR; directories made for it are 0755, root's. Entries are root's,
-  keep their file's mode, and go in name order, their time the image's
-  `created`, not the host copy's (a checkout's is new each time), so the
-  same names, modes and contents make the same layer, as the cache above
-  needs; symlinks under
+  keep their file's mode and time, and go in name order; symlinks under
   a directory stay symlinks, and a source must resolve inside the
   context (a symlink is copied by its own name).
 - `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
