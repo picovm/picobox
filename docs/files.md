@@ -59,8 +59,7 @@ unsupported (callers fall back), and `utimensat` sets the modification
 time and fails on a missing file (busybox's `touch` creates one then). A
 node keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
-when a name is created or unlinked (`link`, `rename`, and
-`RENAME_EXCHANGE` don't set it yet). Without it, `git status` missed a
+when a name is created, linked, renamed, or unlinked. Without it, `git status` missed a
 same-size edit (its index trusts the times) and `make` rebuilt nothing;
 nanoseconds because virtual time moves slowly (a session can sit within
 one second), and build tools compare to the nanosecond. A file's blocks are

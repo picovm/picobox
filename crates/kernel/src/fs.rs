@@ -413,6 +413,8 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
         return Err(EEXIST);
     }
     entries.insert(name.to_vec(), node.clone());
+    drop(entries);
+    touch(dir);
     node.borrow_mut().nlink += 1;
     Ok(())
 }
@@ -445,6 +447,8 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
     entries(from)?.remove(old);
     node.borrow_mut().parent = Rc::downgrade(to);
     entries(to)?.insert(new.to_vec(), node);
+    touch(from);
+    touch(to);
     Ok(())
 }
 
@@ -460,6 +464,8 @@ pub fn exchange(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<
     entries(to)?.insert(new.to_vec(), a.clone());
     a.borrow_mut().parent = Rc::downgrade(to);
     b.borrow_mut().parent = Rc::downgrade(from);
+    touch(from);
+    touch(to);
     Ok(())
 }
 
