@@ -566,8 +566,7 @@ impl Vnode {
         // ENOSPC instead, as on a full tmpfs, if growing the slots could take
         // what is left: up to eight times the slots, as the new block's size
         // class takes up to four times them and its alignment as much again.
-        const GROWTH: u64 = 8;
-        let may_take = (index as u64 + 1) * GROWTH * size_of::<u64>() as u64;
+        let may_take = (index as u64 + 1) * 8 * size_of::<u64>() as u64;
         if index >= frames.capacity() && may_take > crate::heap::left() {
             missing!("a sparse file's page map past the heap's room (ENOSPC)");
             return None;

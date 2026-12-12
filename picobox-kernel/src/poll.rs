@@ -62,18 +62,10 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     found_or_wait(found, timeout, sigmask)
 }
 
-/// A pollfd's fd and the events it awaits, from its bytes.
-fn fd_and_events(p: &[u8]) -> (i32, u32) {
-    let fd = &p[offset_of!(pollfd, fd)..][..size_of::<i32>()];
-    let events = &p[offset_of!(pollfd, events)..][..size_of::<i16>()];
-    let fd = i32::from_le_bytes(fd.try_into().unwrap());
-    let events = i16::from_le_bytes(events.try_into().unwrap());
-    (fd, events as u16 as u32)
-}
-
-/// ppoll: poll with a struct timespec's timeout and a signal mask.
-pub fn ppoll(fds: u64, count: u64, timeout: u64, sigmask: u64) -> Result<u64> {
-    unmasked(time::timeout(timeout).and_then(|t| poll(fds, count, t, sigmask)))
+/// A pollfd's fd and the events it awaits, from its bytes: an i32, then
+/// an i16 (and revents).
+fn fd_and_events(&[a, b, c, d, e, f, ..]: &[u8; size_of::<pollfd>()]) -> (i32, u32) {
+    (i32::from_le_bytes([a, b, c, d]), u16::from_le_bytes([e, f]) as u32)
 }
 
 /// pselect6: select with a struct timespec's timeout and a signal mask,

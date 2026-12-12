@@ -754,16 +754,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
 /// half of them free. Made by data/make.sh.
 const STATFS: &[u8; 120] = include_bytes!("../data/statfs.bin");
 
-/// statfs: STATFS, once `path` resolves.
-pub fn statfs(path: u64, buf: u64) -> Result<u64> {
-    lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?;
-    uaccess::write_struct(buf, STATFS)?;
-    Ok(0)
-}
-
-/// fstatfs: STATFS, if `fd` is open.
-pub fn fstatfs(fd: u64, buf: u64) -> Result<u64> {
-    fd::hold(fd)?;
+pub fn statfs(buf: u64) -> Result<u64> {
     uaccess::write_struct(buf, STATFS)?;
     Ok(0)
 }

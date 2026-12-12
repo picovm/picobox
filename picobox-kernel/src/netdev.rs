@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::ioctl::*;
-use linux_raw_sys::net::net_device_flags::*;
 use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
 
@@ -124,11 +123,6 @@ const IFR_NAME_SIZE: usize = IFNAMSIZ as usize;
 const IFREQ_SIZE: usize = IFR_NAME_SIZE + 24;
 
 const DEVICE_NAMES: [&[u8]; 2] = [b"lo", b"eth0"];
-/// Their SIOCGIFFLAGS: lo up, loopback, running; eth0 up, broadcast,
-/// running, multicast.
-const LO_FLAGS: u16 = (IFF_UP as u16) | (IFF_LOOPBACK as u16) | (IFF_RUNNING as u16);
-const ETH0_FLAGS: u16 =
-    (IFF_UP as u16) | (IFF_BROADCAST as u16) | (IFF_RUNNING as u16) | (IFF_MULTICAST as u16);
 /// eth0's netmask and broadcast address, of GUEST_IP and GUEST_PREFIX.
 const GUEST_MASK: u32 = !0 << (32 - GUEST_PREFIX);
 const GUEST_BROADCAST: u32 = GUEST_IP.to_bits() | !GUEST_MASK;
@@ -148,7 +142,9 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
     // (lo's 0.0.0.0, as Linux answers).
     let answers: [&[u8]; 2] = match req {
         SIOCGIFCONF => return ifconf(arg),
-        SIOCGIFFLAGS => [&LO_FLAGS.to_le_bytes(), &ETH0_FLAGS.to_le_bytes()],
+        // lo IFF_UP | IFF_LOOPBACK | IFF_RUNNING; eth0 IFF_UP | IFF_BROADCAST |
+        // IFF_RUNNING | IFF_MULTICAST.
+        SIOCGIFFLAGS => [&0x49u16.to_le_bytes(), &0x1043u16.to_le_bytes()],
         SIOCGIFINDEX => [&1i32.to_le_bytes(), &2i32.to_le_bytes()],
         SIOCGIFNETMASK => [&sockaddr_in([255, 0, 0, 0]), &sockaddr_in(GUEST_MASK.to_be_bytes())],
         SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in(GUEST_BROADCAST.to_be_bytes())],
