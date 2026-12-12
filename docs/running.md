@@ -275,7 +275,7 @@ replays. A request on the API socket is a step of 0.53 ms (`true`), where a
 `pbox exec` process is 1.8, most of the difference pbox's own exec to
 main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `pbox exec` per step (Harbor's
-`nook.py` makes its requests through the Python binding, below:
+`pbox.py` makes its requests through the Python binding, below:
 the benchmarks). So a command is the VM's stdin
 and its output the VM's output: `--journal` journals an environment like
 any run, and `pbox replay` replays it with no server at all.
@@ -344,7 +344,7 @@ exec protocol**, is the server's to init on CONTROL (above), and the
 first, the hypercalls, `vmm.md`'s.
 The clients are `picobox::env`'s (`Env`, `Snapshot`: `pbox exec`, `pbox
 branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
-`nook.py` among its users). The VM API on it takes init's message
+`pbox.py` among its users). The VM API on it takes init's message
 format (above: a type byte, a u32 length, the payload, little-endian),
 an ask's type its `Ask`, a reply's its `Reply` (both in
 `env/protocol.rs`). A connection carries one request, its first
@@ -663,7 +663,7 @@ Rust lib being picobox_py beside the crate `picobox`; a wheel in
 target/wheels; `uv pip install` it
 into the harness's environment: Harbor's is the benchmarks'); the benchmark harness
 builds it as an artifact of its own build instead and puts it on
-Harbor's PYTHONPATH (`harbor.rs`'s `python_path`), as nook.py's PBOX is
+Harbor's PYTHONPATH (`harbor.rs`'s `python_path`), as pbox.py's PBOX is
 the tree's `pbox`; `tests/features/python.rs` (the
 features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's

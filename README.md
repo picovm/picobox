@@ -61,9 +61,9 @@ To use it yourself: on the dev machine, build the image
 (a Wine image), load it, and start it
 
 ```sh
-docker build -t localhost/kernook/wine-gui wine-gui
-docker save --platform linux/amd64 localhost/kernook/wine-gui | pbox load localhost/kernook/wine-gui
-name=$(pbox run -d --addr 127.0.6.80 localhost/kernook/wine-gui)   # pbox stop $name ends it
+docker build -t localhost/picobox/wine-gui wine-gui
+docker save --platform linux/amd64 localhost/picobox/wine-gui | pbox load localhost/picobox/wine-gui
+name=$(pbox run -d --addr 127.0.6.80 localhost/picobox/wine-gui)   # pbox stop $name ends it
 password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
 echo -n $password | pbox exec -i $name sh -c 'cat > /root/vnc-password'
 echo $password                                   # noVNC asks for it

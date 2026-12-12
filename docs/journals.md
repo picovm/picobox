@@ -162,8 +162,8 @@ as it was for as long as the journal is there
 (`a_journal_is_never_recorded_over`). Removed, its branches and
 checkpoints no longer read, so whoever removes a journal removes its
 branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
-task's directory whole, and Harbor's trial directories (`nook.journal`
-and, in earlier jobs, its branches' `nook.journal.<name>`) go whole as jobs are
+task's directory whole, and Harbor's trial directories (`pbox.journal`
+and, in earlier jobs, its branches' `pbox.journal.<name>`) go whole as jobs are
 cleaned; pbox removes no journal but a branch's own whose start failed.
 A live environment's journal is named in full (from `pbox run -d
 --journal`'s and `--at`'s paths), as a checkpoint names it.

@@ -30,7 +30,7 @@
 # task built by docker (two sharing its image, one cancelled in its build)
 # run on the host's docker and its load: `cargo test --release -p
 # <benchmark crate> --lib -- --ignored attempts_at_one_task an_image_whose`,
-# before a push that touches the benchmark harness or how nook.py tags its images.
+# before a push that touches the benchmark harness or how pbox.py tags its images.
 # the benchmark harness's trace comparison against docker's strace (`--ignored a_program_differs`,
 # the same way) before a push that touches it or the trace's line.
 set -e
