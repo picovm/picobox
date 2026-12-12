@@ -124,3 +124,18 @@ macro_rules! same_as_host {
 }
 
 same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix);
+
+/// The kernel makes /dev and /proc's entries at boot, before pid 1, through
+/// whatever the image has there: an absolute symlink (some images' /dev/shm)
+/// is followed from the real root, not a process's (there is none yet).
+#[test]
+fn boots_through_an_absolute_symlink() {
+    let bytes = fs::read(program!("regs")).unwrap();
+    let files = [
+        ("prog", Content::File(&bytes, 0o755)),
+        ("dev/shm", Content::Symlink("/tmp")),
+        ("tmp/README", Content::File(b"tmp\n", 0o644)),
+    ];
+    let out = vm(&image_of("dev-symlink", &files), &["/prog"]);
+    assert_eq!(out.exit, Exit::Code(0), "{out:?}");
+}

@@ -153,6 +153,11 @@ pub fn init(files: fd::FilesRef) {
     THREADS.get().all.push(first);
 }
 
+/// Whether pid 1 is there yet (fs::init's lookups come before it).
+pub fn started() -> bool {
+    !THREADS.get().all.is_empty()
+}
+
 fn cur() -> &'static mut Thread {
     let threads = THREADS.get();
     &mut threads.all[threads.current]
