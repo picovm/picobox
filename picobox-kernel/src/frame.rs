@@ -1,23 +1,20 @@
 //! Physical memory: the kernel's first GiB, RAM, then the image; frames
-//! for the kernel heap, programs, and files from RAM's two ends:
+//! for programs and files from RAM's two ends:
 //!
 //! ```text
 //! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
 //!                   block, then each 2 MiB page's free frames, each
 //!                   frame's count (a free one's link in its free list),
-//!                   the slots of image files' vnodes (`fs::Fs.vnode_of`), each at abi's
-//!                   fixed base
-//! RAM_START ..      files' pages and the kernel's page tables, and the
-//!                   heap's own frames, growing up
+//!                   the slots of image files' vnodes (`fs::Fs.vnode_of`),
+//!                   then the kernel heap (`heap.rs`), as abi's layout
+//! RAM_START ..      files' pages, growing up
 //!   .. RAM_START + ram  programs' pages and page tables, growing down
 //! META ..           the image's metadata
 //! LAYERS ..         its layers: its files' pages, never written
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
-//! apart, and what a step frees leaves whole 2 MiB pages to give back;
-//! the heap's frames, never freed, are kept apart from files' for the
-//! same reason.
+//! apart, and what a step frees leaves whole 2 MiB pages to give back.
 //! Frames are counted (fork shares them), each end's freed ones reused
 //! first, and each 2 MiB page's free ones counted where the host reads
 //! them, which takes back the pages all free (abi's `HUGE_FREE`).
@@ -41,16 +38,9 @@ pub fn page_start(addr: u64) -> u64 {
 pub enum Pool {
     /// A program's pages and its page tables, which go with them: the top.
     Program,
-    /// What outlives a program: files' pages and the kernel's page tables
-    /// (the heap's large blocks', a few: taken among the heap's own
-    /// frames, fork took 0.5% more guest instructions): the bottom. The
-    /// heap's frames come from the bottom too, but apart (`kernel`).
+    /// What outlives a program, files' pages: the bottom.
     Lasting,
 }
-
-/// The heap's first frames, at RAM's start: an idle shell's few,
-/// beside files' first, in the 2 MiB page the host backs by 4 KiB pages.
-const HEAP_FIRST_FRAMES: u64 = 64 * PAGE;
 
 /// The two ends, each frame's list.
 const BOTTOM: usize = 0;
@@ -61,8 +51,6 @@ struct Frames {
     /// The frames never handed out: from the bottom's next up to the
     /// lowest the top has handed out (those past it are the top's).
     unused: Range<u64> = 0..0,
-    /// The heap's own frames not yet taken (`kernel`).
-    heap_frames: Range<u64> = 0..0,
     ram: u64 = 0,
     free: FreeLists,
     /// How many hold each frame, less one, RAM's and then the image's
@@ -70,8 +58,7 @@ struct Frames {
     /// each mapping. Less one, so that an image page, held by its file (or
     /// the image, once its file is copied: never freed) until a mapping
     /// shares it, needs no count written: the host gave them all zero. At
-    /// abi's FRAME_REFS, not on the heap, which counts the frames it
-    /// takes. A free frame's is its link in its free list (`FreeLists`).
+    /// abi's FRAME_REFS, off the heap. A free frame's is its link in its free list (`FreeLists`).
     refs: &'static mut [u32],
 }
 
@@ -81,7 +68,7 @@ static FRAMES: Unchecked<Frames> =
 const _: () = assert!(size_of::<u32>() == FRAME_REF_BYTES as usize);
 const _: () = assert!(size_of::<u16>() == HUGE_FREE_BYTES as usize);
 
-/// The frames `take` handed out so far (not the heap's own), counted
+/// The frames `take` handed out so far, counted
 /// in debug builds only (0 in release), for the host's syscall trace (`picobox-host/src/profile.rs`),
 /// whose lines the copyup test counts: a truncate of a file from the
 /// image copies only what it keeps (files.md).
@@ -147,8 +134,7 @@ impl Frames {
 pub fn init(ram: u64) {
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
     let all_counted = ((FRAME_REFS.1 - FRAME_REFS.0) / FRAME_REF_BYTES) as usize;
-    // Off the heap, which takes freed frames; the host backs only the
-    // pages that fill.
+    // Off the heap; the host backs only the pages that fill.
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.
@@ -156,9 +142,8 @@ pub fn init(ram: u64) {
     // SAFETY: as above.
     let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), all_counted) };
     let free = FreeLists { counts, .. };
-    let heap_frames = RAM_START..RAM_START + HEAP_FIRST_FRAMES;
-    let unused = heap_frames.end..RAM_START + ram;
-    *FRAMES.get() = Frames { unused, heap_frames, ram, free, refs };
+    let unused = RAM_START..RAM_START + ram;
+    *FRAMES.get() = Frames { unused, ram, free, refs };
 }
 
 /// RAM's size.
@@ -178,15 +163,14 @@ pub fn image_page(first: u32, index: u64) -> u64 {
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it, the
-/// heap, the scratch page) to use while it holds the frame.
+/// scratch page) to use while it holds the frame.
 pub fn bytes(frame: u64) -> &'static mut [u8] {
     // SAFETY: a frame is a page of RAM in the direct map; its owner
     // doesn't keep two of these at once.
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
-/// RAM a file or program can have: never handed out, and freed (not the
-/// heap's own, which only the kernel takes).
+/// RAM a file or program can have: never handed out, and freed.
 pub fn free_bytes() -> u64 {
     let Frames { unused, free, .. } = FRAMES.get();
     let listed = free.len[BOTTOM] + free.len[TOP];
@@ -218,29 +202,6 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
 fn fresh(end: usize, zero: bool) -> Option<u64> {
     let other = || FRAMES.get().pop(1 - end, zero);
     unused(end).or_else(other)
-}
-
-/// A frame for the kernel's own, never freed: mostly the heap's, and the
-/// scratch frame an absorbed fault maps. Apart from files', so that files
-/// removed leave their 2 MiB pages whole: from the heap's own frames, never
-/// handed out, so zero, from their end down; once they are used up, the
-/// next are the rest of the 2 MiB page `unused` starts in and the whole
-/// page after it (files take theirs past them), so that the page files
-/// share is the last taken. Once the ends meet, a frame as files take one,
-/// zeroed; the VM's run ends once RAM is all used.
-pub fn kernel() -> u64 {
-    let Frames { unused, heap_frames, .. } = FRAMES.get();
-    if heap_frames.is_empty() {
-        let page_end = unused.start.next_multiple_of(HUGE_PAGE_SIZE);
-        let end = (page_end + HUGE_PAGE_SIZE).min(unused.end);
-        *heap_frames = unused.start..end;
-        unused.start = end;
-    }
-    if heap_frames.is_empty() {
-        return alloc(Pool::Lasting, true);
-    }
-    heap_frames.end -= PAGE;
-    heap_frames.end
 }
 
 /// A frame never handed out, so still zero, as the host gave it, from
@@ -294,12 +255,13 @@ fn ref_index(frame: u64) -> usize {
     ((frame - RAM_START) / PAGE) as usize
 }
 
-/// RAM is all used, by the kernel (its heap, page tables made outside a
-/// fault: fork's, exec's, mremap's), in kernel mode (a syscall's copy,
-/// which can't be abandoned half done), or by pid 1: the run ends, killed
-/// (137, as Docker's OOM killer), not a panic. Another process's own page
-/// fault ends that process instead (`mm::page_frame`). The limit is the
-/// VM's: a harness that needs more raises `-m`.
+/// RAM is all used, by the kernel (page tables made outside a fault:
+/// fork's, exec's, mremap's), in kernel mode (a syscall's copy, which
+/// can't be abandoned half done), or by pid 1; or the heap's room is
+/// (`heap.rs`): the run ends, killed (137, as Docker's OOM killer), not a
+/// panic. Another process's own page fault ends that process instead
+/// (`mm::page_frame`). RAM's limit is the VM's: a harness that needs more
+/// raises `-m`.
 pub fn out_of_memory() -> ! {
     log!("out of memory: the run ends, killed");
     crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)

@@ -1,25 +1,17 @@
-//! The kernel heap, a user of RAM's frames: its large blocks are mapped
-//! at HEAP_VIRT. docs/memory.md says why.
+//! The kernel heap: abi's `HEAP`, in the kernel's first GiB, reached
+//! through the direct map. docs/memory.md says why.
 
+use crate::OneCpu;
 use crate::arch::phys;
-use crate::frame::{PAGE, kernel, out_of_memory};
-use crate::{OneCpu, paging};
+use crate::frame::{PAGE, out_of_memory};
 use core::alloc::{GlobalAlloc, Layout};
 use core::{cell::Cell, ptr};
-use picobox_abi::{BOOT_PAGE_TABLES, MEMORY_MAX};
-
-/// Where the kernel heap is mapped: a top-level page table entry of its
-/// own in the kernel's half, which every address space shares.
-const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
-/// That entry's end (it maps 512 GiB).
-const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
+use picobox_abi::{HEAP as ROOM, MEMORY_MAX};
 
 /// Each allocation comes from a free list for its size class (`CLASSES`),
 /// else is a new block: one of up to a page is cut from a page of its
-/// class's own, a frame reached through the direct map; a larger one is
-/// whole pages mapped at the heap's top, kept mapped when it is freed
-/// (unmapped, a directory's listing copying its names cost rm conda 0.8%:
-/// docs/memory.md says why).
+/// class's own, a larger one is whole pages; both the next of the room
+/// (`top`), never given back, a freed block staying on its class's list.
 struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
     free: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
@@ -28,15 +20,8 @@ struct KernelHeap {
     /// block and its end.
     cutting: [(Cell<*mut u8>, Cell<*mut u8>); CLASSES] =
         [const { (Cell::new(ptr::null_mut()), Cell::new(ptr::null_mut())) }; CLASSES],
-    /// Where the next large block goes: past it, nothing is mapped.
-    top: Cell<u64> = Cell::new(HEAP_VIRT),
-}
-
-/// The large blocks' tables, made once RAM has frames and before any
-/// address space copies the top level: mapped later, they would be the
-/// boot tables' alone.
-pub fn init() {
-    paging::leaf_table(BOOT_PAGE_TABLES.0, HEAP_VIRT).unwrap();
+    /// The room's first byte never handed out (a physical address).
+    top: Cell<u64> = Cell::new(ROOM.0),
 }
 
 /// Size classes: powers of two from SMALLEST, up to all the memory the
@@ -57,7 +42,7 @@ pub static HEAP_ALLOCS: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 // class's size is a power of two at least both, and every block is aligned
 // to its class's size), and no block is handed out twice before it is
 // freed: a free list's blocks came back through `dealloc`, a fresh page's
-// are cut once each.
+// are cut once each, and the room's are handed out once each.
 unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if cfg!(debug_assertions) {
@@ -73,11 +58,11 @@ unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
         }
         let size = (SMALLEST << class) as u64;
         if class >= SMALL {
-            return self.large(size);
+            return self.fresh(size);
         }
         let (next, end) = &self.cutting[class];
         if next.get() == end.get() {
-            next.set(phys(kernel()));
+            next.set(self.fresh(PAGE));
             end.set(next.get().wrapping_add(PAGE as usize));
         }
         let block = next.get();
@@ -100,18 +85,18 @@ fn class(layout: Layout) -> usize {
 }
 
 impl KernelHeap {
-    /// A new large block of `size` bytes, mapped at the top: apart from
+    /// `size` bytes (a power of two) of the room never handed out, aligned
+    /// to `size`; the run ends once the room is used up. Apart from
     /// `alloc`, which is inlined at every allocation (inlined too, it made
     /// rm conda +0.4%).
     #[inline(never)]
-    fn large(&self, size: u64) -> *mut u8 {
+    fn fresh(&self, size: u64) -> *mut u8 {
         let block = self.top.get().next_multiple_of(size);
         let top = block + size;
-        self.top.set(top);
-        if top > HEAP_END {
+        if top > ROOM.1 {
             out_of_memory();
         }
-        paging::map_kernel(block, size / PAGE, &mut kernel);
-        block as *mut u8
+        self.top.set(top);
+        phys(block)
     }
 }

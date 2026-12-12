@@ -195,9 +195,6 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
 /// The last-level table for `addr`, creating missing tables if `create`
 /// (none if RAM can't hold one).
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
-    use crate::frame::Pool;
-    // The kernel's tables (the heap's large blocks') live as long as the heap.
-    let pool = if pml4 == BOOT_PAGE_TABLES.0 { Pool::Lasting } else { Pool::Program };
     let mut t = pml4;
     for level in (1..=TOP).rev() {
         let e = &mut table(t)[index(addr, level)];
@@ -205,7 +202,8 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            *e = crate::frame::take(pool, true)? | PRESENT | WRITABLE | USER | ACCESSED;
+            let table = crate::frame::take(crate::frame::Pool::Program, true)?;
+            *e = table | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;
     }
@@ -213,16 +211,6 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
 }
 
 // ## Runs of pages
-
-/// Map the `count` pages from `addr` in the kernel's half, for the kernel
-/// alone, each to the frame `frame` gives: in the boot page tables, whose
-/// top level every new address space copies.
-pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
-    let mut entry = entry_cursor(BOOT_PAGE_TABLES.0);
-    for page in (addr..).step_by(PAGE_SIZE as usize).take(count as usize) {
-        *entry(page) = frame() | PRESENT | WRITABLE | GLOBAL;
-    }
-}
 
 /// Map the pages of [start, end) in `from` in `to` too, sharing each
 /// frame; read-only in both unless `writable` (a shared mapping), for fork,

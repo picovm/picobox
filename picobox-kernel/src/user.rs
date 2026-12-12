@@ -10,7 +10,7 @@
 use crate::mm::{TASK_SIZE_MAX, mm};
 use crate::{OneCpu, Result, Unchecked, frame, paging};
 use alloc::vec::Vec;
-use core::{cell::Cell, slice};
+use core::{alloc::Layout, cell::Cell, slice};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -203,11 +203,20 @@ pub fn absorb(addr: u64) -> bool {
     if !ABSORBED.in_syscall.get() || addr >= TASK_SIZE_MAX {
         return false;
     }
-    let scratch = ABSORBED.scratch.get().unwrap_or_else(frame::kernel);
+    let scratch = ABSORBED.scratch.get().unwrap_or_else(scratch_frame);
     ABSORBED.scratch.set(Some(scratch));
     let page = frame::page_start(addr);
     ABSORBED.saved.get().push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
+}
+
+/// A page of the heap's, zeroed and never freed, as a frame to map: its
+/// physical address (the heap is in the direct map).
+fn scratch_frame() -> u64 {
+    let page = Layout::from_size_align(frame::PAGE as usize, frame::PAGE as usize).unwrap();
+    // SAFETY: the layout's size isn't 0.
+    let block = unsafe { alloc::alloc::alloc_zeroed(page) };
+    block as u64 - picobox_abi::DIRECT_MAP
 }
 
 /// Put back the pages absorbed from the `from`th on, and zero the scratch

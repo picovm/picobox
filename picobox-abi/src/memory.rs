@@ -5,7 +5,7 @@
 //! ```text
 //! 0 .. RAM_START  the kernel's: the boot page tables, its stack, itself
 //!                 and the call area in the first 2 MiB, then its tables,
-//!                 each at a fixed base (`LAYOUT` below)
+//!                 one after another, then its heap (`LAYOUT` below)
 //! RAM_START       RAM, Boot::ram long: its frames, the kernel's to hand
 //!                 out (docs/memory.md)
 //! META            the image's metadata (picobox-image), mapped read-only
@@ -29,9 +29,11 @@ use crate::Shared;
 /// tables among it (a PML4 and two PDPTs in its file, which the kernel
 /// extends); and the call area, `Shared`, which holds the boot
 /// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
-/// off its heap, which counts the frames it takes, and reached through
-/// the direct map, so boot maps nothing for them; each has room for the
-/// limits, and the host backs only the pages written.
+/// reached through the direct map, so boot maps nothing for them; each
+/// has room for the limits, from the page after the last's end (no two
+/// share a page), and the host backs only the pages written. Then, from
+/// the next 2 MiB, the kernel heap up to RAM's start, so the two things
+/// that grow are at the ends: the stack down toward page 0, the heap up.
 pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
@@ -51,17 +53,20 @@ pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_
 /// metadata's are never counted, as no program maps them). A free
 /// frame's holds the next on its free list.
 pub const FRAME_REFS: (u64, u64) =
-    table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
+    table(HUGE_FREE.1, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
 /// A slot for each of the metadata's inodes, by its number: a pointer
 /// to the kernel's vnode made of it, if one is (picobox-kernel's
 /// `fs::Fs.vnode_of`).
-pub const VNODE_OF: (u64, u64) = table(512 << 20, INODES_MAX, VNODE_OF_BYTES);
+pub const VNODE_OF: (u64, u64) = table(FRAME_REFS.1, INODES_MAX, VNODE_OF_BYTES);
+/// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
+/// part, 796 MiB, outside RAM, so `-m` doesn't bound it.
+pub const HEAP: (u64, u64) = (VNODE_OF.1.next_multiple_of(HUGE_PAGE_SIZE), RAM_START);
 /// All the room below the kernel: the kernel recurses (a vnode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
-const LAYOUT: [(u64, u64); 6] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, VNODE_OF];
+const LAYOUT: [(u64, u64); 7] =
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, VNODE_OF, HEAP];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -73,8 +78,10 @@ const _: () = {
     assert!(LAYERS + LAYERS_MAX <= MEMORY_MAX);
 };
 
-/// A table at `start` of `entries` entries of `bytes` each.
-const fn table(start: u64, entries: u64, bytes: u64) -> (u64, u64) {
+/// A table of `entries` entries of `bytes` each, from the first page
+/// boundary at or past `after`.
+const fn table(after: u64, entries: u64, bytes: u64) -> (u64, u64) {
+    let start = after.next_multiple_of(PAGE_SIZE);
     (start, start + entries * bytes)
 }
 
