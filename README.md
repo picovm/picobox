@@ -42,7 +42,7 @@ use; `data` in the checkout links there.
 ### Any image, unmodified
 
 ```sh
-wl run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
+wl run busybox:musl sh -c 'echo hello | tr a-z A-Z'
 wl run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
 wl run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
 wl run node:22-slim node -e 'console.log("node", process.version)'
@@ -64,9 +64,9 @@ it never does. Randomness, time, and scheduling are the kernel's, so even
 what programs mean to be random repeats.
 
 ```sh
-wl run python:3-slim python3 -c 'import random; print(random.random())'
-wl run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
-wl run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: one order
+wl run python:3-slim python3 -c 'import random; print(random.random())'   # 0.7570504758595875
+wl run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'         # fb18e66f-a5da-4148-b62c-5ac6e1cc1735
+wl run busybox:musl sh -c 'for i in 1 2 3 4 5; do (seq 20000 >/dev/null; echo -n "$i ") & done; wait'   # racing jobs: 1 2 3 4 5
 wl run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
 ```
 
