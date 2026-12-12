@@ -122,12 +122,8 @@ static PROC_INOS: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
 /// Find /proc's and /proc/self's numbers in the image's `meta` (an inode's
 /// number is its place there); boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
-    let child = |dir: u32, name: &[u8]| {
-        let children = meta.children(&meta.inodes[dir as usize]);
-        children[meta.search(children, name).unwrap()].ino()
-    };
-    let proc = child(picobox_image::meta::ROOT, b"proc");
-    PROC_INOS.set([proc as u64, child(proc, b"self") as u64]);
+    let ino = |path: &[u8]| meta.walk(picobox_image::meta::ROOT, path).unwrap() as u64;
+    PROC_INOS.set([ino(b"proc"), ino(b"proc/self")]);
 }
 
 /// Whether inode number `ino` is /proc (0) or /proc/self (1).
