@@ -69,20 +69,15 @@ pub fn close(fd: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Close fds `first` through `last` (Python's subprocess closes all but
-/// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there. Its
-/// arguments are ints, their registers' upper halves ignored.
-pub fn close_range(first: u32, last: u32, flags: u32) -> Result<u64> {
-    if flags != 0 {
-        return Err(missing!(EINVAL, "close_range's flags"));
-    }
+/// Close fds `first` through `last` (close_range: Python's subprocess
+/// closes all but the child's so; a process's end, all).
+pub fn close_range(first: u32, last: u32) {
     let end = (last as usize + 1).min(fds().len());
     // Each drops only once out of its slot, as in `install_at`, the table
     // taken afresh for each: the drop may walk /proc/self/fd, taking it.
     for fd in first as usize..end {
         drop(fds()[fd].take());
     }
-    Ok(0)
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {

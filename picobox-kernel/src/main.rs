@@ -331,7 +331,13 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
         | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr => Err(EOPNOTSUPP),
         __NR_close => fd::close(a0),
-        __NR_close_range => fd::close_range(a0 as u32, a1 as u32, a2 as u32),
+        // Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there. Its arguments
+        // are ints, their registers' upper halves ignored.
+        __NR_close_range if a2 as u32 != 0 => Err(missing!(EINVAL, "close_range's flags")),
+        __NR_close_range => {
+            fd::close_range(a0 as u32, a1 as u32);
+            Ok(0)
+        }
         __NR_dup => fd::install(fd::get(a0)?, 0, false),
         __NR_dup3 => fd::dup3(a0, a1, a2),
         __NR_dup2 => fd::dup2(a0, a1),
