@@ -136,7 +136,9 @@ const SHARED_SIZE: i64 = 510;
 /// way to SHARED (read-lock PENDING, then SHARED, then unlock PENDING)
 /// leaves SHARED held; a write lock with a read lock inside it splits in
 /// three; a lock from the end (SEEK_END) or the position (SEEK_CUR) is of
-/// the bytes there; a length of 0 is to the end, however far.
+/// the bytes there; a length of 0 is to the end, however far, and a
+/// negative one the bytes before; a write lock inside a read lock splits it,
+/// and an unlock inside a lock leaves its two ends.
 fn ranges(fd: u64) {
     lock(fd, F_SETLK, F_RDLCK, PENDING, 1);
     lock(fd, F_SETLK, F_RDLCK, SHARED, SHARED_SIZE);
@@ -147,6 +149,11 @@ fn ranges(fd: u64) {
     syscall3(__NR_lseek, fd, 5, SEEK_SET as u64);
     lock_from(fd, F_SETLK, F_WRLCK, SEEK_CUR, 2, 1);
     lock(fd, F_SETLK, F_WRLCK, 1 << 41, 0);
+    lock(fd, F_SETLK, F_WRLCK, SHARED + 10, 1); // a read lock's byte made a write lock
+    lock(fd, F_SETLK, F_WRLCK, 400, 10);
+    lock(fd, F_SETLK, F_UNLCK, 402, 1);
+    lock(fd, F_SETLK, F_WRLCK, 300, -10);
+    println!("before byte 0: EINVAL {}", -lock(fd, F_SETLK, F_WRLCK, 5, -10) == EINVAL as i64);
     if guest::fork() == 0 {
         let fd = open();
         println!("ranges, as another process finds them:");
@@ -162,6 +169,13 @@ fn ranges(fd: u64) {
         in_the_way(fd, F_WRLCK, 6, 1);
         in_the_way(fd, F_WRLCK, 1 << 40, 1);
         in_the_way(fd, F_WRLCK, 1 << 42, 1);
+        in_the_way(fd, F_RDLCK, SHARED + 10, 1);
+        in_the_way(fd, F_WRLCK, SHARED + 11, 1);
+        in_the_way(fd, F_WRLCK, 401, 1);
+        in_the_way(fd, F_WRLCK, 402, 1);
+        in_the_way(fd, F_WRLCK, 406, 1);
+        in_the_way(fd, F_WRLCK, 295, 1);
+        in_the_way(fd, F_WRLCK, 300, 1);
         guest::exit(0);
     }
     guest::wait(-1);

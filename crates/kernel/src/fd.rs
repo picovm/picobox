@@ -267,14 +267,15 @@ fn access_for(f: &OpenFile, l_type: u32) -> Result<()> {
     }
 }
 
-/// A process's record lock (fcntl's) on a file of the tree, by its inode
-/// number: of the whole file, whatever bytes it names (wineserver's lock
-/// is byte 0 of its lock file), and held while the process has the file
+/// A process's record lock (fcntl's) on bytes [start, end) of a file of
+/// the tree, by its inode number, held while the process has the file
 /// open (`held`), where Linux's goes at the first close of it.
 #[derive(Clone, Copy)]
 struct Lock {
     ino: u64,
     pid: u32,
+    start: u64,
+    end: u64,
     write: bool,
 }
 
@@ -289,11 +290,14 @@ fn held(lock: &Lock) -> bool {
     files.fds.iter().flatten().any(of_file)
 }
 
-/// F_GETLK, F_SETLK, and F_SETLKW: `wineserver -k` signals the pid that
-/// F_GETLK finds holding its server's lock, and a second server, whose
-/// F_SETLK fails, doesn't start. Another process's lock in the way makes
-/// F_SETLKW wait until a lock on the file is let go, by an unlock, a
-/// close, or an exit. A file not of the tree is never locked.
+/// F_GETLK, F_SETLK, and F_SETLKW, of byte ranges as Linux's: SQLite
+/// locks a byte or a range for each of its states, and `wineserver -k`
+/// signals the pid that F_GETLK finds holding its server's lock. Another
+/// process's lock in the way makes F_SETLKW wait until a lock on the file
+/// is let go, by an unlock, a close, or an exit. A process's own locks
+/// never conflict: a new one replaces what it held of its range. Touching
+/// locks stay apart (Linux joins them), so F_GETLK may report one of
+/// them. A file not of the tree is never locked.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let mut asked: flock = mm::read_struct(arg)?;
     let l_type = asked.l_type as u32;
@@ -301,15 +305,39 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         access_for(f, l_type)?;
     }
     let (pid, ino) = (proc::process().pid, f.inode().map(|inode| inode.borrow().ino));
+    let base = match (asked.l_whence as u32, &f.target) {
+        (SEEK_SET, _) => 0,
+        (SEEK_CUR, Target::File { pos, .. } | Target::Dir { pos, .. }) => *pos,
+        (SEEK_CUR, _) => 0, // a stream's, never locked
+        (SEEK_END, _) => f.inode().map_or(0, |inode| inode.borrow().dinode.size),
+        _ => return Err(EINVAL),
+    };
+    // A negative length is the bytes before; 0 is to the end, however far.
+    // Checked: the program's numbers may be anything.
+    let mut from = (base as i64).checked_add(asked.l_start);
+    if asked.l_len < 0 {
+        from = from.and_then(|from| from.checked_add(asked.l_len));
+    }
+    let start = from.and_then(|from| u64::try_from(from).ok()).ok_or(EINVAL)?;
+    let len = asked.l_len.unsigned_abs();
+    let end = if len == 0 { u64::MAX } else { start.saturating_add(len) };
     let write = l_type == F_WRLCK;
     let locks = LOCKS.get();
     locks.retain(held);
-    let theirs = |l: &&Lock| Some(l.ino) == ino && l.pid != pid && (l.write || write);
+    let overlaps = |l: &Lock| Some(l.ino) == ino && l.start < end && start < l.end;
+    let theirs = |l: &&Lock| l.pid != pid && overlaps(l) && (l.write || write);
     match (cmd, locks.iter().find(theirs)) {
         (F_GETLK, found) => {
-            let held_as = |l: &Lock| if l.write { F_WRLCK } else { F_RDLCK };
-            asked.l_type = found.map_or(F_UNLCK, held_as) as i16;
-            asked.l_pid = found.map_or(asked.l_pid, |l| l.pid as i32);
+            asked.l_type = F_UNLCK as i16;
+            if let Some(lock) = found {
+                asked = flock {
+                    l_type: if lock.write { F_WRLCK } else { F_RDLCK } as i16,
+                    l_whence: SEEK_SET as i16,
+                    l_start: lock.start as i64,
+                    l_len: if lock.end == u64::MAX { 0 } else { (lock.end - lock.start) as i64 },
+                    l_pid: lock.pid as i32,
+                };
+            }
             mm::write_struct(arg, &asked).map(|_| 0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {
@@ -318,13 +346,21 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         }
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
         _ => {
-            locks.retain(|l| Some(l.ino) != ino || l.pid != pid);
-            if let Some(ino) = ino {
-                if l_type != F_UNLCK {
-                    locks.push(Lock { ino, pid, write });
+            let Some(ino) = ino else { return Ok(0) };
+            // What it held of the range goes, the parts outside it kept.
+            let cut: Vec<Lock> = locks.extract_if(.., |l| l.pid == pid && overlaps(l)).collect();
+            for lock in cut {
+                if lock.start < start {
+                    locks.push(Lock { end: start, ..lock });
                 }
-                sched::wake(Key::Locks(ino)); // one let go, or made a read lock
+                if end < lock.end {
+                    locks.push(Lock { start: end, ..lock });
+                }
             }
+            if l_type != F_UNLCK {
+                locks.push(Lock { ino, pid, start, end, write });
+            }
+            sched::wake(Key::Locks(ino)); // one let go, or made a read lock
             Ok(0)
         }
     }

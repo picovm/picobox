@@ -366,10 +366,16 @@ zygote child's pid in its credentials). The rest (`getsockname`,
 its self-pipe's ends) is as for any socket.
 
 Record locks (`fcntl`'s `F_GETLK`, `F_SETLK`, `F_SETLKW`, `fd.rs`) lock
-against other processes, of the whole file whatever range is asked: a
+byte ranges against other processes, as Linux's (SQLite locks a byte or a
+range for each of its states): a range is from the start, the position,
+or the end (`l_whence`), a length of 0 is to the end however far it
+grows, a process's own locks never conflict (a new one replaces what it
+held of its range; touching ones aren't joined), and an
+unlock lets go of its range alone. A
 process's lock on a file of the tree holds while it has the file open
 (checked as a lock is asked for, so a close or an exit needs no
-bookkeeping), `F_GETLK` names the holder's type and pid (`wineserver -k`
+bookkeeping), `F_GETLK` names the first lock in the way, its range, type,
+and pid (`wineserver -k`
 signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
 start), and `F_SETLKW` waits on the file's locks (`sched::Key::Locks`)
 until one is let go: an unlock wakes its waiters, and so does a close
