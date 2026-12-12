@@ -92,13 +92,15 @@ impl Drop for Space {
 /// until one of them writes; a shared mapping's stay writable in both.
 pub fn fork() -> SpaceRef {
     let cur = space();
-    let mut new = Space::new();
-    new.brk_start = cur.brk_start;
-    new.brk = cur.brk;
-    new.exe = cur.exe.clone();
-    new.vmas = cur.vmas.clone();
+    let new = Space {
+        pml4: arch::new_page_table(),
+        exe: cur.exe.clone(),
+        vmas: cur.vmas.clone(),
+        brk_start: cur.brk_start,
+        brk: cur.brk,
+    };
     for v in &cur.vmas {
-        arch::fork(cur.pml4, new.pml4, v.start, v.end, v.shared, &mut frame::share);
+        arch::fork(cur.pml4, new.pml4, v.start, v.end, v.shared);
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -249,7 +251,8 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             Some(&frame) => frame,
             None => {
                 let Kind::File(data) = &node.kind else { return false };
-                let frame = filled(data.bytes(), at as usize);
+                let frame = frame::alloc();
+                fill(frame, data.bytes(), at as usize);
                 node.pages.insert(at, frame);
                 frame
             }
@@ -282,13 +285,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     true
 }
 
-/// A new frame holding the page of `data` at `from` (zeros past its end).
-fn filled(data: &[u8], from: usize) -> u64 {
-    let frame = frame::alloc();
-    fill(frame, data, from);
-    frame
-}
-
+/// Put the page of `data` at `from` in `frame` (zeros past its end).
 fn fill(frame: u64, data: &[u8], from: usize) {
     let from = from.min(data.len());
     let n = (data.len() - from).min(PAGE as usize);

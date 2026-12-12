@@ -2,7 +2,8 @@
 //! directories, pipes and socketpairs. The fd table is in fd.rs.
 
 use crate::fd::{cwd, file, files, install};
-use crate::fs::{self, Data, Dev, Kind, NS, NodeRef};
+use crate::fs::{self, Data, Dev, Kind, NodeRef};
+use crate::time::SEC;
 use crate::{BLOCK, Result, out, user_bytes, user_bytes_mut, user_cstr, write_struct};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -80,11 +81,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    read_into(fd, user_bytes_mut(buf, len as usize))
+    read_into(&file(fd)?, user_bytes_mut(buf, len as usize))
 }
 
-pub fn read_into(fd: u64, out: &mut [u8]) -> Result<u64> {
-    let f = file(fd)?;
+pub fn read_into(f: &FileRef, out: &mut [u8]) -> Result<u64> {
     let mut f = f.borrow_mut();
     let n = read_at(&f, out, f.pos)?;
     f.pos += n;
@@ -143,11 +143,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
 }
 
 pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    write_from(fd, user_bytes(buf, len as usize))
-}
-
-pub fn write_from(fd: u64, bytes: &[u8]) -> Result<u64> {
-    write_bytes(&file(fd)?, bytes)
+    write_bytes(&file(fd)?, user_bytes(buf, len as usize))
 }
 
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
@@ -162,7 +158,7 @@ fn write_at(f: &FileRef, bytes: &[u8], pos: u64) -> Result<u64> {
     n
 }
 
-fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
+pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut f = f.borrow_mut();
     if f.flags & O_ACCMODE == O_RDONLY {
         return Err(EBADF);
@@ -448,7 +444,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     match nsec as u32 {
         UTIME_OMIT => {}
         UTIME_NOW => n.mtime = crate::time::wall_ns(),
-        _ => n.mtime = secs * NS + nsec,
+        _ => n.mtime = secs * SEC as i64 + nsec,
     }
     Ok(0)
 }
@@ -470,12 +466,6 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
         }
     }
     Ok(0)
-}
-
-/// Copy from a file to any fd, as read + write. `offset`, if not NULL,
-/// replaces the file position.
-pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
-    splice(input, offset, out, 0, count)
 }
 
 /// Copy between fds, as read + write, with no pipe needed at either end,
@@ -532,7 +522,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         0 | S_IFREG => (S_IFREG, Kind::File(Data::Owned(Vec::new()))),
         _ => return Err(EPERM),
     };
-    let (dir, name) = fs::resolve_parent(&start(dirfd)?, user_cstr(path)?)?;
+    let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, ty | mode & 0o7777 & !files().umask, kind)?;
     Ok(0)
 }

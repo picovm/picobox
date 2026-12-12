@@ -28,6 +28,14 @@ pub const RAM_SIZE: u64 = 8 << 30;
 
 pub use net::Net;
 
+/// The host's time, in ns since 1970: what the network's answers carry,
+/// and what a live environment's or a run's clock catches up to when input
+/// comes (see the kernel's time.rs).
+pub fn host_time() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_nanos() as u64)
+}
+
 /// The guest kernel, built by cargo as an artifact dependency for its own
 /// target. It is part of the VMM: a VMM version always runs the same kernel.
 const KERNEL: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_WORLDLINE_KERNEL"));
@@ -191,7 +199,7 @@ impl<'a> Vm<'a> {
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
         let (kvm, vm) = kvm_vm(&ram, image)?;
-        let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice(), KERNEL_ADDR)?;
+        let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice())?;
         Ok(Vm { vcpu, _vm: vm, ram, image, paused: None })
     }
 

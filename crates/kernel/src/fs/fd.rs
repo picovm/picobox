@@ -131,29 +131,24 @@ pub fn close(fd: u64) -> Result<u64> {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    cd(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)
+    files().cwd = dir(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)?;
+    Ok(0)
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    cd(file(fd)?.borrow().node.clone())
-}
-
-fn cd(node: NodeRef) -> Result<u64> {
-    if !fs::is_dir(&node) {
-        return Err(ENOTDIR);
-    }
-    files().cwd = node;
+    files().cwd = dir(file(fd)?.borrow().node.clone())?;
     Ok(0)
 }
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    let node = lookup(AT_FDCWD as u64, user_cstr(path)?, true)?;
-    if !fs::is_dir(&node) {
-        return Err(ENOTDIR);
-    }
-    files().root = node;
+    files().root = dir(lookup(AT_FDCWD as u64, user_cstr(path)?, true)?)?;
     Ok(0)
+}
+
+/// `node`, if it is a directory.
+fn dir(node: NodeRef) -> Result<NodeRef> {
+    if fs::is_dir(&node) { Ok(node) } else { Err(ENOTDIR) }
 }
 
 /// Close (or, with CLOSE_RANGE_CLOEXEC, mark close-on-exec) fds `first`

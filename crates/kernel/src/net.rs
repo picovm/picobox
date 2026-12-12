@@ -14,7 +14,7 @@
 //! for that, so only such sockets make time pass for real; with none, time
 //! jumps as usual.
 
-use crate::file::open_file;
+use crate::file::{FileRef, open_file};
 use crate::fs::{self, Kind, Pipe, Stream};
 use crate::{BLOCK, Global, Result, call, fd, user_bytes, user_bytes_mut};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -60,7 +60,6 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 
 impl Socket {
     fn new(ty: u32, family: u32, host: Option<u32>) -> Socket {
-        let options = BTreeMap::new();
         Socket {
             ty,
             family,
@@ -71,7 +70,7 @@ impl Socket {
             queue: None,
             awaited: 0,
             error: None,
-            options,
+            options: BTreeMap::new(),
         }
     }
 }
@@ -413,17 +412,17 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
 /// (And whether a call that would block fails instead.)
 enum Peer {
     Inet(SocketRef, bool),
-    Pair(u64, bool),
+    Pair(FileRef, bool),
 }
 
 fn peer(fd: u64, flags: u64) -> Result<Peer> {
     let file = fd::file(fd)?;
-    let file = file.borrow();
-    let nonblock = file.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
-    let node = file.node.borrow();
+    let open = file.borrow();
+    let nonblock = open.flags & O_NONBLOCK != 0 || flags as u32 & MSG_DONTWAIT != 0;
+    let node = open.node.borrow();
     match &node.kind {
         Kind::Inet(s) => Ok(Peer::Inet(s.clone(), nonblock)),
-        Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => Ok(Peer::Pair(fd, nonblock)),
+        Kind::Pipe(_) if node.mode & S_IFMT == S_IFSOCK => Ok(Peer::Pair(file.clone(), nonblock)),
         _ => Err(ENOTSOCK),
     }
 }
@@ -434,7 +433,7 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
             send(s, bytes, to, *nonblock)
         }
         Peer::Inet(s, nonblock) => crate::signal::sigpipe(send(s, bytes, to, *nonblock)),
-        Peer::Pair(fd, nonblock) => match crate::file::write_from(*fd, bytes) {
+        Peer::Pair(f, nonblock) => match crate::file::write_bytes(f, bytes) {
             Err(BLOCK) if *nonblock => Err(EAGAIN),
             r => r,
         },
@@ -444,7 +443,7 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], flags: u64) -> Result<u64> {
 fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<(u64, Vec<u8>)> {
     match peer {
         Peer::Inet(s, nonblock) => recv(s, out, *nonblock),
-        Peer::Pair(fd, nonblock) => match crate::file::read_into(*fd, out) {
+        Peer::Pair(f, nonblock) => match crate::file::read_into(f, out) {
             Err(BLOCK) if *nonblock => Err(EAGAIN),
             r => Ok((r?, Vec::new())),
         },
@@ -538,12 +537,11 @@ fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
-        write_addr(&UNNAMED, addr, addr_len);
-        return Ok(0);
-    }
-    let (socket, _) = socket_of(fd)?;
-    write_addr(socket.borrow().peer.as_ref().ok_or(ENOTCONN)?, addr, addr_len);
+    let name = match peer(fd, 0)? {
+        Peer::Pair(..) => UNNAMED.to_vec(),
+        Peer::Inet(socket, _) => socket.borrow().peer.clone().ok_or(ENOTCONN)?,
+    };
+    write_addr(&name, addr, addr_len);
     Ok(0)
 }
 
@@ -551,11 +549,13 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 /// the peer's form: an IPv6 socket connected to an IPv4 address has an
 /// IPv4-mapped one (glibc's getaddrinfo asserts it, sorting addresses).
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
-    if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
-        write_addr(&UNNAMED, addr, addr_len);
-        return Ok(0);
-    }
-    let (socket, _) = socket_of(fd)?;
+    let socket = match peer(fd, 0)? {
+        Peer::Pair(..) => {
+            write_addr(&UNNAMED, addr, addr_len);
+            return Ok(0);
+        }
+        Peer::Inet(socket, _) => socket,
+    };
     let s = socket.borrow();
     let local = s.local.clone().unwrap_or_else(|| {
         let mut local = any(s.family);

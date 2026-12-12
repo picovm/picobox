@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::io::{self, Write};
-use worldline_vmm::{Exit, Host};
+use worldline_vmm::{Exit, Host, Mmap, Vm};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +29,15 @@ pub struct Header {
     /// RAM's size, in bytes (a journal from before had `RAM_SIZE`).
     #[serde(default = "ram_size")]
     pub memory: u64,
+}
+
+impl Header {
+    /// A fresh VM to run it, on `image`.
+    pub fn boot<'a>(&self, image: &'a Mmap) -> Result<Vm<'a>, Box<dyn Error>> {
+        let cmd: Vec<&str> = self.cmd.iter().map(String::as_str).collect();
+        let env: Vec<&str> = self.env.iter().map(String::as_str).collect();
+        Vm::new(image, &cmd, &env, &self.cwd, self.time, self.stdin, self.memory)
+    }
 }
 
 fn ram_size() -> u64 {

@@ -9,6 +9,7 @@ pub mod fd;
 pub mod file;
 pub mod poll;
 
+use crate::time::SEC;
 use crate::{BLOCK, Global, Result};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -20,8 +21,6 @@ use worldline_image::{Entry, Image};
 
 pub type NodeRef = Rc<RefCell<Node>>;
 
-/// Nanoseconds in a second.
-pub const NS: i64 = crate::time::SEC as i64;
 /// Symlinks one path may pass through, as Linux.
 const MAX_SYMLINKS: u32 = 40;
 
@@ -334,7 +333,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mode: e.mode,
         uid: e.uid,
         gid: e.gid,
-        mtime: e.mtime * NS,
+        mtime: e.mtime * SEC as i64,
         parent,
         kind,
         pages: BTreeMap::new(),
@@ -616,8 +615,8 @@ pub fn stat(node: &NodeRef) -> stat {
     st.st_uid = n.uid as _;
     st.st_gid = n.gid as _;
     st.st_blksize = 4096;
-    let secs = n.mtime.div_euclid(NS);
-    let nsec = n.mtime.rem_euclid(NS);
+    let secs = n.mtime.div_euclid(SEC as i64);
+    let nsec = n.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     match &n.kind {

@@ -107,8 +107,7 @@ impl Net {
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let (head, out) = answer.split_at_mut(ANSWER_HEAD);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        head[8..].copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
+        head[8..].copy_from_slice(&crate::host_time().to_le_bytes());
         let data = request.get(REQUEST_HEAD..).unwrap_or_default();
         let (result, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
             (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(data, 0)), 0),

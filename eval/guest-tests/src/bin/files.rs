@@ -192,6 +192,15 @@ fn main() -> u64 {
         "splice: {into}, back {back} {:?} to offset {off}, to /dev/null {drained}",
         core::str::from_utf8(&buf[..n.max(0) as usize])
     );
+    // sendfile (Python's shutil copies so): from the file at an offset
+    // into the pipe.
+    let mut off = 2u64;
+    let sent = guest::syscall4(__NR_sendfile, w, file, &raw mut off as u64, 64);
+    let n = guest::read(r, &mut buf);
+    println!(
+        "sendfile: {sent} {:?} to offset {off}",
+        core::str::from_utf8(&buf[..n.max(0) as usize])
+    );
     // copy_file_range (coreutils' cp tries it first), fchmodat2 (glibc's
     // fchmodat tries it first), and settings that answer as Linux's do:
     // prctl's, capget.

@@ -1,12 +1,17 @@
-//! `wl` as a command, run from the repository (where its data/ is).
+//! `wl` as a command.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+/// `wl`, run from the repository.
+fn wl_command() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_wl"));
+    c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    c
+}
+
 fn wl(args: &[&str]) -> String {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let out = Command::new(env!("CARGO_BIN_EXE_wl")).args(args).current_dir(root).output();
-    String::from_utf8(out.unwrap().stdout).unwrap()
+    String::from_utf8(wl_command().args(args).output().unwrap().stdout).unwrap()
 }
 
 /// An image, pinned as the tests pin it.
@@ -16,16 +21,12 @@ fn pinned(name: &str) -> String {
     spec[name]["image"].as_str().unwrap().into()
 }
 
-fn busybox() -> String {
-    pinned("busybox")
-}
-
 /// The network by default, as docker's; `--network none`, none (a DNS
 /// lookup fails).
 #[test]
 fn network_none() {
     let lookup = "nslookup one.one.one.one >/dev/null 2>&1; echo $?";
-    let image = busybox();
+    let image = pinned("busybox");
     assert_eq!(wl(&["run", &image, "sh", "-c", lookup]), "0\n");
     let offline = wl(&["run", "--network", "none", &image, "sh", "-c", lookup]);
     assert_ne!(offline, "0\n");
@@ -35,23 +36,15 @@ fn network_none() {
 /// environment hostage: `wl stop` still ends it.
 #[test]
 fn stop_a_busy_environment() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let name = format!("busy-{}", std::process::id());
-    let id = wl(&["run", "-d", "--name", &name, &busybox()]).trim().to_owned();
-    let mut endless = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
-        .current_dir(root)
-        .spawn()
-        .unwrap();
+    let id = wl(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
+    let mut endless =
+        wl_command().args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"]).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
     endless.kill().unwrap(); // the harness's timeout
     endless.wait().unwrap();
     let start = std::time::Instant::now();
-    let mut stop = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args(["stop", &id])
-        .current_dir(root)
-        .spawn()
-        .unwrap();
+    let mut stop = wl_command().args(["stop", &id]).spawn().unwrap();
     while stop.try_wait().unwrap().is_none() {
         if start.elapsed().as_secs() >= 5 {
             stop.kill().unwrap();
@@ -71,7 +64,7 @@ fn stop_a_busy_environment() {
 #[test]
 fn commands_bring_the_time() {
     let id = format!("clock-{}", std::process::id());
-    wl(&["run", "-d", "--network", "none", "--name", &id, &busybox()]);
+    wl(&["run", "-d", "--network", "none", "--name", &id, &pinned("busybox")]);
     let date: u64 = wl(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
     wl(&["stop", &id]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -86,10 +79,8 @@ fn commands_bring_the_time() {
 fn output_ends_with_wl() {
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args(["run", &busybox(), "echo", "hi"])
-        .current_dir(root)
+    let mut child = wl_command()
+        .args(["run", &pinned("busybox"), "echo", "hi"])
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -106,14 +97,9 @@ fn output_ends_with_wl() {
 /// environment lives on.
 #[test]
 fn a_stuck_command_is_killed() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let id = wl(&["run", "-d", "--network", "none", &pinned("python")]).trim().to_owned();
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
-    let status = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args(["exec", &id, "python3", "-c", stuck])
-        .current_dir(root)
-        .status()
-        .unwrap();
+    let status = wl_command().args(["exec", &id, "python3", "-c", stuck]).status().unwrap();
     let after = wl(&["exec", &id, "echo", "alive"]);
     wl(&["stop", &id]);
     assert_eq!((status.code(), after.as_str()), (Some(137), "alive\n"));
@@ -128,11 +114,9 @@ fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
     // kernel gives memory back at each read.
     let run_in = |memory: &str, command: &[&str], stdin: &str| {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_wl"))
+        let mut child = wl_command()
             .args(["run", "-i", "-m", memory, &pinned("python")])
             .args(command)
-            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

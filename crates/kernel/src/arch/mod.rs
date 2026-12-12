@@ -17,7 +17,6 @@ mod trap;
 
 pub use paging::*;
 pub use trap::*;
-use trap::{_start, exception_stubs, syscall_entry};
 
 /// Linux's layout: entries 2, 3, 5, 6 are kernel code, kernel data, user
 /// data, user code (64-bit); 8-9 the TSS, filled in by `init`.

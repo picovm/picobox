@@ -183,7 +183,7 @@ impl Host for Env {
     }
 
     fn now(&mut self) -> io::Result<u64> {
-        Ok(crate::host_time())
+        Ok(worldline_vmm::host_time())
     }
 }
 

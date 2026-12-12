@@ -2,9 +2,8 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use wl::store::EARLIEST;
-use worldline_eval::{Script, image, reference, resident};
-use worldline_vmm::{Exit, Vm};
+use worldline_eval::{Script, boot, image, reference, resident};
+use worldline_vmm::Exit;
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the
@@ -12,9 +11,7 @@ use worldline_vmm::{Exit, Vm};
 #[test]
 fn freed_memory_goes_back() {
     let busybox = image(&reference("busybox"));
-    let mut vm =
-        Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, true, worldline_vmm::RAM_SIZE)
-            .unwrap();
+    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
     assert_eq!(vm.run(&mut Script::lines(&[dd])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
@@ -28,8 +25,7 @@ fn freed_memory_goes_back() {
 fn reused_memory_reads_zero() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm =
-        Vm::new(python, &["sh"], &env, "/", EARLIEST, true, worldline_vmm::RAM_SIZE).unwrap();
+    let mut vm = boot(python, &["sh"], &env, "/", true);
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Script::lines(&[fill, check]);
@@ -45,9 +41,7 @@ fn reused_memory_reads_zero() {
 #[test]
 fn an_idle_shell_is_small() {
     let busybox = image(&reference("busybox"));
-    let mut vm =
-        Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, true, worldline_vmm::RAM_SIZE)
-            .unwrap();
+    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
     assert_eq!(vm.run(&mut Script::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     assert!(held < 1 << 10, "the host holds {held} KiB");

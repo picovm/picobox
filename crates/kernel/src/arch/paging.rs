@@ -87,15 +87,15 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
     }
 }
 
-/// Map the pages of [start, end) in `from` in `to` too, calling `share`
-/// with each frame; read-only in both unless `writable` (a shared mapping),
-/// for fork, whose writes then copy. The caller flushes the TLB.
-pub fn fork(from: u64, to: u64, start: u64, end: u64, writable: bool, share: &mut dyn FnMut(u64)) {
+/// Map the pages of [start, end) in `from` in `to` too, sharing each
+/// frame; read-only in both unless `writable` (a shared mapping), for fork,
+/// whose writes then copy. The caller flushes the TLB.
+pub fn fork(from: u64, to: u64, start: u64, end: u64, writable: bool) {
     walk(from, 3, 0, start, end, &mut |addr, e| {
         if !writable {
             *e &= !WRITABLE;
         }
-        share(*e & FRAME);
+        crate::frame::share(*e & FRAME);
         *entry(to, addr, true).unwrap() = *e;
     });
 }

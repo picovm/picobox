@@ -53,11 +53,6 @@ pub fn reference(name: &str) -> String {
     spec()[name]["image"].as_str().unwrap().into()
 }
 
-/// The repository's data/, where images are pulled.
-pub fn data() -> PathBuf {
-    wl::store::data_dir()
-}
-
 /// The repository.
 pub fn root() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap()
@@ -65,8 +60,8 @@ pub fn root() -> PathBuf {
 
 /// The config of `reference`, which must have been pulled.
 pub fn config(reference: &str) -> wl::store::Config {
-    let hex = wl::store::resolve(&data(), reference).unwrap().unwrap();
-    wl::store::config(&data(), &hex).unwrap()
+    let hex = wl::store::resolve(&wl::store::data_dir(), reference).unwrap().unwrap();
+    wl::store::config(&wl::store::data_dir(), &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -76,7 +71,7 @@ pub fn image(reference: &str) -> &'static Mmap {
     static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        let (_, path) = wl::store::image(&data(), reference).unwrap();
+        let (_, path) = wl::store::image(&wl::store::data_dir(), reference).unwrap();
         Box::leak(Box::new(Mmap::image(&path).unwrap()))
     })
 }
@@ -126,6 +121,12 @@ impl Host for Captured<'_> {
     }
 }
 
+/// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
+/// clock, the usual RAM, and stdin if `stdin`.
+pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm<'a> {
+    Vm::new(image, cmd, env, cwd, EARLIEST, stdin, worldline_vmm::RAM_SIZE).unwrap()
+}
+
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
 pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", wl::store::DEFAULT_PATH)[..]];
@@ -142,9 +143,7 @@ pub fn vm_log(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let run = || {
-        let mut vm =
-            Vm::new(image, cmd, env, cwd, EARLIEST, stdin.is_some(), worldline_vmm::RAM_SIZE)
-                .unwrap();
+        let mut vm = boot(image, cmd, env, cwd, stdin.is_some());
         let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
         let exit = vm.run(&mut host).unwrap();
         let output = String::from_utf8_lossy(&host.output).into();

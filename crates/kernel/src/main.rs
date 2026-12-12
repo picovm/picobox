@@ -155,7 +155,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_fchmod => file::fchmod(a0, a1),
             __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
             __NR_fchown => file::fchown(a0, a1, a2),
-            __NR_sendfile => file::sendfile(a0, a1, a2, a3),
+            // sendfile(out, in, offset, count)
+            __NR_sendfile => file::splice(a1, a2, a0, 0, a3),
             __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
             __NR_pipe2 => file::pipe2(a0, a1),
 

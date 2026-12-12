@@ -17,7 +17,8 @@ and network requests, each tagged with its length. It wraps the `Host`, so it se
 exactly what crosses the boundary, but for kernel messages (`LOG`),
 which it neither keeps nor hashes. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input records
-only its header and end, some 400 bytes however much it prints.
+only its header and end, some 400 bytes however much it prints. Without
+`--record`, `wl` records the run to nowhere, so both run the same code.
 
 `wl replay FILE` boots the same image and command at the same time,
 answers reads and network requests from the journal in order (so it runs
