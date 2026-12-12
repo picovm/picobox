@@ -3,49 +3,53 @@ name = "kernook-tests"
 version.workspace = true
 edition.workspace = true
 
-# The system's tests beyond the unit tests: our test programs (guest/) in
-# the VM and natively, commands from real images (containers.json, long
-# programs in scripts/), live environments, forks,
-# memory, the image store, and the repository's own checks (docs.rs,
-# size.rs). The library is what they share, and what the benchmark harness takes its
-# images, podman's commands, and the repo's root from; build.rs builds
-# the guest programs.
+# The system's tests beyond the unit tests, by tier (test.sh runs each):
+# repo/, the repository's own checks (docs, size); vm/, in the VM: our test
+# programs (guest/) against the host, real images' files and runs, live
+# environments, forks, and memory; e2e/, the commands of containers.json's
+# cases (long programs in e2e/scripts/) and the network through real servers. src/ is what they share, and what
+# the benchmark harness takes its images and the repo's root from; build.rs builds the
+# guest programs.
 [lib]
-path = "lib.rs"
+path = "src/lib.rs"
 test = false
 doctest = false
 
 [[test]]
 name = "programs"
-path = "programs.rs"
+path = "vm/programs.rs"
 
 [[test]]
-name = "containers"
-path = "containers.rs"
+name = "images"
+path = "vm/images.rs"
+
+[[test]]
+name = "cases"
+path = "e2e/cases.rs"
+
+[[test]]
+name = "network"
+path = "e2e/network.rs"
 
 [[test]]
 name = "environment"
-path = "environment.rs"
+path = "vm/environment.rs"
 
 [[test]]
 name = "fork"
-path = "fork.rs"
+path = "vm/fork.rs"
 
 [[test]]
 name = "memory"
-path = "memory.rs"
-
-[[test]]
-name = "store"
-path = "store.rs"
+path = "vm/memory.rs"
 
 [[test]]
 name = "docs"
-path = "docs.rs"
+path = "repo/docs.rs"
 
 [[test]]
 name = "size"
-path = "size.rs"
+path = "repo/size.rs"
 
 [dependencies]
 serde_json = "1.0.154"

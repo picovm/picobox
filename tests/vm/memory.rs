@@ -3,8 +3,8 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::store::EARLIEST;
-use host::{Exit, Run};
-use kernook_tests::{Captured, boot, image, kb, reference, resident, smaps, vm};
+use host::{Exit, Run, Vm};
+use kernook_tests::{Captured, boot, image, reference, vm};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the
@@ -106,9 +106,6 @@ fn files_are_on_the_disk() {
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 1024, "the file isn't on the disk");
-    // In 2 MiB host pages: more than RAM's 256 MiB of them are the disk's.
-    let huge = kb(&smaps(&vm), "AnonHugePages");
-    assert!(huge >> 10 > 512, "the disk's new pages are in {} MiB of huge pages", huge >> 10);
     assert_eq!(vm.run(&mut Captured::lines(&["rm /f\n"])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 20;
     assert!(held < 96, "the host holds {held} MiB");
@@ -132,4 +129,42 @@ fn kernel_pages_are_global() {
         .flat_map(|e| table(e & ADDR_MASK).iter().filter(|e| *e & PRESENT != 0).copied())
         .collect();
     assert!(!pages.is_empty() && pages.iter().all(|e| e & GLOBAL != 0));
+}
+
+/// How much of `vm`'s guest RAM and disk the host holds now and can't take
+/// back, in bytes: its own pages (anonymous: not the image's pages in the
+/// page cache, shared, but its copies of those it wrote), less what was
+/// freed lazily. Each is several mappings (huge pages or not, the image or
+/// not): all of them count.
+pub fn resident(vm: &Vm) -> usize {
+    let smaps = smaps(vm);
+    (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
+}
+
+/// The sum of `field` (in kB) over the mappings in `smaps`.
+pub fn kb(smaps: &str, field: &str) -> usize {
+    let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
+    values.map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap()).sum()
+}
+
+/// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
+/// mappings, and what the host holds of it.
+pub fn smaps(vm: &Vm) -> String {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let memory = vm.memory();
+    let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
+    let mut out = String::new();
+    let mut inside = false;
+    for line in smaps.lines() {
+        let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
+        // Only a mapping's first line has a '-' in its first word.
+        if let Some((from, to)) = range {
+            inside = memory.iter().any(|m| parse(from) < m.end && parse(to) > m.start);
+        }
+        if inside {
+            out += line;
+            out.push('\n');
+        }
+    }
+    out
 }

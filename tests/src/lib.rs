@@ -1,8 +1,7 @@
-//! What the tests share, and the benchmarks take their images, docker's and podman's commands,
-//! and the repo's root from: the images (containers.json, pulled and
-//! mapped as `nook run` does), docker's and podman's runs and exports of them, and running
-//! a VM in-process with a host that feeds it input and keeps its output
-//! (`Captured`).
+//! What the tests share, and the benchmarks take their images and the repo's root
+//! from: the images (containers.json, pulled and mapped as `nook run`
+//! does), and running a VM in-process with a host that feeds it input and
+//! keeps its output (`Captured`).
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
@@ -11,52 +10,13 @@ use kernook_image::{Builder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
-
-/// How much of `vm`'s guest RAM and disk the host holds now and can't take
-/// back, in bytes: its own pages (anonymous: not the image's pages in the
-/// page cache, shared, but its copies of those it wrote), less what was
-/// freed lazily. Each is several mappings (huge pages or not, the image or
-/// not): all of them count.
-pub fn resident(vm: &Vm) -> usize {
-    let smaps = smaps(vm);
-    (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
-}
-
-/// The sum of `field` (in kB) over the mappings in `smaps`.
-pub fn kb(smaps: &str, field: &str) -> usize {
-    let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
-    values.map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap()).sum()
-}
-
-/// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
-/// mappings, and what the host holds of it.
-pub fn smaps(vm: &Vm) -> String {
-    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let memory = vm.memory();
-    let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
-    let mut out = String::new();
-    let mut inside = false;
-    for line in smaps.lines() {
-        let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
-        // Only a mapping's first line has a '-' in its first word.
-        if let Some((from, to)) = range {
-            inside = memory.iter().any(|m| parse(from) < m.end && parse(to) > m.start);
-        }
-        if inside {
-            out += line;
-            out.push('\n');
-        }
-    }
-    out
-}
 
 /// containers.json: for each image, its pinned reference and the cases.
 pub fn spec() -> Value {
-    serde_json::from_str(include_str!("containers.json")).unwrap()
+    serde_json::from_str(include_str!("../containers.json")).unwrap()
 }
 
 /// An image's pinned reference, by its name in containers.json.
@@ -200,19 +160,6 @@ pub fn vm_log(
     first
 }
 
-/// Run `cmd` on `image` in the VM once: what it printed and how it ended,
-/// and the kernel's messages.
-pub fn run(
-    image: &[Mmap],
-    cmd: &[&str],
-    env: &[&str],
-    cwd: &str,
-    stdin: Option<&[u8]>,
-) -> (Outcome, String) {
-    let run = test_run(cmd, env, cwd, stdin.is_some());
-    run_on(image, &run, Captured::stdin(stdin), |host, _| Ok(host))
-}
-
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
 /// wrapping one, which `finish` unwraps.
 fn run_on<H: Host>(
@@ -317,11 +264,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
     vec![layer_of(name, files)]
 }
 
-/// Run `cmd` on the host with `stdin` as its input.
-pub fn native(cmd: &mut Command, stdin: &str) -> Outcome {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-    let result = child.wait_with_output().unwrap();
-    let code = result.status.code().expect("killed by a signal");
-    Outcome { output: String::from_utf8_lossy(&result.stdout).into(), exit: Exit::Code(code as u8) }
+/// A program in tests/e2e/scripts/ (one too long for a line: a case's stdin).
+pub fn script(name: &str) -> String {
+    std::fs::read_to_string(root().join("tests/e2e/scripts").join(name)).unwrap()
 }

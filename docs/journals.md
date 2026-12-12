@@ -34,7 +34,7 @@ The table is fixed per `nook` build, so the journal doesn't name it.
 
 The tests hold every run in the VM to this: each is recorded and
 replayed, and the two must match, kernel log and all (`vm` in
-`tests/lib.rs`). Two live runs needn't: the network brings in the host's
+`tests/src/lib.rs`). Two live runs needn't: the network brings in the host's
 time and which socket is ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.

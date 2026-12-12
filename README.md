@@ -193,9 +193,9 @@ the related work.
 | `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
 | `crates/image` | our layer format and the merge of layers, written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
-| `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against the output docker gives, live environments, branches, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,700 |
+| `tests/` | testing it, by tier (`./test.sh unit\|vm\|e2e`): in the VM, test programs (`tests/guest`) against the host, real images' files and runs, live environments, branches, memory; end to end, real images' commands (`containers.json`) with their expected output, and the network; the docs' and the core's size checks | ~3,700 |
 
-Lines of code are neither blank nor comments, as `tests/size.rs` counts
+Lines of code are neither blank nor comments, as `tests/repo/size.rs` counts
 them. `./test.sh` runs everything that must pass before a push, and
 The benchmark harness measures it; the repository's rules say how to work here
 and what is next.

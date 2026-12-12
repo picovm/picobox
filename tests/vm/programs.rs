@@ -6,9 +6,10 @@
 //! relative paths, so both see the same files.
 
 use host::{Exit, Mmap};
-use kernook_tests::{Content, Outcome, image_of, native, vm, vm_log};
+use kernook_tests::{Content, Outcome, image_of, vm, vm_log};
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program!("files")`.
@@ -149,4 +150,13 @@ fn boots_through_an_absolute_symlink() {
     ];
     let out = vm(&image_of("dev-symlink", &files), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{out:?}");
+}
+
+/// Run `cmd` on the host with `stdin` as its input.
+pub fn native(cmd: &mut Command, stdin: &str) -> Outcome {
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let result = child.wait_with_output().unwrap();
+    let code = result.status.code().expect("killed by a signal");
+    Outcome { output: String::from_utf8_lossy(&result.stdout).into(), exit: Exit::Code(code as u8) }
 }

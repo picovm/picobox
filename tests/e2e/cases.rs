@@ -1,0 +1,132 @@
+//! The cases of containers.json, end to end: each a command of a real
+//! image (pinned by digest) in the VM, its output and exit what the case
+//! expects (what docker gives for it).
+//!
+//! Each case's own run goes to target/tmp/cases/<image>-<name>.out (its
+//! output, exit, and what the kernel lacked; and .want beside it, what it
+//! expected, if it failed), and the table of all to target/tmp/cases.md.
+//! `NOOK_CASE=<part of image/name>` runs only the cases it names, slow ones
+//! too: `NOOK_CASE=golang cargo test --release --test cases`.
+
+use host::Exit;
+use kernook_tests::{Outcome, image, script, spec, vm_log};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+
+/// A case from containers.json, `name` unique within its image's: run as
+/// `docker run [-i] [--entrypoint E] IMAGE CMD...` (with `-i` and this
+/// input if it has `stdin`), it prints `want`. `stdin_file` names a file in
+/// e2e/scripts/ that is the input instead: a program too long for one line,
+/// for a command that reads its program from stdin (`sh -s`, `python3 -`).
+struct Case {
+    image: String,
+    name: String,
+    reference: String,
+    cmd: Vec<String>,
+    entrypoint: Option<String>,
+    stdin: Option<String>,
+    want: Outcome,
+    /// Seconds, not milliseconds (`go build`, a browser): run only with
+    /// `--ignored`, or by name.
+    slow: bool,
+}
+
+fn cases() -> Vec<Case> {
+    let str = |v: &Value| v.as_str().map(String::from);
+    let mut cases = Vec::new();
+    for (name, image) in spec().as_object().unwrap() {
+        for c in image["cases"].as_array().unwrap() {
+            cases.push(Case {
+                image: name.clone(),
+                name: str(&c["name"]).unwrap(),
+                reference: str(&image["image"]).unwrap(),
+                cmd: c["cmd"].as_array().unwrap().iter().flat_map(str).collect(),
+                entrypoint: str(&c["entrypoint"]),
+                stdin: str(&c["stdin"]).or_else(|| str(&c["stdin_file"]).map(|f| script(&f))),
+                want: Outcome {
+                    output: str(&c["out"]).unwrap(),
+                    exit: Exit::Code(c["exit"].as_u64().unwrap_or(0) as u8),
+                },
+                slow: c["slow"].as_bool().unwrap_or(false),
+            });
+        }
+    }
+    cases
+}
+
+/// A case's name, as NOOK_CASE matches it and its output file is named.
+fn full_name(case: &Case) -> String {
+    format!("{}/{}", case.image, case.name)
+}
+
+/// Each case's name is unique, so its output file is its own.
+#[test]
+fn names_are_unique() {
+    let mut names: Vec<String> = cases().iter().map(full_name).collect();
+    let all = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), all, "two cases share a name");
+}
+
+/// The cases (all but the slow, or those NOOK_CASE names), all at once.
+#[test]
+fn cases_pass() {
+    match std::env::var("NOOK_CASE") {
+        Ok(only) => run(|c| full_name(c).contains(&only)),
+        Err(_) => run(|c| !c.slow),
+    }
+}
+
+#[test]
+#[ignore = "slow"]
+fn slow_cases_pass() {
+    if std::env::var("NOOK_CASE").is_err() {
+        run(|c| c.slow);
+    }
+}
+
+fn run(chosen: impl Fn(&Case) -> bool) {
+    let cases: Vec<Case> = cases().into_iter().filter(chosen).collect();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cases");
+    fs::create_dir_all(&dir).unwrap();
+    let results: Vec<(bool, String)> = thread::scope(|s| {
+        let runs: Vec<_> = (cases.iter()).map(|case| s.spawn(|| run_one(case, &dir))).collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mut report = String::from("| case | command | result | missing |\n|---|---|---|---|\n");
+    for (_, row) in &results {
+        report += &format!("{row}\n");
+    }
+    fs::write(dir.with_extension("md"), &report).unwrap();
+    print!("{report}");
+    let bad: Vec<String> =
+        (results.into_iter()).filter(|(ok, _)| !ok).map(|(_, row)| row).collect();
+    assert!(bad.is_empty(), "cases to fix:\n{}", bad.join("\n"));
+}
+
+/// One case's run, its files written under `dir`: whether it passed, and
+/// its row of the table.
+fn run_one(case: &Case, dir: &Path) -> (bool, String) {
+    let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
+    let config = kernook_tests::config(&case.reference);
+    let cmd = config.argv(&args, case.entrypoint.as_deref());
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    let env: Vec<&str> = config.env.iter().map(String::as_str).collect();
+    let stdin = case.stdin.as_ref().map(String::as_bytes);
+    let (got, log) = vm_log(image(&case.reference), &cmd, &env, &config.cwd, stdin);
+    let missing = kernook_tests::missing(&log);
+    let passed = got == case.want;
+    let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };
+    let show = |o: &Outcome| format!("{}\n[exit: {:?}]\n", o.output, o.exit);
+    fs::write(file("out"), show(&got) + &format!("[missing: {}]\n", missing.join(" "))).unwrap();
+    let _ = fs::remove_file(file("want"));
+    if !passed {
+        fs::write(file("want"), show(&case.want)).unwrap();
+    }
+    let result = if passed { "pass".into() } else { format!("FAIL: {got:?}") };
+    let command = cmd.join(" ").replace('|', "\\|").replace('\n', " ");
+    (passed, format!("| {} | `{command}` | {result} | {} |", full_name(case), missing.join(" ")))
+}

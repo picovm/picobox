@@ -105,9 +105,9 @@ where it doesn't. The table is fixed per build, as the kernel
 is, so a journal doesn't carry it. The kernel enables the extended state
 the table has (`CR4.OSXSAVE`; kernook-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
-XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs`
-checks every leaf a program sees, `tests/fork.rs` that a fork's copy (a
-new vCPU) sees them too, and `tests/containers.rs` what glibc makes of
+XCR0 with `xgetbv`, which numpy does at start-up. `tests/vm/programs.rs`
+checks every leaf a program sees, `tests/vm/fork.rs` that a fork's copy (a
+new vCPU) sees them too, and `tests/vm/images.rs` what glibc makes of
 them.
 
 On an AMD host the Intel vendor string has a cost, not a difference: KVM
