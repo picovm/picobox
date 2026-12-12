@@ -1,6 +1,7 @@
 //! Page tables: four levels of 4 KiB pages for the program; the kernel's
 //! half (1 GiB pages) comes from the boot page tables.
 
+use alloc::vec::Vec;
 use core::arch::asm;
 use linux_raw_sys::general::*;
 
@@ -84,8 +85,12 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
 }
 
 /// The address and frame of each page mapped in [start, end).
-pub fn pages(pml4: u64, start: u64, end: u64, f: &mut dyn FnMut(u64, u64)) {
-    walk(pml4, 3, 0, start, end, &mut |addr, e| f(addr, *e & FRAME));
+pub fn pages(pml4: u64, start: u64, end: u64) -> Vec<(u64, u64)> {
+    let mut pages = Vec::new();
+    walk(pml4, 3, 0, start, end, &mut |addr, e| {
+        pages.push((addr, *e & FRAME))
+    });
+    pages
 }
 
 /// Unmap the pages in [start, end), handing each frame to `free`.
@@ -98,21 +103,21 @@ pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
 }
 
 /// Free the tables of the program's half, once its pages are unmapped.
-pub fn free_tables(pml4: u64, free: &mut dyn FnMut(u64)) {
-    fn free_level(t: u64, level: u32, free: &mut dyn FnMut(u64)) {
+pub fn free_tables(pml4: u64) {
+    fn free_level(t: u64, level: u32) {
         let entries = if level == 3 { 256 } else { 512 };
         for e in table(t)[..entries]
             .iter_mut()
             .filter(|e| **e & PRESENT != 0)
         {
             if level > 1 {
-                free_level(*e & FRAME, level - 1, free);
+                free_level(*e & FRAME, level - 1);
             }
-            free(*e & FRAME);
+            crate::frame::release(*e & FRAME);
             *e = 0;
         }
     }
-    free_level(pml4, 3, free);
+    free_level(pml4, 3);
 }
 
 pub fn protect(pml4: u64, addr: u64, prot: u32) {
