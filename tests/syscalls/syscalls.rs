@@ -201,6 +201,7 @@ fn enosys() {
         "missing syscall 197", // removexattr
         "missing syscall 284", // eventfd
         "missing ptrace 2",    // PTRACE_PEEKDATA
+        "missing rseq",
         "missing supplementary groups (not kept)",
         "missing CLONE_FILES for a new process",
         "missing clone3's set_tid",

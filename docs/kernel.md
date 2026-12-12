@@ -279,7 +279,7 @@ ignored; either way it is logged once (`hypercall::missing`), so a run's console
 says what to add next. The line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
 it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
-(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`); a path
+(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`), and `rseq`, which glibc does without (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
