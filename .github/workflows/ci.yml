@@ -15,6 +15,11 @@ jobs:
           path: ~/.local/share/worldline/oci
           key: oci-${{ hashFiles('tests/containers.json') }}
           restore-keys: oci-
+      # Everything built once, first: a build error shows on its own, and
+      # the envs tests drive the release wl, which `test --lib` doesn't
+      # build.
+      - name: build
+        run: cargo build --release
       # The tests in release, a step per suite, each run even if one before
       # failed. test.sh also checks formatting, lints, debug builds,
       # and (with --all) podman's checks.
@@ -24,10 +29,9 @@ jobs:
       - name: docs
         if: ${{ !cancelled() }}
         run: cargo test --release --test docs
-      # the envs tests drive the release wl, which --lib doesn't build.
       - name: unit
         if: ${{ !cancelled() }}
-        run: cargo build --release --bin wl && cargo test --release --lib
+        run: cargo test --release --lib
       - name: containers
         if: ${{ !cancelled() }}
         run: cargo test --release --test containers -- --show-output
