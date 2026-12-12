@@ -37,20 +37,24 @@ Citation: to appear.
 
 ## Quick start
 
-Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
-`./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
+Picobox needs an x86-64 host with KVM, running Linux 6.8 or newer.
+`./setup.sh` prepares such a host. It is written for Ubuntu, and it uses
+sudo for the steps that change the system. It does two things:
 
-- It installs gcc, python3-venv (for the binding's install below), rustup
-  and the pinned Rust toolchain; `./setup.sh --dev` also installs Kani and
-  cargo-fuzz, for the proofs and the fuzzer.
-- On the host, unless they already allow it, it makes `/dev/kvm` yours
-  (a udev rule, `/etc/udev/rules.d/60-picobox-kvm.rules`) and sets two
-  sysctls (`/etc/sysctl.d/60-picobox-<name>.conf`): `perf_event_paranoid`
-  1, for counting the guest's instructions, and `ping_group_range` to
-  your group, for a guest's ping.
+- It installs the build tools: gcc, python3-venv (for installing the
+  Python module, below), rustup, and the Rust toolchain the repository
+  pins. With `--dev`, it also installs Kani and cargo-fuzz, which the
+  proofs and the fuzzer need.
+- It lets you use KVM and sets two kernel settings, each only if the
+  host doesn't allow it already. A udev rule
+  (`/etc/udev/rules.d/60-picobox-kvm.rules`) gives you `/dev/kvm`. Two
+  sysctl files (`/etc/sysctl.d/60-picobox-<name>.conf`) set
+  `perf_event_paranoid` to 1, so that Picobox can count the guest's
+  instructions, and `ping_group_range` to your group, so that
+  `ping` works in a guest.
 
-Images and live environments' records are kept in `$XDG_DATA_HOME/picobox`,
-else `~/.local/share/picobox`.
+Picobox keeps images, and the records of live environments, in
+`$XDG_DATA_HOME/picobox` (`~/.local/share/picobox` if it is unset).
 
 ```sh
 ./setup.sh                                 # once (sudo)
@@ -61,7 +65,10 @@ pbox run python:3-slim python3 -c 'print("hello")'
 `pbox` takes `docker run`'s common arguments, and images come from
 Docker Hub or any registry.
 
-## In a minute
+## Example
+
+A live environment, a branch of it, a deterministic run, and a run
+recorded and replayed:
 
 ```sh
 env=$(pbox run -d python:3-slim)                  # a live environment
@@ -96,10 +103,9 @@ env.stop()
 
 Install the module into a virtual environment with
 `python3 -m venv .venv && .venv/bin/pip install ./picobox-py` (pip builds
-it with maturin). The module uses
-CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer.
-[docs/running.md](docs/running.md#python-picobox-py)
-lists every call.
+it with maturin). The module uses CPython's stable ABI (abi3), so one
+wheel works with Python 3.9 or newer.
+[docs/running.md](docs/running.md#python-picobox-py) lists every call.
 From Rust, the entry points are `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## What runs
@@ -143,7 +149,7 @@ the output docker gives ([tests/images](tests/images/images.json)).
 - Replay is checked on one kind of CPU; a journal replayed on another
   (Intel against AMD) is untested.
 
-## Words
+## Concepts
 
 - **Environment**: what `pbox run` starts, an image's programs running
   in a picoVM. A live one (`pbox run -d`) takes commands (`pbox exec`)
@@ -180,20 +186,45 @@ Line counts here are of code only, in `picobox-kernel/src` and
 `picobox-vmm/src`: not blank lines, comments, a file's tests (from
 `#[cfg(test)]` on), or Kani's proofs.
 
-[docs/design.md](docs/design.md) has the design, with a document per part.
+## Documents
+
+Start with the design; each other document describes one part, and
+names its code.
+
+| Document | What it covers |
+|---|---|
+| [design.md](docs/design.md) | the design: the problem, the ideas, what Picobox is for, and its limits |
+| [running.md](docs/running.md) | using it: `pbox`, the Python module, tracing a run's system calls, files in and out, `pbox build`, a GUI program |
+| [environments.md](docs/environments.md) | live environments: their server and init, branch, snapshot, checkpoint and restore, and replay to a step |
+| [journals.md](docs/journals.md) | recording a run and replaying it |
+| [images.md](docs/images.md) | pulling images, converting their layers, and Picobox's image format |
+| [vmm.md](docs/vmm.md) | the VMM: the seven hypercalls, the memory map, boot, and its checks |
+| [kernel.md](docs/kernel.md) | the kernel: how system calls are answered, and starting programs |
+| [memory.md](docs/memory.md) | frames, the kernel's heap, address spaces, page faults, copy-on-write |
+| [processes.md](docs/processes.md) | threads, scheduling at system calls, blocking, signals |
+| [files.md](docs/files.md) | the file tree over the image, file descriptors, pipes, polling |
+| [time.md](docs/time.md) | virtual time, real time from the network, and randomness |
+| [network.md](docs/network.md) | sockets through the VMM, loopback, the host's addresses, DNS |
 
 ## Testing
 
-`./test.sh` runs the unit tier: the tests beside the code, and the
-repository's own checks. `./test.sh all` runs every tier but the
-proofs, the fuzzers (the VMM's, and Trinity on the kernel) and the
-stress-ng run, and `./test.sh <tier>` runs one; the script's header
-lists them; tests/ holds a directory a tier, each one test binary but
-where a test needs a process of its own (tests/Cargo.toml says why).
-Every tier but lint runs guests, the unit tier too, so
-each needs KVM. Images are pulled on first use into the tests' own
-store, `${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`: several GB for the images
-tier. The Python binding's tests need python3, 3.9 or newer.
+The tests are in tiers, which `./test.sh` runs (its header lists them):
+
+- `./test.sh` runs the unit tier: the tests beside the code, and the
+  repository's own checks.
+- `./test.sh <tier>` runs one tier.
+- `./test.sh all` runs every tier but four long ones: the proofs, the
+  two fuzzers (the VMM's, and Trinity on the kernel), and the stress-ng
+  run.
+
+Most tiers are a directory of `tests/`, built as one test binary, except
+where a test needs a process of its own (`tests/Cargo.toml` says which).
+The tiers that run guests (all but lint, the proofs and the VMM's
+fuzzer; the unit tier too) need KVM. The tests pull images on first use
+into a store of their own,
+`${XDG_DATA_HOME:-~/.local/share}/picobox-test-store`; the images tier's
+images take several GB. The Python module's tests need Python 3.9 or
+newer.
 
 ## License
 
