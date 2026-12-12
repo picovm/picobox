@@ -245,6 +245,11 @@ pub fn record(
 /// gives an environment one).
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
+/// A free port on the host's `LISTEN_AT`, for a guest to listen on.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind((LISTEN_AT, 0)).unwrap().local_addr().unwrap().port()
+}
+
 /// Replay `journal` on `image`: the outcome, and the kernel's console.
 pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();

@@ -610,7 +610,7 @@ pub fn room(socket: &SocketRef) -> usize {
 /// Whether `socket` can be read (or accepted from), and written, now, and
 /// POLLHUP for a stream never connected, writable then, as Linux's (its
 /// receive is ENOTCONN, a host stream's send EPIPE), or a host socket's
-/// error or hangup.
+/// error or hangup. A listener whose host channel is lost lets it go.
 pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     let s = &mut *socket.borrow_mut();
     match &mut s.link {
@@ -627,6 +627,11 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         }
         Link::Listening { queue, host, .. } => {
             sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
+            // A branch's copy: the host's listener is gone, the guest's
+            // stays, readable for its queue alone (as accept4 finds it).
+            if host.as_ref().is_some_and(HostChannel::lost) {
+                *host = None;
+            }
             let waiting = !queue.is_empty() || host.as_ref().is_some_and(HostChannel::acceptable);
             ((waiting, false), 0)
         }

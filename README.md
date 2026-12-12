@@ -164,8 +164,18 @@ pbox exec browser bash -c 'echo noshm > ~/.x11vncrc &&
 From a laptop, `ssh -L 7900:127.0.81.60:7900 <host>`, then open
 http://localhost:7900/vnc.html (password `secret`): the desktop, with the
 Firefox that WebDriver at 127.0.81.60:4444 drives (forward 4444 too to
-drive it from there). `pbox stop browser` ends it. A branch of it keeps
-no address, and its desktop doesn't answer yet (a known gap).
+drive it from there). `pbox stop browser` ends it.
+
+A snapshot keeps it, the WebDriver session open, and a branch of the
+snapshot goes on from there apart from it. A branch keeps no address,
+so its servers are reached from inside, through `pbox exec`:
+
+```sh
+snap=$(pbox snapshot browser)
+copy=$(pbox branch $snap)
+pbox exec $copy curl -s localhost:4444/status   # the grid; the open session answers too
+pbox stop $copy; pbox stop $snap
+```
 
 ### From agent harnesses
 

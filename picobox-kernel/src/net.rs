@@ -159,6 +159,12 @@ impl HostChannel {
     pub fn acceptable(&self) -> bool {
         readiness(self.id).ready & POLLIN != 0
     }
+
+    /// Whether a POLL found the host no longer knows it (POLLNVAL: a
+    /// branch's copy's).
+    pub fn lost(&self) -> bool {
+        readiness(self.id).ready & POLLNVAL != 0
+    }
 }
 
 impl Drop for HostChannel {

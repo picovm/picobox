@@ -8,7 +8,7 @@ use picobox_host::checkpoint;
 use picobox_host::env::{Env, Server, Snapshot};
 use picobox_host::journal::{Header, Record};
 use picobox_host::oci::DEFAULT_PATH;
-use picobox_tests::{image, reference, test_run};
+use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -466,6 +466,108 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A branch keeps no host listener (`--addr`'s): a guest listener whose
+/// host side is gone is the guest's alone, as without `--addr`. A server
+/// polling a blocking TCP listener and a Unix one (Xvfb with `-listen
+/// tcp`, as Selenium's image starts it) answers a Unix client in the copy:
+/// the lost listener was readable once a POLL found its channel gone, and
+/// the server's accept on it waited for a guest connection that never came.
+#[test]
+fn a_branch_serves_beside_a_lost_listener() {
+    let served = Served::listening("lostpoll");
+    let env = &served.env;
+    let port = free_port();
+    let server = format!(
+        "import select, socket
+t = socket.create_server(('', {port}))
+u = socket.socket(socket.AF_UNIX)
+u.bind('/tmp/u')
+u.listen()
+while True:
+    for s in select.select([t, u], [], [])[0]:
+        c, _ = s.accept()
+        c.sendall(b'answered')
+        c.close()"
+    );
+    let client = "import socket
+c = socket.socket(socket.AF_UNIX)
+c.settimeout(10)
+c.connect('/tmp/u')
+try: print(c.recv(8).decode())
+except TimeoutError: print('timed out')";
+    in_background(env, &server, "test -S /tmp/u");
+    let ask = ["python3", "-c", client];
+    assert_eq!(run(env, "", &ask), out("answered\n", 0));
+    assert_eq!(from_the_host(port), "answered"); // the host's listener too
+    let copy = env.branch().unwrap();
+    assert_eq!(run(&copy, "", &ask), out("answered\n", 0));
+    assert_eq!(run(env, "", &ask), out("answered\n", 0));
+    copy.stop().unwrap();
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A thread in (or about to make) a blocking accept on that listener at
+/// the branch takes a guest client's connection in the copy, through
+/// loopback: the host's ECONNRESET at its accept leaves it the guest's
+/// queue.
+#[test]
+fn a_branch_accepts_on_a_lost_listener() {
+    let served = Served::listening("lostaccept");
+    let env = &served.env;
+    let port = free_port();
+    let server = format!(
+        "import socket
+t = socket.create_server(('', {port}))
+for _ in range(2):
+    c, _ = t.accept()
+    c.sendall(b'accepted')
+    c.close()
+    open('/tmp/accepted', 'w').close()"
+    );
+    let client = format!(
+        "import socket
+c = socket.create_connection(('127.0.0.1', {port}), timeout=10)
+try: print(c.recv(8).decode())
+except TimeoutError: print('timed out')"
+    );
+    in_background(env, &server, "true");
+    assert_eq!(from_the_host(port), "accepted"); // the host's listener
+    while run(env, "", &["test", "-e", "/tmp/accepted"]).1 != 0 {}
+    let copy = env.branch().unwrap();
+    assert_eq!(run(&copy, "", &["python3", "-c", &client]), out("accepted\n", 0));
+    copy.stop().unwrap();
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the guest's server on `port` sends a connection from the host,
+/// once it listens there (refused till then).
+fn from_the_host(port: u16) -> String {
+    let mut conn = loop {
+        match std::net::TcpStream::connect((LISTEN_AT, port)) {
+            Ok(conn) => break conn,
+            Err(_) => thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    let mut got = String::new();
+    conn.read_to_string(&mut got).unwrap();
+    got
+}
+
+/// Start the Python program `script` in `env`'s background, and wait
+/// (10 s at most) until the shell test `up` passes; its errors, if it
+/// never does.
+fn in_background(env: &Env, script: &str, up: &str) {
+    let start = ["sh", "-c", "python3 -c \"$1\" > /dev/null 2> /tmp/errors &", "sh", script];
+    assert_eq!(run(env, "", &start), out("", 0));
+    let wait = format!("for _ in $(seq 200); do {up} && exit; sleep 0.05; done; exit 1");
+    let errors = || run(env, "", &["cat", "/tmp/errors"]).0;
+    assert_eq!(run(env, "", &["sh", "-c", &wait]).1, 0, "{}", errors());
+}
+
 /// A checkpoint, of an environment with files written (one of the image's
 /// in place) and a process running with memory, restored from its file:
 /// the restored environment goes on as the original does, given the same
@@ -543,7 +645,7 @@ fn a_checkpoint_cut_short_fails() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// An environment of busybox served in this process, recorded, its
+/// An environment (of busybox, or python) served in this process, recorded, its
 /// socket, journal, and logs in a directory of its own.
 struct Served {
     env: Env,
@@ -555,13 +657,23 @@ struct Served {
 
 impl Served {
     fn start(name: &str) -> Served {
+        Served::start_on(name, "busybox", false)
+    }
+
+    /// Of python, its listeners the host's too at `LISTEN_AT`, as `pbox
+    /// run -d --addr`'s are at its address.
+    fn listening(name: &str) -> Served {
+        Served::start_on(name, "python", true)
+    }
+
+    fn start_on(name: &str, image: &str, listening: bool) -> Served {
         let one = FORKING.lock().unwrap_or_else(PoisonError::into_inner);
         // Short: a socket's path has at most 107 bytes.
         let dir = PathBuf::from(format!("/tmp/pbox-env-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let header = Header {
-            image: reference("busybox"),
+            image: reference(image),
             run: Run {
                 // Its own command ends at once; the environment lives on.
                 cmd: vec!["true".into()],
@@ -569,22 +681,24 @@ impl Served {
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
         };
-        Served { _one: Some(one), ..Served::serve(&dir, "env", header, None) }
+        Served { _one: Some(one), ..Served::serve(&dir, "env", header, None, listening) }
     }
 
     /// An environment from the checkpoint `input`, `name` in `dir`.
     fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
         let (header, _) = checkpoint::header(input).unwrap();
         let snapshot = checkpoint::read(input, &header, image(&header.image)).unwrap();
-        Served::serve(dir, name, header, Some(snapshot))
+        Served::serve(dir, name, header, Some(snapshot), false)
     }
 
-    /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
+    /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`;
+    /// its listeners the host's too at `LISTEN_AT` if `listening`.
     fn serve(
         dir: &Path,
         name: &str,
         header: Header,
         snapshot: Option<picobox_host::Frozen>,
+        listening: bool,
     ) -> Served {
         let socket = dir.join(format!("{name}.sock"));
         let record =
@@ -598,9 +712,13 @@ impl Served {
             move || {
                 let log = File::create(socket.with_extension("console")).unwrap();
                 let digest = format!("sha256:{}", header.image);
-                let env = picobox_host::Live::new(
+                let mut env = picobox_host::Live::new(
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
+                if listening {
+                    let held = std::net::UdpSocket::bind((LISTEN_AT, 0)).unwrap();
+                    env.net.listen_at = Some((LISTEN_AT, held));
+                }
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {

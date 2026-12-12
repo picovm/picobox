@@ -5,7 +5,8 @@
 use picobox_host::Exit;
 use picobox_host::journal::Header;
 use picobox_tests::{
-    Captured, LISTEN_AT, Outcome, host_address, image, record, reference, replay, run_on, vm,
+    Captured, LISTEN_AT, Outcome, free_port, host_address, image, record, reference, replay,
+    run_on, vm,
 };
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1086,11 +1087,6 @@ fn close_with_reset(conn: TcpStream) {
     let len = size_of::<libc::linger>() as libc::socklen_t;
     let (level, name, value) = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
     assert_eq!(unsafe { libc::setsockopt(conn.as_raw_fd(), level, name, value, len) }, 0);
-}
-
-/// A free port on the host's `LISTEN_AT`, for a guest to listen on.
-fn free_port() -> u16 {
-    TcpListener::bind((LISTEN_AT, 0)).unwrap().local_addr().unwrap().port()
 }
 
 /// A connection to the guest's listener on `port`, once it listens on

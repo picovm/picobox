@@ -300,8 +300,17 @@ events the queue's count and the channel's edges, and its close the
 channel's HANGUP (all), which closes the host's socket. An accept's
 response is an input as a RECV's, recorded in the journal (the VMM checks it names the channel asked for: `check_response`), so a session with
 incoming connections replays. A branch's copy has lost the host's
-listener (the host's `ECONNRESET` at its next accept, which then waits
-or is `EAGAIN`): the copy's listener goes on in the guest alone. A
+listener, and its listener goes on in the guest alone, as it would
+without `--addr`: once a POLL finds the channel gone (POLLNVAL), the
+listener's readiness lets the channel go (HANGUP, which the copy's host,
+not knowing it, answers 0) and is its queue's alone, not readable for
+the POLLNVAL; an accept that comes first, blocked in it at the branch,
+gets the host's `ECONNRESET`, lets it go the same way, and waits on the
+queue or is `EAGAIN`. Else a poll would find it readable, and a
+blocking accept on it wait for ever (Xvfb's `-listen tcp` one, under
+Selenium's image, while its clients waited on its Unix socket). An EPOLLET entry on it may see
+one edge more as the channel's edges leave its count (an accept's
+`EAGAIN`). A
 client in the guest connecting to its own listener stays inside. A datagram socket's connect
 goes to the VMM, at its first send, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
