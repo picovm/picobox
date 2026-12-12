@@ -207,8 +207,28 @@ fn main() -> u64 {
     let bound = sys(__NR_bind, server, addr, len, 0);
     let is_socket = guest::stat(c"data/sock", 0).is_ok_and(|st| st.st_mode & S_IFMT == S_IFSOCK);
     sys(__NR_listen, server, 8, 0, 0);
+    // A listener is readable once a connection waits (servers' event loops
+    // poll it so).
+    let waiting = || {
+        let pfd = pollfd { fd: server as i32, events: POLLIN as i16, revents: 0 };
+        syscall3(__NR_poll, &raw const pfd as u64, 1, 0)
+    };
+    let before = waiting();
     let connected = sys(__NR_connect, client, addr, len, 0);
+    let after = waiting();
     let conn = sys(__NR_accept4, server, 0, 0, 0) as u64;
+    // Connected, it connects or listens no more; listening, it connects no
+    // more.
+    let reconnect = sys(__NR_connect, client, addr, len, 0);
+    let relisten = sys(__NR_listen, client, 8, 0, 0);
+    let listener_connects = sys(__NR_connect, server, addr, len, 0);
+    println!(
+        "listener readable: {before} before a connection, {after} after; connect again: \
+         EISCONN {}; listen once connected: EINVAL {}; a listener's connect: EINVAL {}",
+        -reconnect == EISCONN as i64,
+        -relisten == EINVAL as i64,
+        -listener_connects == EINVAL as i64
+    );
     guest::write(client, b"ping");
     let n = guest::read(conn, &mut buf);
     guest::write(conn, b"pong");

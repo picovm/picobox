@@ -10,7 +10,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Forkable.** A live environment copies itself in 3 ms.
-- **Fast and small.** Starts in 4 ms. The kernel is ~5,200 lines, the VMM
+- **Fast and small.** Starts in 4 ms. The kernel is ~5,300 lines, the VMM
   ~600, and their whole interface is one register.
 
 ## Quick start
@@ -258,7 +258,7 @@ the related work.
 
 | Part | What | Lines of code |
 |---|---|---|
-| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,200 |
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,300 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
 | `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
 | `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |

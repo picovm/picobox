@@ -24,7 +24,10 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `fs/pty.rs` | pseudo-terminals: `/dev/ptmx`, `/dev/pts/N`, the terminal ioctls | `files.md` |
 | `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
-| `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
+| `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State` | `network.md` |
+| `net/addr.rs` | socket addresses: parsing them, and writing them back | `network.md` |
+| `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
+| `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
 | `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |

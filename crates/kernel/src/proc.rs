@@ -337,7 +337,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
         // A yielding thread only looks: it may be waiting on no socket.
         let wait = if yielded { Some(0) } else { left };
         let before_wait = threads.events;
-        if let Some(passed) = net::wait(wait) {
+        if let Some(passed) = net::host::wait(wait) {
             time::jump_to(time::now() + passed);
             if threads.events != before_wait {
                 continue; // a socket is ready

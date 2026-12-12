@@ -5,7 +5,29 @@ makes them on host sockets, so the host's TCP/IP does the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`net.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`net.rs`, `net/addr.rs`, `net/local.rs`, `net/host.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
+
+A socket is in one of four states (`net.rs`'s `State`), and each socket
+call matches on it:
+
+- `Unconnected`: inside the guest, neither listening nor connected. A
+  Unix socket starts so, and so does an internet socket whose family the
+  host refuses, which then reaches only listeners in the guest (any other
+  connect is `ECONNREFUSED` to the guest's own addresses, `ENETUNREACH`
+  elsewhere).
+- `Listening`: its queue of connections for `accept`.
+- `Connected`: connected inside the guest (`net/local.rs`: loopback,
+  Unix, a socketpair), a `Stream` and the peer's address.
+- `Host`: the VMM's socket (`net/host.rs`), where an internet socket
+  starts: connected, connecting, or neither (a datagram socket sending to
+  addresses).
+
+Listening, or connecting to a listener in the guest, replaces a host
+socket, closing it. A connected socket's connect is `EISCONN` (a
+datagram socket may connect again), a listening one's `EINVAL`, and so is
+listening once connected inside the guest. The type, family, own address
+once bound, and options are the socket's in every state; `net/addr.rs`
+reads and writes the addresses.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets,
@@ -13,7 +35,7 @@ so the host's TCP/IP does the protocol, and there is no network stack in
 the guest and no network card. `wl` gives every run the network, as
 Docker gives a container by default, and no option takes it away (an
 RL episode that must repeat exactly replays its journal, or uses no
-network). Each guest socket has a host socket. A blocking socket's
+network). Each internet socket starts with a host socket (`Host`). A blocking socket's
 connect blocks in the VMM (the whole VM waits); a non-blocking one's
 goes on there (`EINPROGRESS`), its poll says when it is done, and
 `SO_ERROR` how, the kernel asking the VMM by connecting again (`EISCONN`,
@@ -58,13 +80,14 @@ Loopback stays in the guest, as a container's own localhost does:
 binding is to a loopback address or any address (others
 `EADDRNOTAVAIL`), ports kept per family (port 0 picks the next free one
 in 32768-60999 after the last it picked, so a port bound and closed isn't
-picked again at once: Jupyter finds free ports so), `listen` makes a queue, and a connect to that port at
+picked again at once: Jupyter finds free ports so), `listen` makes a queue, and a stream's connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
-reaches an IPv6 listener when no IPv4 one is there): two pipes, one each
+reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`Stream`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
-loopback peers in). With nothing listening there, the connect goes to
-the VMM, which refuses it (`ECONNREFUSED`). Flattening
+loopback peers in). With nothing listening there, a stream's connect goes to
+the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect
+goes to the VMM always, having no listener to reach. Flattening
 (`import.rs`) puts an `/etc/hosts` naming localhost in place of the
 image's, as Docker does in every container, so `localhost` resolves.
 
