@@ -5,7 +5,7 @@
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
-use crate::{Result, host, user, would_block};
+use crate::{BLOCK, Result, host, user, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -130,7 +130,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
         Kind::Socket(s) => return crate::net::recv(s, out, nonblock, false).map(|r| r.len),
         Kind::Pty(end) => match end.read(out)? {
             Some(n) => n,
-            None => return wait(),
+            None => return Err(would_block(nonblock)),
         },
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
