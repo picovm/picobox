@@ -719,6 +719,37 @@ fn a_build_takes_its_runs_memory() {
     drop(owned);
 }
 
+/// A build's RUNs, each an environment of the build's own process, leave
+/// it no zombie: a long-lived starter (a build of many RUNs, the library's
+/// callers) would keep one a step otherwise.
+#[test]
+fn a_builds_runs_leave_it_no_zombie() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-zombies-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    let steps = "RUN true\nRUN true\nRUN sleep 3\n";
+    fs::write(dir.join("Dockerfile"), format!("FROM {}\n{steps}", reference("busybox"))).unwrap();
+    let mut build = Command::new(picobox_tests::pbox());
+    build.args(["build", "--no-cache", dir.to_str().unwrap()]).stdout(std::process::Stdio::null());
+    let mut build = build.spawn().unwrap();
+    // Counted when two samples in a row see them: a server's parent is one
+    // for the moment before its reaping.
+    let (mut most, mut before) = (0, 0);
+    let status = loop {
+        if let Some(status) = build.try_wait().unwrap() {
+            break status;
+        }
+        let now = zombies_of(build.id());
+        most = most.max(now.min(before));
+        before = now;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success(), "the build failed");
+    assert_eq!(most, 0, "zombies of the build's RUNs");
+    drop(owned);
+}
+
 /// `pbox build`'s step cache: two Dockerfiles sharing FROM, a COPY and a
 /// first RUN build the shared RUN once, to the same layers; a changed ARG,
 /// or a changed file a COPY before it copies, runs it again; and with its
@@ -1194,7 +1225,12 @@ fn servers_are_waited_for_by_one_thread() {
 /// How many of this process's children are zombies (/proc/<pid>/stat's
 /// state, then its parent, after the name's closing parenthesis).
 fn zombie_children() -> usize {
-    let us = std::process::id().to_string();
+    zombies_of(std::process::id())
+}
+
+/// How many of process `pid`'s children are zombies.
+fn zombies_of(pid: u32) -> usize {
+    let us = pid.to_string();
     let stats = fs::read_dir("/proc")
         .unwrap()
         .filter_map(|e| fs::read_to_string(e.ok()?.path().join("stat")).ok());

@@ -374,7 +374,7 @@ fn resume(
     Ok(Snapshot { socket: path })
 }
 
-/// In a child process, `ready`, then once it is, `serve` what it made,
+/// In a grandchild process, `ready`, then once it is, `serve` what it made,
 /// never returning, after letting go of our stdout and stderr (a harness
 /// reads them until they close); Ok once it is up, else why not. The
 /// caller must have one thread.
@@ -389,6 +389,18 @@ fn forked<T>(
         -1 => return Err(io::Error::last_os_error().into()),
         0 => {
             drop(from_child);
+            // A grandchild serves, so a long-lived starter keeps no zombie.
+            // SAFETY: as the fork above.
+            match unsafe { libc::fork() } {
+                0 => {}
+                -1 => {
+                    let _ = write!(to_parent, "{}", io::Error::last_os_error());
+                    // SAFETY: as below.
+                    unsafe { libc::_exit(1) }
+                }
+                // SAFETY: an exit that runs and flushes nothing of ours.
+                _ => unsafe { libc::_exit(0) },
+            }
             // Its terminal let go before the starter returns.
             let ready = ready().and_then(|ready| {
                 let_go()?;
@@ -405,7 +417,8 @@ fn forked<T>(
             drop(to_parent);
             serve(ready)
         }
-        _ => {}
+        // SAFETY: no status written (a null pointer).
+        child => _ = unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) },
     }
     drop(to_parent);
     let mut status = String::new();

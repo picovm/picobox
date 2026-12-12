@@ -148,7 +148,9 @@ Agent harnesses start a container and run many commands in it, as
 (`picobox_host::env::start`, of the run `picobox_host::env::plan` makes, as `pbox run`'s)
 forks a process that boots the VM, listens on its API socket,
 `run/<name>.sock` in the data directory (below, "The API socket"),
-and serves the environment (`picobox_host::env::serve`); `pbox` prints the name
+and serves the environment (`picobox_host::env::serve`), a grandchild whose
+parent ends and is reaped at once, so a starter that lives on (`pbox build`,
+whose RUNs are each an environment) keeps no zombie of it; `pbox` prints the name
 once the VM is up. With `--end-with <pid>` (`Options::end_with`: the
 Python binding's start, below) it doesn't fork: the `pbox` its starter
 `<pid>` spawned serves the environment itself, its parent's child to
