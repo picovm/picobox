@@ -540,15 +540,35 @@ fn bound_port(ip: std::net::Ipv4Addr) -> (std::os::fd::OwnedFd, u16) {
 
 /// The name `cmd`, a `pbox run -d --end-with` this process, prints once its
 /// environment is up; it must succeed (its errors shown). Its server, this
-/// process's child, serves the environment to the end, waited for by a
-/// thread of its own, so a stopped one is no zombie in a caller that
+/// process's child, serves the environment to the end, waited for by one
+/// thread for all (`reap`), so a stopped one is no zombie in a caller that
 /// starts thousands (the benchmarks); it ends with the thread that started it
 /// (PR_SET_PDEATHSIG), which must outlive its use.
 pub fn served(cmd: &mut Command) -> String {
     let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
     let mut name = String::new();
     child.stdout.take().unwrap().read_to_string(&mut name).unwrap();
-    std::thread::spawn(move || child.wait());
+    SERVERS.lock().unwrap().push(child);
+    REAPER.call_once(|| {
+        std::thread::spawn(reap);
+    });
     assert!(!name.is_empty(), "{cmd:?} failed");
     name.trim().to_owned()
+}
+
+/// The servers `served` started that haven't been waited for.
+static SERVERS: Mutex<Vec<std::process::Child>> = Mutex::new(Vec::new());
+static REAPER: std::sync::Once = std::sync::Once::new();
+
+/// Waits for `SERVERS` as they end, looking once a second; one whose wait
+/// fails is no longer ours to wait for. One thread for all: a thread a
+/// server made every fork of a caller with thousands up (the benchmarks) copy their
+/// stacks' mappings. Not waitpid(-1): it would take the children other
+/// threads wait for.
+fn reap() {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let mut servers = SERVERS.lock().unwrap();
+        servers.retain_mut(|server| matches!(server.try_wait(), Ok(None)));
+    }
 }

@@ -1115,6 +1115,25 @@ fn stopped_environments_leave_no_zombie() {
     }
 }
 
+/// The servers `served` started are waited for by one thread, not a
+/// thread each: the benchmarks, with thousands up, forked slowly with their stacks.
+/// A thread is named as the one that started it (comm, cut to 15 bytes),
+/// so the threads named as this test's are its own, the reaper perhaps
+/// among them.
+#[test]
+fn servers_are_waited_for_by_one_thread() {
+    let busybox = reference("busybox");
+    let ids: Vec<String> = (0..8).map(|_| started(&busybox)).collect();
+    let ours = fs::read_to_string("/proc/thread-self/comm").unwrap();
+    let tasks = fs::read_dir("/proc/self/task").unwrap();
+    let comms = tasks.filter_map(|t| fs::read_to_string(t.ok()?.path().join("comm")).ok());
+    let named_as_ours = comms.filter(|comm| *comm == ours).count();
+    for id in &ids {
+        pbox(&["stop", id]);
+    }
+    assert!(named_as_ours <= 2, "{named_as_ours} threads of 8 servers");
+}
+
 /// How many of this process's children are zombies (/proc/<pid>/stat's
 /// state, then its parent, after the name's closing parenthesis).
 fn zombie_children() -> usize {
