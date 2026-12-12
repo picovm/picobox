@@ -459,11 +459,22 @@ pub fn statfs(buf: u64) -> Result<u64> {
 /// Reads into each buffer in turn, as far as the data goes; once some is
 /// read, a read that would block ends it (musl's stdio reads so).
 pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    vectored(iov, count, |base, len| read(fd, base, len))
+}
+
+pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    vectored(iov, count, |base, len| write(fd, base, len))
+}
+
+/// Each buffer in turn, as Linux does: a short transfer ends the call (a
+/// socket takes what it can), and an error once some bytes moved is the
+/// next call's (they must not move twice when a blocked call restarts).
+fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
     let mut total = 0;
     for v in user_bytes(iov, count as usize * 16).chunks(16) {
         let base = u64::from_le_bytes(v[..8].try_into().unwrap());
         let len = u64::from_le_bytes(v[8..].try_into().unwrap());
-        let n = match read(fd, base, len) {
+        let n = match io(base, len) {
             Err(_) if total > 0 => break,
             r => r?,
         };
@@ -471,16 +482,6 @@ pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
         if n < len {
             break;
         }
-    }
-    Ok(total)
-}
-
-pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
-    let mut total = 0;
-    for v in user_bytes(iov, count as usize * 16).chunks(16) {
-        let base = u64::from_le_bytes(v[..8].try_into().unwrap());
-        let len = u64::from_le_bytes(v[8..].try_into().unwrap());
-        total += write(fd, base, len)?;
     }
     Ok(total)
 }

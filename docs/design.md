@@ -189,7 +189,9 @@ close-on-exec flag. fd 0 is `/dev/null`, or with
 the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 share the console,
 which looks like a pipe, as under `docker run` without `-t`.
-Pipes have unbounded buffers, so writers never block, and writing with no
+`readv` and `writev` take the buffers in turn and stop at a short
+transfer, as Linux does: a socket takes what it can, and the program
+writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
 readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
 is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
