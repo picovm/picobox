@@ -36,12 +36,6 @@ create_exception!(
      `stderr` as far as they came."
 );
 
-/// Linux's MAX_ARG_STRLEN: an argument with its NUL, at most, in an execve.
-const MAX_ARG_STRLEN: usize = 128 << 10;
-
-/// Linux's E2BIG, an argument too long.
-const E2BIG: i32 = 7;
-
 /// A live environment: commands, copies, and its end.
 #[pyclass(frozen, module = "picobox")]
 struct Env {
@@ -155,10 +149,6 @@ impl Env {
         let user = user.unwrap_or_default();
         let vars: Vec<String> =
             env.into_iter().flatten().map(|(k, v)| format!("{k}={v}")).collect();
-        // As the host's execve of `pbox exec` refused it.
-        if argv.iter().chain(&vars).chain([&cwd]).any(|arg| arg.len() >= MAX_ARG_STRLEN) {
-            return Err(PyOSError::new_err((E2BIG, "Argument list too long")));
-        }
         let deadline = limit(timeout)?.and_then(|limit| Instant::now().checked_add(limit));
         let flags = if stat { env::COUNTED } else { 0 };
         let (mut out, mut err) = (Vec::new(), Vec::new());

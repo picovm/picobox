@@ -19,7 +19,7 @@ const FORGED: &str = r#"echo "$(tr '\0' ' ' </proc/1/cmdline)0"; exit 4"#;
 #[test]
 fn each_call_on_a_live_environment() {
     let script = r#"
-import errno, os, sys, time, picobox
+import os, sys, time, picobox
 image, dir, forged, counter = sys.argv[1:]
 journal = os.path.join(dir, "journal")
 env = picobox.run(image, journal=journal)
@@ -45,11 +45,8 @@ assert (r.stdout, r.stderr) == (b"a" * 1500000, b"done\n")
 assert ran(["sh", "-c", 'echo "$A $B"'], env={"A": "1", "B": "two"}).stdout == b"1 two\n"
 r = ran(["sh", "-c", "id -u; id -g; echo $HOME"], user="1000:1000")
 assert r.stdout == b"1000\n1000\n/\n", r
-try:
-    env.exec(["echo", "x" * (128 << 10)])
-    raise AssertionError("an argument of 128 KiB ran")
-except OSError as e:
-    assert e.errno == errno.E2BIG, e
+# The guest's execve refuses an argument of 128 KiB (E2BIG): exit code 126.
+assert env.exec(["echo", "x" * (128 << 10)]).exit_code == 126
 assert at == sorted(set(at)), at
 
 copy = env.branch()
