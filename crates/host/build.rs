@@ -9,8 +9,13 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
+include!("sources.rs");
+
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Read when run, not built in with env!: cargo shares this script's
+    // binary and its run among the trees building into one target dir
+    // (the instruction count's base checkout and this tree, under CARGO_TARGET_DIR).
+    let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     // KERNOOK_PROFILE=1: a kernel for `nook run --profile`'s call chains
     // and lines (the measurements): frame pointers, and debug info for
     // the profiler's lines and inlined functions.
@@ -89,7 +94,10 @@ fn main() {
     std::fs::write(&written, flat).unwrap();
     std::fs::rename(&written, &kernel).unwrap();
     println!("cargo:rustc-env=KERNOOK_KERNEL={}", kernel.display());
-    for path in ["crates/kernel", "crates/abi", "crates/image", "Cargo.toml", "Cargo.lock"] {
-        println!("cargo:rerun-if-changed={}", root.join(path).display());
+    println!("cargo:rustc-env=KERNOOK_SOURCES={}", sources_hash(&root));
+    // Absolute, not relative to the package: then a run in another tree
+    // differs in them, and cargo runs this again for this tree.
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={}", root.join(source).display());
     }
 }

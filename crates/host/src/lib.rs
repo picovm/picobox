@@ -40,3 +40,17 @@ pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> 
 pub fn start(layers: &[Mmap], header: &journal::Header, log: Log) -> Result<Vm, Box<dyn Error>> {
     boot(layers, &header.run, header.log.max(log))
 }
+
+#[cfg(test)]
+mod kernel {
+    include!("../sources.rs");
+
+    /// Cargo may keep a kernel built from other sources (another tree's,
+    /// in a shared target dir): the tree is the test's directory's, not
+    /// the one env! built in.
+    #[test]
+    fn built_from_this_tree() {
+        let now = sources_hash(std::path::Path::new("../..")).to_string();
+        assert_eq!(env!("KERNOOK_SOURCES"), now, "the kernel embedded is stale");
+    }
+}
