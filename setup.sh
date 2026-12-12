@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 . bench/scripts/common.sh # apt_install
 
 missing=
-command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker; brings objcopy (crates/host/build.rs)
+command -v cc >/dev/null || missing="$missing gcc" # drives Rust's linker
 command -v curl >/dev/null || missing="$missing curl"
 apt_install $missing
 

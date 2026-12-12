@@ -276,6 +276,7 @@ dependencies = [
  "kernook-image",
  "kernook-vmm",
  "libc",
+ "linux-raw-sys",
  "ring",
  "serde_json",
  "tar",

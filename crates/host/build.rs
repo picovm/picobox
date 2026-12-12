@@ -4,6 +4,7 @@
 //! ELF, kept for its symbols (the benchmark harness's profiler), beside the flat binary
 //! nook embeds, copied from it, so that the two match by construction.
 
+use linux_raw_sys::elf_uapi::{SHF_ALLOC, SHT_NOBITS, elf64_hdr, elf64_shdr};
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -63,12 +64,29 @@ fn main() {
     assert!(cargo.status().unwrap().success(), "building the kernel");
     let elf = dir.join("x86_64-unknown-none").join(profile).join("kernook-kernel");
     let kernel = elf.with_extension("bin");
-    // Written aside, then renamed: objcopy rewrites its output in place, and
-    // another build of this crate (test.sh's clippy beside its build) may be
-    // reading the flat binary into its nook meanwhile.
+    // The flat binary, as `objcopy -O binary` writes it: each section loaded
+    // with bytes in the file at its address less the first's, gaps zeroed.
+    let image = std::fs::read(&elf).unwrap();
+    let read = |at: u64| image[at as usize..].as_ptr();
+    let header = unsafe { read(0).cast::<elf64_hdr>().read_unaligned() };
+    let sections: Vec<elf64_shdr> = (0..header.e_shnum as u64)
+        .map(|i| header.e_shoff + i * size_of::<elf64_shdr>() as u64)
+        .map(|at| unsafe { read(at).cast::<elf64_shdr>().read_unaligned() })
+        .filter(|s| s.sh_flags & SHF_ALLOC as u64 != 0 && s.sh_type != SHT_NOBITS && s.sh_size > 0)
+        .collect();
+    let base = sections.iter().map(|s| s.sh_addr).min().unwrap();
+    let mut flat = Vec::new();
+    for s in sections {
+        let (to, from, len) =
+            ((s.sh_addr - base) as usize, s.sh_offset as usize, s.sh_size as usize);
+        flat.resize(flat.len().max(to + len), 0);
+        flat[to..to + len].copy_from_slice(&image[from..from + len]);
+    }
+    // Written aside, then renamed: another build of this crate (test.sh's
+    // clippy beside its build) may be reading the flat binary into its nook
+    // meanwhile.
     let written = elf.with_extension(format!("bin.{}", std::process::id()));
-    let objcopy = Command::new("objcopy").args(["-O", "binary"]).arg(&elf).arg(&written).status();
-    assert!(objcopy.unwrap().success(), "objcopy (binutils) of the kernel's ELF");
+    std::fs::write(&written, flat).unwrap();
     std::fs::rename(&written, &kernel).unwrap();
     println!("cargo:rustc-env=KERNOOK_KERNEL={}", kernel.display());
     for path in ["crates/kernel", "crates/abi", "crates/image", "Cargo.toml", "Cargo.lock"] {
