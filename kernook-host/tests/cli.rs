@@ -950,7 +950,7 @@ fn branch_a_recording() {
     let shown = nook(&["journal", "-v", &journal]);
     let next = shown.lines().find(|l| l.split_whitespace().next() == Some(&one[..]));
     let next: Vec<&str> = next.unwrap().split_whitespace().collect();
-    assert_eq!(next[2..6], ["RECV", "on", "0", "-11"], "{one}: {shown}");
+    assert_eq!(next[2..6], ["READ_STDIN", "on", "0", "-11"], "{one}: {shown}");
     let branch = nook(&["branch", &journal, "--at", &one]);
     let branch = branch.trim();
     let branched = format!("{journal}.{branch}");
