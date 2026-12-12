@@ -11,9 +11,10 @@
 
 use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
+use crate::net::{self, Await};
 use crate::sched;
 use crate::wait::{self, BLOCK, Key, would_block};
-use crate::{Result, net, signal, time, user};
+use crate::{Result, signal, time, user};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -52,7 +53,7 @@ fn poll_fds(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
         // SAFETY: a pollfd is integers alone (an i32 and two i16s).
         let pollfd { fd, events, .. } = unsafe { read_head(p) };
         let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
-        Some((channel, events as u16 as u32))
+        Some(Await { channel, events: events as u16 as u32 })
     };
     net::poll_ready(fds.iter().filter_map(channel));
     let mut found = 0;
@@ -113,7 +114,7 @@ fn select_sets(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Re
         let channel = f.borrow().channel()?;
         let read = if has(&want[0], fd) { POLLIN } else { 0 };
         let write = if has(&want[1], fd) { POLLOUT } else { 0 };
-        Some((channel, read | write))
+        Some(Await { channel, events: read | write })
     };
     let below = |&(fd, _): &(usize, _)| fd < n;
     let wanted = |&(fd, _): &(usize, _)| want.iter().any(|s| has(s, fd));
@@ -232,8 +233,9 @@ struct Interest {
 
 impl Interest {
     /// Its file's host channel, if any, and the events it asks for (`net::poll_ready`).
-    fn channel(&self) -> Option<(Channel, u32)> {
-        Some((self.file.upgrade()?.borrow().channel()?, self.events))
+    fn channel(&self) -> Option<Await> {
+        let channel = self.file.upgrade()?.borrow().channel()?;
+        Some(Await { channel, events: self.events })
     }
 }
 
@@ -255,7 +257,7 @@ impl Epoll {
         // Both events are asked, because a look inside another poll or wait
         // answers its channels again, and a narrower answer there would lose
         // what the outer one asked of a socket in both (its POLLOUT, say).
-        let both = |(id, _)| (id, POLLIN | POLLOUT);
+        let both = |a: Await| Await { events: POLLIN | POLLOUT, ..a };
         net::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
         let mut any = false;
         for interest in set.by_fd.values() {

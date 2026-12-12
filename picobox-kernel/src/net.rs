@@ -552,7 +552,8 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
 
 // ## Waiting
 
-/// A blocked thread's host channel and the POLL* events it waits for.
+/// A host channel and the POLL* events asked of it: by a poll's fd
+/// (`poll_ready`), or by a blocked thread, which waits for them.
 #[derive(Clone, Copy)]
 pub struct Await {
     pub channel: Channel,
@@ -566,13 +567,13 @@ pub struct Await {
 /// (network.md). For an EPOLLET entry, the POLL asks for its edge too. The
 /// calling thread then awaits, for each fd, what that fd asked and the
 /// channel isn't ready for: what it waits on if it blocks (`poll_host`).
-pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
+pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
     // Asked for neither (an error or hangup alone), the host is asked both.
     let wanted = |events| match events & (POLLIN | POLLOUT) {
         0 => POLLIN | POLLOUT,
         wanted => wanted,
     };
-    for (id, events) in channels.clone() {
+    for Await { channel: id, events } in channels.clone() {
         let edge = if events & EPOLLET != 0 { EDGE } else { 0 };
         readiness(id).asked |= wanted(events) | edge;
     }
@@ -585,7 +586,7 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // asked (an fd asking for an error or hangup alone, its socket ready
     // both ways) awaits its next edge rather than nothing, which no POLL
     // waits for.
-    for (id, events) in channels {
+    for Await { channel: id, events } in channels {
         let unready = wanted(events) & !readiness(id).ready;
         wait::await_channel(id, if unready == 0 { EDGE } else { unready });
     }
