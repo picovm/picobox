@@ -403,9 +403,6 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let (socket, _) = socket_of(fd, 0)?;
     let key = (level as u32, name as u32);
     match key {
-        (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => {
-            missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
-        }
         // Harmless: Nagle is off on the host's streams always (respond.rs),
         // a binding is the guest's own whatever SO_REUSEADDR and V6ONLY
         // say (SO_REUSEPORT's shared port isn't there: logged), the host's

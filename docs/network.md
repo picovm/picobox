@@ -200,8 +200,8 @@ the second of a request's two writes waited 40 ms for the first's
 delayed ACK (the measurements), and a program's own options never reach
 the host's socket.
 Options are accepted, changing nothing, but kept, each logged as
-missing once (`setsockopt(level, name)`; `SO_RCVTIMEO` and `SO_SNDTIMEO`
-as a socket's timeouts: a wait has no timeout) but those harmless to
+missing once (`setsockopt(level, name)`, `SO_RCVTIMEO` and `SO_SNDTIMEO`
+among them: a wait has no timeout) but those harmless to
 leave (`TCP_NODELAY`, on always; `SO_REUSEADDR` and `IPV6_V6ONLY`, a
 binding being the guest's own, where `SO_REUSEPORT`'s shared port isn't
 there: logged; `SO_RCVBUF` and `SO_SNDBUF`, the host's buffers sizing

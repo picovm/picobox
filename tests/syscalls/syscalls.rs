@@ -208,8 +208,9 @@ fn enosys() {
         "missing clone flags 0x20000",      // CLONE_NEWNS
         "missing clone flags 0x1000",       // CLONE_PIDFD
         "missing a child's exit signal 0 (SIGCHLD sent)",
-        "missing mremap flags 0x4", // MREMAP_DONTUNMAP
-        "missing a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)",
+        "missing mremap flags 0x4",  // MREMAP_DONTUNMAP
+        "missing setsockopt(1, 20)", // SO_RCVTIMEO
+        "missing setsockopt(1, 21)", // SO_SNDTIMEO
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
