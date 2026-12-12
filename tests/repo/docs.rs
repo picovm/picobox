@@ -2,7 +2,8 @@
 //! path they put in backticks is a file or directory, every Rust item
 //! (`a::b`) is defined, and every source file is named by some doc. What
 //! they say about it is for review to check. Archived documents are not read: it
-//! is history, and names what is gone.
+//! is history, and names what is gone; only its index is, for a row per
+//! plan.
 
 use kernook_tests::root;
 use std::fs;
@@ -120,6 +121,26 @@ fn docs_name_what_exists() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every plan, open or closed (a page
+/// or a directory), has a row in the plan index.
+#[test]
+fn every_plan_has_a_row() {
+    let root = root();
+    let index = fs::read_to_string(root.join("docs/archive/README.md")).unwrap();
+    let mut missing = Vec::new();
+    for dir in ["docs/plans", "docs/archive"] {
+        for entry in fs::read_dir(root.join(dir)).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let Some(rest) = name.strip_prefix('P') else { continue };
+            let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if !number.is_empty() && !index.contains(&format!("| P{number} |")) {
+                missing.push(format!("{dir}/{name}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no row in docs/archive/README.md for {missing:?}");
 }
 
 /// No merge or patch leftover is tracked: 2793a4ff committed a
