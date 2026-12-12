@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// The docs, with their text.
 fn docs() -> Vec<(PathBuf, String)> {
     let root = root();
-    let mut paths = vec![root.join("README.md"), root.join("AGENTS.md")];
+    let mut paths = vec![root.join("README.md"), root.join("AGENTS.md"), root.join("TODO.md")];
     for entry in fs::read_dir(root.join("docs")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "md") {

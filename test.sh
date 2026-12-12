@@ -26,7 +26,7 @@
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or the VMM's net.rs. Harbor's trials of a
+# touches socket.rs, net.rs, or the host's respond.rs. Harbor's trials of a
 # task built by docker (two sharing its image, one cancelled in its build)
 # run on the host's docker and its load: `cargo test --release -p
 # kernook-bench --lib -- --ignored attempts_at_one_task an_image_whose`,
@@ -130,7 +130,8 @@ fi
 finish
 # Then these, with little beside them: their cases race real time (the
 # network's servers, `nook`'s teardown, the benchmark's spin), which load loses
-# more often: network's hung_up still flakes (a known gap, "A flaky test").
+# more often: network's cases still flake (a known gap in
+# the evaluation and tests).
 if on unit; then
 	job unit cargo test --release --lib --bins --test docs --test size --test calls
 	job unit-debug cargo test --lib
