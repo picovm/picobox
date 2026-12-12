@@ -66,6 +66,25 @@ Peak memory (MB, all a run starts, in a cgroup of its own; the least in bold):
 `wl`'s memory includes its own kernel and the VM (about 5 MB) and the
 files a run writes (in memory, as in a tmpfs).
 
+Kernel operations (the benchmarks), each many times in a tiny static
+program (`tests/guest/src/bin/ops.rs`), in `wl` and natively on this host,
+both on one core. Native pays this CPU's Meltdown mitigation (page-table
+isolation, a Xeon E5-2660 v3) on every kernel entry; our kernel needs none:
+
+<!-- benchmark kernel -->
+
+Time per operation (ns; the least in bold):
+
+| | `wl` | native |
+|---|---|---|
+| syscall | **58** | 528 |
+| fork | **7,012** | 69,530 |
+| fault | **1,779** | 2,692 |
+| pipe | **2,360** | 7,354 |
+| futex | **944** | 6,479 |
+
+<!-- /benchmark kernel -->
+
 A live environment's operations (the benchmarks):
 
 <!-- benchmark micro -->

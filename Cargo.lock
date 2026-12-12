@@ -638,8 +638,11 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "worldline-guest-tests",
  "worldline-host",
+ "worldline-image",
  "worldline-tests",
+ "worldline-vmm",
 ]
 
 [[package]]
