@@ -1052,7 +1052,7 @@ pub fn walk<T>(
         } else if end {
             // A lookup's trailing slash wants a directory (`lookup_at` follows
             // then); a name to change leaves it to its call (unlink's and
-            // rename's `no_dir`; the others ignore it, unlike Linux).
+            // rename's `check_trailing_slash`; the others ignore it, unlike Linux).
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }
@@ -1347,7 +1347,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     // Its own copy of the walk, rather than `walk_to`: rm conda's
     // 21,806 unlinks.
     let remove = |w: WalkEnd| {
-        no_dir(&w, slashed)?;
+        check_trailing_slash(&w, slashed)?;
         self::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
     };
     walk_at(dirfd, path, false, remove)?;
@@ -1364,7 +1364,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     // A trailing slash on either name asks a directory of what moves.
     let slashed = old.ends_with(b"/") || new.ends_with(b"/");
     let rename = |from: &WalkEnd| {
-        no_dir(from, slashed)?;
+        check_trailing_slash(from, slashed)?;
         walk_arg(newdirfd, new, |to| self::rename(from, to, noreplace))
     };
     walk_arg(olddirfd, old, rename)?;
@@ -1381,7 +1381,7 @@ fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&WalkEnd) -> Result<T>
 /// ENOTDIR for a name to change that a trailing slash (`slashed`) asks a
 /// directory of but names something else (a link to one too, not
 /// followed), as Linux's: `unlink("file/")` would remove the file.
-fn no_dir(w: &WalkEnd, slashed: bool) -> Result<()> {
+fn check_trailing_slash(w: &WalkEnd, slashed: bool) -> Result<()> {
     // Looked at only with a slash: an unlink from rm -r has none.
     let other = slashed && w.found.as_ref().is_some_and(|f| !f.is_dir());
     if other { Err(ENOTDIR) } else { Ok(()) }
