@@ -2560,7 +2560,7 @@ fn program_image(more: &[Vec<u8>]) -> Vec<u8> {
     let size = manifest.len();
     let blobs = hexes.iter().zip(layers).chain([(&config_hex, config), (hex, manifest)]);
     let files = blobs.map(|(hex, bytes)| (format!("blobs/sha256/{hex}"), bytes));
-    docker_save(&media_type, hex, size, files.collect())
+    docker_save(&media_type, hex, size, &files.collect::<Vec<_>>())
 }
 
 /// A loaded image with a layer its load left a blob (not gzip or ustar
@@ -2588,7 +2588,7 @@ fn docker_save(
     media_type: &serde_json::Value,
     hex: &str,
     size: usize,
-    files: Vec<(String, Vec<u8>)>,
+    files: &[(String, Vec<u8>)],
 ) -> Vec<u8> {
     let descriptor = serde_json::json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": size});
     let index = serde_json::json!({"manifests": [descriptor]}).to_string();
@@ -2622,7 +2622,7 @@ fn a_bad_manifest_fails_the_load() {
     let hex = picobox_host::oci::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let loaded = load(&store, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
+    let loaded = load(&store, "localhost/bad", &docker_save(&media_type, &hex, 2, &files));
     let why = String::from_utf8_lossy(&loaded.stderr);
     assert_eq!(loaded.status.code(), Some(1), "{why}");
     assert!(why.contains("manifest without"), "{why}");
@@ -2644,7 +2644,7 @@ fn a_pinned_load_is_of_its_digest() {
         (format!("blobs/sha256/{hex}"), manifest.clone().into_bytes()),
     ];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
-    let save = docker_save(&media_type, &hex, manifest.len(), files);
+    let save = docker_save(&media_type, &hex, manifest.len(), &files);
     let other = format!("localhost/pinned@sha256:{}", sha256(b"other"));
     let loaded = load(&store, &other, &save);
     let why = String::from_utf8_lossy(&loaded.stderr);

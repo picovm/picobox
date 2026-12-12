@@ -32,7 +32,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let envp = user_strings(envp, &mut room)?;
     // Where the program couldn't be placed, the process is killed with
     // SIGSEGV, as on Linux.
-    let Some(started) = exec(user::path(path)?, argv, envp)? else {
+    let Some(started) = exec(user::path(path)?, argv, &envp)? else {
         task::end_process(SIGSEGV);
         return Ok(0);
     };
@@ -46,7 +46,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
 /// the old program is gone. Returns None if the program can't be loaded
 /// at a point where Linux has already given the old one up (`load_range`),
 /// so the process dies.
-pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<Regs>> {
+pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Option<Regs>> {
     let mut program = program_file(path)?;
     let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
     let mut found = execfn.clone();
@@ -71,8 +71,8 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
         program = program_file(interp)?;
         found = interp.to_vec();
     }
-    let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let elf = parse(&program.file).ok_or(ENOEXEC)?;
+    let interp = |path| parse(&fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
     // Placed before the old space goes. Linux maps past its point of no
     // return, so a segment it can't map kills the process (SIGSEGV). The
@@ -96,7 +96,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     // which maps the libraries; with none, its base is 0.
     let ld_entry = ld.map(|ld| load_elf(&ld, ld_base).0);
     let phnum = elf.header.e_phnum as u64;
-    let sp = build_stack(&argv, &envp, &execfn, entry, phdr, phnum, ld_base);
+    let sp = build_stack(&argv, envp, &execfn, entry, phdr, phnum, ld_base);
     Ok(Some(Regs::new(ld_entry.unwrap_or(entry), sp)))
 }
 
@@ -164,7 +164,7 @@ struct Elf {
 /// can't trip on: its headers are in the file, it has a segment to load,
 /// and its program headers are found in memory (a broken file is ENOEXEC,
 /// not a kernel panic).
-fn parse(vnode: VnodeRef) -> Option<Elf> {
+fn parse(vnode: &VnodeRef) -> Option<Elf> {
     let file = vnode.borrow();
     let Body::File(_) = file.body else { return None };
     let h: elf64_hdr = read(&file, 0);

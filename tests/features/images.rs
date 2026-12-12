@@ -141,7 +141,7 @@ fn busybox_files() {
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
-        names.push(String::from_utf8(name.to_vec()).unwrap() + "\n")
+        names.push(String::from_utf8(name.to_vec()).unwrap() + "\n");
     });
     assert!(names.contains(&"proc\n".into()));
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());

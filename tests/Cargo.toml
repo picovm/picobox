@@ -86,3 +86,5 @@ picobox-syscall-programs = { path = "syscalls/programs", artifact = "bin", targe
 # The Python binding, built as the module features/python.rs imports.
 picobox-py = { path = "../picobox-py", artifact = "cdylib" }
 
+[lints]
+workspace = true

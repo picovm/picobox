@@ -830,7 +830,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "2cd3ffebfe859d98"));
-        assert_eq!((META, digest(&meta).as_str()), (39, "31138f1d37e88eb2"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "d60efc714912f5c5"));
+        assert_eq!((META, digest(&meta).as_str()), (39, "5162c1d74f85eeac"));
     }
 }

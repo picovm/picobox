@@ -210,7 +210,7 @@ pub fn vm_trace(image: &[ImageFile], cmd: &[&str]) -> (Outcome, String) {
     let mut trace = Vec::new();
     let trace_to = Some((picobox_host::Tracing::Lines, &mut trace as &mut dyn io::Write));
     let exit = exited(picobox_host::run_with(&mut vm, &mut host, trace_to, None).unwrap().0);
-    let (outcome, log) = outcome(host.source, exit);
+    let (outcome, log) = outcome(&host.source, exit);
     (outcome, log + &String::from_utf8_lossy(&trace))
 }
 
@@ -223,7 +223,7 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
     let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
     let counter = picobox_host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    (outcome(host.source, exit).0, picobox_host::profile::count(&counter).unwrap())
+    (outcome(&host.source, exit).0, picobox_host::profile::count(&counter).unwrap())
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
@@ -238,7 +238,7 @@ pub fn run_on<H: Responder>(
 ) -> (Outcome, String) {
     let mut vm = picobox_host::boot(image, run, console).unwrap();
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    outcome(finish(host, &exit).unwrap(), exit)
+    outcome(&finish(host, &exit).unwrap(), exit)
 }
 
 /// How a run that wasn't paused ended.
@@ -248,7 +248,7 @@ pub fn exited(ran: Ran) -> Exit {
 }
 
 /// What a run `host` served printed and how it ended, and the kernel's console.
-fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
+fn outcome(host: &Captured, exit: Exit) -> (Outcome, String) {
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.console).into_owned())
 }
@@ -291,7 +291,7 @@ pub fn replay(image: &[ImageFile], journal: &[u8], console: bool) -> (Outcome, S
     let ran = picobox_host::run(&mut vm, &mut replay);
     let ran = ran.unwrap_or_else(|e| panic!("{e}: the journal kept at {}", kept(journal)));
     let exit = exited(ran);
-    let replayed = outcome(replay.finish().unwrap(), exit);
+    let replayed = outcome(&replay.finish().unwrap(), exit);
     note_replayed(&header.run.cmd);
     replayed
 }

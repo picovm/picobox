@@ -91,12 +91,11 @@ extern "C" fn main(sp: *const usize) -> ! {
     let (&flags, payload) = memory.entry[..len].split_first().unwrap();
     let background = flags & BACKGROUND != 0;
     // A foreground entrypoint's variables after its arguments, in `argv`.
-    let (argv, envp) = match background {
-        true => (&mut memory.argv[..], &mut memory.base_env[..]),
-        false => {
-            let (argc, _, _) = command(payload);
-            memory.argv.split_at_mut(argc + 1)
-        }
+    let (argv, envp) = if background {
+        (&mut memory.argv[..], &mut memory.base_env[..])
+    } else {
+        let (argc, _, _) = command(payload);
+        memory.argv.split_at_mut(argc + 1)
     };
     let (cwd, user, envc) = parse(payload, argv, envp);
     // A user not found fails the start, as docker's run (125).

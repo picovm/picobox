@@ -52,7 +52,6 @@ mod time;
 mod user;
 mod wait;
 
-use alloc::vec::Vec;
 use arch::Regs;
 use mm::Fault;
 use picobox_abi::*;
@@ -142,7 +141,7 @@ extern "C" fn kmain() -> ! {
 
     // Our init, pid 1, takes no arguments: CONTROL says what to run.
     let argv = alloc::vec![INIT.to_vec()];
-    let loaded = exec::exec(INIT, argv, Vec::new()).expect("pbox-init missing or not executable");
+    let loaded = exec::exec(INIT, argv, &[]).expect("pbox-init missing or not executable");
     arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }
 

@@ -354,7 +354,7 @@ fn main() -> u64 {
         core::ptr::read_volatile(core::ptr::null::<u64>());
     };
     let divide = || unsafe {
-        core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _)
+        core::arch::asm!("xor ecx, ecx", "div ecx", out("eax") _, out("ecx") _, out("edx") _);
     };
     println!("crashed: signals {} {}", crash(null), crash(divide));
     // A fault in a second thread ends the whole process, the first too.

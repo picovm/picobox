@@ -46,7 +46,7 @@ fn caught(info: *const u32, uc: *mut u64) {
     let mut mxcsr = 0u32;
     let mut control = 0u16;
     unsafe {
-        core::arch::asm!("stmxcsr [{}]", "fnstcw [{}]", in(reg) &mut mxcsr, in(reg) &mut control)
+        core::arch::asm!("stmxcsr [{}]", "fnstcw [{}]", in(reg) &mut mxcsr, in(reg) &mut control);
     };
     FRESH.store((mxcsr == 0x1f80 && control == 0x037f) as i64, SeqCst);
     let code = unsafe { info.add(2).read() } as i32;

@@ -13,3 +13,6 @@ kvm-bindings.workspace = true
 kvm-ioctls = "0.25.1"
 libc = "0.2"
 picobox-abi.workspace = true
+
+[lints]
+workspace = true

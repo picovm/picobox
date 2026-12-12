@@ -72,6 +72,7 @@ pub fn name(nr: u64) -> String {
 
 /// What a trace writes: a line per syscall, or, at the run's end, a
 /// count and the instructions per syscall (`pbox run --trace=summary`).
+#[derive(Clone, Copy)]
 pub enum Tracing {
     Lines,
     Summary,

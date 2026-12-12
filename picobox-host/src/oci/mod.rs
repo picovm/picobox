@@ -344,10 +344,10 @@ mod tests {
                 let data = &data;
                 s.spawn(move || {
                     let name_it = |m: &mut Vec<(String, String)>| {
-                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), &hex(i))
+                        name(m, &qualified(&format!("busybox:{i}")).unwrap(), &hex(i));
                     };
                     let _lock = lock_names(data).unwrap();
-                    edit_names(data, name_it).unwrap()
+                    edit_names(data, name_it).unwrap();
                 });
             }
         });

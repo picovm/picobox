@@ -28,7 +28,7 @@ fn main() -> u64 {
     let rdtscp = || {
         let (lo, hi, cpu): (u32, u32, u32);
         unsafe {
-            core::arch::asm!("rdtscp", out("eax") lo, out("edx") hi, inout("ecx") u32::MAX => cpu)
+            core::arch::asm!("rdtscp", out("eax") lo, out("edx") hi, inout("ecx") u32::MAX => cpu);
         };
         ((hi as u64) << 32 | lo as u64, cpu)
     };
@@ -42,7 +42,7 @@ fn main() -> u64 {
     let carry: u8;
     unsafe {
         core::arch::asm!("clc", "rdtscp", "setc {}", out(reg_byte) carry,
-            out("eax") _, out("edx") _, out("ecx") _)
+            out("eax") _, out("edx") _, out("ecx") _);
     };
     guest::println!("rdtscp leaves the carry flag: {}", carry == 0);
     // Virtual time: within a millisecond of the monotonic clock, as the

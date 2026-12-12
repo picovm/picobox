@@ -21,6 +21,7 @@ use linux_raw_sys::elf_uapi::{PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD};
 guest::entry!(main);
 
 /// A PT_LOAD: its address, its sizes in the file and in memory, and flags.
+#[derive(Clone, Copy)]
 struct Load(u64, u64, u64, u32);
 
 const HEADERS: usize = 64 + 2 * 56;

@@ -195,6 +195,7 @@ pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
 
 // ## The working directory, root, and umask
 
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn umask(mask: u64) -> Result<u64> {
     let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
     Ok(old as u64)

@@ -125,17 +125,13 @@ impl<W: Write> Writer<'_, W> {
     /// rename or a move: NODUMP keeps, so the dump has none of it), a
     /// directory with what is in it (`todo`).
     fn directory(&mut self, path: &str, ino: u32, below: Option<u32>) -> io::Result<()> {
-        let names: Vec<Named> = match self.changed.get(path) {
-            Some(names) => names.clone(),
-            None => {
-                let meta = &self.base.meta;
-                let children = meta.children(&meta.inodes[ino as usize]);
-                let name = |e| String::from_utf8_lossy(meta.name(e)).into_owned();
-                children
-                    .iter()
-                    .map(|e| Named { name: name(e), ino: e.ino(), nodump: true })
-                    .collect()
-            }
+        let names: Vec<Named> = if let Some(names) = self.changed.get(path) {
+            names.clone()
+        } else {
+            let meta = &self.base.meta;
+            let children = meta.children(&meta.inodes[ino as usize]);
+            let name = |e| String::from_utf8_lossy(meta.name(e)).into_owned();
+            children.iter().map(|e| Named { name: name(e), ino: e.ino(), nodump: true }).collect()
         };
         if let Some(below) = below {
             let meta = &self.base.meta;
@@ -687,6 +683,7 @@ mod tests {
         Dump(Vec::new())
     }
 
+    #[expect(clippy::unnecessary_wraps, reason = "an expected read, as `read` returns it")]
     fn some(data: &[u8]) -> Option<Vec<u8>> {
         Some(data.to_vec())
     }

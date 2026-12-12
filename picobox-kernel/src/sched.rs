@@ -93,22 +93,19 @@ const YIELD_WAIT: u64 = 1_000_000;
 /// go on, it yielded, or its slice is up. In those cases this calls
 /// `reschedule`, and `signal::deliver` for the thread that runs next.
 pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
-    let t = match ret {
-        Err(BLOCK) => {
-            regs.rewind_syscall();
-            wait::begin()
-        }
-        _ => {
-            let t = current();
-            wait::end(t);
-            regs.set_result(ret);
-            t.reset_waits();
-            // The syscall is done, so its time is charged once, however
-            // many tries it took.
-            time::advance_clock();
-            SCHED.syscalls.update(|n| n + 1);
-            t
-        }
+    let t = if let Err(BLOCK) = ret {
+        regs.rewind_syscall();
+        wait::begin()
+    } else {
+        let t = current();
+        wait::end(t);
+        regs.set_result(ret);
+        t.reset_waits();
+        // The syscall is done, so its time is charged once, however
+        // many tries it took.
+        time::advance_clock();
+        SCHED.syscalls.update(|n| n + 1);
+        t
     };
     if !t.is_ready() || SCHED.yielded.get() || switch_due(t) {
         reschedule(regs);
@@ -189,6 +186,7 @@ pub(crate) fn yield_now() {
     SCHED.yielded.set(true);
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn sched_yield() -> Result<u64> {
     yield_now();
     Ok(0)

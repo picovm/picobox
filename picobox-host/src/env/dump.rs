@@ -101,7 +101,7 @@ impl Env {
         let mut skipped = Vec::new();
         pack(&local, name.as_bytes(), &mut stream, &mut skipped)?;
         self.load(dir, user, stream)?;
-        none_skipped(skipped)
+        none_skipped(&skipped)
     }
 
     /// The environment's `path` copied out to the host's `local` (`dump
@@ -236,7 +236,7 @@ fn pack(
 }
 
 /// An error naming what a copy `skipped`, if anything.
-fn none_skipped(skipped: Vec<String>) -> Result<(), Box<dyn Error>> {
+fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
     if skipped.is_empty() {
         return Ok(());
     }
@@ -297,7 +297,7 @@ pub(crate) fn unpack(stream: impl Read, path: &str, dest: &Path) -> Result<(), B
         File::open(&dir)?.set_modified(mtime)?;
         fs::set_permissions(dir, mode)?;
     }
-    none_skipped(skipped)
+    none_skipped(&skipped)
 }
 
 /// Whether `path` is a directory itself, not a symlink to one.

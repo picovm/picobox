@@ -58,7 +58,7 @@ impl Responder for Counting<'_> {
         match channel {
             Channel::STDOUT => {
                 self.calls.first_output.get_or_insert_with(Instant::now);
-                self.calls.stdout += bytes.len() as u64
+                self.calls.stdout += bytes.len() as u64;
             }
             Channel::STDERR => self.calls.stderr += bytes.len() as u64,
             _ => {}

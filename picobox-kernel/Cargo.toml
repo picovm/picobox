@@ -17,3 +17,6 @@ picobox-abi.workspace = true
 
 [build-dependencies]
 picobox-abi.workspace = true
+
+[lints]
+workspace = true

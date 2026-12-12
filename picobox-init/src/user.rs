@@ -39,16 +39,13 @@ pub fn find(spec: &[u8], buf: &mut [u8]) -> Result<User, ()> {
     let name = if name.is_empty() { b"0" } else { name };
     let mut user = User { uid: 0, gid: 0, home: [0; HOME_VAR] };
     // name:password:uid:gid:gecos:home:shell
-    let home = match entry(c"/etc/passwd", name, buf) {
-        Some((uid, fields)) => {
-            user.uid = uid;
-            user.gid = number(fields[3]).unwrap_or(0);
-            fields[5]
-        }
-        None => {
-            user.uid = number(name).ok_or_else(|| unknown(b"user ", name, b"passwd"))?;
-            b"/"
-        }
+    let home = if let Some((uid, fields)) = entry(c"/etc/passwd", name, buf) {
+        user.uid = uid;
+        user.gid = number(fields[3]).unwrap_or(0);
+        fields[5]
+    } else {
+        user.uid = number(name).ok_or_else(|| unknown(b"user ", name, b"passwd"))?;
+        b"/"
     };
     let home = if home.len() < PATH_MAX as usize { home } else { b"/" };
     user.home[..HOME_NAME.len()].copy_from_slice(HOME_NAME);

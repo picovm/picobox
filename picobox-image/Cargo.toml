@@ -16,3 +16,6 @@ std = ["dep:serde"]
 
 [lib]
 doctest = false
+
+[lints]
+workspace = true

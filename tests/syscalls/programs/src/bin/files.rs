@@ -33,7 +33,12 @@ fn show_stat(path: &core::ffi::CStr, flags: u32) {
     match guest::stat(path, flags) {
         Ok(st) if st.st_mode & S_IFMT == S_IFDIR => println!("{path:?}: dir"),
         Ok(st) => {
-            println!("{path:?}: {} {:o} size {}", kind(st.st_mode), st.st_mode & 0o7777, st.st_size)
+            println!(
+                "{path:?}: {} {:o} size {}",
+                kind(st.st_mode),
+                st.st_mode & 0o7777,
+                st.st_size
+            );
         }
         Err(e) => println!("{path:?}: error {}", -e),
     }

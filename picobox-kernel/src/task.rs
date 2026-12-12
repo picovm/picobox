@@ -344,6 +344,7 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
 }
 
 /// exit: the thread ends, and its process with its last thread.
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
@@ -364,6 +365,7 @@ pub fn exit(code: u64) -> Result<u64> {
 }
 
 /// exit_group: every thread ends, and so the process.
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn exit_group(code: u64) -> Result<u64> {
     end_process(exited_with(code));
     Ok(0)
@@ -555,6 +557,7 @@ pub(crate) fn child_info(ChildExit { pid, uid, status }: ChildExit) -> [u64; 4] 
 
 // ## Ids and groups
 
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn set_tid_address(addr: u64) -> Result<u64> {
     current().clear_child_tid = addr;
     Ok(current().tid as u64)
@@ -726,6 +729,7 @@ pub struct Cred {
 }
 
 /// Which ids a syscall takes: the user's or the group's.
+#[derive(Clone, Copy)]
 pub enum IdKind {
     User,
     Group,

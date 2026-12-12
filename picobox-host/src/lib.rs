@@ -306,7 +306,7 @@ pub fn run_with(
         match ran {
             Ok(Ran::Debug { pc, dr6 }) if let Some(trace) = &mut trace => {
                 if let Some(at) = profile::debugged(vm, pc, dr6)? {
-                    trace.hit(vm, at, host.calls.responses as usize)?
+                    trace.hit(vm, at, host.calls.responses as usize)?;
                 }
             }
             Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,

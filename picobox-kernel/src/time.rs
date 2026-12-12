@@ -228,6 +228,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
 }
 
 /// alarm: returns the seconds left on the previous timer, rounded up.
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn alarm(secs: u64) -> Result<u64> {
     let pid = process().pid;
     let left = alarm_left(pid);

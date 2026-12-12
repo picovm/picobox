@@ -26,7 +26,7 @@ pub fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 
     let ret: u64;
     unsafe {
         asm!("syscall", inlateout("rax") nr as u64 => ret, in("rdi") a, in("rsi") b, in("rdx") c,
-             in("r10") d, in("r8") e, in("r9") f, lateout("rcx") _, lateout("r11") _)
+             in("r10") d, in("r8") e, in("r9") f, lateout("rcx") _, lateout("r11") _);
     };
     ret as i64
 }

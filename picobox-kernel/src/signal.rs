@@ -425,6 +425,7 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// state), whatever its software bytes say. An area that xrstor would
 /// fault on ends the process with SIGSEGV, as on Linux (which takes a
 /// misaligned one too).
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let uc = regs.rsp; // the handler returned, so sp is at uc
     let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {

@@ -139,7 +139,7 @@ pub fn layer_from(
         let ns = i64::try_from(header.mtime()?).ok().and_then(|secs| secs.checked_mul(SEC));
         let mtime = ns.ok_or("an mtime past 2262")?;
         let ty = header.entry_type();
-        let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
+        let link = entry.link_name_bytes().map_or_default(|t| t.into_owned());
         let link = String::from_utf8(link).map_err(|_| format!("non-UTF-8 link at {path}"))?;
         let kind = match ty {
             tar::EntryType::Regular | tar::EntryType::Continuous => builder.file(&mut entry)?,
@@ -391,7 +391,7 @@ mod tests {
         fn entries(&self, dir: &Merged) -> Vec<(String, Merged)> {
             let mut entries = Vec::new();
             merge(&self.layers(), &dir.sources, |name, m| {
-                entries.push((String::from_utf8(name.to_vec()).unwrap(), m))
+                entries.push((String::from_utf8(name.to_vec()).unwrap(), m));
             });
             entries
         }

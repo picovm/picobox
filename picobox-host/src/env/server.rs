@@ -201,6 +201,7 @@ impl Server {
     /// A line of what it runs (`doing_of`), in one write; one that fails
     /// to be written is lost: what it says is for people (`pbox ps
     /// --json`).
+    #[expect(clippy::needless_pass_by_value, reason = "its callers write the line in place")]
     fn note(&mut self, line: Value) {
         if let Some(doing) = &mut self.doing {
             let _ = doing.write_all(format!("{line}\n").as_bytes());
@@ -562,6 +563,7 @@ fn forked(copies: u32) -> bool {
 
 /// Exit once a server or a forked child is done: never returning into
 /// the caller's code.
+#[expect(clippy::needless_pass_by_value, reason = "it ends the process with `done`")]
 pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
     process::exit(if done.is_err() { 1 } else { 0 })
 }
@@ -576,14 +578,14 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 /// (`Stderr`), and removes the file `Taken` named, as it does whenever
 /// no `Written` comes.
 fn write_checkpoint(
-    snapshot: picobox_vmm::Snapshot,
+    snapshot: &picobox_vmm::Snapshot,
     host: Served,
     mut client: UnixStream,
     name: &[u8],
 ) -> Result<(), Box<dyn Error>> {
     // Never dropped: its socket and journal are the snapshot's.
     let host = mem::ManuallyDrop::new(host);
-    let written = checkpoint_beside(&snapshot, &host, &mut client, name);
+    let written = checkpoint_beside(snapshot, &host, &mut client, name);
     if let Err(e) = &written {
         let _ = client.write_all(&message(Reply::Stderr as u8, e.to_string().as_bytes()));
     }
@@ -771,7 +773,7 @@ pub(super) fn serve_snapshot(
             Ask::Branch(copies) => copies,
             Ask::Checkpoint(name) => {
                 if forked(1) {
-                    exit(write_checkpoint(snapshot, host, client, &name))
+                    exit(write_checkpoint(&snapshot, host, client, &name))
                 }
                 continue;
             }

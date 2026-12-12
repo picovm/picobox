@@ -113,6 +113,7 @@ fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
 }
 
 #[pymethods]
+#[expect(clippy::needless_pass_by_value, reason = "pyo3 hands methods their arguments owned")]
 impl Env {
     /// The live environment `name`, started elsewhere (`pbox run -d`).
     #[staticmethod]
@@ -560,7 +561,7 @@ fn exec(
     let deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
     let ran = env.exec(cwd, user, argv, vars, flags, deadline, stdin, &mut out, &mut err);
     if ran.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::TimedOut) {
-        let threads = server.map(threads).unwrap_or_default();
+        let threads = server.map_or_default(threads);
         let _ = env.stop();
         return (Err(io::Error::new(io::ErrorKind::TimedOut, threads)), out, err);
     }

@@ -1120,6 +1120,7 @@ fn close_with_reset(conn: TcpStream) {
     let len = size_of::<libc::linger>() as libc::socklen_t;
     let (level, name, value) = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
     assert_eq!(unsafe { libc::setsockopt(conn.as_raw_fd(), level, name, value, len) }, 0);
+    drop(conn);
 }
 
 /// A connection to the guest's listener on `port`, once it listens on

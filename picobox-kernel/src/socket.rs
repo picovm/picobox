@@ -254,29 +254,27 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let s = &mut *socket.borrow_mut();
     let State::Listening { queue, host, .. } = &mut s.state else { return Err(EINVAL) };
     wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
-    let conn = match queue.pop_front() {
-        Some(conn) => conn,
-        None => {
-            let accepted = host.as_ref().ok_or(would_block(nonblock))?.accept();
-            // A branch's copy: the host's listener is gone, the guest's stays.
-            if matches!(accepted, Err(ECONNRESET)) {
-                *host = None;
-            }
-            let none_yet =
-                |e| if matches!(e, EAGAIN | ECONNRESET) { would_block(nonblock) } else { e };
-            let (channel, peer) = accepted.map_err(none_yet)?;
-            // An IPv6 socket's IPv4 peer is IPv4-mapped, as Linux gives it.
-            let peer = match peer {
-                SocketAddr::V4(v4) if s.family == AF_INET6 => {
-                    SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
-                }
-                _ => peer,
-            };
-            let state = State::Host(Inet::Connected(channel, peer));
-            let mut conn = Socket::new(s.ty, s.family, state, crate::fs::new_ino());
-            conn.local = s.local.clone();
-            Rc::new(RefCell::new(conn))
+    let conn = if let Some(conn) = queue.pop_front() {
+        conn
+    } else {
+        let accepted = host.as_ref().ok_or(would_block(nonblock))?.accept();
+        // A branch's copy: the host's listener is gone, the guest's stays.
+        if matches!(accepted, Err(ECONNRESET)) {
+            *host = None;
         }
+        let none_yet = |e| if matches!(e, EAGAIN | ECONNRESET) { would_block(nonblock) } else { e };
+        let (channel, peer) = accepted.map_err(none_yet)?;
+        // An IPv6 socket's IPv4 peer is IPv4-mapped, as Linux gives it.
+        let peer = match peer {
+            SocketAddr::V4(v4) if s.family == AF_INET6 => {
+                SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
+            }
+            _ => peer,
+        };
+        let state = State::Host(Inet::Connected(channel, peer));
+        let mut conn = Socket::new(s.ty, s.family, state, crate::fs::new_ino());
+        conn.local = s.local.clone();
+        Rc::new(RefCell::new(conn))
     };
     wait::wake(wait::Key::Room(s.ino)); // room for a connect
     if addr != 0 {
@@ -388,7 +386,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let socket = socket_of(fd)?;
     let s = socket.borrow();
-    let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer()));
+    let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer().as_ref()));
     user::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
@@ -552,7 +550,7 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock, s.ino),
-        State::Fixed(channel) => output(*channel, bytes),
+        State::Fixed(channel) => Ok(output(*channel, bytes)),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
@@ -561,11 +559,11 @@ pub fn send(
 /// Send bytes out on a VMM channel from boot, all of them taken, a SEND at
 /// a time, with none after a SEND that absorbed a fault (a huge buffer
 /// over a gap would go out as zeros without end).
-fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
+fn output(channel: Channel, bytes: &[u8]) -> u64 {
     for chunk in bytes.chunks(MAX_SEND).take_while(|_| !user::absorbed()) {
         crate::hypercall::output(channel, chunk);
     }
-    Ok(bytes.len() as u64)
+    bytes.len() as u64
 }
 
 /// A receive: the bytes, who sent them, and what came with them. A peek
@@ -859,7 +857,7 @@ fn connect_inside(
             Some(Addr::Inet(local))
                 if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() =>
             {
-                local.set_ip(to.ip())
+                local.set_ip(to.ip());
             }
             _ => {}
         }
@@ -1340,7 +1338,7 @@ fn any_ip(family: u32) -> SocketAddr {
 /// form of its peer's address, if any. So an IPv6 socket connected to an
 /// IPv4 address (a sockaddr_in, or a mapped one) has an IPv4-mapped name
 /// (glibc's getaddrinfo asserts it, sorting addresses).
-fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
+fn unbound_name(family: u32, peer: Option<&Addr>) -> Addr {
     let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
     match family {
         AF_UNIX => Addr::Unnamed,

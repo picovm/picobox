@@ -84,7 +84,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             match i.keyword.as_str() {
                 "ARG" => {
                     let words = words(&i.args, &globals)?;
-                    declare(&mut globals, &given, &HashMap::new(), &words)
+                    declare(&mut globals, &given, &HashMap::new(), &words);
                 }
                 "FROM" => break i,
                 _ => return Err(at(i, "before FROM".into()).into()),
@@ -332,7 +332,7 @@ impl Building<'_> {
         let config = &mut self.image.config["config"];
         match i.keyword.as_str() {
             "ARG" => declare(&mut self.args, &self.given, &self.globals, &words(args, &vars)?),
-            "RUN" => return self.run(i.line, args, vars),
+            "RUN" => return self.run(i.line, args, &vars),
             "COPY" => return self.copy(i.line, &words(args, &vars)?),
             "ENV" => {
                 for word in words(args, &vars)? {
@@ -400,7 +400,7 @@ impl Building<'_> {
         &mut self,
         line: usize,
         args: &str,
-        vars: HashMap<String, String>,
+        vars: &HashMap<String, String>,
     ) -> Result<(), Box<dyn Error>> {
         if args.starts_with("--") {
             return Err("RUN's flags (--mount) are not supported".into());
@@ -416,13 +416,12 @@ impl Building<'_> {
         let journal = beside("journal");
         let cached = store::step_cache(self.data).join(&key);
         let hit = self.cached(&cached, &journal)?;
-        let (at, layer) = match hit {
-            Some(hit) => hit,
-            None => {
-                let (at, layer) = self.live(&argv, &vars, &journal)?;
-                remember(&cached, &format!("{at} {} {}", layer.0, layer.1), Some(&journal))?;
-                (at, layer)
-            }
+        let (at, layer) = if let Some(hit) = hit {
+            hit
+        } else {
+            let (at, layer) = self.live(&argv, &vars, &journal)?;
+            remember(&cached, &format!("{at} {} {}", layer.0, layer.1), Some(&journal))?;
+            (at, layer)
         };
         self.runs.push(format!("{at} {} {line}.journal\n", layer.0));
         self.push(layer)
@@ -569,8 +568,7 @@ impl Building<'_> {
                 meta.walk(ROOT, real.join("/").as_bytes())
             };
             let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
-            let children =
-                dir.map(|dir| meta.children(&meta.inodes[dir as usize])).unwrap_or_default();
+            let children = dir.map_or_default(|dir| meta.children(&meta.inodes[dir as usize]));
             let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
             let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
                 real.push(name);
@@ -638,18 +636,14 @@ impl Building<'_> {
         if let Some(path) = paths.iter().find(|path| through_ours(path)) {
             return Err(format!("/{path}: through pbox's own files, not supported").into());
         }
-        let hex = match from.parse::<usize>() {
-            Ok(n) => {
-                let stage =
-                    self.stages.get(n).ok_or(format!("--from={n}: not an earlier stage"))?;
-                stage.hex.clone()
-            }
-            Err(_) => {
-                let named = self.stages.iter().find(|s| s.name == Some(from.to_lowercase()));
-                match named {
-                    Some(stage) => stage.hex.clone(),
-                    None => self.resolved(line, from)?,
-                }
+        let hex = if let Ok(n) = from.parse::<usize>() {
+            let stage = self.stages.get(n).ok_or(format!("--from={n}: not an earlier stage"))?;
+            stage.hex.clone()
+        } else {
+            let named = self.stages.iter().find(|s| s.name == Some(from.to_lowercase()));
+            match named {
+                Some(stage) => stage.hex.clone(),
+                None => self.resolved(line, from)?,
             }
         };
         let image = store::layers(self.data, &hex)?;

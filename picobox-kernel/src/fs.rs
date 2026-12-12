@@ -795,12 +795,11 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
         n.stat.nlink += 1;
     }
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
-    match dirent {
-        Some(at) => d.set_gone(at as usize, false),
-        None => {
-            let added = &mut d.changes.get_or_insert_default().added;
-            added.insert((key(bytes), bytes.into()), vnode);
-        }
+    if let Some(at) = dirent {
+        d.set_gone(at as usize, false);
+    } else {
+        let added = &mut d.changes.get_or_insert_default().added;
+        added.insert((key(bytes), bytes.into()), vnode);
     }
 }
 
@@ -813,12 +812,11 @@ fn unname(dir: &VnodeRef, name: &[u8], spot: Option<u32>, is_dir: bool) {
         n.stat.nlink -= 1;
     }
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
-    match spot {
-        Some(at) => d.set_gone(at as usize, true),
-        None => {
-            let added = &mut d.changes.as_mut().unwrap().added;
-            added.remove(as_named(&(key(name), name)));
-        }
+    if let Some(at) = spot {
+        d.set_gone(at as usize, true);
+    } else {
+        let added = &mut d.changes.as_mut().unwrap().added;
+        added.remove(as_named(&(key(name), name)));
     }
 }
 
@@ -1020,6 +1018,7 @@ fn found_of(w: WalkEnd) -> Result<VnodeRef> {
 
 /// A walk's end but its name, which, no symlink at the end followed, is
 /// the path's own (`last_name`).
+#[expect(clippy::unnecessary_wraps, reason = "a walk's `last`, whose shape the walk sets")]
 fn without_name(w: WalkEnd) -> Result<WalkEnd<'static>> {
     Ok(WalkEnd { name: &[], dir: w.dir, spot: w.spot, found: w.found })
 }
@@ -1271,20 +1270,20 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
         0 => vnode_of_fd(dirfd)?,
         _ => vnode_at(dirfd, path, flags)?,
     };
-    set_mtime(vnode, times, |t: timespec| (t.tv_sec, t.tv_nsec))
+    set_mtime(&vnode, times, |t: timespec| (t.tv_sec, t.tv_nsec))
 }
 
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
     let vnode = lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
-    set_mtime(vnode, times, |t: timeval| (t.tv_sec, t.tv_usec.saturating_mul(1000)))
+    set_mtime(&vnode, times, |t: timeval| (t.tv_sec, t.tv_usec.saturating_mul(1000)))
 }
 
 /// utimensat's and utimes's setter: `times` is two `T`s, access then
 /// modification, each seconds and nanoseconds by `modified`, or NULL for
 /// now.
-fn set_mtime<T>(vnode: VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64)) -> Result<u64> {
+fn set_mtime<T>(vnode: &VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64)) -> Result<u64> {
     // The second: modification. Past the address space's top it wraps,
     // to no address here (EFAULT), not "no times".
     let second = times.wrapping_add(size_of::<T>() as u64);
@@ -1292,7 +1291,7 @@ fn set_mtime<T>(vnode: VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64))
         0 => (0, UTIME_NOW as i64),
         _ => modified(user::read_struct(second)?),
     };
-    let mut n = pin_mut(&vnode);
+    let mut n = pin_mut(vnode);
     // On the whole i64: one past 32 bits is no UTIME_* (Linux's EINVAL,
     // taken here).
     match nsec {
@@ -1316,6 +1315,7 @@ pub fn chmod(vnode: &VnodeRef, mode: u64) -> Result<u64> {
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn chown(vnode: &VnodeRef, uid: u64, gid: u64) -> Result<u64> {
     let mut n = pin_mut(vnode);
     let mut perm = n.perm();

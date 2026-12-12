@@ -254,6 +254,7 @@ fn covered(addr: u64, len: u64, prot: u32) -> bool {
 
 // ## The mapping syscalls
 
+#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
 pub fn brk(addr: u64) -> Result<u64> {
     let mm = mm();
     let old = mm.brk.next_multiple_of(PAGE);

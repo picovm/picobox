@@ -279,7 +279,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
     let mine = pid == task::process().pid;
     let (mode, body) = match name {
         b"exe" => {
-            let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
+            let exe = space.map_or_default(|s| fs::program_path(&s.exe));
             (S_IFLNK | 0o777, Body::Symlink(exe.into()))
         }
         b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcNode::Maps)),
@@ -298,7 +298,7 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
     // Linux keeps the first's; none once all have).
     let first = task::threads_of(pid).find(|t| t.tid == pid);
     let thread = first.or_else(|| task::threads_of(pid).next());
-    let comm = thread.map(|t| t.comm).unwrap_or_default();
+    let comm = thread.map_or_default(|t| t.comm);
     let comm = comm.split(|&b| b == 0).next().unwrap();
     let comm = core::str::from_utf8(comm).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).

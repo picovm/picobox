@@ -369,11 +369,11 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(opened(vnode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
+    install(open_file(opened(&vnode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
 }
 
 /// The backing an open of `vnode` with `flags` makes.
-fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
+fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
@@ -383,7 +383,7 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
         return Ok(Backing::Pty(crate::pty::open_master()?));
     }
     let writable = flags & O_ACCMODE != O_RDONLY;
-    let dir = fs::is_dir(&vnode);
+    let dir = fs::is_dir(vnode);
     let mut n = vnode.borrow_mut();
     Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
