@@ -285,7 +285,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix inet badptr ignored spin procpid waitmask);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 avx select signals unix inet badptr ignored bitset spin procpid waitmask);
 
 /// epoll.rs, given a host server's port: each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds
