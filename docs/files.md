@@ -168,7 +168,8 @@ lists no entries, but a live thread's `TID` is there, an empty directory
 (`proc::is_thread`; Chrome's sandbox waits for a stopped thread's to
 go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
 SSE3's, `pni` (`fs.rs`; Debian's chromium launcher won't start
-without it). `/proc/self/maps`, opened, is a file made then from the
+without it); `/proc/version` is uname's (LibreOffice's launcher takes
+/proc for not mounted without it). `/proc/self/maps`, opened, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose first name is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero

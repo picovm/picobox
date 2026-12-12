@@ -263,6 +263,11 @@ pub fn init() {
     // chromium launcher won't start.
     cpuinfo.write(0, b"processor\t: 0\nflags\t\t: pni\n\n").unwrap();
     insert(&proc, b"cpuinfo", S_IFREG | 0o444, Kind::File(cpuinfo)).unwrap();
+    // As uname says; LibreOffice's launcher takes /proc for not mounted
+    // without it.
+    let mut version = Data::default();
+    version.write(0, b"Linux version 6.8.0 #1 SMP\n").unwrap();
+    insert(&proc, b"version", S_IFREG | 0o444, Kind::File(version)).unwrap();
     for (name, to) in [
         (&b"fd"[..], &b"/proc/self/fd"[..]),
         (b"stdin", b"/proc/self/fd/0"),
