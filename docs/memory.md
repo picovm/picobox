@@ -52,8 +52,9 @@ killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
 panic. The limit is the VM's: a harness that needs more raises `-m`.
 
 Never used frames need no zeroing, and freed ones are reused first, so
-the same run gets the same addresses. They carry a reference count, since
-fork shares them: 32 bits, as one page mapped 65,536 times wrapped a
+the same run gets the same addresses. They carry a reference count,
+since fork shares them (its holders less one: "The image's frames"
+says why): 32 bits, as one page mapped 65,536 times wrapped a
 16-bit one, which then freed it while mapped.
 
 ## The image's frames
@@ -65,9 +66,11 @@ with other VMs in the host's page cache, and one it writes is copied by
 the host, for this VM and its branches alone). Its pages are frames
 like RAM's, in the same counts and free list: conversion gives every
 file pages of its own, so a file from the image is written in place, in
-its pages (`fs::Data`), counted one each, the file's own, from when its
-node is made (`frame::claim`), and freed when the file is deleted or cut
-short. A file's pages past those, or a new file's, are RAM's
+its pages (`fs::Data`), and freed when the file is deleted or cut
+short. A frame's count is its holders less one (the file, each mapping),
+so an image page, its file's alone until a program maps it, needs no
+count written, at boot or when its node is made: the host gave every
+count zero. A file's pages past those, or a new file's, are RAM's
 (`fs::Data::frame`), so `-m` bounds programs and files together, as
 Docker's memory cgroup counts tmpfs and the page cache; when RAM is all
 used, a write is `ENOSPC`, where a program's page ends the run. No RAM
@@ -76,9 +79,9 @@ kernel's heap), so one may end the run: no task has needed such a step.
 A freed image frame is reused as any freed frame, zeroed (the host
 copies it then); given back, the host drops its copy
 (`MADV_DONTNEED`: `MADV_FREE` takes only anonymous memory) and it reads
-as the image again. An image file with hard links keeps its node for
-the run (`LINKED`), so its pages are never claimed twice, and never
-freed.
+as the image again. An image file with hard links keeps one node until
+its last name goes (`LINKED`): a name not looked up yet holds none, and
+a second node would free its pages twice.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the

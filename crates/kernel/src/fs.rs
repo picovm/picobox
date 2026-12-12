@@ -334,8 +334,8 @@ static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
 /// The image's files with hard links, by inode: their names share one
-/// node, kept for the run: one made again would claim its pages again,
-/// freed with the first.
+/// node, kept while a name is left, as a name not looked up yet holds no
+/// node: one made again would have its pages, and free them, twice.
 static LINKED: Global<BTreeMap<u32, NodeRef>> = Global::new(BTreeMap::new());
 
 pub fn tree_root() -> NodeRef {
@@ -392,7 +392,6 @@ fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
         _ => {
             let image = frame::ram() + inode.off as u64 * PAGE;
             let image_pages = inode.size.div_ceil(PAGE);
-            frame::claim(image, image_pages);
             Kind::File(Data { image, image_pages, frames: BTreeMap::new(), len: inode.size })
         }
     };
@@ -633,6 +632,9 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
     touch(dir);
     let mut n = node.borrow_mut();
     n.nlink = n.nlink.saturating_sub(1);
+    if n.nlink == 0 {
+        LINKED.get().remove(&((n.ino - 1) as u32));
+    }
     Ok(())
 }
 

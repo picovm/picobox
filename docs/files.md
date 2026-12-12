@@ -24,8 +24,8 @@ its names, and the tree, being guest memory, will branch with the VM. Inode
 numbers are the index's inode indices plus one (a hard link's two
 names in the image are one inode there, and one node: the kernel keeps
 the nodes of the image's files with more than one name, by inode,
-`LINKED`), then a counter from there, so an image's are the same
-whatever a run did first, and small (git keeps 32 bits of them). A
+until the last name goes: `LINKED`), then a counter from there, so an
+image's are the same whatever a run did first, and small (git keeps 32 bits of them). A
 directory is an overlay (`fs::Dir`): its children in the index, sorted
 by name and read where they are mapped; the nodes lookups made of them,
 by position among those children; and, made on the first change, what

@@ -19,9 +19,10 @@
 //! (`give_back`) while the program waits for input, so a live environment
 //! holds what it uses, not its peak. Frames are counted: fork shares them
 //! until one side writes. An image file's pages are frames like any other,
-//! with its data from the start, counted from when its node is made
-//! (`claim`), and freed when the file is: a freed one reads as the image
-//! again once given back, and is zeroed for reuse as any freed frame is.
+//! holding its data and counted as its file's from the start (a count of
+//! 0, as the host gave it), and freed when the file is: a freed one reads
+//! as the image again once given back, and is zeroed for reuse as any
+//! freed frame is.
 
 use crate::{Global, paging, phys};
 use alloc::vec::Vec;
@@ -45,10 +46,12 @@ static RAM: Global<u64> = Global::new(0);
 /// The image's end, page-aligned.
 static END: Global<u64> = Global::new(0);
 static FREE: Global<Pool> = Global::new(Pool::new());
-/// How many mappings share each frame, from END down (the image's, then
-/// programs' from RAM's top); a file's frame counts one more, the file's
-/// own (`fs::Data`). At HEAP_START, not on the heap, which counts the
-/// frames it takes; never used, they read as zero, as the host gave them.
+/// How many hold each frame, less one, from END down (the image's, then
+/// programs' from RAM's top): a file's frame counts the file (`fs::Data`)
+/// and each mapping. Less one, so that an image page, its file's alone
+/// until a mapping shares it, needs no count written: the host gave them
+/// all zero. At HEAP_START, not on the
+/// heap, which counts the frames it takes.
 static REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
 
@@ -220,24 +223,16 @@ pub fn free_bytes() -> u64 {
 
 /// A zeroed frame, for the kernel or a program.
 pub fn alloc() -> u64 {
-    // Or one never used, so still zero, as the host gave it.
-    let frame = FREE.get().pop().unwrap_or_else(|| {
+    // Or one never used, so still zero, as the host gave it. Its count is
+    // 0 (one holder) either way: never written, or set back when freed.
+    FREE.get().pop().unwrap_or_else(|| {
         let next = NEXT.get();
         if *next == *BOTTOM.get() {
             out_of_memory();
         }
         *next -= PAGE;
         *next
-    });
-    *refs(frame) = 1;
-    frame
-}
-
-/// The image's `pages` from `first`, a file's from now: counted one each,
-/// the file's own.
-pub fn claim(first: u64, pages: u64) {
-    let last = (*END.get() - first) / PAGE;
-    REFS.get()[(last - pages) as usize..last as usize].fill(1);
+    })
 }
 
 /// One more mapping of `frame`.
@@ -247,14 +242,19 @@ pub fn share(frame: u64) {
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn needs_copy(frame: u64) -> bool {
-    *refs(frame) > 1
+    *refs(frame) > 0
 }
 
-/// One mapping of `frame` fewer; the last frees it.
+/// One holder of `frame` fewer; the last frees it.
 pub fn release(frame: u64) {
     let refs = refs(frame);
-    *refs -= 1;
-    if *refs == 0 {
+    // Subtract in place, then branch on the wrap, and set the count back
+    // to 0 for the frame's next user: testing for 0 first, or
+    // `overflowing_sub`, compiles to a load, test, branch, and store where
+    // this is one subtract and branch (fork +0.56% guest instructions).
+    *refs = refs.wrapping_sub(1);
+    if *refs == u32::MAX {
+        *refs = 0;
         FREE.get().free.push(frame);
     }
 }
