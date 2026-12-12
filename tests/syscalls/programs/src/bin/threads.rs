@@ -10,7 +10,8 @@
 //! doesn't see one opened after it. A sleeper wakes in its time while
 //! another thread runs on, not before, though that thread's pipe writes
 //! make it look again; an absolute sleep ends at its time, at once if
-//! that has passed.
+//! that has passed; and one for i64::MAX seconds (`sleep infinity`'s)
+//! still sleeps when the process ends.
 
 #![no_std]
 #![no_main]
@@ -26,11 +27,13 @@ static mut OPENED: i64 = -1;
 static mut TID: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
+static mut STACK3: [u64; 2048] = [0; 2048];
 static mut GATE: u32 = 0;
 static mut DONE: u32 = 0;
 static mut SLEPT: u32 = 0;
 /// How long the sleeper's 1 ms took, in ns.
 static mut SLEPT_NS: u64 = 0;
+static mut WOKE_FROM_FOREVER: u32 = 0;
 
 fn monotonic() -> u64 {
     let mut ts = [0u64; 2];
@@ -44,6 +47,12 @@ extern "C" fn sleeper() {
     guest::syscall6(__NR_nanosleep, one_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     unsafe { (&raw mut SLEPT_NS).write_volatile(monotonic() - start) };
     unsafe { (&raw mut SLEPT).write_volatile(1) };
+}
+
+extern "C" fn forever() {
+    let forever = [i64::MAX as u64, 0];
+    guest::syscall6(__NR_nanosleep, forever.as_ptr() as u64, 0, 0, 0, 0, 0);
+    unsafe { (&raw mut WOKE_FROM_FOREVER).write_volatile(1) };
 }
 
 extern "C" fn waiter() {
@@ -163,5 +172,12 @@ fn main() -> u64 {
     let target = realtime() + 1_000_000;
     let on_time = until(CLOCK_REALTIME, target) == 0 && realtime() >= target;
     println!("absolute sleeps: a past one returns {past}, a wall-clock one at its time {on_time}");
+
+    guest::thread(&raw mut STACK3, forever);
+    let ten_ms = [0u64, 10_000_000];
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let woke = unsafe { (&raw const WOKE_FROM_FOREVER).read_volatile() } == 1;
+    println!("a sleep for i64::MAX seconds still sleeps: {}", !woke);
+    guest::syscall3(__NR_exit_group, 0, 0, 0); // and ends with the process
     0
 }

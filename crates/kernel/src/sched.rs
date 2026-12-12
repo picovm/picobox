@@ -325,7 +325,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let realtime = op & FUTEX_CLOCK_REALTIME != 0;
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline =
-                time::timeout(timeout)?.map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
+                time::timeout(timeout)?.and_then(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
             wait_as(Run::Futex { futex: futex_at(addr, op), deadline });
             Err(BLOCK)
         }
@@ -354,7 +354,7 @@ pub(crate) fn futex_wake(futex: Futex, n: u64) -> u64 {
 /// if none can, time jumps there.
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    wait_until(Some(time::deadline(time::timespec(req)?, absolute, clock as u32)))?;
+    wait_until(time::deadline(time::timespec(req)?, absolute, clock as u32))?;
     Ok(0)
 }
 

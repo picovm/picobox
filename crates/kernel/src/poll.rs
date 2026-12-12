@@ -23,7 +23,7 @@ use linux_raw_sys::general::*;
 /// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
 fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
     if found == 0 {
-        sched::wait_until(timeout.map(|ns| time::monotonic() + ns))?;
+        sched::wait_until(timeout.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;
     }
     Ok(found)
 }

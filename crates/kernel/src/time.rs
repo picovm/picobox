@@ -66,10 +66,11 @@ pub fn realtime_ns() -> i64 {
     (read_clock() + *BOOT_TIME_NS.get()) as i64
 }
 
-/// A timespec at `addr`, in nanoseconds.
+/// A timespec at `addr`, in nanoseconds: at most u64's (`sleep
+/// infinity` asks for i64::MAX seconds).
 pub fn timespec(addr: u64) -> Result<u64> {
     let t: timespec = user::read_struct(addr)?;
-    Ok(t.tv_sec as u64 * SEC + t.tv_nsec as u64)
+    Ok((t.tv_sec as u64).saturating_mul(SEC).saturating_add(t.tv_nsec as u64))
 }
 
 /// A timeout in ms, negative for none (poll's, epoll_wait's), in ns.
@@ -86,15 +87,22 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
 /// none (NULL: wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
-    let ns = |t: timeval| t.tv_sec as u64 * SEC + t.tv_usec as u64 * 1000;
+    let ns =
+        |t: timeval| (t.tv_sec as u64).saturating_mul(SEC).saturating_add(t.tv_usec as u64 * 1000);
     (addr != 0).then(|| user::read_struct(addr).map(ns)).transpose()
 }
 
+/// A deadline from here on never comes (292 years of virtual time): a
+/// wait for it has none, so time never jumps there.
+const NEVER: u64 = u64::MAX / 2;
+
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or with
 /// `absolute` the time `ns` on `clock` (the wall clock, or else time since
-/// boot).
-pub fn deadline(ns: u64, absolute: bool, clock: u32) -> u64 {
-    if absolute { ns.saturating_sub(offset(clock)) } else { monotonic() + ns }
+/// boot); none if `NEVER`.
+pub fn deadline(ns: u64, absolute: bool, clock: u32) -> Option<u64> {
+    let when =
+        if absolute { ns.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns) };
+    (when < NEVER).then_some(when)
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.

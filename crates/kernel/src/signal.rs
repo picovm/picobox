@@ -400,7 +400,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         user::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    wait_until(time::timeout(timeout)?.map(|ns| time::monotonic() + ns))?;
+    wait_until(time::timeout(timeout)?.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;
     Err(EAGAIN)
 }
 

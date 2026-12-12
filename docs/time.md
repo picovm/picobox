@@ -19,7 +19,10 @@ adds seeded noise to it (see Randomness below). Sleeping
 (`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
 threads run, and when none can, the counter jumps to the earliest
 deadline: waits take no real time, but a wait for a host socket, which
-takes real time, and the counter moves on by as much.
+takes real time, and the counter moves on by as much. A wait of 292
+years or more (`sleep infinity` asks for i64::MAX seconds) has no
+deadline (`time::deadline`): it waits for good, as on Linux, and time
+never jumps there.
 
 The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
 (`BOOT_TIME_NS`): when the guest booted, on the wall clock. Both are
