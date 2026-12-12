@@ -154,6 +154,37 @@ impl TrapFrame {
     pub fn restart_syscall(&mut self) {
         self.rip -= 2; // the syscall instruction
     }
+    /// The registers in a signal frame's order (Linux's sigcontext): r8 to
+    /// r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags.
+    pub fn sigcontext(&self) -> [u64; 18] {
+        let s = self;
+        [
+            s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
+            s.rdx, s.rax, s.rcx, s.rsp, s.rip, s.rflags,
+        ]
+    }
+
+    /// Back from a signal handler. Of rflags, only what a program may
+    /// change comes back (Linux's FIX_EFLAGS: AC, OF, DF, TF, SF, ZF, AF, PF,
+    /// CF, RF).
+    pub fn set_sigcontext(&mut self, r: [u64; 18]) {
+        let user = 0x50dd5;
+        let rflags = self.rflags & !user | r[17] & user;
+        let s = self;
+        [
+            s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
+            s.rdx, s.rax, s.rcx, s.rsp, s.rip,
+        ] = r[..17].try_into().unwrap();
+        s.rflags = rflags;
+    }
+
+    /// Enter `handler(sig, info, uc)` with the stack at `sp`, which holds the
+    /// address to return to; DF clear, as the ABI wants at a call.
+    pub fn enter_handler(&mut self, handler: u64, sp: u64, args: [u64; 3]) {
+        (self.rip, self.rsp, self.rax) = (handler, sp, 0);
+        [self.rdi, self.rsi, self.rdx] = args;
+        self.rflags &= !(1 << 10);
+    }
 }
 
 /// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as

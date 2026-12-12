@@ -202,8 +202,8 @@ private networks, or cloud metadata.
 
 ## Limits
 
-One vCPU per environment; no signals yet (busybox's `wait`, pytest's
-`SIGALRM` timeouts); no preemption, so a spinning thread is stopped only
+One vCPU per environment; signals only as far as a shell's `wait` needs
+(SIGCHLD; not yet pytest's `SIGALRM` timeouts or `kill`); no preemption, so a spinning thread is stopped only
 from outside; CPU time not counted; no permission checks inside (it's
 one user's sandbox); x86-64 with KVM only. The syscalls are the ones
 real images have needed: `wl` logs each missing one once, and the

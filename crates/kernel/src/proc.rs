@@ -13,7 +13,9 @@ use crate::arch::{Cpu, TrapFrame};
 use crate::{BLOCK, Global, Result, exec, fd, mm, net, sys_exit, time};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -62,6 +64,17 @@ struct Thread {
     set_tid: u64,
     /// Its alternate signal stack (stack_t), kept for when signals come.
     sigaltstack: [u8; 24],
+    /// Signals it blocks, and those waiting for it, a bit per signal.
+    sigmask: u64,
+    pending: u64,
+    /// For a SIGCHLD waiting: the child's pid and wait status.
+    child: (u32, u32),
+    /// The process's handlers, shared by its threads (Linux's sighand).
+    actions: Actions,
+    /// The FPU state of each handler it is in, to restore at its return.
+    handler_cpus: Vec<Cpu>,
+    /// The mask before rt_sigsuspend, for the handler it ends in to restore.
+    suspend_mask: Option<u64>,
     /// A vfork parent waits until this child execs or exits.
     vfork_child: Option<u32>,
     /// Its program's file (/proc/self/exe).
@@ -90,6 +103,12 @@ impl Thread {
             clear_tid: 0,
             set_tid: 0,
             sigaltstack: SS_NONE,
+            sigmask: 0,
+            pending: 0,
+            child: (0, 0),
+            actions: Rc::new(RefCell::new([Action::default(); 64])),
+            handler_cpus: Vec::new(),
+            suspend_mask: None,
             vfork_child: None,
             exe: Vec::new(),
             mm,
@@ -256,6 +275,154 @@ const SS_NONE: [u8; 24] = {
     ss[8] = linux_raw_sys::general::SS_DISABLE as u8;
     ss
 };
+
+/// A signal's action, as rt_sigaction takes it: the handler (or SIG_DFL,
+/// SIG_IGN), flags, the restorer it returns to, and the mask it runs with.
+#[derive(Clone, Copy, Default)]
+struct Action([u64; 4]);
+type Actions = Rc<RefCell<[Action; 64]>>;
+
+/// Little-endian words.
+fn u64s(bytes: &[u8]) -> Vec<u64> {
+    (bytes.as_chunks::<8>().0.iter())
+        .map(|w| u64::from_le_bytes(*w))
+        .collect()
+}
+
+fn bit(sig: u32) -> u64 {
+    1 << (sig - 1)
+}
+
+/// Signals no mask may block.
+const UNBLOCKABLE: u64 = 1 << (SIGKILL - 1) | 1 << (SIGSTOP - 1);
+
+pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
+    let sig = sig as u32;
+    if !(1..=64).contains(&sig) || new != 0 && bit(sig) & UNBLOCKABLE != 0 {
+        return Err(EINVAL);
+    }
+    let words = |addr| u64s(user_bytes(addr, 32));
+    let new = (new != 0).then(|| Action(words(new).try_into().unwrap()));
+    let actions = &mut cur().actions.borrow_mut()[sig as usize - 1];
+    if old != 0 {
+        let out = user_bytes_mut(old, 32);
+        for (o, w) in out.chunks_mut(8).zip(actions.0) {
+            o.copy_from_slice(&w.to_le_bytes());
+        }
+    }
+    if let Some(new) = new {
+        *actions = new;
+    }
+    Ok(0)
+}
+
+pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
+    let t = cur();
+    let mask = t.sigmask;
+    if set != 0 {
+        let set = u64::from_le_bytes(user_bytes(set, 8).try_into().unwrap());
+        t.sigmask = match how as u32 {
+            SIG_BLOCK => mask | set,
+            SIG_UNBLOCK => mask & !set,
+            SIG_SETMASK => set,
+            _ => return Err(EINVAL),
+        } & !UNBLOCKABLE;
+    }
+    if old != 0 {
+        user_bytes_mut(old, 8).copy_from_slice(&mask.to_le_bytes());
+    }
+    Ok(0)
+}
+
+/// Wait with `mask` until a signal comes; its handler runs, and then the
+/// old mask is back (busybox sh's `wait` waits for SIGCHLD so).
+pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
+    let mask = u64::from_le_bytes(user_bytes(mask, 8).try_into().unwrap()) & !UNBLOCKABLE;
+    let t = cur();
+    if t.pending & !mask == 0 {
+        return Err(BLOCK);
+    }
+    t.suspend_mask = Some(t.sigmask);
+    t.sigmask = mask;
+    Err(EINTR)
+}
+
+/// The size of Linux's x86-64 signal frame: the return address, a ucontext
+/// (flags, link, stack_t, the sigcontext's 32 words, the mask), a siginfo.
+const UCONTEXT: u64 = 8 + 8 + 24 + 32 * 8 + 8;
+const FRAME: u64 = 8 + UCONTEXT + 128;
+
+/// On the way back to the program: if a signal waits that it doesn't
+/// block, run its handler. The frame goes on the program's stack, below its
+/// red zone, as Linux lays it out; the FPU state stays here.
+pub fn deliver(frame: &mut TrapFrame) {
+    let t = cur();
+    let ready = t.pending & !t.sigmask;
+    if ready == 0 {
+        return;
+    }
+    let sig = ready.trailing_zeros() + 1;
+    t.pending &= !bit(sig);
+    let Action([handler, flags, restorer, mask]) = t.actions.borrow()[sig as usize - 1];
+    if handler <= 1 {
+        return; // SIG_DFL or SIG_IGN: for SIGCHLD, nothing happens
+    }
+    let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
+    let mut cpu = Cpu::default();
+    cpu.save();
+    t.handler_cpus.push(cpu);
+    let regs = frame.sigcontext();
+    // On the alternate stack if the handler asks (SA_ONSTACK) and there is
+    // one (Go's handlers insist), unless already on it.
+    let alt = u64s(&t.sigaltstack);
+    let (alt_sp, alt_size) = (alt[0], alt[2]);
+    let on_alt = (alt_sp..alt_sp + alt_size).contains(&regs[15]);
+    let top = match flags & SA_ONSTACK as u64 != 0 && alt[1] & SS_DISABLE as u64 == 0 {
+        true if !on_alt => alt_sp + alt_size,
+        _ => regs[15] - 128, // below the red zone
+    };
+    let sp = ((top - FRAME) & !15) - 8;
+    let (uc, info) = (sp + 8, sp + 8 + UCONTEXT);
+    let mut words = [0u64; FRAME as usize / 8];
+    words[0] = restorer;
+    words[1 + 2..][..3].copy_from_slice(&alt); // uc_stack: the stack_t
+    words[1 + 5..][..18].copy_from_slice(&regs); // after flags, link, stack_t
+    words[1 + 5 + 18] = 0x2b << 48 | 0x33; // cs, gs, fs, ss
+    words[1 + 5 + 21] = old_mask; // oldmask
+    words[1 + UCONTEXT as usize / 8 - 1] = old_mask; // uc_sigmask
+    let i = (info - sp) as usize / 8;
+    words[i] = sig as u64; // si_signo, si_errno
+    words[i + 1] = CLD_EXITED as u64; // si_code
+    words[i + 2] = t.child.0 as u64; // si_pid, si_uid
+    words[i + 3] = t.child.1 as u64 >> 8; // si_status
+    let out = user_bytes_mut(sp, FRAME as usize);
+    for (o, w) in out.chunks_mut(8).zip(words) {
+        o.copy_from_slice(&w.to_le_bytes());
+    }
+    frame.enter_handler(handler, sp, [sig as u64, info, uc]);
+    if flags & SA_NODEFER as u64 == 0 {
+        t.sigmask |= bit(sig);
+    }
+    t.sigmask |= mask & !UNBLOCKABLE;
+    if flags & SA_RESETHAND as u64 != 0 {
+        t.actions.borrow_mut()[sig as usize - 1] = Action::default();
+    }
+}
+
+/// Back from a handler: the program's registers and mask as the frame
+/// holds them (a handler may change them), and its FPU state as it was.
+pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
+    let uc = frame.sigcontext()[15]; // the handler returned: sp is at uc
+    let words = u64s(user_bytes(uc, UCONTEXT as usize));
+    let regs: [u64; 18] = words[5..23].try_into().unwrap();
+    frame.set_sigcontext(regs);
+    let t = cur();
+    t.sigmask = words[words.len() - 1] & !UNBLOCKABLE;
+    if let Some(cpu) = t.handler_cpus.pop() {
+        cpu.restore();
+    }
+    Ok(regs[13]) // rax, which the return from this syscall sets
+}
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
@@ -447,6 +614,11 @@ pub fn clone(
     }
     t.exe = me.exe.clone();
     t.ids = me.ids.clone();
+    t.sigmask = me.sigmask;
+    t.actions = match thread {
+        true => me.actions.clone(),
+        false => Rc::new(RefCell::new(*me.actions.borrow())),
+    };
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
@@ -497,6 +669,13 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
         }
     }
     fd::close_on_exec();
+    let t = cur();
+    let actions = *t.actions.borrow();
+    t.actions = Rc::new(RefCell::new(actions.map(|a| match a.0[0] {
+        1 => a, // SIG_IGN
+        _ => Action::default(),
+    })));
+    (t.handler_cpus, t.suspend_mask) = (Vec::new(), None);
     Cpu::default().restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
@@ -537,16 +716,40 @@ fn end_process(code: u64) -> Result<u64> {
     mm::exit();
     fd::exit();
     release_vfork_parent();
+    let status = (code as u32 & 0xff) << 8;
+    let parent = cur().ppid;
     for t in &mut PROCS.get().list {
         if t.tid == pid {
-            t.zombie = Some((code as u32 & 0xff) << 8);
+            t.zombie = Some(status);
         }
         if t.ppid == pid {
             t.ppid = 1;
         }
     }
+    sigchld(parent, pid, status);
     event();
     Ok(0)
+}
+
+/// SIGCHLD for `parent` (to a thread that doesn't block it, else its
+/// first), if it handles it: by default SIGCHLD is ignored.
+fn sigchld(parent: u32, child: u32, status: u32) {
+    let list = &mut PROCS.get().list;
+    let mine = |t: &&mut Thread| t.pid == parent && !t.exited;
+    let Some(first) = list.iter().position(|t| t.tid == parent) else {
+        return;
+    };
+    if list[first].actions.borrow()[SIGCHLD as usize - 1].0[0] <= 1 {
+        return;
+    }
+    let sig = bit(SIGCHLD);
+    let i = (list.iter_mut().enumerate())
+        .filter(|(_, t)| mine(t) && t.sigmask & sig == 0)
+        .map(|(i, _)| i)
+        .next()
+        .unwrap_or(first);
+    list[i].pending |= sig;
+    list[i].child = (child, status);
 }
 
 pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {

@@ -198,7 +198,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_sched_yield => proc::sched_yield(),
             __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
             __NR_sigaltstack => proc::sigaltstack(a0, a1),
-            __NR_tgkill | __NR_tkill => Ok(0), // no signals are delivered yet
+            __NR_tgkill | __NR_tkill => Ok(0), // only SIGCHLD is sent yet
             __NR_getpgrp => Ok(1),
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
             __NR_socket => net::socket(a0, a1),
@@ -216,8 +216,10 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getpeername => net::getpeername(a0, a1, a2),
             __NR_setsockopt => net::setsockopt(a0),
             __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
-            __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
-            __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
+            __NR_rt_sigaction => proc::rt_sigaction(a0, a1, a2),
+            __NR_rt_sigprocmask => proc::rt_sigprocmask(a0, a1, a2),
+            __NR_rt_sigsuspend => proc::rt_sigsuspend(a0),
+            __NR_rt_sigreturn => proc::rt_sigreturn(frame),
             __NR_set_tid_address => proc::set_tid_address(a0),
             __NR_getpid => proc::getpid(),
             __NR_gettid => proc::gettid(),
@@ -291,6 +293,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         }
     }
     proc::reschedule(frame);
+    proc::deliver(frame); // a handler first, if a signal waits
 }
 
 /// Not an errno: the syscall must wait (see proc.rs).
