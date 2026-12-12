@@ -233,6 +233,7 @@ that runs untrusted code firewalls what it must).
 | `running.md` | `wl run`, live environments, fork | `crates/host` |
 | `rl.md` | Worldline as an RL environment: reset, step, branch, density, best-of-N search | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
+| `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |
 
 ## Limits
 
