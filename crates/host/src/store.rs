@@ -270,7 +270,8 @@ fn fetch_blob(registry: &mut Registry, digest: &str, path: &Path) -> Result<(), 
         if hex(hash.finish()) != sha256_hex(digest)? {
             return Err(format!("{digest}: the registry served other bytes").into());
         }
-        Ok(())
+        // On disk before it's named: a blob that exists is trusted.
+        Ok(f.sync_all()?)
     })
 }
 
@@ -307,7 +308,7 @@ pub(crate) fn blob(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// Write `path` with `write`: into a file of this writer's alone beside it,
-/// synced and renamed into place, or removed if `write` fails.
+/// renamed into place, or removed if `write` fails.
 fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
@@ -316,7 +317,7 @@ fn write_aside(
     let mut tmp = OsString::from(path);
     tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut file = File::create(&tmp)?;
-    let written = write(&mut file).and_then(|()| Ok(file.sync_all()?));
+    let written = write(&mut file);
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
         return written;
