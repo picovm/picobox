@@ -6,4 +6,5 @@ renamed above, made here: data/d2/f
 renamed above, the image's: data/sub2/inner.txt
 a trailing slash: unlink -20, of the link -20 (rmdir -20), rename to -20, from -20; stay [0, 0]
 a directory opened with O_CREAT: -21
+a path of PATH_MAX bytes: -36; of PATH_MAX less one: 0
 getcwd 1,000 deep: true; 20,000 deep fails: true

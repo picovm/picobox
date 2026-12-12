@@ -124,6 +124,19 @@ fn main() -> u64 {
     let opened =
         guest::syscall4(__NR_openat, AT_FDCWD as u64, c"data/d2".as_ptr() as u64, flags, 0);
     println!("a directory opened with O_CREAT: {opened}");
+    // A path of PATH_MAX bytes from an odd address, read a word at a
+    // time: its NUL, just past, is in the last word read, and the path is
+    // still too long, ENAMETOOLONG; a byte shorter, it is found.
+    let mut words = [u64::from_ne_bytes([b'/'; 8]); 514];
+    // SAFETY: the words' bytes, as bytes.
+    let bytes =
+        unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), 514 * 8) };
+    let path = &mut bytes[1..];
+    path[4096] = 0;
+    let long = syscall3(__NR_faccessat, AT_FDCWD as u64, path.as_ptr() as u64, F_OK as u64);
+    path[4095] = 0;
+    let short = syscall3(__NR_faccessat, AT_FDCWD as u64, path.as_ptr() as u64, F_OK as u64);
+    println!("a path of PATH_MAX bytes: {long}; of PATH_MAX less one: {short}");
 
     // 20,000 directories deep: getcwd's path, past PATH_MAX and the
     // buffer, fails (Linux's ENAMETOOLONG, ERANGE here; the kernel's walk
