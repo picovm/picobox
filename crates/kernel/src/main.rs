@@ -37,6 +37,7 @@ mod frame;
 mod fs;
 mod mm;
 mod proc;
+mod prof;
 mod sys;
 
 use alloc::vec::Vec;
@@ -92,8 +93,10 @@ extern "C" fn kmain() -> ! {
     // The boot strings: argc arguments, then envc environment entries.
     let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
     let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
+    let flags = unsafe { BOOT.add(16).cast::<u32>().read() };
+    prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
     assert!(argc >= 1 && argc + envc <= 256, "bad boot command");
-    let mut next = BOOT.wrapping_add(16);
+    let mut next = BOOT.wrapping_add(20);
     let strings: [&[u8]; 256] = core::array::from_fn(|i| {
         if i >= argc + envc {
             return &[][..];
@@ -119,6 +122,7 @@ extern "C" fn kmain() -> ! {
 
 /// Called by the arch code for every syscall.
 fn syscall(frame: &mut TrapFrame) {
+    let start = arch::cycles();
     let (nr, a) = arch::translate(frame.syscall_nr() as u32, frame.args());
     let [a0, a1, a2, a3, a4, a5] = a;
     let ret = match nr {
@@ -182,6 +186,7 @@ fn syscall(frame: &mut TrapFrame) {
             Err(ENOSYS)
         }),
     };
+    prof::add(nr as usize, start);
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64)),
@@ -194,6 +199,7 @@ pub const BLOCK: u32 = u32::MAX;
 
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {
+    prof::report();
     unsafe { EXIT.write_volatile(code as u8) };
     unreachable_vm_stopped()
 }

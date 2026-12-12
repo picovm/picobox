@@ -12,7 +12,9 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
-use worldline_abi::{BOOT, CONSOLE, CONSOLE_BUF, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE};
+use worldline_abi::{
+    BOOT, BOOT_PROFILE, CONSOLE, CONSOLE_BUF, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE,
+};
 
 mod import;
 pub use import::import;
@@ -97,6 +99,7 @@ pub fn run(
     env: &[&str],
     console: &mut dyn Write,
     log: &mut dyn Write,
+    profile: bool,
 ) -> Result<Exit, Box<dyn Error>> {
     // Guest memory: declared first so that it outlives the VM.
     let mut ram = Mmap::anon(RAM_SIZE as usize)?;
@@ -115,6 +118,8 @@ pub fn run(
     let mut boot = (image.len() as u64).to_le_bytes().to_vec();
     boot.extend((cmd.len() as u32).to_le_bytes());
     boot.extend((env.len() as u32).to_le_bytes());
+    let flags = if profile { BOOT_PROFILE } else { 0 };
+    boot.extend(flags.to_le_bytes());
     for s in cmd.iter().chain(env) {
         boot.extend(s.as_bytes());
         boot.push(0);

@@ -122,6 +122,7 @@ cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
 
 ./wl.sh run busybox:musl ls -l /etc                     # pulls into data/ on first use
 ./wl.sh run python:3-slim python3 -c 'print(1)'
+./wl.sh run --profile python:3-slim pip --version          # also log where the kernel's time went
 ./wl.sh pull busybox:musl                              # refresh a tag; prints the digest
 ```
 

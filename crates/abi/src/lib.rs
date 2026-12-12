@@ -22,8 +22,8 @@
 //! the MMU off: virtual == physical.)
 //!
 //! Boot information, little-endian: the image's length (u64), argc (u32),
-//! envc (u32), then argc + envc NUL-terminated strings: the command and its
-//! environment.
+//! envc (u32), flags (u32, `BOOT_*`), then argc + envc NUL-terminated
+//! strings: the command and its environment.
 
 #![no_std]
 
@@ -33,6 +33,8 @@ pub const PAGE_TABLES: u64 = 0x1000;
 /// The kernel's link address (see crates/kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;
 pub const BOOT: u64 = 0x80_0000;
+/// Boot flag: log where the kernel's time went, at exit.
+pub const BOOT_PROFILE: u32 = 1;
 /// Output goes through memory: a VM exit per write, not per 8 bytes.
 pub const CONSOLE_BUF: u64 = 0xf0_0000;
 pub const CONSOLE_BUF_SIZE: usize = 64 << 10;

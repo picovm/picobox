@@ -20,7 +20,7 @@ pub fn vm(image: &[u8], cmd: &[&str]) -> Outcome {
 pub fn vm_log(image: &[u8], cmd: &[&str]) -> (Outcome, String) {
     let run = || {
         let (mut output, mut log) = (Vec::new(), Vec::new());
-        let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output, &mut log).unwrap();
+        let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output, &mut log, false).unwrap();
         let output = String::from_utf8_lossy(&output).into();
         (
             Outcome { output, exit },
