@@ -269,9 +269,14 @@ thread's mask; SIGKILL and SIGSTOP can't be caught or blocked. A child's
 exit makes SIGCHLD pending on its parent if it has a handler (its
 siginfo: its pid and real uid, `CLD_EXITED` and the exit code, or
 `CLD_KILLED` and the signal, of the child that exited last, kept on the
-parent process; waitid's the same); any other sent signal's siginfo has
-`SI_USER` and no sender
-(`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
+parent process; waitid's the same). A signal a program sent names its
+sender, its pid and real uid, kept with it pending (`ProcessSignals.from`):
+`SI_USER` for kill's, `SI_TKILL` for tkill's and tgkill's (glibc's
+SIGCANCEL handler acts only on `SI_TKILL` from its own process, so
+pthread_cancel needs it: VLC's quit). A thread's own pending signals'
+senders are its process's (`thread_from`), keeping `Thread` small, so
+one signal pending on two threads from two senders shows the last. The
+kernel's own (an alarm's, SIGPIPE) have `SI_USER` and no sender. A signal sent to the
 process (kill, a child's SIGCHLD, an alarm) is pending on the process
 (`ProcessSignals.pending`, Linux's shared queue), for any of its threads
 that doesn't block it, now or later (an unblock, a wait's mask, a

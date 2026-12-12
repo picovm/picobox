@@ -707,7 +707,7 @@ fn fire_alarms() {
     let now = time::monotonic();
     for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
         p.alarm = None;
-        signal::send(p.pid, SIGALRM, None);
+        signal::send(p.pid, SIGALRM, None, 0);
         alarms_changed();
     }
 }
