@@ -1,27 +1,19 @@
-//! Import a local OCI image layout, as `skopeo copy docker://IMAGE oci:DIR`
-//! writes it (one manifest, for the host's platform): apply the layers in
-//! order, honoring whiteouts. Runs on the host,
-//! once per image; the VMM itself never parses images.
+//! Flatten an image from a local OCI image layout (as skopeo writes it):
+//! apply its layers in order, honoring whiteouts. Runs on the host, once per
+//! image; the VMM itself never parses images.
 
 use serde_json::Value;
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
-pub fn import(dir: &Path) -> Result<Builder, Box<dyn Error>> {
+/// The image whose manifest has digest sha256:`manifest`, in layout `dir`.
+pub fn import(dir: &Path, manifest: &str) -> Result<Builder, Box<dyn Error>> {
     // skopeo verified every blob's digest when it fetched it.
-    let blob = |digest: &Value| -> Result<File, Box<dyn Error>> {
-        let digest = digest.as_str().ok_or("missing digest")?;
-        let hex = digest
-            .strip_prefix("sha256:")
-            .ok_or("not a sha256 digest")?;
-        Ok(File::open(dir.join("blobs/sha256").join(hex))?)
-    };
-
-    let index: Value = serde_json::from_slice(&fs::read(dir.join("index.json"))?)?;
-    let manifest: Value = serde_json::from_reader(blob(&index["manifests"][0]["digest"])?)?;
+    let blob = |hex: &str| File::open(dir.join("blobs/sha256").join(hex));
+    let manifest: Value = serde_json::from_reader(blob(manifest)?)?;
 
     // Layers stream through: decompressed as read, file contents to the
     // builder's spool.
@@ -31,10 +23,11 @@ pub fn import(dir: &Path) -> Result<Builder, Box<dyn Error>> {
         if !media_type.ends_with("tar+gzip") {
             return Err(format!("unsupported layer type {media_type}").into());
         }
-        apply_layer(
-            &mut tree,
-            flate2::read::GzDecoder::new(blob(&layer["digest"])?),
-        )?;
+        let digest = layer["digest"].as_str().unwrap_or("");
+        let hex = digest
+            .strip_prefix("sha256:")
+            .ok_or("not a sha256 digest")?;
+        apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
     Ok(tree)
 }
@@ -43,6 +36,9 @@ fn apply_layer(tree: &mut Builder, layer: impl Read) -> Result<(), Box<dyn Error
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
+        if path.split('/').any(|c| c == "..") {
+            return Err(format!("layer path with ..: {path}").into());
+        }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
         if name == ".wh..wh..opq" {
             tree.clear_dir(dir);

@@ -16,6 +16,7 @@ use worldline_abi::{BOOT, CONSOLE, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZ
 
 mod import;
 pub use import::import;
+pub mod store;
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]

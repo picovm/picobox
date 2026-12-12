@@ -117,14 +117,14 @@ For example, with a test program, and with an image:
 cargo build --release -p worldline-guest-tests --target x86_64-unknown-none
 ./wl.sh run target/x86_64-unknown-none/release/hello   # prints Hello, world!
 
-skopeo copy docker://busybox:musl oci:busybox
-./wl.sh import busybox busybox.img
-./wl.sh run busybox.img ls -l /etc
-
-skopeo copy docker://alpine oci:alpine
-./wl.sh import alpine alpine.img
-./wl.sh run alpine.img /bin/busybox echo hi            # not yet: alpine's busybox is dynamic
+./wl.sh run busybox:musl ls -l /etc                     # pulls into data/ on first use
+./wl.sh run python:3-slim python3 -c 'print(1)'
+./wl.sh pull busybox:musl                              # refresh a tag; prints the digest
 ```
+
+`data/oci/` is one OCI layout holding every pulled image (compressed, the
+source of truth); `data/images/<digest>` is each flattened for the
+kernel (a cache; delete it to rebuild).
 
 The kernel and guest programs build for bare-metal targets. The VMM
 depends on them as artifact dependencies (nightly `bindeps`), so cargo

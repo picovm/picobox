@@ -1,5 +1,5 @@
 //! Our read-only image format: a container image's file system, flattened
-//! once by `wl import` (on the host) and read in place by the guest kernel.
+//! once on the host (`wl pull`) and read in place by the guest kernel.
 //! The format is the contract between the two, so writer and reader live
 //! here together.
 //!

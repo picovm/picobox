@@ -5,6 +5,7 @@ use crate::{ENTRY, HEADER, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::string::String;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
@@ -76,7 +77,8 @@ fn parent(path: &str) -> &str {
 
 impl Builder {
     pub fn new() -> io::Result<Self> {
-        // Unlinked right away: it lives as long as the open file.
+        // Private to us, and unlinked right away: it lives as long as the
+        // open file.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!("wl-spool-{}-{n}", process::id()));
@@ -84,6 +86,7 @@ impl Builder {
             .read(true)
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&path)?;
         fs::remove_file(&path)?;
         let mut nodes = BTreeMap::new();
