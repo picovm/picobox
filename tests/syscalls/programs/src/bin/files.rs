@@ -151,6 +151,14 @@ fn main() -> u64 {
         -read == EBADF as i64,
         -rdlck == EBADF as i64
     );
+    // Open file description locks, as record locks: systemd's postinst
+    // takes /etc/.pwd.lock so (F_OFD_SETLKW), and apt stops at its failure.
+    lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
+    let ptr = lock.as_mut_ptr() as u64;
+    let set = guest::syscall3(__NR_fcntl, fd, F_OFD_SETLKW as u64, ptr);
+    let get = guest::syscall3(__NR_fcntl, fd, F_OFD_GETLK as u64, ptr);
+    let l_type = i16::from_le_bytes([lock[0], lock[1]]);
+    println!("open file description lock: {set}, {get}, type {l_type}");
     guest::close(fd);
 
     // statx, and a NULL path (Rust's standard library probes so: EFAULT).

@@ -92,7 +92,6 @@ fn enosys() {
         "missing syscall 284", // eventfd
         "missing syscall 125", // capget
         "missing supplementary groups (not kept)",
-        "missing fcntl 37", // F_OFD_SETLK
         "missing CLONE_FILES for a new process",
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");

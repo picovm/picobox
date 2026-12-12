@@ -48,7 +48,7 @@ fn main() -> u64 {
         0,
     );
     // Calls kept out: the legacy epoll_create and eventfd (glibc and musl
-    // call the newer forms), capget, OFD locks, and CLONE_FILES for a new
+    // call the newer forms), capget, and CLONE_FILES for a new
     // process (with CLONE_SIGHAND but no CLONE_VM, which Linux fails too,
     // so the host makes no child); root's groups aren't kept (the host,
     // not root, gets EPERM).
@@ -56,8 +56,6 @@ fn main() -> u64 {
     let _ = guest::syscall3(__NR_eventfd, 0, 0, 0);
     let _ = guest::syscall3(__NR_capget, 0, 0, 0);
     let _ = guest::syscall3(__NR_setgroups, 0, 0, 0);
-    let mut lock = [0u8; 32];
-    let _ = guest::syscall3(__NR_fcntl, dir, F_OFD_SETLK as u64, lock.as_mut_ptr() as u64);
     let shared = (CLONE_FILES | CLONE_SIGHAND) as u64;
     if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
         return 1;

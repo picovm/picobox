@@ -217,10 +217,11 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         F_GETFL => Ok(f.borrow().flags as u64),
         F_SETOWN => Ok(0),
-        // Record locks are always granted, as flock's, but as on Linux a
-        // lock needs the matching access mode (SQLite deletes the WAL if a
-        // read-only connection gets a write lock as it closes).
-        F_SETLK | F_SETLKW => {
+        // Record locks (and open file descriptions', systemd's) are always
+        // granted, as flock's, but as on Linux a lock needs the matching
+        // access mode (SQLite deletes the WAL if a read-only connection gets
+        // a write lock as it closes).
+        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
             let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
             let f = f.borrow();
             match l_type {
@@ -230,7 +231,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             }
         }
         // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
-        F_GETLK => {
+        F_GETLK | F_OFD_GETLK => {
             user::write_struct(arg, &(F_UNLCK as i16))?;
             Ok(0)
         }
