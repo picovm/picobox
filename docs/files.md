@@ -252,9 +252,9 @@ user and the design review, 2026-11-11). Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
 index's `Inode` names by `off` and `size` (a file's extent, a
 directory's range of entries, a symlink's target), empty for an inode
-the run made; the delta is a file's pages written (over its extent, with
-the truncation floor), a directory's changed names, a symlink's new
-target. The lower layer keeps two invariants the kernel's speed rests on:
+the run made; the delta is a file's own copy (a lower file is copied
+whole on its first write: it is then all upper), a directory's changed
+names, a symlink's new target. The lower layer keeps two invariants the kernel's speed rests on:
 
 - **L1. A lower file is one extent** (`off` and a length): page i is
   arithmetic, no lookup.
@@ -263,9 +263,15 @@ target. The lower layer keeps two invariants the kernel's speed rests on:
 
 The upper layer is nodes, and five invariants are its design:
 
-- **I1. The lower layer is never written:** the guest copies a page on
-  its first write (left for later), then the image's slot is read-only, so all a
-  run changed is in the deltas, none of it hidden in the host's copies.
+- **I1. The lower layer is never written:** the guest copies a lower
+  file whole on its first write (copy-up, as overlayfs does, but at the
+  write, not the open: an `O_RDWR` open that never writes copies
+  nothing), then the image's slot is read-only, so
+  all a run changed is in the deltas, none of it hidden in the host's
+  copies. A file's data is then its lower extent or its upper pages,
+  never a mix: no truncation floor (a truncate to 0 is an empty upper
+  file), and a `MAP_SHARED` mapping made before the copy keeps the old
+  pages, as overlayfs's does (a known difference from Linux).
 - **I2. Changed is computed, never stored:** a lower-backed node is
   clean if its `Inode` equals the index's (40 bytes compared) and its
   delta is empty; no flag for a dozen mutators to set, and a chmod back
@@ -311,6 +317,13 @@ Considered and not taken (so not proposed again without a new reason):
   for links and renames, and open or mapped files keep mutable nodes
   anyway. A branch is a fork and a replay reaches any step without it;
   a step's changes, if asked for, are a step stamp on changed nodes.
+- **Copying a lower file page by page** (block-level: a write copies
+  only its page, `Data` a lower extent under a map of upper pages, with
+  a truncation floor): file-level was chosen:
+  simpler, docker's behavior, and agents mostly write a new file and
+  rename it (editors, git, pip, dpkg) or truncate first. Its cost, to
+  watch: a file written in place in an image (a SQLite database, a log
+  appended to) is copied whole once, and counts whole against `-m`.
 - **One extent map over lower blocks and upper frames:** nothing beats
   L1's one compare and add for an unchanged file, and `Data` already is
   that map in two levels (an extent, then a sparse map of upper pages).
