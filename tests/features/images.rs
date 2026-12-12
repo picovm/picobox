@@ -518,6 +518,28 @@ fn a_seed_per_run() {
     assert_ne!(urandom(2), urandom(1));
 }
 
+/// A write to /dev/urandom mixes into the stream: getrandom's bytes after
+/// it differ from a run without it, are the same every run with it, and
+/// replay (nearby writes giving unrelated bytes).
+#[test]
+fn a_write_to_urandom_reseeds() {
+    let urandom = |write: &str| {
+        let script = format!("{write} head -c 8 /dev/urandom | od -An -tx1");
+        let cmd = ["sh", "-c", &script];
+        let path = format!("PATH={}", picobox_host::oci::DEFAULT_PATH);
+        let run = picobox_tests::test_run(&cmd, &[&path], "/");
+        let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
+        let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
+        assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
+        first.0.output
+    };
+    let unwritten = urandom("");
+    let written = urandom("echo 1 >/dev/urandom;");
+    assert_ne!(written, unwritten);
+    assert_eq!(urandom("echo 1 >/dev/urandom;"), written);
+    assert_ne!(urandom("echo 2 >/dev/urandom;"), written);
+}
+
 /// An image made of a run's changes (`pbox image`) runs: over
 /// busybox, a dump (fixtures, as `dump --changed /` writes them) of a
 /// file made, /etc/group deleted, and /etc/passwd renamed. In the new

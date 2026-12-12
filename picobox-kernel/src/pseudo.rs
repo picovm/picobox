@@ -1,6 +1,7 @@
 //! The kernel's own answers, with no storage behind them: /dev, /proc,
 //! and the system as `uname` and `sysinfo` give it. /dev's urandom shares
-//! the random generator with getrandom and a new program's random bytes.
+//! the random generator with getrandom and a new program's random bytes,
+//! and a write to it or to /dev/random mixes into that.
 //! /dev and /proc are Linux's pseudo file systems.
 
 use crate::file::{OpenFileRef, Target, as_inode};
@@ -27,6 +28,25 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
         _ => unreachable!("device {number:#x}"),
     }
     out.len()
+}
+
+/// A write to device `number`, the bytes it takes (all of them; a fault
+/// absorbed fails the write as it returns): /dev/random's and
+/// /dev/urandom's mixed into the generator, as Linux's (so a harness can
+/// give a copy a stream of its own), the rest dropped.
+pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
+    if !matches!(number, DEV_RANDOM | DEV_URANDOM) {
+        return bytes.len() as u64;
+    }
+    let state = RANDOM.get();
+    // A page at a time, stopping at a fault absorbed, as `pages`.
+    let chunks = bytes.chunks(frame::PAGE as usize);
+    for &b in chunks.take_while(|_| !user::absorbed()).flatten() {
+        *state = (*state ^ b as u64).wrapping_mul(GOLDEN);
+    }
+    // Not xorshift's fixed point, 0, which a mix can land on (`seed`'s can't).
+    *state = (*state).max(1);
+    bytes.len() as u64
 }
 
 // ## The random generator

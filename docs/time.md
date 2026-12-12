@@ -84,7 +84,12 @@ one seed:
   (`pbox run --seed N`, a u32, 0 by default) times the golden ratio, so
   nearby seeds give unrelated streams and none gives xorshift's stuck
   state 0. The journal's header records the seed, so a replay draws the
-  same stream.
+  same stream. A write to `/dev/random` or `/dev/urandom` mixes its
+  bytes into the state, as Linux's does (`pseudo::dev_write`: each byte
+  XORed in, then a multiply by the golden ratio; a state left at 0 is
+  set to 1), so writing a number there gives a running
+  environment a stream of its own; the write is a program's like any
+  other, so a replay mixes the same bytes.
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
   guard from: the next 16 of the same stream, so each program has its own
   (`exec.rs`).
@@ -115,7 +120,9 @@ which is what makes a run repeat.
 The cost: every environment of one seed draws the same stream, so N
 branches from one point make the same random choices unless their inputs
 differ (a branch goes on with its parent's state; the seed is taken only
-at boot). N seeds give N runs, each the same every time. One stream
+at boot). N seeds give N runs, each the same every time; a write to
+`/dev/urandom` in each branch (`pbox exec <copy> sh -c 'echo N
+>/dev/urandom'`) gives N branches N streams. One stream
 shared by every process is no source of reward noise on the tasks
 measured: shifting it by a byte changed no reward on 17 SWE-bench pytest
 tasks.

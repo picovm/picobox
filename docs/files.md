@@ -202,7 +202,8 @@ listed if it sorts after that one. A directory's link count is kept on
 its inode (the metadata's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/ptmx`,
+`/dev/urandom` (`getrandom`'s bytes, the same every run; a write mixes
+into the generator, `time.md`), `/dev/ptmx`,
 `/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and

@@ -9,7 +9,7 @@
 //! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's and
 //! an epoll's in poll.rs; a tree file's then on its inode's `Body`: a
 //! regular file's `Inode` methods over its `Pages` in fs.rs, a device's
-//! `dev_read` in pseudo.rs.
+//! `dev_read` and `dev_write` in pseudo.rs.
 //!
 //! Sections, in order:
 //! - Open files: `OpenFile`, its `Target`, and what each kind does.
@@ -228,7 +228,7 @@ impl OpenFile {
         let off = match inode.body {
             Body::File(_) if append => inode.stat.size,
             Body::File(_) => start,
-            Body::Dev(_) => return Ok((bytes.len() as u64, start)), // dropped
+            Body::Dev(rdev) => return Ok((pseudo::dev_write(rdev, bytes), start)),
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };

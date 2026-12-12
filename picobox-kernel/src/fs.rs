@@ -71,7 +71,7 @@ pub enum Body {
     /// Its target: an image symlink's borrowed from the metadata, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
-    /// A device, by its number (`st_rdev`, `pseudo::dev_read`).
+    /// A device, by its number (`st_rdev`, `pseudo::dev_read`, `dev_write`).
     Dev(u32),
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
