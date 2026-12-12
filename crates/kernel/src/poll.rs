@@ -123,12 +123,11 @@ fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
-    // A file closed for good left the set, as on Linux: its fd may be
-    // another file's now.
-    map.retain(|_, i| i.file.strong_count() > 0);
     let file = Rc::downgrade(&fd::get(fd)?);
     let fd = fd as i32;
-    let exists = map.contains_key(&fd);
+    // A file closed for good left the set, as on Linux, though its entry
+    // stays until epoll_pwait's: its fd may be another file's now.
+    let exists = map.get(&fd).is_some_and(|i| i.file.strong_count() > 0);
     match op as u32 {
         EPOLL_CTL_ADD if exists => return Err(EEXIST),
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
@@ -147,13 +146,14 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
     let mut map = map.borrow_mut();
     // EFAULT before any interest is marked reported.
     user::bytes_mut(events, max as usize * EVENT_SIZE)?;
+    map.retain(|_, i| i.file.strong_count() > 0); // closed for good
     net_host::ask(map.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
     let mut n = 0;
     for interest in map.values_mut() {
         if n == max as usize {
             break;
         }
-        let Some(f) = interest.file.upgrade() else { continue }; // closed
+        let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
         let fresh = sched::event_count() != interest.seen;
         let edge = interest.events & EPOLLET != 0;

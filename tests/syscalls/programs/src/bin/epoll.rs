@@ -1,7 +1,7 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
 //! the legacy epoll_create too),
-//! an eventfd, a socketpair, a poll timeout, and a pipe whose reader has
-//! gone.
+//! an eventfd, a socketpair, a poll timeout, a pipe whose reader has
+//! gone, and hundreds of fds watched, some closed.
 
 #![no_std]
 #![no_main]
@@ -368,5 +368,34 @@ fn main() -> u64 {
     let n = sys(__NR_epoll_pwait, ep4, event.as_mut_ptr() as u64, 1, 0);
     let got = u32::from_le_bytes(event[..4].try_into().unwrap());
     println!("write end, reader gone: {n}, EPOLLERR {}", got & EPOLLERR != 0);
+
+    // Hundreds of fds watched and a third of them closed: those leave, and
+    // their fds, reused for another file, are new to epoll.
+    let ep5 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let mut pipes = [(0, 0); 150];
+    for (i, p) in pipes.iter_mut().enumerate() {
+        *p = guest::pipe(0);
+        add(ep5, p.0, EPOLLIN, i as u64);
+        add(ep5, p.1, EPOLLOUT, 1000 + i as u64);
+    }
+    for &(r, w) in pipes.iter().step_by(3) {
+        guest::close(r);
+        guest::close(w);
+    }
+    let (r, _) = guest::pipe(0);
+    let reused = pipes[0].0;
+    syscall3(__NR_dup2, r, reused, 0);
+    let modify = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_MOD as u64, reused, event.as_ptr() as u64);
+    let delete = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, reused, 0);
+    let added = add(ep5, reused, EPOLLIN, 0);
+    let again = add(ep5, reused, EPOLLIN, 0);
+    println!("its fd reused: MOD {modify}, DEL {delete}, ADD {added}, again {again}");
+    let closed = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, pipes[3].1, 0);
+    println!("a closed fd's DEL: {closed}");
+    let mut events = [0u8; 12 * 300];
+    let n = sys(__NR_epoll_pwait, ep5, events.as_mut_ptr() as u64, 300, 0);
+    let data = |e: &[u8]| u64::from_le_bytes(e[4..12].try_into().unwrap());
+    let sum: u64 = events.chunks(12).take(n as usize).map(data).sum();
+    println!("150 pipes, 50 closed: {n} ready, their data summing to {sum}");
     0
 }

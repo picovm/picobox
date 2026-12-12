@@ -239,7 +239,11 @@ timeouts); this reports more edges than Linux, never fewer.
 
 `EPOLLONESHOT` entries report once (Chromium fails without them). An
 entry holds its file weakly: once the file is closed for good it is
-gone, so its fd, reused, can be added again.
+gone, so its fd, reused, can be added again. The dead entry is removed
+at the next `epoll_pwait`, which looks at every entry anyway; until then
+`epoll_ctl` takes it for none, rather than sweeping the set on every
+call (quadratic: Python's 500 pipes and their 1,000 registrations took
+21.0M guest instructions, 9.3M after: the measurements).
 
 ## Design notes: the file system's next steps
 
