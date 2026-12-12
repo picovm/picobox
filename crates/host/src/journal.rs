@@ -4,8 +4,8 @@
 //! (`R`: all that comes in, stdin and the network, and the host's time),
 //! and in a live environment's a `C`, with no fields, where each wait for a
 //! command begins (a step: `Record::mark`, where a replay can stop); at
-//! the end come `E`, the exit (u16: the code, or `PANICKED` for a
-//! kernel panic), and a hash (u64) of all the run sent out: its output,
+//! the end `E`: the exit (u32: the code, or the abi's `EXIT_PANIC` for a
+//! kernel panic) and a hash (u64) of all the run sent out: its output,
 //! errors, and network calls (DIAL, SEND, HANGUP). The guest is
 //! deterministic, so the same image, command, and inputs give the same
 //! output and calls: replay answers from the journal and checks the hash.
@@ -40,14 +40,11 @@ impl Sent {
     }
 }
 
-/// A kernel panic's exit, past any program's code: the journal's own,
-/// which the abi's (`EXIT_PANIC`) may change without changing it.
-const PANICKED: u16 = 256;
-
-pub fn exit_code(exit: &Exit) -> u16 {
+/// The exit as the guest gave it: its code, or `EXIT_PANIC`.
+fn exit_code(exit: &Exit) -> u32 {
     match exit {
-        Exit::Code(c) => *c as u16,
-        Exit::KernelPanic => PANICKED,
+        Exit::Code(c) => *c as u32,
+        Exit::KernelPanic => kernook_abi::EXIT_PANIC,
         Exit::Paused => unreachable!("a run ends at an exit, not a pause"),
     }
 }
@@ -115,9 +112,7 @@ impl<H: Host, W: Write> Record<H, W> {
 
     /// The run ended with `exit`; returns the host.
     pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
-        self.out.write_all(b"E")?;
-        self.out.write_all(&exit_code(exit).to_le_bytes())?;
-        self.out.write_all(&self.sent.0.to_le_bytes())?;
+        self.record(b'E', &[&exit_code(exit).to_le_bytes(), &self.sent.0.to_le_bytes()])?;
         self.out.flush()?;
         Ok(self.host)
     }
@@ -251,14 +246,11 @@ impl<'a, H: Host> Replay<'a, H> {
     /// The run ended with `exit`, which must be the recorded end; returns
     /// the host.
     pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
-        if self.take(1)? != b"E" {
-            return Err(diverged("the program exited early"));
-        }
-        let code = u16::from_le_bytes(self.take(2)?.try_into().unwrap());
-        if code != exit_code(exit) {
+        let code = self.next(b'E', "the program exited early")?;
+        if code != exit_code(exit).to_le_bytes() {
             return Err(diverged("another exit code"));
         }
-        if u64::from_le_bytes(self.take(8)?.try_into().unwrap()) != self.sent.0 {
+        if field(&mut self.records)? != self.sent.0.to_le_bytes() {
             return Err(diverged("other output or network requests"));
         }
         Ok(self.host)
@@ -399,15 +391,18 @@ mod tests {
         assert!(err.to_string().ends_with("other output or network requests"), "{err}");
     }
 
-    /// A panic's exit is 256 in every journal, those written before too.
+    /// A kernel panic replays as one, not as an exit code.
     #[test]
-    fn a_panic_is_256() {
+    fn a_panic_replays_as_one() {
         let mut journal = Vec::new();
-        Record::new(Fake::default(), &mut journal, &header())
-            .unwrap()
-            .finish(&Exit::KernelPanic)
-            .unwrap();
-        assert_eq!(journal[journal.len() - 10..][..2], 256u16.to_le_bytes());
+        let record = Record::new(Fake::default(), &mut journal, &header()).unwrap();
+        record.finish(&Exit::KernelPanic).unwrap();
+        let records = parse(&journal).unwrap().1;
+        assert!(Replay::new(Fake::default(), records).finish(&Exit::KernelPanic).is_ok());
+        let Err(err) = Replay::new(Fake::default(), records).finish(&Exit::Code(0)) else {
+            panic!("a panic replayed as an exit code");
+        };
+        assert!(err.to_string().ends_with("another exit code"), "{err}");
     }
 
     #[test]

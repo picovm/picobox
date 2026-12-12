@@ -15,7 +15,9 @@ one call that brings anything, `vmm.md`: stdin's bytes, the network's
 bytes and events, how long the host waited, and its time; a RECV listing
 no channel only gives frames back, and isn't recorded), and in a recorded
 live environment a mark where each wait for a command begins (below);
-and at the end, the exit and a hash (FNV-1a) of all the run sent out:
+and at the end, a record like the others (`E`) of the exit (the code,
+or the abi's `EXIT_PANIC` for a kernel panic) and a hash (FNV-1a) of all
+the run sent out:
 its output, errors, and network calls (DIAL, SEND, HANGUP). It wraps the
 `Host`, so it sees exactly what crosses the boundary, but for kernel
 messages (`LOG`), which it neither keeps nor hashes. Output is not kept:
