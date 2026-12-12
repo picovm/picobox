@@ -430,23 +430,6 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
     Ok(())
 }
 
-/// Swap the nodes named `old` in `from` and `new` in `to` (renameat2's
-/// RENAME_EXCHANGE); both must exist.
-pub fn exchange(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
-    let a = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
-    let b = entries(to)?.get(new).cloned().ok_or(ENOENT)?;
-    if is_dir(&a) && under(to, &a) || is_dir(&b) && under(from, &b) {
-        return Err(EINVAL);
-    }
-    entries(from)?.insert(old.to_vec(), b.clone());
-    entries(to)?.insert(new.to_vec(), a.clone());
-    a.borrow_mut().parent = Rc::downgrade(to);
-    b.borrow_mut().parent = Rc::downgrade(from);
-    touch(from);
-    touch(to);
-    Ok(())
-}
-
 /// The absolute path of a directory, from its parents.
 pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     let parent = parent(dir);

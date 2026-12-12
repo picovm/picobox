@@ -85,7 +85,7 @@ fn main() -> u64 {
     show(c"data/w/b.txt");
 
     // renameat2: RENAME_NOREPLACE keeps an existing target (uv installs
-    // so), RENAME_EXCHANGE swaps two names.
+    // so).
     let fd = new(c"data/w/x.txt", O_CREAT | O_WRONLY);
     guest::write(fd, b"x");
     guest::close(fd);
@@ -95,16 +95,12 @@ fn main() -> u64 {
     };
     let kept = rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_NOREPLACE);
     println!("noreplace: EEXIST {}", -kept == EEXIST as i64);
-    println!("exchange: {}", rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_EXCHANGE));
-    show(c"data/w/x.txt");
-    show(c"data/w/b.txt");
     at(__NR_unlinkat, c"data/w/x.txt", 0);
     // A directory can't move under itself.
     at(__NR_mkdirat, c"data/w/d", 0o755);
     at(__NR_mkdirat, c"data/w/d/e", 0o755);
     let under = rename2(c"data/w/d", c"data/w/d/e/f", 0);
-    let swap = rename2(c"data/w/d", c"data/w/d/e", RENAME_EXCHANGE);
-    println!("under itself: EINVAL {} {}", -under == EINVAL as i64, -swap == EINVAL as i64);
+    println!("under itself: EINVAL {}", -under == EINVAL as i64);
     at(__NR_unlinkat, c"data/w/d/e", AT_REMOVEDIR as u64);
     at(__NR_unlinkat, c"data/w/d", AT_REMOVEDIR as u64);
 
@@ -136,13 +132,14 @@ fn main() -> u64 {
     let link =
         changes(&|| guest::syscall6(__NR_linkat, at_cwd, b, at_cwd, l.as_ptr() as u64, 0, 0));
     let rename = changes(&|| rename2(l, c"data/w/m.txt", 0));
-    // (RENAME_EXCHANGE's depends on the file system: tmpfs moves it, ext4 not.)
     println!("the directory's time moves: link {link}, rename {rename}");
     at(__NR_unlinkat, c"data/w/m.txt", 0);
 
     // A write to a shared mapping reaches the file; one to a private
-    // mapping does not.
+    // mapping does not. (The file has a byte: past its end, Linux's write
+    // would be SIGBUS.)
     let fd = new(c"data/w/b.txt", O_RDWR);
+    guest::write(fd, b"x");
     for (flags, byte) in [(MAP_SHARED, 0), (MAP_PRIVATE, 1)] {
         let prot = (PROT_READ | PROT_WRITE) as u64;
         let p = guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0);

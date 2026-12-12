@@ -130,9 +130,8 @@ checks a process is single-threaded so; it lists no entries.
 `fs::path_of`, which names a file whose first name is gone `(deleted)`;
 glibc finds the main thread's stack there, GraalVM's native images their
 heap).
-Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` and
-`RENAME_EXCHANGE`; neither it nor `rename` moves a directory under
-itself (EINVAL).
+Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs
+so); neither it nor `rename` moves a directory under itself (EINVAL).
 
 `fs/poll.rs` has readiness: a pipe's or socketpair's end is readable with
 data or no writers left and writable with 4 KiB of room or no readers left (`EPIPE`), an eventfd (a
