@@ -9,7 +9,7 @@
 //! - Lifecycle: save, freeze, resume.
 //! - Memory: guest RAM and the image, mapped.
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
-//! - Debug hooks, the host's alone.
+//! - Probes: the run loop's constants for a probe's exit.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -21,7 +21,7 @@ use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlag
 use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::RawFd;
 use std::{ptr, slice};
 
 // ## Policy
@@ -127,9 +127,9 @@ pub enum Ran {
     Exited(Exit),
     Stopped,
     /// The guest is about to run the instruction at this address, one of
-    /// `Vm::probe`'s; `run` goes on from there.
+    /// the host's probes (`kernook::profile::probe`); `run` goes on from there.
     Probe(u64),
-    /// A signal interrupted the guest (the profiler's, `Vm::signal_mask`;
+    /// A signal interrupted the guest (the profiler's: kernook's `profile::signal_mask`;
     /// a wall limit's); `run` goes on from there.
     Signal,
 }
@@ -183,6 +183,13 @@ impl Vm {
     /// and measures what it holds of it.
     pub fn guest_memory(&self) -> &[u8] {
         &self.memory
+    }
+
+    /// The vCPU: the host's profiler and trace (`kernook/src/profile.rs`)
+    /// arm its probes, set its signal mask, and read its registers where
+    /// `run` returned.
+    pub fn vcpu(&self) -> &VcpuFd {
+        &self.vcpu
     }
 
     /// Run until the program exits, the kernel panics, `host` stops the VM,
@@ -767,7 +774,7 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     Ok(vcpu)
 }
 
-// ## Debug hooks, the host's alone (the profiler's): no guest call reaches them
+// ## Probes, the host's alone (its trace's): `run` returns on them
 
 /// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
 const RFLAGS_RF: u64 = 1 << 16;
@@ -775,43 +782,6 @@ const RFLAGS_RF: u64 = 1 << 16;
 const DEBUG_VECTOR: u8 = 1;
 /// DR6's B0 to B3: which breakpoint register's address the guest reached.
 const DR6_BREAKPOINTS: u64 = 0xf;
-
-impl Vm {
-    /// Let any signal reach KVM_RUN, which then ends with `Ran::Signal`
-    /// (KVM_RUN's own mask empty, whatever the thread's): a thread that
-    /// blocks a signal (the profiler's SIGPROF) sees it only there, never
-    /// in a call of its own.
-    pub fn signal_mask(&mut self) -> io::Result<()> {
-        const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
-        let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
-        // SAFETY: KVM reads the 12 bytes `none` is, on our own vCPU's fd.
-        if unsafe { libc::ioctl(self.vcpu.as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    /// Stop `run` (`Ran::Probe`) before the guest runs any instruction at
-    /// `addrs` (up to four: the CPU's breakpoint registers), with no change
-    /// to what the guest does: a probe's exit runs no guest instruction.
-    pub fn probe(&mut self, addrs: &[u64]) -> io::Result<()> {
-        let mut debug = kvm_guest_debug {
-            control: KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP,
-            ..Default::default()
-        };
-        for (i, addr) in addrs.iter().enumerate() {
-            debug.arch.debugreg[i] = *addr;
-            debug.arch.debugreg[7] |= 1 << (2 * i); // enabled, to run (RW and LEN 0)
-        }
-        Ok(self.vcpu.set_guest_debug(&debug)?)
-    }
-
-    /// The guest's registers, where `run` returned (a `Ran::Probe`, a
-    /// `Ran::Signal`).
-    pub fn regs(&self) -> io::Result<kvm_regs> {
-        Ok(self.vcpu.get_regs()?)
-    }
-}
 
 #[cfg(test)]
 mod tests {

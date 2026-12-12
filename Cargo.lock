@@ -257,6 +257,7 @@ dependencies = [
  "kernook-init",
  "kernook-kernel",
  "kernook-vmm",
+ "kvm-bindings",
  "libc",
  "linux-raw-sys",
  "ring",

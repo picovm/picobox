@@ -282,7 +282,7 @@ fn a_trace_changes_nothing() {
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
     let mut vm = kernook::boot(&image, &test_run(&["/prog"], &[], "/"), false).unwrap();
-    vm.probe(&[kernook::profile::HANDLE_SYSCALL]).unwrap();
+    kernook::profile::probe(&vm, &[kernook::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = kernook::profile::HANDLE_SYSCALL;
     assert_eq!(vm.run(&mut host).unwrap(), kernook::Ran::Probe(at));

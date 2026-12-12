@@ -14,7 +14,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check_response`; RELEASE's range check, `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `freeze`, the `Frozen` a branch or snapshot copies, `Frozen::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the boot page tables, `boot_page_tables`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the constants the run loop uses on a probe's exit (the host arms the probes, sets the signal mask, and reads the registers itself, in `kernook/src/profile.rs`, through `Vm::vcpu`) |
 | `kernook/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a POLL cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in four modules that lib.rs re-exports (every path `kernook_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_WRITE` and `MAX_READ`, the fixed channels and `POLL_ROOM`; the call area, `Shared`; `Channel` (one from boot or dialed: `dialed` says which), `Kind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live host's constructor `Response::to`; a POLL pair, made by `pair` and read by `interest`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`; a sockaddr's family, `FAMILY_LEN` and `is_family`) and the guest's own (`GUEST_IP`, `is_own_addr`); `memory.rs`, the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits); and `boot.rs`, the boot block (with `read_head` and `write_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the syscall MSRs and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
@@ -81,15 +81,15 @@ written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
 references), so each call says so for its type. 82 blocks and 2 impls:
-`kernook-vmm` 16 and `Mmap`'s Send and Sync
+`kernook-vmm` 15 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, RELEASE's
 madvise, the mapping itself and `ram_mut`, its RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
-KVM_SET_SIGNAL_MASK; the boot block's head), `kernook-abi` 4, all in boot.rs (`read_head`
+the boot block's head), `kernook-abi` 4, all in boot.rs (`read_head`
 and `write_head`, and the boot block's read and write), `kernook-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `kernook` 50 and `kernook-cli` 8: libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `kernook` 51 and `kernook-cli` 8: libc calls with no std
 wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
-env/, perf and signals in profile.rs), a new fd taken as owned, the
+env/, perf, signals, and KVM_SET_SIGNAL_MASK on the vCPU's fd in profile.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 15 (start.rs 8, server.rs 4, client.rs 3): three forks
 (relying on the server being one thread, so the child has every lock as
@@ -153,8 +153,8 @@ codes, `running.md`), `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), `LOG`,
 the kernel's log, sent only if the boot block's `log` (a bool) asks (`nook run
 --log` shows it on stderr, so a program's output is its own, as under
-docker). The VMM can also stop the guest where it is about to run an address
-(`Vm::probe`: the CPU's four breakpoint registers, set through KVM's guest
+docker). The host can also stop the guest where it is about to run an address
+(`kernook::profile::probe`, on the vCPU `Vm::vcpu` hands it: the CPU's four breakpoint registers, set through KVM's guest
 debugging; `run` returns `Ran::Probe` and goes on from there with the
 instruction run once, so a probe's exit adds no guest instruction). With a
 probe armed KVM sends every debug exception to the VMM, a program's own trap
@@ -438,9 +438,16 @@ the guest gets it, as it would have: slower, and the same every run.
 
 The sampling profiler (`nook run --profile`; the measurements, "How it's
 measured", says how to use it) is the host's (`kernook/src/profile.rs`),
-the VMM's part two calls: `Vm::signal_mask` lets a signal reach KVM_RUN,
-which then returns `EINTR` and `run` with `Ran::Signal`, and `regs` and
-`guest_memory` let the host look (its `kernel_word`). What sends the signal is a perf
+the VMM's part `Ran::Signal`, `Vm::vcpu`, and `guest_memory`: the host
+sets the vCPU's signal mask itself (`profile::signal_mask`), so a signal
+reaches KVM_RUN, which then returns `EINTR` and `run` with
+`Ran::Signal`, and reads its registers (KVM_GET_REGS) and guest
+memory (its `kernel_word`). The one unsafe block this takes is that
+ioctl (KVM_SET_SIGNAL_MASK, which kvm-ioctls doesn't wrap): KVM reads
+the 12 bytes of a `[u32; 3]` on the stack (a sigset's length, 8, then
+the empty set) from the vCPU's own fd, which the `Vm` keeps open for
+the call; nothing unchecked beyond that, and no break known. The
+probes and the registers are kvm-ioctls' safe calls. What sends the signal is a perf
 counter of the thread's guest instructions that overflows every N of
 them. SIGPROF is blocked in the thread but inside
 KVM_RUN (`KVM_SET_SIGNAL_MASK`, an empty mask there: nook blocks no

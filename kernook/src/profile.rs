@@ -19,6 +19,7 @@
 use crate::Vm;
 use crate::symbols::{self, Symbol};
 use kernook_abi::*;
+use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
@@ -117,7 +118,7 @@ pub struct Trace<'a> {
 impl<'a> Trace<'a> {
     /// Trace `vm` from now on, to `out`: its probe armed at the syscall's entry.
     pub fn start(vm: &mut Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
-        vm.probe(&[HANDLE_SYSCALL])?;
+        probe(vm, &[HANDLE_SYSCALL])?;
         let summary = match tracing {
             Tracing::Lines => None,
             Tracing::Summary => Some(BTreeMap::new()),
@@ -130,21 +131,21 @@ impl<'a> Trace<'a> {
     /// `position`: a syscall's entry, its return, or a switch, where its
     /// line is written.
     pub fn hit(&mut self, vm: &mut Vm, at: u64, position: usize) -> Result<(), Box<dyn Error>> {
-        let regs = vm.regs()?;
+        let regs = vm.vcpu().get_regs()?;
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
             self.pending = entry(vm, regs.rdi, position, instructions);
             let returns = if self.pending.is_some() { word(vm, regs.rsp) } else { None };
             match returns {
-                Some(returns) => vm.probe(&[HANDLE_SYSCALL, returns, RESCHEDULE])?,
-                None => vm.probe(&[HANDLE_SYSCALL])?,
+                Some(returns) => probe(vm, &[HANDLE_SYSCALL, returns, RESCHEDULE])?,
+                None => probe(vm, &[HANDLE_SYSCALL])?,
             }
             return Ok(());
         }
         // The return, or a switch: the frame is rsp's once handle_syscall has
         // returned, and reschedule's argument at a switch.
         let frame = if at == RESCHEDULE { regs.rdi } else { regs.rsp };
-        vm.probe(&[HANDLE_SYSCALL])?;
+        probe(vm, &[HANDLE_SYSCALL])?;
         let Some(entry) = self.pending.take() else { return Ok(()) };
         let spent = instructions - entry.instructions;
         if let Some(summary) = &mut self.summary {
@@ -251,7 +252,7 @@ impl<'a> Profile<'a> {
     /// instructions (100,000 unless it says), for `file`: where they go
     /// (the instruction count), the same every run but for the counter's
     /// skid. SIGPROF is blocked on this thread but inside KVM_RUN
-    /// (`Vm::signal_mask`), so it never interrupts a call of the host's
+    /// (`signal_mask`), so it never interrupts a call of the host's
     /// own and is never delivered: `sample` takes it.
     pub fn start(vm: &mut Vm, file: &'a str) -> Result<Self, Box<dyn Error>> {
         let every = std::env::var("NOOK_PROFILE_EVERY").map(|n| n.parse::<u64>().ok());
@@ -259,7 +260,7 @@ impl<'a> Profile<'a> {
         let every = every.filter(|&n| n > 0).ok_or("NOOK_PROFILE_EVERY: not a count")?;
         // SAFETY: the kernel reads the set; no old one asked for.
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &sigprof(), ptr::null_mut()) };
-        vm.signal_mask()?;
+        signal_mask(vm)?;
         // SAFETY: no memory involved.
         let tid = unsafe { libc::gettid() };
         let counters = [signal(counter(every)?, tid)?, counter(0)?];
@@ -274,7 +275,7 @@ impl<'a> Profile<'a> {
         let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: the kernel reads the set and `now`; no siginfo asked for.
         unsafe { libc::sigtimedwait(&sigprof(), ptr::null_mut(), &now) };
-        self.samples.push(vm.regs()?.rip);
+        self.samples.push(vm.vcpu().get_regs()?.rip);
         Ok(())
     }
 
@@ -396,7 +397,7 @@ pub fn counter(period: u64) -> io::Result<File> {
 /// release kernel has no frame pointers (they cost the instruction count's rows up
 /// to 1.48%: docs/debugging.md).
 pub fn report(vm: &Vm) -> io::Result<String> {
-    let regs = vm.regs()?;
+    let regs = vm.vcpu().get_regs()?;
     let symbols = kernel_symbols();
     let name = |at| symbols::function(&symbols, at).unwrap_or("?");
     let mut report = format!("{regs:#x?}\nrip {:#x} is in {}\n", regs.rip, name(regs.rip));
@@ -432,6 +433,37 @@ fn signal(counter: File, tid: i32) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(counter)
+}
+
+// ## The vCPU's probes and signal mask, through `Vm::vcpu`: no guest call reaches them
+
+/// Stop `Vm::run` (`Ran::Probe`) before the guest runs any instruction at
+/// `addrs` (up to four: the CPU's breakpoint registers), with no change
+/// to what the guest does: a probe's exit runs no guest instruction.
+pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
+    let mut debug = kvm_guest_debug {
+        control: KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP,
+        ..Default::default()
+    };
+    for (i, addr) in addrs.iter().enumerate() {
+        debug.arch.debugreg[i] = *addr;
+        debug.arch.debugreg[7] |= 1 << (2 * i); // enabled, to run (RW and LEN 0)
+    }
+    Ok(vm.vcpu().set_guest_debug(&debug)?)
+}
+
+/// Let any signal reach KVM_RUN, which then ends `Vm::run` with
+/// `Ran::Signal` (KVM_RUN's own mask empty, whatever the thread's): a
+/// thread that blocks a signal (the profiler's SIGPROF) sees it only
+/// there, never in a call of its own.
+fn signal_mask(vm: &Vm) -> io::Result<()> {
+    const KVM_SET_SIGNAL_MASK: u64 = 0x4004_ae8b; // _IOW(KVMIO, 0x8b, 4 bytes)
+    let none: [u32; 3] = [8, 0, 0]; // the kernel's sigset's length, then the set
+    // SAFETY: KVM reads the 12 bytes `none` is, on the VM's own vCPU's fd.
+    if unsafe { libc::ioctl(vm.vcpu().as_raw_fd(), KVM_SET_SIGNAL_MASK, &none) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

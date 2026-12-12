@@ -17,6 +17,8 @@ edition = "2024"
 [workspace.dependencies]
 kernook-abi = { path = "kernook-abi" }
 kernook-image = { path = "kernook-image" }
+# The VMM's, and the profiler's (kernook/src/profile.rs) on the vCPU `Vm::vcpu` hands it.
+kvm-bindings = "0.14.2"
 
 # The kernel and guest programs can't unwind; this also lets editors check
 # them for the host target.
