@@ -253,8 +253,8 @@ fn snapshot_and_restore() {
 
 /// A restored environment's journal is the snapshot's, the commands since
 /// the snapshot left out, continued: it replays the branch kept; so is a
-/// branch of the snapshot's. With `nook snapshot`, `nook restore`, and `nook
-/// branch` of a snapshot.
+/// branch of the snapshot's; the snapshot's own goes when it is stopped.
+/// With `nook snapshot`, `nook restore`, and `nook branch` of a snapshot.
 #[test]
 fn restore_journals() {
     let journal = format!("{}/restore-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -272,6 +272,8 @@ fn restore_journals() {
     for env in [id, copy, snapshot] {
         nook(&["stop", env]);
     }
+    let own = format!("{journal}.{snapshot}");
+    assert!(!std::path::Path::new(&own).exists(), "the stopped snapshot's journal is left");
     for (env, kept, not) in [(id, "after", "branched"), (copy, "branched", "after")] {
         let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{env}")]);
         assert!(replayed.contains("before\n") && replayed.contains(kept), "{replayed}");
