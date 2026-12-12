@@ -212,7 +212,8 @@ type, `SO_ERROR` how a non-blocking connect went, `SO_SNDBUF` never set
 as a connection's room (64 KiB, a pipe's: Thunderbird's IPC aborts on 0),
 `IP_OPTIONS` as none (no bytes: sshd refuses a connection whose options
 it reads, zeros too),
-and 0 for anything else;
+and 0 for anything else, logged as missing (even where Linux's is 0
+too, as `SO_KEEPALIVE`'s);
 `SO_PASSCRED` on a Unix socket also gives its reads the sender's
 credentials, set before connecting or after (a receive reads it from the
 socket's options).
@@ -233,7 +234,8 @@ sockets' table (`BOUND`: each socket held weakly, by family, type, and
 port, until its
 `Drop`, so one bound and closed leaves nothing; a Unix socket bound to a
 path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and a stream's connect to that port at
-127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
+127.0.0.1, ::1, or any address (reaching loopback, as Linux's: the
+peer and the source accept sees are 127.0.0.1 or ::1) puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`PipeEnd`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only

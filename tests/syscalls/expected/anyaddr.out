@@ -1,0 +1,9 @@
+exit 0
+family 2: connect to any address: 0
+the client's peer: [127, 0, 0, 1]
+the client's own name: [127, 0, 0, 1]
+accept's address: [127, 0, 0, 1]
+family 10: connect to any address: 0
+the client's peer: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+the client's own name: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+accept's address: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]

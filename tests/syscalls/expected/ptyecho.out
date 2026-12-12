@@ -1,0 +1,2 @@
+exit 0
+typed 1048576, terminal read it all, echo left at most 128 KiB: true

@@ -582,6 +582,8 @@ const PF_WRITE: u64 = 1 << 1;
 /// rdtscp also gives the CPU's number in ecx.
 const RDTSC: [u8; 2] = [0x0f, 0x31];
 const RDTSCP: [u8; 3] = [0x0f, 0x01, 0xf9];
+/// int 0x80, Linux's 32-bit syscall entry, a general-protection fault here.
+const INT_80: [u8; 2] = [0xcd, 0x80];
 
 extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
@@ -598,7 +600,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     }
     if regs.in_user_mode() {
         // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
-        // time instead. glibc's ld.so uses rdtsc at startup.
+        // time instead. glibc's ld.so uses rdtsc at startup. An int 0x80
+        // faults too, and is logged.
         if regs.vector == GENERAL_PROTECTION {
             // The faulting instruction's bytes; both instructions answer in
             // edx:eax, and the program goes on after it.
@@ -616,6 +619,9 @@ extern "C" fn handle_exception(regs: &mut Regs) {
                 (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
                 regs.rip += len as u64;
                 return;
+            }
+            if code.starts_with(&INT_80) {
+                missing!("int 0x80 from 64-bit code (SIGSEGV)");
             }
         }
         // Other faults in the program are signals: its handler runs (the JVM

@@ -6,7 +6,8 @@
 //! other calls that aren't there (clone's and clone3's among them); a
 //! clone whose parent's tid is at a bad address makes the child anyway;
 //! mremap's MREMAP_DONTUNMAP, a socket's timeouts, and its SO_LINGER
-//! (twice) and SO_REUSEADDR; rseq and set_robust_list.
+//! (twice) and SO_REUSEADDR; TCP_MAXSEG read, never set; a core files'
+//! limit set; an `int 0x80` from 64-bit code; rseq and set_robust_list.
 //! Then 257 syscalls not there, each once.
 
 #![no_std]
@@ -15,7 +16,7 @@
 use guest::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_INET, AF_PACKET, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_DGRAM, SOCK_RAW};
-use linux_raw_sys::net::{SO_LINGER, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET};
+use linux_raw_sys::net::{SO_LINGER, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET, SOL_TCP, TCP_MAXSEG};
 
 guest::entry!(main);
 
@@ -178,6 +179,23 @@ fn main() -> u64 {
         let (level, at) = (SOL_SOCKET as u64, linger.as_ptr() as u64);
         guest::syscall6(__NR_setsockopt, udp, level, option as u64, at, 8, 0);
     }
+    // An option never set, read: TCP_MAXSEG of a stream (Linux's 536, ours 0).
+    let tcp = guest::syscall3(__NR_socket, inet, stream, 0) as u64;
+    let (mut value, mut size) = (0u32, 4u32);
+    let (value_at, size_at) = ((&raw mut value) as u64, (&raw mut size) as u64);
+    guest::syscall6(__NR_getsockopt, tcp, SOL_TCP as u64, TCP_MAXSEG as u64, value_at, size_at, 0);
+    // A limit but the files' set: no core files (none is written here).
+    let no_core = [0u64, 0];
+    let core = (RLIMIT_CORE as u64, no_core.as_ptr() as u64);
+    guest::syscall6(__NR_prlimit64, 0, core.0, core.1, 0, 0, 0);
+    // A 32-bit syscall from 64-bit code, in a child: exit(0) on a Linux
+    // with IA32_EMULATION, SIGSEGV here (and on one without).
+    let int80 = guest::fork();
+    if int80 == 0 {
+        unsafe { core::arch::asm!("int 0x80", in("eax") 1) };
+        guest::exit(0);
+    }
+    guest::wait(int80);
     guest::syscall3(999, 0, 0, 0);
     let enosys = -guest::syscall3(999, 0, 0, 0) as u64;
     // More distinct missing things than the kernel's table of those

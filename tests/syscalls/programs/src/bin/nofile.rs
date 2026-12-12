@@ -1,5 +1,6 @@
 //! RLIMIT_NOFILE's soft limit holds: lowered to 64, the 65th fd is
-//! EMFILE (dup2 to it EBADF), in a forked child too; a soft limit past the
+//! EMFILE (dup2 to it EBADF), in a forked child too; with one fd
+//! free, pipe2 is EMFILE and the fd stays free; a soft limit past the
 //! hard is EINVAL, a hard one raised past it EPERM. A process may open
 //! past 1,024 fds once it raises its soft limit, as wineserver does (it
 //! holds one for every file its clients have open, 1,592 for Firefox
@@ -43,6 +44,11 @@ fn main() -> u64 {
     }
     guest::wait(child);
     println!("fds up to: {:?}, dup2 to 64: {}", fill(), syscall3(__NR_dup2, 0, 64, 0));
+    // One fd free: a pipe is EMFILE, and leaves the free one free.
+    guest::close(63);
+    let mut fds = [0u32; 2];
+    let pipe = syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
+    println!("a pipe at one fd free: {pipe}, then a dup: {}", syscall3(__NR_dup, 0, 0, 0));
     for fd in 3..64 {
         guest::close(fd);
     }

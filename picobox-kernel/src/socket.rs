@@ -29,7 +29,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::{Ipv4Addr, SocketAddr};
+use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -323,7 +323,14 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         connect_inside(&socket, s, &listener, peer, nonblock)?;
         return Ok(0);
     }
-    let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
+    let mut at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
+    // Any address (0.0.0.0, ::) is loopback to reach, as Linux's: so are
+    // the peer and the source the listener sees.
+    match &mut at {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => v4.set_ip(Ipv4Addr::LOCALHOST),
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => v6.set_ip(Ipv6Addr::LOCALHOST),
+        _ => {}
+    }
     // Only a stream has a listener to reach (a datagram's send refuses it:
     // `Dialed::send`).
     if is_own_addr(at) && s.ty == SOCK_STREAM {
@@ -419,7 +426,8 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 
 /// SO_TYPE is the type; SO_ERROR how a non-blocking connect went (else
 /// none); SO_SNDBUF, never set, a connection's room (Thunderbird's IPC
-/// aborts on 0); any other option reads as set, or 0.
+/// aborts on 0); any other option reads as set, or else 0, logged as
+/// missing: Linux has its own (iperf3 reads TCP_MAXSEG's 0 as "nonsense").
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -441,7 +449,10 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // None: sshd reads the connection's IP options and refuses any it
         // finds (a source route), 8 zero bytes too.
         (SOL_IP, IP_OPTIONS) => Vec::new(),
-        _ => int(set.unwrap_or(0)),
+        _ => int(set.unwrap_or_else(|| {
+            missing!("getsockopt({level}, {name})");
+            0
+        })),
     };
     user::write_with_len(&value, val, len)?;
     Ok(0)

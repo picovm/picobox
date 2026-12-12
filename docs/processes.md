@@ -190,7 +190,9 @@ whatever exit signal it asked for (clone's low byte, clone3's
 `exit_signal`; another is logged as missing); clone's flags are 32 bits,
 as Linux's.
 `CLONE_SETTLS` (a base past the program's half `EPERM`, as for
-`arch_prctl`) and `CLONE_PARENT_SETTID` are as Linux's;
+`arch_prctl`), `CLONE_PARENT_SETTID`, and `CLONE_PARENT` (the child
+its caller's sibling; `EINVAL` for pid 1, which has no parent) are as
+Linux's;
 `CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
 lands in the child's memory. A futex is its address in its process,
 unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its
@@ -208,8 +210,8 @@ thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 it can (errors leave the old one; `exec.rs`), then ends the other
 threads, closes fds marked close-on-exec, and starts with the initial
 FPU state and no TLS pointer (the process's part, `process::begin_new_exec`). An
-exited process stays a zombie for `wait4` (a pid, or any child for pid
-≤ 0, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
+exited process stays a zombie for `wait4` (a pid, any child for -1, a
+child in the caller's group for 0 or in group g for -g, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
 `WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
 it reaps), but when its parent ignores SIGCHLD (`SIG_IGN`, or
 `SA_NOCLDWAIT`): then it is reaped at exit, as Linux does, so a daemon
@@ -225,7 +227,8 @@ reports it (`code_of`). pid 1 is our init first (`picobox-init`,
 the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal
 ends it, `signal::kills`), the image's command and each command its
-children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session), and process
+children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session; a group's leader
+`EPERM`, as Linux's), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
 of a thread's tid is missing, `ESRCH`, as no traced program asks it; a fork's
 child is in its parent's; `setsid` makes a process its own group), which

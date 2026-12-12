@@ -337,7 +337,8 @@ fstat a character device's (the master /dev/ptmx's number, the terminal
 /dev/pts/N's number and inode, as ttyname compares them), its link the
 terminal's path, and the terminal's /proc/self/fd/N opening a terminal
 end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes through the line
-discipline first: typed `\r` read as `\n`, echo, ^C (`VINTR`; 0 is
+discipline first: typed `\r` read as `\n`, echo (up to a pipe's 64 KiB
+unread at the master, the rest dropped, as Linux drops echo with no room), ^C (`VINTR`; 0 is
 none, a NUL typed as itself) as SIGINT to the foreground group (TIOCSPGRP, a negative one `EINVAL`; TIOCSCTTY sets
 it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size (24x80 at first) are kept for programs

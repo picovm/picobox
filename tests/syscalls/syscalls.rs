@@ -210,9 +210,12 @@ fn enosys() {
         "missing clone flags 0x20000",      // CLONE_NEWNS
         "missing clone flags 0x1000",       // CLONE_PIDFD
         "missing a child's exit signal 0 (SIGCHLD sent)",
-        "missing mremap flags 0x4",  // MREMAP_DONTUNMAP
-        "missing setsockopt(1, 20)", // SO_RCVTIMEO
-        "missing setsockopt(1, 21)", // SO_SNDTIMEO
+        "missing mremap flags 0x4",             // MREMAP_DONTUNMAP
+        "missing setsockopt(1, 20)",            // SO_RCVTIMEO
+        "missing setsockopt(1, 21)",            // SO_SNDTIMEO
+        "missing getsockopt(6, 2)",             // TCP_MAXSEG, never set
+        "missing prlimit64 setting resource 4", // RLIMIT_CORE
+        "missing int 0x80 from 64-bit code (SIGSEGV)",
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
@@ -687,6 +690,17 @@ fn nofile() {
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
 
+/// cloneparent.rs against the host; then, given an argument, as pid 1:
+/// EINVAL, as Linux's: pid 1 has no parent to give, and a child with
+/// none would panic the kernel as it ends (`signal::sigchld`).
+#[test]
+fn cloneparent() {
+    assert_same_as_host(&program("cloneparent"));
+    let out = run_in_vm_with(&program("cloneparent"), &["pid1"]);
+    let expected = "CLONE_PARENT by pid 1: -22\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// epollnest.rs against the host; then, given an argument, what Linux's
 /// epoll_ctl refuses (ELOOP) and ours accepts, against fixed text
 /// (a known difference from Linux): a loop polled and waited on, never ready through itself
@@ -764,7 +778,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds busy sender childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo);
+same_as_host!(bounds busy sender childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups);
 
 /// epoll.rs, given a host server's port and where the host is
 /// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1

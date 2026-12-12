@@ -1,0 +1,7 @@
+exit 0
+waitpid(-g) reaped the child in g: true, its code 2
+then the other: true, its code 1
+waitpid(0) reaped the child in my group: true, its code 4
+then the other: true, its code 3
+setsid by a group's leader: EPERM true
+setsid by a group's member: its pid true

@@ -199,6 +199,11 @@ pub(crate) struct ChildExit {
 /// sharing the open files; a thread, its process's.
 pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Result<u64> {
     let has = |flag: u32| flags as u32 & flag != 0;
+    // pid 1 has no parent to give its child, as Linux's: one with none
+    // would panic the kernel as it ends (`signal::sigchld`).
+    if has(CLONE_PARENT) && process().pid == 1 {
+        return Err(EINVAL);
+    }
     if has(CLONE_FILES) && !has(CLONE_THREAD) {
         return Err(missing!(EINVAL, "CLONE_FILES for a new process"));
     }
@@ -247,7 +252,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             if clear { signal::after_exec(&p.signals.actions) } else { p.signals.actions };
         let child = Process {
             pid: tid,
-            ppid: p.pid,
+            ppid: if has(CLONE_PARENT) { p.ppid } else { p.pid },
             pgid: p.pgid,
             signals: ProcessSignals { actions, ..Default::default() },
             alarm: None,
@@ -446,14 +451,21 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     Ok(0)
 }
 
-/// A child that has ended (`pid`, or any if it is 0 or less), reaped
-/// unless WNOWAIT; None if WNOHANG finds none.
+/// A child that has ended (`pid`; any if -1; any in this process's group
+/// if 0, in group -`pid` if less), reaped unless WNOWAIT; None if WNOHANG
+/// finds none.
 pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
-    let me = process().pid;
+    let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
     let wanted = |p: &ProcessRef| {
         let p = p.get();
-        p.ppid == me && (pid <= 0 || p.pid == pid as u32)
+        let named = match pid {
+            -1 => true,
+            0 => p.pgid == my_group,
+            ..-1 => p.pgid == pid.unsigned_abs(),
+            _ => p.pid == pid as u32,
+        };
+        p.ppid == me && named
     };
     let zombie = table.iter().enumerate().find_map(|(i, p)| match p.get().state {
         State::Zombie(status) if wanted(p) => {
@@ -519,8 +531,12 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
 }
 
 /// setsid: a new session, and group, led by this process, without a
-/// controlling terminal (one session is kept, so only those change).
+/// controlling terminal (one session is kept, so only those change); a
+/// group's leader can't, as Linux's.
 pub fn setsid() -> Result<u64> {
+    if process().pgid == process().pid {
+        return Err(EPERM);
+    }
     setpgid(0, 0)?;
     process().tty = Weak::new();
     Ok(process().pid as u64)
@@ -530,7 +546,8 @@ pub fn setsid() -> Result<u64> {
 
 /// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 524,288
 /// files hard, the rest unlimited; only the soft limit on files (at first
-/// Docker's 1,024) can be changed, up to the hard (past it, EPERM).
+/// Docker's 1,024) can be changed, up to the hard (past it, EPERM); a
+/// change to another is dropped, logged as missing.
 pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
@@ -546,6 +563,8 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
             return Err(EPERM);
         }
         files().nofile = soft as usize;
+    } else if new != 0 {
+        missing!("prlimit64 setting resource {resource}");
     }
     user::write_unless_null(old, &[cur, max])?;
     Ok(0)

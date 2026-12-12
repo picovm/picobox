@@ -127,13 +127,14 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
-/// Install both of `ends` by `install`, in turn, each fd written as an
-/// int at `at` (pipe2's and socketpair's pair).
+/// Install both of `ends` by `install`, in turn, the two fds written as
+/// ints at `at` (pipe2's and socketpair's pair). With no fd for the
+/// second, the first is closed again: Linux's makes neither.
 pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>) -> Result<u64> {
-    for (i, end) in ends.into_iter().enumerate() {
-        let fd = install(end)?;
-        user::write_struct(at + (i * size_of::<u32>()) as u64, &(fd as u32))?;
-    }
+    let [first, second] = ends;
+    let first = install(first)?;
+    let second = install(second).inspect_err(|_| _ = close(first))?;
+    user::write_struct(at, &[first as u32, second as u32])?;
     Ok(0)
 }
 
