@@ -31,8 +31,8 @@ mod net;
 mod proc;
 mod sys;
 mod time;
-mod user;
-use fs::{fd, file, node, pipe, poll};
+use fs::{fd, file, pipe, poll};
+use mm::user;
 use proc::cred::{self, EFFECTIVE, Id, REAL};
 use proc::{exec, signal};
 
@@ -154,27 +154,27 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
         __NR_pipe2 => pipe::pipe2(a0, a1),
 
-        // Files themselves, their names and metadata: fs/node.rs
-        __NR_fstat => node::fstat(a0, a1),
-        __NR_newfstatat => node::newfstatat(a0, a1, a2, a3),
-        __NR_statx => node::statx(a0, a1, a2, a4),
-        __NR_statfs | __NR_fstatfs => node::statfs(a1),
-        __NR_faccessat | __NR_faccessat2 => node::faccessat(a0, a1, a2),
-        __NR_readlinkat => node::readlinkat(a0, a1, a2, a3),
-        __NR_mkdirat => node::mkdirat(a0, a1, a2),
-        __NR_mknodat => node::mknodat(a0, a1, a2),
-        __NR_mknod => node::mknodat(CWD, a0, a1),
-        __NR_symlinkat => node::symlinkat(a0, a1, a2),
-        __NR_linkat => node::linkat(a0, a1, a2, a3, a4),
-        __NR_unlinkat => node::unlinkat(a0, a1, a2),
-        __NR_renameat => node::renameat2(a0, a1, a2, a3, 0),
-        __NR_renameat2 => node::renameat2(a0, a1, a2, a3, a4),
-        __NR_fchmod => node::fchmod(a0, a1),
-        __NR_fchmodat => node::fchmodat(a0, a1, a2, 0),
-        __NR_fchmodat2 => node::fchmodat(a0, a1, a2, a3),
-        __NR_fchown => node::fchown(a0, a1, a2),
-        __NR_fchownat => node::fchownat(a0, a1, a2, a3, a4),
-        __NR_utimensat => node::utimensat(a0, a1, a2, a3),
+        // Files themselves, their names and metadata: fs/file.rs too
+        __NR_fstat => file::fstat(a0, a1),
+        __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
+        __NR_statx => file::statx(a0, a1, a2, a4),
+        __NR_statfs | __NR_fstatfs => file::statfs(a1),
+        __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
+        __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
+        __NR_mkdirat => file::mkdirat(a0, a1, a2),
+        __NR_mknodat => file::mknodat(a0, a1, a2),
+        __NR_mknod => file::mknodat(CWD, a0, a1),
+        __NR_symlinkat => file::symlinkat(a0, a1, a2),
+        __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
+        __NR_unlinkat => file::unlinkat(a0, a1, a2),
+        __NR_renameat => file::renameat2(a0, a1, a2, a3, 0),
+        __NR_renameat2 => file::renameat2(a0, a1, a2, a3, a4),
+        __NR_fchmod => file::fchmod(a0, a1),
+        __NR_fchmodat => file::fchmodat(a0, a1, a2, 0),
+        __NR_fchmodat2 => file::fchmodat(a0, a1, a2, a3),
+        __NR_fchown => file::fchown(a0, a1, a2),
+        __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
+        __NR_utimensat => file::utimensat(a0, a1, a2, a3),
 
         // File descriptors: fs/fd.rs
         __NR_close => fd::close(a0),
@@ -331,19 +331,19 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         // x86-64's older calls, as the ones that replaced them.
         __NR_open => file::openat(CWD, a0, a1, a2),
         __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
-        __NR_stat => node::newfstatat(CWD, a0, a1, 0),
-        __NR_lstat => node::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
-        __NR_readlink => node::readlinkat(CWD, a0, a1, a2),
-        __NR_access => node::faccessat(CWD, a0, a1),
-        __NR_mkdir => node::mkdirat(CWD, a0, a1),
-        __NR_symlink => node::symlinkat(a0, CWD, a1),
-        __NR_unlink => node::unlinkat(CWD, a0, 0),
-        __NR_rmdir => node::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
-        __NR_rename => node::renameat2(CWD, a0, CWD, a1, 0),
-        __NR_link => node::linkat(CWD, a0, CWD, a1, 0),
-        __NR_chmod => node::fchmodat(CWD, a0, a1, 0),
-        __NR_chown => node::fchownat(CWD, a0, a1, a2, 0),
-        __NR_lchown => node::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
+        __NR_stat => file::newfstatat(CWD, a0, a1, 0),
+        __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
+        __NR_readlink => file::readlinkat(CWD, a0, a1, a2),
+        __NR_access => file::faccessat(CWD, a0, a1),
+        __NR_mkdir => file::mkdirat(CWD, a0, a1),
+        __NR_symlink => file::symlinkat(a0, CWD, a1),
+        __NR_unlink => file::unlinkat(CWD, a0, 0),
+        __NR_rmdir => file::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
+        __NR_rename => file::renameat2(CWD, a0, CWD, a1, 0),
+        __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
+        __NR_chmod => file::fchmodat(CWD, a0, a1, 0),
+        __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
+        __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
         __NR_dup2 => fd::dup2(a0, a1),
         __NR_getrlimit => sys::prlimit64(a0, a1),
         __NR_epoll_create => poll::epoll_create1(0),

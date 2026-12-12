@@ -7,10 +7,8 @@
 
 pub mod fd;
 pub mod file;
-pub mod node;
 pub mod pipe;
 pub mod poll;
-pub mod proc;
 
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
@@ -543,4 +541,144 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     let name = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir));
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _)| name));
     path
+}
+
+pub mod proc {
+    //! /proc's files, which the kernel makes rather than the image holds: those
+    //! of /proc/self, each answering for the running process when it is used,
+    //! and /proc's fixed ones, made at boot. Only what programs read is here.
+
+    use super::{Data, Kind, NodeRef, empty_dir, insert, mkdir_p, new_node};
+    use crate::file::FileRef;
+    use crate::{Result, fd};
+    use alloc::collections::BTreeMap;
+    use alloc::rc::Rc;
+    use alloc::vec::Vec;
+    use linux_raw_sys::errno::*;
+    use linux_raw_sys::general::*;
+
+    /// A file of /proc/self.
+    #[derive(Clone, Copy)]
+    pub enum SelfFile {
+        /// exe: a symlink to the running program's file.
+        Exe,
+        /// maps: opened, a file made then from the address space.
+        Maps,
+        /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
+        /// /dev/fd/N, a link here).
+        Fd,
+        /// task: its link count, 2 and one per thread, which Chrome's sandbox
+        /// reads to check a process is single-threaded, and each live thread's
+        /// directory, empty, which it waits on to go.
+        Task,
+    }
+
+    pub fn init() {
+        let proc = mkdir_p(b"/proc", 0o555);
+        let me = mkdir_p(b"/proc/self", 0o555);
+        insert(&me, b"exe", S_IFLNK | 0o777, Kind::Proc(SelfFile::Exe)).unwrap();
+        insert(&me, b"maps", S_IFREG | 0o444, Kind::Proc(SelfFile::Maps)).unwrap();
+        insert(&me, b"fd", S_IFDIR | 0o500, Kind::Proc(SelfFile::Fd)).unwrap();
+        insert(&me, b"task", S_IFDIR | 0o555, Kind::Proc(SelfFile::Task)).unwrap();
+        // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
+        // chromium launcher won't start.
+        fixed(&proc, b"cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n");
+        // As uname says; LibreOffice's launcher takes /proc for not mounted
+        // without it.
+        fixed(&proc, b"version", b"Linux version 6.8.0 #1 SMP\n");
+        let dev = mkdir_p(b"/dev", 0o755);
+        for (name, to) in [
+            (&b"fd"[..], &b"/proc/self/fd"[..]),
+            (b"stdin", b"/proc/self/fd/0"),
+            (b"stdout", b"/proc/self/fd/1"),
+            (b"stderr", b"/proc/self/fd/2"),
+        ] {
+            let _ = insert(&dev, name, S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
+        }
+    }
+
+    /// A read-only file in `dir` holding `text`.
+    fn fixed(dir: &NodeRef, name: &[u8], text: &[u8]) {
+        let mut data = Data::default();
+        data.write(0, text).unwrap();
+        insert(dir, name, S_IFREG | 0o444, Kind::File(data)).unwrap();
+    }
+
+    /// Whether `node` is /proc/self/fd or /proc/self/task, whose entries are
+    /// found by `lookup`.
+    pub fn is_dir(node: &NodeRef) -> bool {
+        matches!(node.borrow().kind, Kind::Proc(SelfFile::Fd | SelfFile::Task))
+    }
+
+    /// `name` in /proc/self/fd or /proc/self/task (`dir`, which `is_dir`).
+    pub fn lookup(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
+        let name = core::str::from_utf8(name).ok();
+        let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
+        match file {
+            SelfFile::Fd => {
+                let fd = name.and_then(|n| n.parse().ok());
+                let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
+                Ok(file.borrow().node.clone())
+            }
+            // A live thread's directory, empty: Chrome's sandbox waits for a
+            // stopped thread's to go.
+            _ => {
+                let tid = name.and_then(|n| n.parse().ok());
+                tid.filter(|&tid| crate::proc::is_thread(tid)).ok_or(ENOENT)?;
+                Ok(new_node(S_IFDIR | 0o555, empty_dir()))
+            }
+        }
+    }
+
+    /// Where /proc/self/exe points: the running program's file.
+    pub fn link_target(file: SelfFile) -> Option<Vec<u8>> {
+        match file {
+            SelfFile::Exe => Some(crate::mm::exe()),
+            _ => None,
+        }
+    }
+
+    /// /proc/self/maps, opened: a file of the address space as it is now.
+    pub fn open_maps() -> Result<NodeRef> {
+        let mut maps = Data::default();
+        maps.write(0, &crate::mm::maps())?;
+        Ok(new_node(S_IFREG | 0o444, Kind::File(maps)))
+    }
+
+    /// /proc/self/task's link count: 2 and one per thread, as Linux's.
+    pub fn task_nlink() -> u64 {
+        2 + crate::proc::threads() as u64
+    }
+
+    /// /proc/self/fd's entries: each open fd, as it is read, a link to its
+    /// file (Chromium's crash reporter lists them).
+    pub fn fd_entries() -> BTreeMap<Vec<u8>, NodeRef> {
+        let link =
+            |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node)));
+        fd::open_fds().map(|(n, file)| (alloc::format!("{n}").into_bytes(), link(file))).collect()
+    }
+
+    /// What /proc/self/fd/N links to: its file's path, or Linux's
+    /// "kind:[inode]" for a nameless file.
+    pub fn fd_link(node: &NodeRef) -> Vec<u8> {
+        let named = node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &super::root());
+        let n = node.borrow();
+        match n.kind {
+            _ if named => super::path_of(node),
+            Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
+            Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
+            _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),
+        }
+    }
+
+    /// Whether `path` from `dirfd` names an entry of /proc/self/fd, whose
+    /// readlink is `fd_link`'s. Only a path through an fd directory takes the
+    /// second lookup.
+    pub fn in_fd_dir(dirfd: u64, path: &[u8]) -> Result<bool> {
+        if !path.windows(3).any(|w| w == b"fd/") {
+            return Ok(false);
+        }
+        let (dir, _) = super::resolve_parent(&super::start(dirfd)?, path)?;
+        Ok(matches!(dir.borrow().kind, Kind::Proc(SelfFile::Fd)))
+    }
 }

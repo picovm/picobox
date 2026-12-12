@@ -6,7 +6,7 @@ disk, where files are written in place. No overlay, no host files, and
 since it is the VM's memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `fs/file.rs`, `fs/node.rs`, `fs/fd.rs`, `fs/pipe.rs`, `fs/proc.rs`)
+## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -28,9 +28,9 @@ devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
 The tree is `fs.rs`; pipes, and in-guest sockets' streams,
-`fs/pipe.rs`; open files and their
-syscalls are `fs/file.rs`, syscalls on a file itself, its names and
-metadata, `fs/node.rs`, and each process's file table (fds, at
+`fs/pipe.rs`; open files and their syscalls, and syscalls on a file
+itself (its names and metadata), `fs/file.rs`; and each process's file
+table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
 path-tracing tasks jail their program; umask; shared under
@@ -138,7 +138,7 @@ on changing ids, and `access(X_OK)`, which fails on a file with no
 execute bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`fs/proc.rs`), not read from
+`/proc`'s files are made by the kernel (`fs.rs`'s `proc`), not read from
 the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's

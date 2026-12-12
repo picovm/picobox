@@ -8,10 +8,9 @@
 //! and epoll work as for any file.
 //!
 //! Each syscall here takes its arguments, then matches on the socket's
-//! `State`; `addr.rs` reads and writes the addresses, and `msg.rs` has
+//! `State`; `addr` (below) reads and writes the addresses, and `msg.rs` has
 //! the calls that take a struct msghdr.
 
-mod addr;
 pub mod host;
 mod local;
 pub mod msg;
@@ -411,4 +410,130 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
     let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
     let Kind::Socket(socket) = &open.node.borrow().kind else { return Err(ENOTSOCK) };
     Ok((socket.clone(), nonblock))
+}
+
+mod addr {
+    //! Socket addresses as programs give and get them: a sockaddr_in's,
+    //! sockaddr_in6's, or sockaddr_un's parts read, and one written back.
+
+    use crate::{Result, host, user};
+    use alloc::vec::Vec;
+    use core::mem::offset_of;
+    use core::net::SocketAddr;
+    use linux_raw_sys::errno::*;
+    use linux_raw_sys::net::{
+        AF_INET, AF_INET6, AF_UNIX, in_addr, in6_addr, sockaddr_in, sockaddr_in6, sockaddr_un,
+    };
+    use worldline_abi::{SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
+
+    /// Every sockaddr starts with its family, in this many bytes.
+    const FAMILY_LEN: usize = 2;
+    /// Where a sockaddr_un's path starts (right after the family).
+    const SUN_PATH: usize = offset_of!(sockaddr_un, sun_path);
+
+    /// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
+    const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+
+    /// An unnamed Unix socket's address: a socketpair's ends', or an unbound
+    /// client's.
+    pub const UNNAMED: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
+
+    /// Whether `addr` is of `family` (AF_*).
+    pub fn of_family(addr: &[u8], family: u32) -> bool {
+        addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
+    }
+
+    /// What an internet sockaddr says.
+    pub fn parse(addr: &[u8]) -> Result<SocketAddr> {
+        socket_addr(addr).ok_or(EAFNOSUPPORT)
+    }
+
+    /// Whether `at` is the guest's own address: a loopback address, or any
+    /// address.
+    pub fn is_own(at: SocketAddr) -> bool {
+        let ip = at.ip().to_canonical();
+        ip.is_loopback() || ip.is_unspecified()
+    }
+
+    /// `addr` (a sockaddr_in or sockaddr_in6) at `port`.
+    pub fn with_port(addr: &[u8], port: u16) -> Vec<u8> {
+        let mut addr = addr.to_vec();
+        addr[SIN_PORT..SIN_PORT + 2].copy_from_slice(&port.to_be_bytes());
+        addr
+    }
+
+    /// A socket bound to any address (`local`) and connected to `to` is from
+    /// then on bound to the address it reached, as Linux picks the source
+    /// (Redis lets only loopback peers in).
+    pub fn fill_unspecified_ip(local: &mut [u8], to: &[u8]) {
+        let ip = if of_family(local, AF_INET) {
+            SIN_ADDR..SIN_ADDR + size_of::<in_addr>()
+        } else {
+            SIN6_ADDR..SIN6_ADDR + size_of::<in6_addr>()
+        };
+        let unspecified = local[ip.clone()].iter().all(|&b| b == 0);
+        let same_family = local[..FAMILY_LEN] == to[..FAMILY_LEN];
+        if unspecified && same_family && to.len() >= ip.end {
+            local[ip.clone()].copy_from_slice(&to[ip]);
+        }
+    }
+
+    /// Whether a sockaddr_un names an abstract socket (a NUL, then the name),
+    /// which there are none of: a bind fails (EINVAL), a connect is refused.
+    /// Logged as missing.
+    pub fn abstract_name(addr: &[u8]) -> bool {
+        let named = addr.len() > SUN_PATH + 1 && addr[SUN_PATH] == 0;
+        if named {
+            host::missing(format_args!("abstract Unix socket names"));
+        }
+        named
+    }
+
+    /// A sockaddr_un's path (abstract names, with a leading NUL, aren't
+    /// supported).
+    pub fn unix_path(addr: &[u8]) -> Result<&[u8]> {
+        if addr.len() > size_of::<sockaddr_un>() || !of_family(addr, AF_UNIX) {
+            return Err(EINVAL);
+        }
+        let path = &addr[SUN_PATH..];
+        let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
+        if path.is_empty() { Err(EINVAL) } else { Ok(path) }
+    }
+
+    /// Any address of `family`, port 0 (a Unix socket's: unnamed).
+    pub fn any(family: u32) -> Vec<u8> {
+        let mut addr = match family {
+            AF_UNIX => alloc::vec![0; FAMILY_LEN],
+            AF_INET => alloc::vec![0; size_of::<sockaddr_in>()],
+            _ => alloc::vec![0; size_of::<sockaddr_in6>()],
+        };
+        addr[..FAMILY_LEN].copy_from_slice(&(family as u16).to_le_bytes());
+        addr
+    }
+
+    /// The name of a socket of `family` not bound (the host's business): any
+    /// address, port 0, in the form of its peer's, if any: an IPv6 socket
+    /// connected to an IPv4 address has an IPv4-mapped one (glibc's
+    /// getaddrinfo asserts it, sorting addresses).
+    pub fn unbound(family: u32, peer: Option<&[u8]>) -> Vec<u8> {
+        let mut name = any(family);
+        let mapped = SIN6_ADDR..SIN6_ADDR + V4_MAPPED.len();
+        // A dual-stack socket takes IPv4 peers as sockaddr_in or mapped.
+        let is_v4_peer =
+            |a: &[u8]| of_family(a, AF_INET) || a.get(mapped.clone()) == Some(&V4_MAPPED);
+        if family == AF_INET6 && peer.is_some_and(is_v4_peer) {
+            name[mapped].copy_from_slice(&V4_MAPPED);
+        }
+        name
+    }
+
+    /// Write `bytes` (a sockaddr, or an option's value) to the program's `buf`,
+    /// which has room for `*len` bytes, as Linux does: truncated if need be,
+    /// and `*len` set to the full length.
+    pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
+        let room = user::read_struct::<u32>(len)? as usize;
+        let n = room.min(bytes.len());
+        user::bytes_mut(buf, n)?.copy_from_slice(&bytes[..n]);
+        user::write_struct(len, &(bytes.len() as u32))
+    }
 }

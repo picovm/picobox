@@ -5,7 +5,7 @@ makes them on host sockets, so the host's TCP/IP does the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`net.rs`, `net/addr.rs`, `net/local.rs`, `net/host.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`net.rs`, `net/local.rs`, `net/host.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 A socket is in one of four states (`net.rs`'s `State`), and each socket
 call matches on it:
@@ -26,7 +26,7 @@ Listening, or connecting to a listener in the guest, replaces a host
 socket, closing it. A connected socket's connect is `EISCONN` (a
 datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
-once bound, and options are the socket's in every state; `net/addr.rs`
+once bound, and options are the socket's in every state; `net.rs`'s `addr`
 reads and writes the addresses.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
