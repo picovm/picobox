@@ -38,13 +38,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 The files are flat; a call into another file names it (`sched::wake`).
 Imports, across the kernel, the VMM, the abi, the image, the CLI, and
-Style: a type is imported by name (`use crate::fs::Inode`); a function
+Style: a type is imported by name (`use crate::fs::Vnode`); a function
 is called through its module (`fs::lookup`), except a few small helpers
 (`would_block`, `copy_front`, `xorshift`), a crate root's own
 functions (abi's `read_head`), and the state
 accessors (`process()`, `current()`, `files()`, `mm()`), which come in
 by name; a glob brings a crate's constants, and its types with them
-(`use picobox_abi::*`); and an inline path (`crate::fs::Inode` written
+(`use picobox_abi::*`); and an inline path (`crate::fs::Vnode` written
 in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet.
 
@@ -61,7 +61,7 @@ and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
 the rest go through their functions.
 
 Shared kernel state is a table and a number where a thing's identity
-outlives its holders and something finds it by that identity (inodes,
+outlives its holders and something finds it by that identity (vnodes,
 processes, channels), and a counted reference (`Rc`) where its life is
 its holders (pipes, sockets, open file descriptions): there the count is
 the meaning, and `Rc` already keeps it (an object table counting holds
@@ -126,11 +126,11 @@ A state struct's fields carry their starting values (the unstable
 constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
-`FS` the empty tree (`Meta::EMPTY`) and no inode slots, /proc's numbers
+`FS` the empty tree (`Meta::EMPTY`) and an empty `vnode_of`, /proc's numbers
 0 (no inode); boot replaces each whole (their empty slices given at the
 static: rustc refuses `&mut []` as a field's default). The root is no
-field: boot makes its inode and holds it for good, so its slot in
-`Fs.inodes` always has it (`tree_root`):
+field: boot makes its vnode and holds it for good, so its slot in
+`Fs.vnode_of` always has it (`tree_root`):
 
 | State | File | Holds | Reset |
 |---|---|---|---|
@@ -140,9 +140,9 @@ field: boot makes its inode and holds it for good, so its slot in
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
-| Object numbers (`OBJECT_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
+| Object numbers (`ANON_INO`) | `file.rs` | the last number given a pipe or a socket | boot; it only moves on |
 | Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), the kernel's run (`kernel`, the heap's frames), RAM's size, the free frames, each frame's holders less one (`refs`); the heap's free lists and pages | boot |
-| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number, the distinct modes and owners (`perms`), its inodes looked up (`inodes`, off the heap, at abi's `INODE_SLOTS`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; an inode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number, the distinct modes and owners (`perms`), the vnode of each image inode, if made (`vnode_of`, off the heap, at abi's `VNODE_OF`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family, type, and port; a Unix one's path name holds it), those bound to an abstract name (`ABSTRACT`), the next ephemeral port | boot; a port's entry goes with its socket (`Drop`), an abstract name's at the next bind after its socket dropped |
@@ -172,12 +172,12 @@ blocks, by what they touch:
 - The statics, 1: `Unchecked::get`.
 - Raw pointers and plain data, 19: `time.rs`'s clock at KERNEL_VIRT, 1;
   guest memory through the direct map, 8
-  (`frame.rs`'s free counts and frame tables and `fs.rs`'s inode table,
+  (`frame.rs`'s free counts and frame tables and `fs.rs`'s vnode table,
   each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image
   metadata); a free count's index, unchecked, 1 (`frame.rs`'s
   `Frames::count`, on the paths that take and free every frame); the
-  heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
+  heap's free lists, 2 (`heap.rs`); `Fs.vnode_of`'s raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for OneCpu` (`Unchecked` is `Sync` through the

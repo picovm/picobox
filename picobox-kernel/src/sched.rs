@@ -90,7 +90,7 @@ pub(crate) enum Key {
     Futex(FutexKey),
     /// A vfork parent's wait, by its child's pid.
     Vfork(u32),
-    /// An object, by its number (`file::object_ino`), not its address,
+    /// An object, by its number (`file::anon_ino`), not its address,
     /// which a new object may take while a wait on the freed one is live
     /// (another thread closed it), its wake then rousing that wait: a
     /// pipe's read side, an eventfd, a datagram socket with no channel yet,

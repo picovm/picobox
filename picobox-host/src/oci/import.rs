@@ -225,7 +225,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 #[cfg(test)]
 mod tests {
     use picobox_abi::HUGE_PAGE_SIZE;
-    use picobox_image::meta::{Dinode, Dirent, Meta, ROOT, Tables, key};
+    use picobox_image::meta::{Dirent, Inode, Meta, ROOT, Tables, key};
     use picobox_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -238,7 +238,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `dir`'s child `name` in `meta`, which must be there.
-    fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dirent {
+    fn child<'a>(meta: &Meta<'a>, dir: &Inode, name: &[u8]) -> &'a Dirent {
         let children = meta.children(dir);
         &children[meta.search(children, name).unwrap()]
     }
@@ -348,7 +348,7 @@ mod tests {
         let mut seen = Seen::default();
         view.check(&root(&view.layers()), ROOT, &mut seen);
         for (ino, names) in seen.names {
-            assert_eq!(view.meta().dinodes[ino as usize].stat.nlink, names, "a file's link count");
+            assert_eq!(view.meta().inodes[ino as usize].stat.nlink, names, "a file's link count");
         }
         view.check_inodes();
         Ok(view)
@@ -389,8 +389,8 @@ mod tests {
         }
 
         /// The inode `at` in its layer.
-        fn inode(&self, (layer, ino): At) -> Dinode {
-            self.layer(layer).dinodes[ino as usize]
+        fn inode(&self, (layer, ino): At) -> Inode {
+            self.layer(layer).inodes[ino as usize]
         }
 
         /// What shows of `m`: its mode (no layer's flags), uid, gid, and
@@ -409,7 +409,7 @@ mod tests {
         /// one inode), both ways.
         fn check(&self, dir: &Merged, ino: u32, seen: &mut Seen) {
             let meta = self.meta();
-            let at = &meta.dinodes[ino as usize];
+            let at = &meta.inodes[ino as usize];
             let entries = self.entries(dir);
             let names: Vec<&[u8]> = meta.children(at).iter().map(|e| meta.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
@@ -442,21 +442,21 @@ mod tests {
         /// name, the root's itself), none in a layer.
         fn check_inodes(&self) {
             for (i, meta) in self.layers().into_iter().chain([self.meta()]).enumerate() {
-                assert!(meta.dinodes[0] == Dinode::default(), "{i}'s inode 0 is empty");
+                assert!(meta.inodes[0] == Inode::default(), "{i}'s inode 0 is empty");
                 assert!(meta.dirents.iter().all(|e| e.ino() != 0), "{i} names inode 0");
             }
             for meta in self.layers() {
-                assert!(meta.dinodes.iter().all(|d| d.parent == 0), "a layer's parent");
+                assert!(meta.inodes.iter().all(|d| d.parent == 0), "a layer's parent");
             }
             let meta = self.meta();
-            let mut parent = vec![0; meta.dinodes.len()];
+            let mut parent = vec![0; meta.inodes.len()];
             parent[ROOT as usize] = ROOT;
-            let dirs = meta.dinodes.iter().enumerate();
+            let dirs = meta.inodes.iter().enumerate();
             for (dir, inode) in dirs.filter(|&(dir, _)| meta.mode(dir as u32) & S_IFMT == S_IFDIR) {
                 let subdirs = meta.children(inode).iter().filter(|e| e.ty() == S_IFDIR);
                 subdirs.for_each(|e| parent[e.ino() as usize] = dir as u32);
             }
-            for (i, inode) in meta.dinodes.iter().enumerate() {
+            for (i, inode) in meta.inodes.iter().enumerate() {
                 assert_eq!(inode.parent, parent[i], "inode {i}'s parent");
             }
         }
@@ -631,9 +631,9 @@ mod tests {
         let (bb, sh) = (img.lookup(&["bin", "busybox"]).at, img.lookup(&["bin", "sh"]).at);
         assert_eq!((bb, img.inode(bb).stat.nlink), (sh, 2));
         let meta = img.meta();
-        let bin = meta.inode(child(&meta, &meta.dinodes[ROOT as usize], b"bin"));
+        let bin = meta.inode(child(&meta, &meta.inodes[ROOT as usize], b"bin"));
         let [bb, sh] = [&b"busybox"[..], b"sh"].map(|name| child(&meta, bin, name).ino());
-        assert_eq!((bb, meta.dinodes[bb as usize].stat.nlink), (sh, 2), "in the metadata too");
+        assert_eq!((bb, meta.inodes[bb as usize].stat.nlink), (sh, 2), "in the metadata too");
         // Every file has pages of its own: it starts on a page boundary,
         // and zeros follow it to the next one (the guest writes it there).
         for path in [&["bin", "big"][..], &["bin", "sh"], &["etc", "passwd"]] {
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(ax.1, bx.1, "at the same place in each");
         let meta = img.meta();
         let ino = |dir, name| {
-            let dir = meta.inode(child(&meta, &meta.dinodes[ROOT as usize], dir));
+            let dir = meta.inode(child(&meta, &meta.inodes[ROOT as usize], dir));
             child(&meta, dir, name).ino()
         };
         let [ax, cy, bx, dy] = [(b"a", b"x"), (b"c", b"y"), (b"b", b"x"), (b"d", b"y")]
@@ -847,7 +847,7 @@ mod tests {
         assert_eq!((ax, bx), (cy, dy));
         assert_ne!(ax, bx);
         assert_eq!((img.data(&["c", "y"]), img.data(&["d", "y"])), (&b"lo"[..], &b"up"[..]));
-        assert_eq!(meta.dinodes[ax as usize].stat.nlink, 2);
+        assert_eq!(meta.inodes[ax as usize].stat.nlink, 2);
     }
 
     /// A hard link's name an upper layer whites out is gone from its link
@@ -861,7 +861,7 @@ mod tests {
         let upper = tar_layer(|t| file(t, ".wh.b", b""));
         let img = build("link-whiteout", GZIP, &[lower, upper]).unwrap();
         let meta = img.meta();
-        let a = child(&meta, &meta.dinodes[ROOT as usize], b"a");
+        let a = child(&meta, &meta.inodes[ROOT as usize], b"a");
         assert_eq!(meta.inode(a).stat.nlink, 1);
     }
 

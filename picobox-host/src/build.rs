@@ -574,7 +574,7 @@ impl Building<'_> {
             };
             let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
             let children =
-                dir.map(|dir| meta.children(&meta.dinodes[dir as usize])).unwrap_or_default();
+                dir.map(|dir| meta.children(&meta.inodes[dir as usize])).unwrap_or_default();
             let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
             let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
                 real.push(name);

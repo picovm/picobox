@@ -214,7 +214,7 @@ table has come near 16 MiB, the store's largest 1.71 MB) and its length
 its inode's place in the inodes (28 bits) and its type (the top 4, so a
 listing reads no inode; `Dirent::ino`, `ty`, `name_len` unpack them),
 and an
-inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
+inode (32 bytes) its `Stat` (24 bytes, the one the kernel's vnodes keep):
 its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 12 to 40, the 64 stored on the test host), link count, mtime (in ns, as the kernel keeps it: tar's

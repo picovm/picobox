@@ -5,7 +5,7 @@
 //! 0 .. RAM_START    the kernel, its boot page tables and its stack, the boot
 //!                   block, then each 2 MiB page's free frames, each
 //!                   frame's count (a free one's link in its free list),
-//!                   the image's inodes (`fs::Fs.inodes`), each at abi's
+//!                   the slots of image files' vnodes (`fs::Fs.vnode_of`), each at abi's
 //!                   fixed base
 //! RAM_START ..      files' pages and the kernel's page tables, and the
 //!                   heap's frames in runs of their own, growing up

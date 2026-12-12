@@ -3,7 +3,7 @@
 //! layer's changeset made a layer's metadata (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
-use crate::meta::{Dinode, Meta, Perm, ROOT, Stat, Tables, fits};
+use crate::meta::{Inode, Meta, Perm, ROOT, Stat, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_abi::HUGE_PAGE_SIZE;
 use std::collections::{BTreeMap, HashMap};
@@ -30,8 +30,8 @@ pub struct Merged {
     closed: bool,
 }
 
-fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
-    &layers[layer].dinodes[ino as usize]
+fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Inode {
+    &layers[layer].inodes[ino as usize]
 }
 
 /// The mode of inode `at`, flags and all.
@@ -105,7 +105,7 @@ pub fn root(layers: &[Meta]) -> Merged {
 pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
     let dirents = |(layer, dir): At| {
         let meta = layers[layer];
-        let dirents = meta.children(&meta.dinodes[dir as usize]).iter();
+        let dirents = meta.children(&meta.inodes[dir as usize]).iter();
         dirents.map(move |e| {
             let at = (layer, e.ino());
             (meta.name(e), Merged::new(at, mode(layers, at)))
@@ -177,7 +177,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
         if let Kind::File(b) = node.kind
             && let Some(&ino) = inodes.get(&b.id)
         {
-            t.dinodes[ino as usize].stat.nlink += 1;
+            t.inodes[ino as usize].stat.nlink += 1;
             t.dirent(name, ino);
             continue;
         }
@@ -200,7 +200,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
         let mode = ty | (node.mode & 0o7777) | opaque | implied;
         let perm = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
         let stat = Stat { perm, nlink: 1, mtime: node.mtime, size };
-        let ino = t.inode(Dinode { stat, off, parent: 0 });
+        let ino = t.inode(Inode { stat, off, parent: 0 });
         if let Kind::File(b) = node.kind {
             inodes.insert(b.id, ino);
         }
@@ -244,12 +244,12 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
     parents[0] = ROOT;
     for (i, &(name, ref m)) in merged.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
-            t.dinodes[ino as usize].stat.nlink += 1;
+            t.inodes[ino as usize].stat.nlink += 1;
             t.dirent(name, ino);
             continue;
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
-        let ino = fits(t.dinodes.len());
+        let ino = fits(t.inodes.len());
         let perm = layers[m.shown.0].perm(shown);
         // A directory's parent alone is kept (0 for anything else's).
         let (nlink, off, size, parent) = match perm.mode & S_IFMT {
@@ -266,7 +266,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
         };
         let perm = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
         let stat = Stat { perm, nlink, mtime: shown.stat.mtime, size };
-        t.inode(Dinode { stat, off, parent });
+        t.inode(Inode { stat, off, parent });
         inodes.insert(m.at, ino);
         t.dirent(name, ino);
     }
@@ -277,7 +277,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
 /// table of them holds (abi's INODES_MAX): one past it is refused as it is
 /// made, not at a run's boot.
 fn write_tables(t: &Tables, mut out: impl Write) -> io::Result<()> {
-    let inodes = t.dinodes.len();
+    let inodes = t.inodes.len();
     if inodes as u64 > picobox_abi::INODES_MAX {
         let most = picobox_abi::INODES_MAX;
         let why = std::format!("{inodes} files: an image holds {most} at most");
@@ -298,10 +298,10 @@ mod tests {
     fn an_image_past_the_inodes_the_kernel_holds_is_refused() {
         let most = picobox_abi::INODES_MAX as usize;
         let mut t = Tables::new();
-        t.dinodes.reserve_exact(most + 1);
-        t.dinodes.resize(most, Dinode::default());
+        t.inodes.reserve_exact(most + 1);
+        t.inodes.resize(most, Inode::default());
         assert!(write_tables(&t, io::sink()).is_ok());
-        t.dinodes.push(Dinode::default());
+        t.inodes.push(Inode::default());
         let why = write_tables(&t, io::sink()).unwrap_err().to_string();
         assert!(why.contains("an image holds 4194304 at most"), "{why}");
     }

@@ -352,7 +352,7 @@ image's, as Docker does in every container, so both resolve (sudo warns
 "unable to resolve host" when its own name doesn't).
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
-file, `connect` finds its listener by the file's inode (`ENOENT` with no
+file, `connect` finds its listener by the file's vnode (`ENOENT` with no
 file, `ECONNREFUSED` with no listener), an open of the file is `ENXIO`,
 as Linux's, and once connected they pass
 files as a socketpair does (Python's multiprocessing forkserver passes

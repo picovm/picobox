@@ -151,7 +151,7 @@ fn busybox_files() {
         let children = img.children(dir);
         &children[img.search(children, name).unwrap()]
     };
-    let etc = img.inode(child(&img.dinodes[ROOT as usize], b"etc"));
+    let etc = img.inode(child(&img.inodes[ROOT as usize], b"etc"));
     let passwd = img.inode(child(etc, b"passwd"));
     let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
@@ -172,7 +172,7 @@ fn inode_numbers_are_meta_inodes() {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]
     };
-    let root = &meta.dinodes[ROOT as usize];
+    let root = &meta.inodes[ROOT as usize];
     let (bin, etc) = (at(root, "bin"), at(root, "etc"));
     let names = [at(meta.inode(etc), "hosts"), at(meta.inode(bin), "sh"), bin];
     let inos = names.map(|e| e.ino());
@@ -532,13 +532,13 @@ fn an_image_of_a_runs_changes_runs() {
     let meta = Meta::new(busybox().last().unwrap());
     let ino = |path: &str| meta.walk(ROOT, path.as_bytes()).unwrap();
     let mut listing = b"/\0".to_vec();
-    for e in meta.children(&meta.dinodes[ROOT as usize]) {
+    for e in meta.children(&meta.inodes[ROOT as usize]) {
         let name = std::str::from_utf8(meta.name(e)).unwrap();
         let flag = if name == "etc" { "-" } else { "d" }; // its names changed
         listing.extend(format!("{} {flag} {name}\0", e.ino()).as_bytes());
     }
     listing.extend(format!("{} - hello\0/etc\0", 1 << 20).as_bytes());
-    for e in meta.children(&meta.dinodes[ino("etc") as usize]) {
+    for e in meta.children(&meta.inodes[ino("etc") as usize]) {
         let name = std::str::from_utf8(meta.name(e)).unwrap();
         let name = if name == "passwd" { "passwd2" } else { name };
         if name != "group" {

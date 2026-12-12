@@ -14,7 +14,7 @@
 //! - Whom a process acts as: its user and group ids.
 
 use crate::arch::{Context, Regs};
-use crate::fs::Inode;
+use crate::fs::Vnode;
 use crate::pty::Pty;
 use crate::sched::{self, BLOCK, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
@@ -734,11 +734,11 @@ pub fn ucred() -> ucred {
     ucred { pid: p.pid, uid: p.cred.euid, gid: p.cred.egid }
 }
 
-/// After execve of `inode`: a set-user-ID program runs as the file's owner
+/// After execve of `vnode`: a set-user-ID program runs as the file's owner
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
-pub fn exec_ids(inode: &Inode) {
-    let perm = inode.perm();
+pub fn exec_ids(vnode: &Vnode) {
+    let perm = vnode.perm();
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
         missing!("set-group-ID exec (not taken)");
     }

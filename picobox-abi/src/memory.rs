@@ -52,16 +52,16 @@ pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_
 /// frame's holds the next on its free list.
 pub const FRAME_REFS: (u64, u64) =
     table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
-/// The image's inodes' slots, one for each of the metadata's: a pointer
-/// to the kernel's inode made of it, if one is (picobox-kernel's
-/// `fs::Fs.inodes`).
-pub const INODE_SLOTS: (u64, u64) = table(512 << 20, INODES_MAX, INODE_SLOT_BYTES);
-/// All the room below the kernel: the kernel recurses (an inode's parents
+/// A slot for each of the metadata's inodes, by its number: a pointer
+/// to the kernel's vnode made of it, if one is (picobox-kernel's
+/// `fs::Fs.vnode_of`).
+pub const VNODE_OF: (u64, u64) = table(512 << 20, INODES_MAX, VNODE_OF_BYTES);
+/// All the room below the kernel: the kernel recurses (a vnode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
 const LAYOUT: [(u64, u64); 6] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, INODE_SLOTS];
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, VNODE_OF];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -104,7 +104,7 @@ pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 pub const HUGE_FREE_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;
 pub const FRAME_REF_BYTES: u64 = 4;
-pub const INODE_SLOT_BYTES: u64 = 8;
+pub const VNODE_OF_BYTES: u64 = 8;
 
 /// A page-table entry's bits, and the entries in a table.
 pub const PRESENT: u64 = 1 << 0;

@@ -7,8 +7,8 @@
 //! unread, room) each match once on its `Backing`, and what each does is
 //! with its type: a pipe's `PipeEnd` in pipe.rs, a socket's (the VMM's
 //! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's, an
-//! epoll's, and an inotify fd's in poll.rs; a tree file's then on its inode's `Body`: a
-//! regular file's `Inode` methods over its `Pages` in fs.rs, a device's
+//! epoll's, and an inotify fd's in poll.rs; a tree file's then on its vnode's `Body`: a
+//! regular file's `Vnode` methods over its `Pages` in fs.rs, a device's
 //! `dev_read` and `dev_write` in pseudo.rs.
 //!
 //! Sections, in order:
@@ -21,7 +21,7 @@
 
 use crate::fd::{self, install};
 use crate::frame::PAGE;
-use crate::fs::{self, Body, Found, InodeRef, inode_at};
+use crate::fs::{self, Body, Found, VnodeRef, lookup_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
@@ -52,12 +52,12 @@ pub struct OpenFile {
 const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an object no path
-/// names, which has no inode, no dinode, and no inode number. Which, a
+/// names, which has no vnode, no image inode, and no inode number. Which, a
 /// file or a directory, is fixed at the open.
 pub enum Backing {
     /// A file of the tree that isn't a directory, at its position `pos`.
     File {
-        inode: InodeRef,
+        vnode: VnodeRef,
         pos: u64,
     },
     /// A directory: its listing's position (".", "..", then its entries),
@@ -65,7 +65,7 @@ pub enum Backing {
     /// after that name though names were removed meanwhile (`rm -r`
     /// deleting as it reads); none once lseek moves it.
     Dir {
-        inode: InodeRef,
+        vnode: VnodeRef,
         pos: u64,
         last_name: Option<Box<[u8]>>,
     },
@@ -88,23 +88,23 @@ pub fn open_file(backing: Backing, flags: u32) -> OpenFileRef {
     Rc::new(RefCell::new(OpenFile { backing, flags }))
 }
 
-/// The last number given a pipe or a socket (`object_ino`). Counted, not
+/// The last number given a pipe or a socket (`anon_ino`). Counted, not
 /// its address: a run's numbers, and so its journal, don't depend on the
 /// heap's layout, and no kernel address shows. From 2^32, past any tree
-/// file's (`fs::Fs.next_ino` counts from the image's inodes).
-static OBJECT_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(1 << 32));
+/// file's (`fs::Fs.next_ino` counts on from the image's inodes).
+static ANON_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(1 << 32));
 
 /// A new pipe's or socket's number, its own for its life.
-pub fn object_ino() -> u64 {
-    OBJECT_INO.update(|n| n + 1);
-    OBJECT_INO.get()
+pub fn anon_ino() -> u64 {
+    ANON_INO.update(|n| n + 1);
+    ANON_INO.get()
 }
 
 impl OpenFile {
     /// The file of the tree it is of; none for an object.
-    pub fn inode(&self) -> Option<&InodeRef> {
+    pub fn vnode(&self) -> Option<&VnodeRef> {
         match &self.backing {
-            Backing::File { inode, .. } | Backing::Dir { inode, .. } => Some(inode),
+            Backing::File { vnode, .. } | Backing::Dir { vnode, .. } => Some(vnode),
             _ => None,
         }
     }
@@ -120,9 +120,9 @@ impl OpenFile {
     /// What fstat says: a tree file's stat, or an object's.
     pub fn stat(&self) -> stat {
         match &self.backing {
-            Backing::File { inode, .. } | Backing::Dir { inode, .. } => stat_of(inode),
+            Backing::File { vnode, .. } | Backing::Dir { vnode, .. } => stat_of(vnode),
             _ => {
-                let (ino, st, rdev) = self.object_stat();
+                let (ino, st, rdev) = self.anon_stat();
                 stat(ino, &st, rdev)
             }
         }
@@ -133,9 +133,9 @@ impl OpenFile {
     /// channels' too: stdio is sockets); a terminal's end a character
     /// device's; an eventfd, an epoll, or an inotify fd Linux's anonymous
     /// inode, one number for them all. One name, no size, time 0. The numbers are
-    /// `object_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
+    /// `anon_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
     /// tree file's.
-    fn object_stat(&self) -> (u64, Stat, u32) {
+    fn anon_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.backing {
             // Its pipe's, which both its ends have, as Linux's.
@@ -145,7 +145,7 @@ impl OpenFile {
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
             Backing::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
             Backing::File { .. } | Backing::Dir { .. } => unreachable!("a file of the tree"),
-            // An eventfd, an epoll, or an inotify fd: the anonymous inode.
+            // An eventfd, an epoll, or an inotify fd: Linux's anonymous inode.
             _ => (u64::MAX, S_IFREG | 0o600, 0),
         };
         // Root's, as its index in the perms.
@@ -173,7 +173,7 @@ impl OpenFile {
         }
         let nonblock = self.nonblock();
         let (file, pos) = match &mut self.backing {
-            Backing::File { inode, pos } => (&*inode, pos),
+            Backing::File { vnode, pos } => (&*vnode, pos),
             Backing::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input.
@@ -188,10 +188,10 @@ impl OpenFile {
         };
         pseudo::make_maps(file)?;
         let start = at.unwrap_or(*pos);
-        let inode = file.borrow();
-        let n = match inode.body {
+        let vnode = file.borrow();
+        let n = match vnode.body {
             Body::File(_) => {
-                drop(inode); // fs::read borrows it
+                drop(vnode); // fs::read borrows it
                 fs::read(file, start, out)
             }
             Body::Dev(rdev) => pseudo::dev_read(rdev, out),
@@ -214,7 +214,7 @@ impl OpenFile {
         }
         let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
         let (file, pos) = match &mut self.backing {
-            Backing::File { inode, pos } => (&*inode, pos),
+            Backing::File { vnode, pos } => (&*vnode, pos),
             // SIGPIPE if no reader is left (a socket's is `socket::send`'s,
             // which may not want it).
             Backing::Pipe(ends) => {
@@ -230,15 +230,15 @@ impl OpenFile {
             Backing::Dir { .. } | Backing::Epoll(_) | Backing::Inotify => return Err(EINVAL),
         };
         let start = at.unwrap_or(*pos);
-        let inode = file.borrow();
-        let off = match inode.body {
-            Body::File(_) if append => inode.stat.size,
+        let vnode = file.borrow();
+        let off = match vnode.body {
+            Body::File(_) if append => vnode.stat.size,
             Body::File(_) => start,
             Body::Dev(rdev) => return Ok((pseudo::dev_write(rdev, bytes), start)),
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
-        drop(inode); // fs::write borrows it
+        drop(vnode); // fs::write borrows it
         let n = fs::write(file, off, bytes)? as u64;
         // pwrite's and splice's `at` leaves the file's own position where it was.
         if at.is_none() {
@@ -330,16 +330,16 @@ impl OpenFile {
     }
 }
 
-/// The inode a walk ends at for `file`: its file of the tree, or for an
-/// object one made for the walk (`fs::object_inode`), whose stat is its
+/// The vnode a walk ends at for `file`: its file of the tree, or for an
+/// object one made for the walk (`fs::anon_vnode`), whose stat is its
 /// fstat.
-pub fn as_inode(file: &OpenFileRef) -> InodeRef {
+pub fn as_vnode(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
-    if let Some(inode) = f.inode() {
-        return inode.clone();
+    if let Some(vnode) = f.vnode() {
+        return vnode.clone();
     }
-    let (ino, stat, _) = f.object_stat();
-    fs::object_inode(ino, stat, file.clone())
+    let (ino, stat, _) = f.anon_stat();
+    fs::anon_vnode(ino, stat, file.clone())
 }
 
 /// Whether `file`, and its socket if it is one, are free to borrow: not
@@ -360,26 +360,26 @@ pub fn unheld(file: &OpenFileRef) -> bool {
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let inode = find_or_create(dirfd, user::path(path)?, flags, mode as u32)?;
+    let vnode = find_or_create(dirfd, user::path(path)?, flags, mode as u32)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(opened(inode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
+    install(open_file(opened(vnode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
 }
 
-/// The backing an open of `inode` with `flags` makes.
-fn opened(inode: InodeRef, flags: u32) -> Result<Backing> {
+/// The backing an open of `vnode` with `flags` makes.
+fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     // /dev/ptmx opens with no borrow of it held: its walk to the new
     // /dev/pts/N may lead back to it (a link a program made there).
-    if matches!(inode.borrow().body, Body::Dev(DEV_PTMX)) {
+    if matches!(vnode.borrow().body, Body::Dev(DEV_PTMX)) {
         return Ok(Backing::Pty(crate::pty::open_master()?));
     }
     let writable = flags & O_ACCMODE != O_RDONLY;
-    let dir = fs::is_dir(&inode);
-    let mut n = inode.borrow_mut();
+    let dir = fs::is_dir(&vnode);
+    let mut n = vnode.borrow_mut();
     Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
         Body::Fifo(pipe) => Backing::Pipe(crate::pipe::open_fifo(pipe, flags)),
@@ -390,7 +390,7 @@ fn opened(inode: InodeRef, flags: u32) -> Result<Backing> {
         // write end's to read too, as Linux's), a terminal's its terminal;
         // another socket's, an eventfd's, an epoll's, or an inotify fd's
         // doesn't, as Linux's.
-        Body::Object(file) => match &file.borrow().backing {
+        Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Backing::Pty(end) => Backing::Pty(end.reopen()?),
             Backing::Socket(socket) if socket::reopens(socket) => Backing::Socket(socket.clone()),
@@ -404,12 +404,12 @@ fn opened(inode: InodeRef, flags: u32) -> Result<Backing> {
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's.
         Body::Socket(_) => return Err(ENXIO),
-        _ if dir => Backing::Dir { inode: inode.clone(), pos: 0, last_name: None },
+        _ if dir => Backing::Dir { vnode: vnode.clone(), pos: 0, last_name: None },
         Body::File(_) if writable && flags & O_TRUNC != 0 => {
             n.truncate(0)?;
-            Backing::File { inode: inode.clone(), pos: 0 }
+            Backing::File { vnode: vnode.clone(), pos: 0 }
         }
-        _ => Backing::File { inode: inode.clone(), pos: 0 },
+        _ => Backing::File { vnode: vnode.clone(), pos: 0 },
     })
 }
 
@@ -418,9 +418,9 @@ fn opened(inode: InodeRef, flags: u32) -> Result<Backing> {
 /// Linux's), where it is a dangling symlink at its target (Django's
 /// FileSystemStorage saves through one, retrying for as long as it gets
 /// EEXIST: django-16493), but with O_EXCL, whose name is the link's.
-fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
+fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<VnodeRef> {
     if flags & O_CREAT == 0 {
-        return inode_at(dirfd, path, flags & O_NOFOLLOW == 0);
+        return lookup_at(dirfd, path, flags & O_NOFOLLOW == 0);
     }
     // A file is no directory, there or not, as Linux has it.
     if path.ends_with(b"/") {
@@ -430,18 +430,18 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     let excl = flags & O_EXCL != 0;
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
         Some(found) if !excl && found.is_dir() => Err(EISDIR),
-        Some(_) if !excl => w.inode().ok_or(ENOENT),
+        Some(_) if !excl => w.vnode().ok_or(ENOENT),
         _ => fs::create(&w, mode, Body::EMPTY_FILE),
     })
 }
 
 /// The file behind `fd`, for mmap, and whether `fd` may write it.
-pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
+pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    let inode = f.inode().ok_or(ENODEV)?;
-    match (&inode.borrow().body, f.flags & O_ACCMODE) {
-        (Body::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
+    let vnode = f.vnode().ok_or(ENODEV)?;
+    match (&vnode.borrow().body, f.flags & O_ACCMODE) {
+        (Body::File(_), O_RDONLY | O_RDWR) => Ok((vnode.clone(), f.flags & O_ACCMODE == O_RDWR)),
         (Body::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }
@@ -468,12 +468,12 @@ pub fn offset(off: u64) -> Result<u64> {
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let (inode, pos, last_name) = match &mut f.backing {
-        Backing::File { inode, pos } => (&*inode, pos, None),
-        Backing::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
+    let (vnode, pos, last_name) = match &mut f.backing {
+        Backing::File { vnode, pos } => (&*vnode, pos, None),
+        Backing::Dir { vnode, pos, last_name } => (&*vnode, pos, Some(last_name)),
         _ => return Err(ESPIPE),
     };
-    let n = inode.borrow();
+    let n = vnode.borrow();
     let size = match n.body {
         Body::File(_) => n.stat.size as i64,
         Body::Dir(_) => 0,
@@ -501,9 +501,9 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    let mut inode = f.inode().ok_or(EINVAL)?.borrow_mut();
-    match &mut inode.body {
-        Body::File(_) if f.writable() => inode.truncate(len)?,
+    let mut vnode = f.vnode().ok_or(EINVAL)?.borrow_mut();
+    match &mut vnode.body {
+        Body::File(_) if f.writable() => vnode.truncate(len)?,
         _ => return Err(EINVAL),
     }
     Ok(0)
@@ -511,10 +511,10 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
-    let inode = fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?;
-    let mut inode = inode.borrow_mut();
-    match inode.body {
-        Body::File(_) => inode.truncate(len).map(|_| 0),
+    let vnode = fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let mut vnode = vnode.borrow_mut();
+    match vnode.body {
+        Body::File(_) => vnode.truncate(len).map(|_| 0),
         Body::Dir(_) => Err(EISDIR),
         _ => Err(EINVAL),
     }
@@ -552,7 +552,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     // in one call), but no more than Linux's most a call, which a sparse
     // file's huge count would pass without end; from anything else, a page.
     let regular =
-        input.borrow().inode().is_some_and(|inode| matches!(inode.borrow().body, Body::File(_)));
+        input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE };
     let mut limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE as usize];
@@ -562,7 +562,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     // Within one file the copy ends at the input's end, and ranges that
     // overlap so are EINVAL, as Linux's: else the copy would read what it
     // wrote, on to the count.
-    if let (Some(from), Some(to)) = (input.borrow().inode(), out.borrow().inode())
+    if let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
         && Rc::ptr_eq(from, to)
     {
         let len = count.min(from.borrow().stat.size.saturating_sub(pos));
@@ -637,7 +637,7 @@ const D_NAME: usize = offset_of!(linux_dirent64, d_name);
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let file = fd::get(fd)?;
-    let dir = file.borrow().inode().ok_or(ENOTDIR)?.clone();
+    let dir = file.borrow().vnode().ok_or(ENOTDIR)?.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // the listing borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
@@ -763,25 +763,25 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
-/// `dirfd`'s with AT_EMPTY_PATH and no path, its inode not made for an
+/// `dirfd`'s with AT_EMPTY_PATH and no path, its vnode not made for an
 /// image file none holds.
 fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
     let flags = flags as u32;
     let path = user::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return Ok(Found::Inode(as_inode(fd::file(dirfd)?)));
+        return Ok(Found::Vnode(as_vnode(fd::file(dirfd)?)));
     }
     fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
 }
 
-/// What stat says of what a walk found: an inode (`stat_of`), or an image
-/// file none holds, from its dinode (a device's number its `off`).
+/// What stat says of what a walk found: a vnode (`stat_of`), or an image
+/// file none holds, from its image inode (a device's number its `off`).
 fn stat_found(found: &Found) -> stat {
     match *found {
-        Found::Inode(ref inode) => stat_of(inode),
+        Found::Vnode(ref vnode) => stat_of(vnode),
         Found::Image { ino, .. } => {
-            let dinode = fs::dinode(ino);
-            stat(found.ino(), &dinode.stat, dinode.off)
+            let inode = fs::image_inode(ino);
+            stat(found.ino(), &inode.stat, inode.off)
         }
     }
 }
@@ -790,7 +790,7 @@ fn stat_found(found: &Found) -> stat {
 /// what st_blocks counts in.
 const BLOCK: u64 = 4096;
 
-/// What stat says of inode `ino`, a device's number `rdev`.
+/// What stat says of the file numbered `ino`, a device's number `rdev`.
 fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     // SAFETY: a C struct of integers: all zeros is a value.
     let mut st: stat = unsafe { core::mem::zeroed() };
@@ -810,26 +810,26 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     let nsec = of.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
-    // A directory's size is a block's, as ext4's (its inode's `size` is
+    // A directory's size is a block's, as ext4's (its vnode's `size` is
     // its children in the metadata).
     st.st_size = if ty == S_IFDIR { BLOCK as _ } else { of.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
-    // target is kept in its inode): ls -l's total counts them.
+    // target is kept in its vnode): ls -l's total counts them.
     if ty != S_IFLNK {
         st.st_blocks = ((st.st_size as u64).div_ceil(BLOCK) * (BLOCK / 512)) as _;
     }
     st
 }
 
-/// What stat says of `inode`: /proc's files have no size, as Linux's, and
+/// What stat says of `vnode`: /proc's files have no size, as Linux's, and
 /// /proc/self/task's link count is 2 and one per thread; an object's is its
 /// fstat.
-fn stat_of(inode: &InodeRef) -> stat {
-    let n = inode.borrow();
+fn stat_of(vnode: &VnodeRef) -> stat {
+    let n = vnode.borrow();
     let rdev = match n.body {
         Body::Dev(rdev) => rdev,
         Body::Terminal(ref pty) => crate::pty::rdev(pty),
-        Body::Object(ref file) => return file.borrow().stat(),
+        Body::Anon(ref file) => return file.borrow().stat(),
         _ => 0,
     };
     let mut st = stat(n.ino, &n.stat, rdev);

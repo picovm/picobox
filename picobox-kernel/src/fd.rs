@@ -9,7 +9,7 @@
 //! - Record locks (fcntl's), let go at a close.
 
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
-use crate::fs::{self, InodeRef};
+use crate::fs::{self, VnodeRef};
 use crate::process::{self, files};
 use crate::sched::{self, BLOCK, Key};
 use crate::{Result, Unchecked, user};
@@ -41,8 +41,8 @@ struct Fd {
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
-    cwd: InodeRef,
-    root: InodeRef,
+    cwd: VnodeRef,
+    root: VnodeRef,
     pub umask: u32,
     /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
     pub nofile: usize,
@@ -196,20 +196,20 @@ pub fn umasked(mode: u32) -> u32 {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = fs::as_dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().cwd = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
     // An object is no directory.
-    let inode = file(fd)?.borrow().inode().cloned().ok_or(ENOTDIR)?;
-    files().cwd = fs::as_dir(inode)?;
+    let vnode = file(fd)?.borrow().vnode().cloned().ok_or(ENOTDIR)?;
+    files().cwd = fs::as_dir(vnode)?;
     Ok(0)
 }
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = fs::as_dir(fs::inode_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().root = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -224,12 +224,12 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     Ok(path.len() as u64)
 }
 
-pub fn cwd() -> InodeRef {
+pub fn cwd() -> VnodeRef {
     files().cwd.clone()
 }
 
 /// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root_dir() -> InodeRef {
+pub fn root_dir() -> VnodeRef {
     files().root.clone()
 }
 
@@ -330,7 +330,7 @@ impl Drop for Fd {
         if locks.is_empty() {
             return;
         }
-        let Some(ino) = self.file.borrow().inode().map(|inode| inode.borrow().ino) else {
+        let Some(ino) = self.file.borrow().vnode().map(|vnode| vnode.borrow().ino) else {
             return;
         };
         let pid = process::process().pid;
@@ -367,12 +367,12 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     if cmd != F_GETLK && wrong_mode {
         return Err(EBADF);
     }
-    let (pid, ino) = (process::process().pid, f.inode().map(|inode| inode.borrow().ino));
+    let (pid, ino) = (process::process().pid, f.vnode().map(|vnode| vnode.borrow().ino));
     let base = match (asked.l_whence as u32, &f.backing) {
         (SEEK_SET, _) => 0,
         (SEEK_CUR, Backing::File { pos, .. } | Backing::Dir { pos, .. }) => *pos,
         (SEEK_CUR, _) => 0, // a stream's, never locked
-        (SEEK_END, _) => f.inode().map_or(0, |inode| inode.borrow().stat.size),
+        (SEEK_END, _) => f.vnode().map_or(0, |vnode| vnode.borrow().stat.size),
         _ => return Err(EINVAL),
     };
     // A negative length is the bytes before; 0 is to the end, however far.

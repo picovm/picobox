@@ -50,7 +50,7 @@ before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one at
 4 MiB (`FRAME_REFS`, through which the free lists are linked), and the
-image's inodes' at 512 MiB (`INODE_SLOTS`).
+vnode of each image inode, if made, at 512 MiB (`VNODE_OF`).
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages and the kernel's own page tables, and in
 runs of their own the kernel heap's frames (and the scratch frame an
@@ -134,9 +134,9 @@ subtraction, no compare, on the paths that take and free every frame
 written, `frame::refs`, a free frame's the next free one's index), and the
 host backs only what they fill; the lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
-new buffer while the old is held). The inode table (`fs::Fs.inodes`) is outside too: 8
-bytes (`INODE_SLOT_BYTES`) for each of the metadata's dinodes. Left as the
-host zeroed it, every slot reads empty, and only pages of slots an inode
+new buffer while the old is held). The vnode table (`fs::Fs.vnode_of`) is outside too: 8
+bytes (`VNODE_OF_BYTES`) for each of the metadata's inodes. Left as the
+host zeroed it, every slot reads empty, and only pages of slots a vnode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
 
@@ -245,11 +245,11 @@ copies only what it keeps, so `> file` copies nothing), and they are
 never freed, so the free lists hold RAM's frames alone. They are counted
 as RAM's are, holders less one, the image one holder of each of its
 pages for good (its file's, until copied): so no count is written, at
-boot or when its inode is made (the host gave every count zero). A write
+boot or when its vnode is made (the host gave every count zero). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file to RAM if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
-past it, or a new file's, are RAM's (`fs::Inode::page_for_write`), so `-m` bounds
+past it, or a new file's, are RAM's (`fs::Vnode::page_for_write`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and
 the page cache: what a run wrote counts, a file from the image whole
 once written, and a deleted one gives nothing back. When RAM is all used, a write is
@@ -257,13 +257,13 @@ once written, and a deleted one gives nothing back. When RAM is all used, a writ
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
-such a step. An image file's inode (`fs::Fs.inodes`, by inode number, above)
+such a step. An image file's vnode (`fs::Fs.vnode_of`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a
-SWE-bench django image, where keeping all of them held 8.6 MB. An
-inode in the heap, its `Rc` counts with it, is 112 bytes, in the 128-byte
-class: it holds its `Stat` (24 bytes), not its whole dinode (32), and a
+SWE-bench django image, where keeping all of them held 8.6 MB. A
+vnode in the heap, its `Rc` counts with it, is 112 bytes, in the 128-byte
+class: it holds its `Stat` (24 bytes), not its whole image inode (32), and a
 body holds what of the rest it needs (`files.md`).
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
@@ -378,7 +378,7 @@ fault-around's beside it):
 A private mapping of a file unchanged when it was mapped keeps the
 file's first page in the image and its count there (a private `Map`'s
 `extent`), so its faults find each page by arithmetic, without the
-file's inode, and
+file's vnode, and
 keep finding the image's pages if the file changes later (a known difference from Linux).
 
 A fault the handler refuses is the program's SIGSEGV (`processes.md`),

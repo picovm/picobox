@@ -17,12 +17,12 @@ One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's metadata's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
 its one name there by binary search (`fs::lookup_one`; below) and makes that
-inode alone, so running `/bin/sh` doesn't make busybox's 400 others
+vnode alone, so running `/bin/sh` doesn't make busybox's 400 others
 (startup 0.9M to 0.1M guest instructions), and a listing makes none; and
 a file's data is its pages: a file from the image is its pages where
 the image is mapped, read in place and never written, until its first
 change copies it whole into frames of its own, as a new file's are
-(`fs::Pages`, the inode's methods over it; mappings of the file map them:
+(`fs::Pages`, the vnode's methods over it; mappings of the file map them:
 see memory.md). Its frames are a `Vec` by page index, 0 for a page it
 has none of: 8 bytes of kernel heap a page up to the highest one
 written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
@@ -35,48 +35,48 @@ in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
 the image's pages or its frames, never a mix, and pages mapped from the
 image before the copy stay as they were, every page of a private
 mapping made before it (a known difference from Linux, as overlayfs's do). `read` and `write` copy a page at a time,
-the inode borrowed to find (or make) each page but not
+the vnode borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
-the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
-image's on-disk record. Its body (`fs::Body`) holds what its type needs
+the vnode. A `Vnode` is Linux's in-memory inode, BSD's vnode (a `match` on its body where BSD has an operations table); its `meta::Inode` is the
+image's on-disk record, ext2's `ext2_inode`. Its body (`fs::Body`) holds what its type needs
 (a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
 a terminal); the mode holds the type (`from_image` takes the kind from
 it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
-Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Stat`
-(`meta::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
-and in memory), an image inode's copied from its dinode when it is made, a new inode's set then: its mode and ids (`perm`, a place in the
+Linux's), and it opens as nothing (ENXIO, as Linux's). A vnode holds its number and its `Stat`
+(`meta::Stat`, the `meta::Inode`'s first 24 bytes: one shape in the image
+and in memory), an image file's vnode's copied from its image inode when it is made, a new vnode's set then: its mode and ids (`perm`, a place in the
 table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
 metadata, which stay as the metadata has them: none for a directory the
 program made), so stat reads one `Stat` whatever made it (`file::stat`).
-The rest of a dinode is the body's where it needs it: a file's
+The rest of an image inode is the body's where it needs it: a file's
 first page in the image while its pages are there (`Pages::Image`), a directory's first child
 dirent (`Dir`), a device's number (`Body::Dev`; a terminal's comes
-from its pty, `pty::rdev`). A dinode's `parent` stays in the metadata: an
-inode's parent is its `Name` (below), and a directory nobody holds is as
+from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata: a
+vnode's parent is its `Name` (below), and a directory nobody holds is as
 the image has it, never moved (one moved is held by its new parent's
-names), so its `..`, and the inode made for it, read its dinode's
+names), so its `..`, and the vnode made for it, read its image inode's
 (`Found::into_dir`, `Found::parent`); a file's is 0 (no inode) in the
-metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
+metadata, its parent the directory its name was found in. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
 -11%). One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
-or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
-`Inode::perm`, `set_perm`), so an image dinode and a changed one are one
+or new vnode makes that isn't there, appended (`fs::perm_index`, a scan;
+`Vnode::perm`, `set_perm`), so an image inode's perm and a changed one's are one
 type. A walk takes an unheld image name's type from its dirent
 (`Found::Image`'s `ty`; a parent's is a directory), not through its
 record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
-64-byte one, with the runtime fields an inode needs (holders, a delta's
+64-byte one, with the runtime fields a vnode needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
-image has (python:3-slim's 441 to 580 KB), and an in-memory `Inode` past
+image has (python:3-slim's 441 to 580 KB), and an in-memory `Vnode` past
 its 128-byte heap class (136 bytes). Deleting removes the
 name (an image name is marked removed), so the guest writes no
-whiteouts; a hard link is a second name for the same inode, which counts
+whiteouts; a hard link is a second name for the same vnode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE; nor is a file of
 /proc or an object, a pipe's end through /proc/self/fd/N: EXDEV, as
@@ -96,19 +96,19 @@ wants a directory; one on a name unlink, rmdir, or rename changes is
 Linux's), and hands where it ended to the call: the directory, the
 last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
-if anything (`fs::Found`): an inode, or an image file none holds, by its
-dinode, its inode made only for a call that wants one. The walk passes
+if anything (`fs::Found`): a vnode, or an image file none holds, by its
+image inode, its vnode made only for a call that wants one. The walk passes
 through directories the same way: a directory none holds is
-searched from its dinode, as the image has it, and nothing is made for
-it; its inode is made by a call that wants the directory (an open or a
-chdir of it, through `Walk::inode`; a name made or removed in it,
-through `Walk::dir`), its parent's from its dinode, as one none holds
+searched from its image inode, as the image has it, and nothing is made for
+it; its vnode is made by a call that wants the directory (an open or a
+chdir of it, through `Walk::vnode`; a name made or removed in it,
+through `Walk::dir`), its parent's from its image inode, as one none holds
 was never moved. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
-inode (`fs::inode_at`); stat, statx, access, and readlink of a path take
-what it names (`fs::found_at`) and read an unheld image file's dinode in
-place (`fs::dinode`), making no inode for it (`find / -xdev -ls` in ubuntu: 8,759
+vnode (`fs::lookup_at`); stat, statx, access, and readlink of a path take
+what it names (`fs::found_at`) and read an unheld image file's image inode in
+place (`fs::image_inode`), making no vnode for it (`find / -xdev -ls` in ubuntu: 8,759
 kernel allocations to 2,548), and the removal of such a file's last
 name only unnames it (`fs::remove`: none of it but the name changes); a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
@@ -119,7 +119,7 @@ it, so that a lookup builds nothing it doesn't use (returned, the walk's
 end had cost every lookup about 20 instructions).
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
-access, and readlink (`inode_at`, `found_at`), open's create
+access, and readlink (`lookup_at`, `found_at`), open's create
 (`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
 through the shared copy). The eight others that change a name (rename's
 two, mkdir, mknod, symlink, link, a Unix socket's bind, and a pty's
@@ -138,69 +138,69 @@ or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
 call fails with `ENOENT` is logged; for the calls through `walk_to`, only
 where the walk itself fails.
 Inode numbers are the metadata's inode indices (a hard link's two names
-in the image are one dinode there, and one inode; its dinode 0 is empty,
+in the image are one image inode there, and one vnode; its image inode 0 is empty,
 as 0 is no inode, which glibc's readdir skips, so the root is 1), then a counter
 from there, so an image's are the same whatever a run did first, and
 small (git keeps 32 bits of them). A directory is an overlay
 (`fs::Dir`): its children in the metadata, sorted by name and read where
 they are mapped; and, made on the first change, what the program changed
 (`Changes`: the image's names removed, by position, and a `BTreeMap` of
-the names it added, to their inodes; an image name there is one removed
-and named again, to another inode); a directory the program made has only
+the names it added, to their vnodes; an image name there is one removed
+and named again, to another vnode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
 number (`meta::key`), and the map compares those first, as the metadata
 compares its dirents, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name); a lookup borrows the
-name it looks up, copying nothing (`fs::Named`). The inodes made of the
-image's dinodes are one table for the whole tree, by the dinode's place in
-the metadata, its inode number (`fs::Fs.inodes`, slot 0 unused; 8 bytes for each of the metadata's dinodes, off the
+name it looks up, copying nothing (`fs::Named`). The vnodes made of the
+image's image inodes are one table for the whole tree, by the image inode's place in
+the metadata, its inode number (`fs::Fs.vnode_of`, slot 0 unused; 8 bytes for each of the metadata's image inodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
-one dinode, find one inode, and an inode made twice can't free its
-pages twice. Only the image's inodes are found by number: a file the run
+one image inode, find one vnode, and a vnode made twice can't free its
+pages twice. Only the image's vnodes are found by number: a file the run
 made, past the image's numbers, is found by its path or through its
 holders (a directory's added names, an open file, a mapping), never by
 its number: nothing in the kernel asks for one. A slot holds no count of its own: a file merely looked up
-(a call that took its inode and let go: `inode_at`) is freed when its last holder (an open
+(a call that took its vnode and let go: `lookup_at`) is freed when its last holder (an open
 file, a mapping, a cwd, a directory's added names) lets go, its `Drop`
-clearing the slot, and the next lookup makes it again from its dinode.
+clearing the slot, and the next lookup makes it again from its image inode.
 A directory none holds is freed so too, unless it has changed. A
 file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
-`change`), is held by its slot too (`Inode::pin`), until its last name goes (a directory, its
+`change`), is held by its slot too (`Vnode::pin`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_to_ram` for its
 data and `fs::change` for its stat (mode, ids, time, count of names),
-and in a debug build an inode freed unkept that differs from the image's
+and in a debug build a vnode freed unkept that differs from the image's
 (its stat, pages copied to RAM, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). An inode holds where its name is (`fs::Name`: the
+(rm conda about +4%). A vnode holds where its name is (`fs::Name`: the
 root's; `In` a directory, its parent, strong, and the dirent it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
-parents an inode alone held go as it does, in a loop, not each inside its
+parents a vnode alone held go as it does, in a loop, not each inside its
 child's drop (20,000 nested directories removed from the bottom overflowed
 the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
-a held directory's `hint`, and one none holds the slot of its dinode's
-place modulo 256 in `fs::Lookup.hints`, its dinode and the position; with no
+a held directory's `hint`, and one none holds the slot of its image inode's
+place modulo 256 in `fs::Lookup.hints`, its image inode and the position; with no
 hint for those, git status was +1.8%), comparing each dirent's first eight name bytes (`meta::key`,
 kept in the dirent, bbtree's inline keys) before the name, and goes from
-the dirent's dinode to its inode in the table, if one lives (made there
+the dirent's image inode to its vnode in the table, if one lives (made there
 by the call that wants it, if not; an image symlink's target borrowed
-from the metadata, not copied, and one on the way read from its dinode,
-its inode not made). A directory
+from the metadata, not copied, and one on the way read from its image inode,
+its vnode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map (one with no changes lists the
-metadata's alone, no merge: `Dir::list`), giving inode and type from the metadata's
-dirent for an image name (reading no dinode, making no inode), and goes on
+metadata's alone, no merge: `Dir::list`), giving inode number and type from the metadata's
+dirent for an image name (reading no image inode, making no vnode), and goes on
 after the last name it gave (`Backing::Dir`'s `last_name`; from the start, counting, once
 lseek moves it, not a read that failed), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
-its inode (the metadata's, then one more or fewer as a subdirectory is named
-or not); `.` carries its directory's inode (glibc's readdir skips inode
+its vnode (the metadata's, then one more or fewer as a subdirectory is named
+or not); `.` carries its directory's inode number (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run; a write mixes
 into the generator, `time.md`), `/dev/ptmx`,
@@ -214,9 +214,9 @@ directories /proc, /proc/self, /proc/net, /proc/sys, and /proc/sys/kernel (in /p
 /proc/self the kernel answers each other name as it is looked up, below) are in the metadata, from our
 layer over every image's (`import::ours`, `images.md`), its /dev and
 /proc opaque, so an image's own names there are hidden, as docker's
-mounts hide them: boot names nothing. A device is an inode of type
-`S_IFCHR`, its number in its dinode's `off` (stat's `st_rdev`), which
-`from_image` makes a device inode (`Body::Dev`) whose reads that number chooses
+mounts hide them: boot names nothing. A device is a vnode of type
+`S_IFCHR`, its number in its image inode's `off` (stat's `st_rdev`), which
+`from_image` makes a device vnode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
 `/pbox-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
@@ -240,15 +240,15 @@ working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is its status flags (`F_GETFL`'s,
-the one thing every kind has) and a `Backing`: a file of the tree (its
-inode and position, `Backing::File`), a directory
-(its inode, position, and listing's last name, `Backing::Dir`; the kind
-fixed at the open), or an object no path names, which has no inode, no
-dinode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, an
+the one thing every kind has) and a `Backing` (BSD's `struct file` and its `f_type`, beside the vnode): a file of the tree (its
+vnode and position, `Backing::File`), a directory
+(its vnode, position, and listing's last name, `Backing::Dir`; the kind
+fixed at the open), or an object no path names, which has no vnode, no
+image inode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, an
 epoll, or an inotify fd, each kind's state its own. An object's fstat is made from its kind, as
-Linux's anonymous inode answers (`OpenFile::object_stat`): a pipe's end its
+Linux's anonymous inode answers (`OpenFile::anon_stat`): a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
-from a counter of its own as the pipe is made, `file::object_ino`, from
+from a counter of its own as the pipe is made, `file::anon_ino`, from
 2^32 up, not its address, so a run's numbers don't depend on the heap's
 layout and no kernel address shows), a socket its own (`S_IFSOCK` 0777,
 counted too, its link `socket:[N]`; the VMM's channels too, below), a terminal's master the pipe it
@@ -262,8 +262,8 @@ change theirs and its anonymous inode, an eventfd's or an epoll's, is
 `EOPNOTSUPP`.
 An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
-match once on its backing, then a tree file's on its inode's kind, and call that kind's own code, beside its
-type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
+match once on its backing, then a tree file's on its vnode's kind, and call that kind's own code, beside its
+type: a regular file's `Vnode` methods over its `Pages` in `fs.rs`, a
 device's `dev_read` in `pseudo.rs`, a pipe's `PipeEnd` in `pipe.rs`, a
 socket's (a VMM channel's too) in `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
@@ -330,9 +330,9 @@ msghdr's, `EMSGSIZE`), as Linux's.
 
 ### FIFOs
 
-A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is an inode holding a
+A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is a vnode holding a
 pipe, whose opening gives one of its ends (`pipe::open_fifo`), an object
-with no inode of its own, as a pipe2 end. Opening
+with no vnode of its own, as a pipe2 end. Opening
 doesn't wait for the other end as Linux's does, but until a writer has
 opened a read waits rather than ending, and until a reader has a write
 goes in rather than failing. A new pipe starts once both ends have
@@ -353,7 +353,7 @@ and one that finds a file at its name is `EEXIST`). A
 pseudo-terminal is two pipes, what is typed and what is shown, each end
 an object (`Backing::Pty`) holding a pipe's ends to read and poll, its
 fstat a character device's (the master /dev/ptmx's number, the terminal
-/dev/pts/N's number and inode, as ttyname compares them), its link the
+/dev/pts/N's number and inode number, as ttyname compares them), its link the
 terminal's path, and the terminal's /proc/self/fd/N opening a terminal
 end again (a master's is `ENXIO`, logged: Linux's opens a new one); a write goes through the line
 discipline first: typed `\r` read as `\n`, echo (up to a pipe's 64 KiB
@@ -471,7 +471,7 @@ Linux's.
 
 ### Times
 
-An inode keeps one time, in nanoseconds (stat's atime and ctime say the
+A vnode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
 when a name is created, linked, renamed, or unlinked. Without it, `git
 status` missed a same-size edit (its index trusts the times) and `make`
@@ -479,7 +479,7 @@ rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
-`stat` in its form, and marks an image inode not changed (`Found::unchanged`)
+`stat` in its form, and marks an image file's vnode not changed (`Found::unchanged`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
 for `pbox image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
@@ -488,7 +488,7 @@ as `fchownat` and `utimensat` do, each then as `fchmod`, `fchown`, or
 `futimens` of it; a
 symlink's mode can't change, `EOPNOTSUPP` as Linux's; an older glibc
 opens the link with `O_PATH | O_NOFOLLOW` to ask, which opens it, where
-without `O_PATH` a final symlink with `O_NOFOLLOW` is `ELOOP`) change the inode as
+without `O_PATH` a final symlink with `O_NOFOLLOW` is `ELOOP`) change the vnode as
 for root, with no permission checks (none are made anywhere, but on
 changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). A new file is its creator's (effective uid and gid), its group the directory's if that is set-group-ID, and a directory made there set-group-ID too (`fs::create`).
@@ -504,7 +504,7 @@ match on the name (`pseudo::lookup_proc` for /proc's meminfo, uptime, and proces
 `pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
 for the running process, and /proc/self's listing adds to our layer's
 names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
-where exec found it (`Mm::exe`, a `fs::Program`: the program's inode, and
+where exec found it (`Mm::exe`, a `fs::Program`: the program's vnode, and
 the directory its walk ended in with the name there, `fs::ExecName`), its path
 made only when read (`fs::program_path`): the directory's path by the
 tree's names and the name, symlinks resolved, as Linux's `d_path`
@@ -526,7 +526,7 @@ beside that path).
 is fd N's file itself, not its path walked (bash's `<(...)` hands a pipe
 on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it. An
-object's is an inode made for the walk (`fs::object_inode`), whose stat
+object's is a vnode made for the walk (`fs::anon_vnode`), whose stat
 is the object's fstat; a channel's (`/dev/stdout`) opens the channel
 again, a pipe end's a new end of its pipe as the open asks (a write end's
 to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
@@ -537,7 +537,7 @@ is `ELOOP` there, not read again inside that call (`file::unheld`,
 a known difference from Linux).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a
-nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,
+nameless one, its kind and inode number (`pipe:[ino]`, `socket:[ino]`,
 `anon_inode:[ino]`, an object's number its fstat's; an opened FIFO is a
 pipe): systemd finds an fd's
 path so, and `find /proc` (busybox's) doesn't descend into its own fd
@@ -707,21 +707,21 @@ guest instructions, 9.3M after).
 Where each part of a file lives: in the image, read in place, until a
 change copies it to RAM.
 
-### Inodes
+### Vnodes
 
-Every inode is what the image has of it plus what the run changed,
+Every vnode is what the image has of it plus what the run changed,
 whatever its kind:
 
 | Kind | In the image | What copies it | In RAM |
 |---|---|---|---|
-| a file's data | its extent, by the `Dinode`'s `off` and `size` (`Pages::Image`) | its first change, a write, a truncate, or a write to a shared mapping (`Inode::copy_to_ram`) | its pages, copied at once (a truncate's, those it keeps: `Pages::Ram`) |
+| a file's data | its extent, by the `meta::Inode`'s `off` and `size` (`Pages::Image`) | its first change, a write, a truncate, or a write to a shared mapping (`Vnode::copy_to_ram`) | its pages, copied at once (a truncate's, those it keeps: `Pages::Ram`) |
 | a directory's names | its range of dirents | a name added or removed | a flag byte per image name removed, and a map of the names added |
 | a symlink's target | its target in the names | never: a new target is a new symlink | a new symlink's target |
-| its `Stat` | the dinode's, copied whole into the `Inode` as it is made | its first change: a chmod, chown, time, or count of names (`fs::change`), a write's or truncate's size and time (`copy_to_ram`); both pin it | the `Inode`'s, kept from then on |
+| its `Stat` | the image inode's, copied whole into the `Vnode` as it is made | its first change: a chmod, chown, time, or count of names (`fs::change`), a write's or truncate's size and time (`copy_to_ram`); both pin it | the `Vnode`'s, kept from then on |
 
-An inode the run made has nothing in the image. An inode is one
-`Inode`, and names are only entries: a hard link is two entries naming
-one inode, a rename moves an entry. The image keeps two invariants the
+A vnode the run made has nothing in the image. A vnode is one
+`Vnode`, and names are only entries: a hard link is two entries naming
+one vnode, a rename moves an entry. The image keeps two invariants the
 kernel's speed rests on, and one that the copy to RAM and checkpoints
 rest on:
 
@@ -747,13 +747,13 @@ Three kinds of state, by where they live:
 
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
-| **In the image** | never changed: an inode's number and type (chmod can't change `S_IFMT`, so an image dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), an image directory's first parent | no | no |
-| **In RAM** | the run's file-system content, copied from the image or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied whole, a directory's names as a delta (a flag byte per image name removed, and a map of the names added), new inodes and their data | yes | yes |
-| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.inodes`) | no | yes |
+| **In the image** | never changed: an image inode's number and type (chmod can't change `S_IFMT`, so an image dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), an image directory's first parent | no | no |
+| **In RAM** | the run's file-system content, copied from the image or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied whole, a directory's names as a delta (a flag byte per image name removed, and a map of the names added), new vnodes and their data | yes | yes |
+| **Runtime** | running processes' state: a vnode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.vnode_of`) | no | yes |
 
-### An inode's place and name
+### A vnode's place and name
 
-An in-memory inode must exist when its file has state in RAM or is
+A vnode must exist when its file has state in RAM or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
@@ -763,21 +763,21 @@ a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, in a loop up them
 (the kernel's one stack has no guard page; getcwd of one past PATH_MAX
-gives it, where Linux's is ENAMETOOLONG) that keeps each inode, then each name
+gives it, where Linux's is ENAMETOOLONG) that keeps each vnode, then each name
 appended into the path once from the root down (each a `Vec` joined a
-byte at a time cost maps +12%), each inode's name in
+byte at a time cost maps +12%), each vnode's name in
 its parent being the metadata's dirent it was first found by
-(the place's `dirent`, set as the inode is made) while that dirent is
+(the place's `dirent`, set as the vnode is made) while that dirent is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
 no walk (Chrome's libraries' 593-name directory had made it half the
-kernel's instructions at Chrome's start). An inode
+kernel's instructions at Chrome's start). A vnode
 found by no dirent (an image directory made as another's ancestor by
 `Found::into_dir` or by a "..", or a name the program gave) has its
 first print look for it among the parent's image names, by one scan for
 its inode number, and keep the dirent found, or `NO_DIRENT` for none
-(a `Cell`, as the walk of the parent may borrow the inode again), read
+(a `Cell`, as the walk of the parent may borrow the vnode again), read
 under the same rule: so it is scanned once, and only if printed
 (scanned as each ancestor was made instead, rm pycache had cost +0.23%). A rename or link gives it `UNSEARCHED` again.
 Keeping where each open file was opened (Linux's `f_path`) gave a
@@ -791,14 +791,14 @@ A directory is its range in the image plus a delta in two parts: a flag byte
 per image name removed, and an ordered map of the names added, asked
 before the image's range (an image name there is one removed and named
 again). The measurement chose it over one ordered map from a name to a
-inode or a whiteout, a layer's directory exactly, which costs more on
+vnode or a whiteout, a layer's directory exactly, which costs more on
 real commands for fewer lines. An opaque directory stores nothing: rmdir then mkdir names
-a new inode whose range in the image is empty. What is shared between the
+a new vnode whose range in the image is empty. What is shared between the
 image and RAM is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the image's is
 packed and sorted, read in place; the one in RAM takes inserts, removals, and renames. A layer written
 from what is in RAM (not built: `pbox image` dumps the guest's files instead) would derive what it needs at the walk:
-two entries to one inode are a hard link (the builder already keeps
-node to inode), and an entry naming an inode still the image's elsewhere (an
+two entries to one vnode are a hard link (the builder already keeps
+node to inode), and an entry naming a file still the image's elsewhere (an
 image file renamed or linked) is copied to RAM. A checkpoint needs none of
 it: it is memory, and after I1 RAM's frames alone.

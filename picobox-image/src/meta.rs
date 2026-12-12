@@ -6,7 +6,7 @@
 //! ```text
 //! Superblock
 //! dirents   16 bytes each, names, each directory's children together
-//!           (its dinode says where they start and how many)
+//!           (its inode says where they start and how many)
 //! inodes    32 bytes each, what the dirents name, by their place, which
 //!           is their inode number too: inode 0 is empty, as 0 is no
 //!           inode, and the root is inode 1 (`ROOT`)
@@ -30,7 +30,7 @@ pub const MAX_SYMLINKS: u32 = 40;
 #[repr(C)]
 pub struct Superblock {
     pub dirents: u32,
-    pub dinodes: u32,
+    pub inodes: u32,
     pub names: u32,
     pub perms: u32,
 }
@@ -86,8 +86,8 @@ impl Dirent {
 /// holds 128.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
-pub struct Dinode {
-    /// What stat says of it, as the kernel's inodes keep it too.
+pub struct Inode {
+    /// What stat says of it, as the kernel's vnodes keep it too.
     pub stat: Stat,
     /// A file's first page in the image's layers (a layer's: in the layer), a
     /// symlink's target in the names, a directory's first child dirent, a
@@ -98,8 +98,8 @@ pub struct Dinode {
     pub parent: u32,
 }
 
-/// What stat(2) says of an inode but its number and device: a dinode's,
-/// and the kernel's inodes'.
+/// What stat(2) says of a file but its number and device: an image inode's,
+/// and the kernel's vnodes'.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stat {
@@ -126,12 +126,12 @@ pub struct Perm {
     pub gid: u32,
 }
 
-const _: () = assert!(size_of::<Dirent>() == 16 && size_of::<Dinode>() == 32);
+const _: () = assert!(size_of::<Dirent>() == 16 && size_of::<Inode>() == 32);
 
 #[derive(Clone, Copy)]
 pub struct Meta<'a> {
     pub dirents: &'a [Dirent],
-    pub dinodes: &'a [Dinode],
+    pub inodes: &'a [Inode],
     pub perms: &'a [Perm],
     names: &'a [u8],
     /// Its length in bytes.
@@ -143,7 +143,7 @@ impl Superblock {
     fn len(&self) -> usize {
         size_of::<Superblock>()
             + self.dirents as usize * size_of::<Dirent>()
-            + self.dinodes as usize * size_of::<Dinode>()
+            + self.inodes as usize * size_of::<Inode>()
             + self.perms as usize * size_of::<Perm>()
             + self.names as usize
     }
@@ -152,7 +152,7 @@ impl Superblock {
 impl Meta<'static> {
     /// No files: the kernel's metadata until boot reads the image's.
     pub const EMPTY: Meta<'static> =
-        Meta { dirents: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
+        Meta { dirents: &[], inodes: &[], perms: &[], names: &[], len: 0 };
 
     /// The metadata at `at`.
     ///
@@ -173,10 +173,10 @@ impl<'a> Meta<'a> {
         let mut rest = bytes;
         let sb = &table::<Superblock>(&mut rest, 1)[0];
         let dirents = table(&mut rest, sb.dirents);
-        let dinodes = table(&mut rest, sb.dinodes);
+        let inodes = table(&mut rest, sb.inodes);
         let perms = table(&mut rest, sb.perms);
         let names = table(&mut rest, sb.names);
-        Meta { dirents, dinodes, perms, names, len: sb.len() }
+        Meta { dirents, inodes, perms, names, len: sb.len() }
     }
 
     /// Its length to its last page's end.
@@ -184,11 +184,11 @@ impl<'a> Meta<'a> {
         self.len.next_multiple_of(crate::PAGE as usize)
     }
 
-    pub fn inode(&self, e: &Dirent) -> &'a Dinode {
-        &self.dinodes[e.ino() as usize]
+    pub fn inode(&self, e: &Dirent) -> &'a Inode {
+        &self.inodes[e.ino() as usize]
     }
 
-    pub fn perm(&self, i: &Dinode) -> &'a Perm {
+    pub fn perm(&self, i: &Inode) -> &'a Perm {
         &self.perms[i.stat.perm as usize]
     }
 
@@ -199,17 +199,17 @@ impl<'a> Meta<'a> {
     }
 
     /// A symlink's target.
-    pub fn target(&self, i: &Dinode) -> &'a [u8] {
+    pub fn target(&self, i: &Inode) -> &'a [u8] {
         &self.names[i.off as usize..][..i.stat.size as usize]
     }
 
     #[inline]
-    pub fn children(&self, dir: &Dinode) -> &'a [Dirent] {
+    pub fn children(&self, dir: &Inode) -> &'a [Dirent] {
         self.children_at(dir.off, dir.stat.size)
     }
 
     /// The `len` dirents from `first`: a directory's children (`children`,
-    /// and the kernel's directory inodes, which keep where theirs start).
+    /// and the kernel's directory vnodes, which keep where theirs start).
     #[inline]
     pub fn children_at(&self, first: u32, len: u64) -> &'a [Dirent] {
         &self.dirents[first as usize..][..len as usize]
@@ -239,7 +239,7 @@ impl<'a> Meta<'a> {
 
     /// Inode `ino`'s mode, its type and permissions.
     pub fn mode(&self, ino: u32) -> u32 {
-        self.perm(&self.dinodes[ino as usize]).mode
+        self.perm(&self.inodes[ino as usize]).mode
     }
 
     /// The inode `path` names from the directory `dir`, as the kernel's
@@ -262,7 +262,7 @@ impl<'a> Meta<'a> {
             if self.mode(dir) & S_IFMT != S_IFDIR {
                 return None;
             }
-            let inode = &self.dinodes[dir as usize];
+            let inode = &self.inodes[dir as usize];
             dir = match name {
                 b"." => dir,
                 b".." => inode.parent,
@@ -293,7 +293,7 @@ fn table<'a, T>(bytes: &mut &'a [u8], n: u32) -> &'a [T] {
     *bytes = rest;
     assert!(part.as_ptr().cast::<T>().is_aligned());
     // SAFETY: `part` is `n` `T`s' bytes, aligned, and borrowed as long; `T`
-    // is a superblock, dirent, dinode, perm, or byte, integers alone, so any bytes
+    // is a superblock, dirent, inode, perm, or byte, integers alone, so any bytes
     // are one.
     unsafe { slice::from_raw_parts(part.as_ptr().cast(), n as usize) }
 }
@@ -318,7 +318,7 @@ pub fn key(name: &[u8]) -> u64 {
 #[derive(Default)]
 pub struct Tables<'a> {
     pub dirents: std::vec::Vec<Dirent>,
-    pub dinodes: std::vec::Vec<Dinode>,
+    pub inodes: std::vec::Vec<Inode>,
     pub perms: std::vec::Vec<Perm>,
     perm_of: std::collections::HashMap<Perm, u32>,
     names: std::vec::Vec<u8>,
@@ -330,7 +330,7 @@ impl<'a> Tables<'a> {
     /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
     pub fn new() -> Self {
         let mut t = Tables::default();
-        t.dinodes.push(Dinode::default());
+        t.inodes.push(Inode::default());
         t
     }
 
@@ -346,7 +346,7 @@ impl<'a> Tables<'a> {
     /// comes from it.
     pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let ty = self.perms[self.dinodes[ino as usize].stat.perm as usize].mode & crate::S_IFMT;
+        let ty = self.perms[self.inodes[ino as usize].stat.perm as usize].mode & crate::S_IFMT;
         self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
     }
 
@@ -359,9 +359,9 @@ impl<'a> Tables<'a> {
     }
 
     /// Add `inode`: where it is.
-    pub fn inode(&mut self, inode: Dinode) -> u32 {
-        self.dinodes.push(inode);
-        fits(self.dinodes.len() - 1)
+    pub fn inode(&mut self, inode: Inode) -> u32 {
+        self.inodes.push(inode);
+        fits(self.inodes.len() - 1)
     }
 
     /// Them, read as mapped metadata is (a layer's, for `merge`: never
@@ -369,7 +369,7 @@ impl<'a> Tables<'a> {
     pub fn meta(&self) -> Meta<'_> {
         Meta {
             dirents: &self.dirents,
-            dinodes: &self.dinodes,
+            inodes: &self.inodes,
             perms: &self.perms,
             names: &self.names,
             len: 0,
@@ -379,13 +379,13 @@ impl<'a> Tables<'a> {
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
         let superblock = Superblock {
             dirents: fits(self.dirents.len()),
-            dinodes: fits(self.dinodes.len()),
+            inodes: fits(self.inodes.len()),
             names: fits(self.names.len()),
             perms: fits(self.perms.len()),
         };
         out.write_all(as_bytes(slice::from_ref(&superblock)))?;
         out.write_all(as_bytes(&self.dirents))?;
-        out.write_all(as_bytes(&self.dinodes))?;
+        out.write_all(as_bytes(&self.inodes))?;
         out.write_all(as_bytes(&self.perms))?;
         out.write_all(&self.names)
     }
@@ -422,7 +422,7 @@ mod tests {
             (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
         let node = |perm, off, size, parent| {
             let stat = Stat { perm, nlink: 1, mtime: 0, size };
-            Dinode { stat, off, parent }
+            Inode { stat, off, parent }
         };
         // The root's six names, then bin's one, each directory's in order.
         let root_names: [(&[u8], &[u8]); 6] = [

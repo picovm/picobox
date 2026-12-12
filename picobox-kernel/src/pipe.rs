@@ -51,7 +51,7 @@ pub struct Pipe {
     /// are no edge of its.
     writes: u64,
     reads: u64,
-    /// Its number, which its ends' fstat gives (`file::object_ino`).
+    /// Its number, which its ends' fstat gives (`file::anon_ino`).
     pub ino: u64,
 }
 
@@ -127,7 +127,7 @@ impl Pipe {
     /// A pipe of `shape` with no end counted yet: `PipeEnd::open` counts
     /// each (a named pipe stays so until opened).
     fn with(shape: Shape) -> PipeRef {
-        let ino = crate::file::object_ino();
+        let ino = crate::file::anon_ino();
         let buf = VecDeque::new();
         let pipe = Pipe { buf, readers: None, writers: None, shape, writes: 0, reads: 0, ino };
         Rc::new(RefCell::new(pipe))

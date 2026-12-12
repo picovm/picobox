@@ -7,7 +7,7 @@ use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
 use crate::Layer;
 use crate::store::{self, write_aside};
 use picobox_abi::HUGE_PAGE_SIZE;
-use picobox_image::meta::{Dinode, Meta, Perm, ROOT};
+use picobox_image::meta::{Inode, Meta, Perm, ROOT};
 use picobox_image::{PAGE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ struct Base<'a> {
 impl Base<'_> {
     /// The inode `name` names in directory `dir`.
     fn child(&self, dir: u32, name: &str) -> Option<u32> {
-        let children = self.meta.children(&self.meta.dinodes[dir as usize]);
+        let children = self.meta.children(&self.meta.inodes[dir as usize]);
         Some(children[self.meta.search(children, name.as_bytes()).ok()?].ino())
     }
 
@@ -84,7 +84,7 @@ impl Base<'_> {
 
     /// A file's data, in the blocks: its first page counted from the first
     /// layer's start, each layer from a 2 MiB boundary.
-    fn data(&self, inode: &Dinode) -> &[u8] {
+    fn data(&self, inode: &Inode) -> &[u8] {
         let len = inode.stat.size as usize;
         let mut off = inode.off as usize * PAGE as usize;
         for layer in self.blocks {
@@ -125,7 +125,7 @@ impl<W: Write> Writer<'_, W> {
             Some(names) => names.clone(),
             None => {
                 let meta = &self.base.meta;
-                let children = meta.children(&meta.dinodes[ino as usize]);
+                let children = meta.children(&meta.inodes[ino as usize]);
                 let name = |e| String::from_utf8_lossy(meta.name(e)).into_owned();
                 children
                     .iter()
@@ -136,7 +136,7 @@ impl<W: Write> Writer<'_, W> {
         if let Some(below) = below {
             let meta = &self.base.meta;
             let now: BTreeSet<&str> = names.iter().map(|n| n.name.as_str()).collect();
-            for e in meta.children(&meta.dinodes[below as usize]) {
+            for e in meta.children(&meta.inodes[below as usize]) {
                 let name = String::from_utf8_lossy(meta.name(e));
                 if !now.contains(&*name) {
                     self.whiteouts.push(join(path, &format!(".wh.{name}")));
@@ -147,7 +147,7 @@ impl<W: Write> Writer<'_, W> {
             let at = join(path, &name);
             let there = below.and_then(|dir| self.base.child(dir, &name));
             let below = there.filter(|&ino| self.base.is_dir(ino));
-            if nodump && ino as usize >= self.base.meta.dinodes.len() {
+            if nodump && ino as usize >= self.base.meta.inodes.len() {
                 return Err(io::Error::other(format!("{at}: NODUMP on no image inode {ino}")));
             }
             let moved = nodump && there != Some(ino);
@@ -186,7 +186,7 @@ fn entry(
     ino: u32,
 ) -> io::Result<()> {
     let meta = &base.meta;
-    let inode = &meta.dinodes[ino as usize];
+    let inode = &meta.inodes[ino as usize];
     let perm = meta.perm(inode);
     let mut header = header(perm, inode.stat.mtime);
     match perm.mode & S_IFMT {
@@ -236,7 +236,7 @@ pub(crate) fn image_files(
             entry(&base, &mut copied, tar, &name, ino)?;
         }
         if dir {
-            let children = base.meta.children(&base.meta.dinodes[ino as usize]);
+            let children = base.meta.children(&base.meta.inodes[ino as usize]);
             for e in children.iter().rev() {
                 let child = String::from_utf8_lossy(base.meta.name(e));
                 todo.push((e.ino(), join(&name, &child), false));
@@ -588,7 +588,7 @@ mod tests {
         ) {
             out.extend(format!("/{dir}\0").as_bytes());
             let meta = self.meta();
-            let kept = was.map(|was| meta.children(&meta.dinodes[self.ino(was) as usize]));
+            let kept = was.map(|was| meta.children(&meta.inodes[self.ino(was) as usize]));
             for e in kept.unwrap_or_default() {
                 let name = std::str::from_utf8(meta.name(e)).unwrap();
                 if !gone.contains(&name) {
@@ -631,7 +631,7 @@ mod tests {
         /// The file at `path`'s data, if there is one.
         fn read(&self, path: &str) -> Option<Vec<u8>> {
             let base = self.base();
-            Some(base.data(&base.meta.dinodes[self.ino(path)? as usize]).to_vec())
+            Some(base.data(&base.meta.inodes[self.ino(path)? as usize]).to_vec())
         }
     }
 
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(image.read("one"), some(b"g"));
         assert_eq!(image.ino("dst/h"), image.ino("dst/f"), "a hard link, one inode");
         let base = image.base();
-        let inode = |path| &base.meta.dinodes[image.ino(path).unwrap() as usize];
+        let inode = |path| &base.meta.inodes[image.ino(path).unwrap() as usize];
         let perm = base.meta.perm(inode("dst/f"));
         assert_eq!((perm.uid, perm.gid, perm.mode & 0o7777), (1000, 1000, 0o640));
         assert_eq!(inode("dst/f").stat.mtime, 1000 * 1_000_000_000);

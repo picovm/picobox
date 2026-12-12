@@ -2,7 +2,7 @@
 //! stack.
 
 use crate::arch::{Regs, TASK_SIZE_MAX};
-use crate::fs::{self, Body, InodeRef, Program};
+use crate::fs::{self, Body, Program, VnodeRef};
 use crate::{Result, frame, mm, process, user};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -71,7 +71,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
         found = interp.to_vec();
     }
     let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
-    let interp = |path| parse(fs::inode_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let interp = |path| parse(fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
     // Placed before the old space goes: Linux maps past its point of no
     // return, so a segment it can't map kills the process (SIGSEGV). The
@@ -87,7 +87,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     // From the old space, before it goes (`path` is in it).
     process::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
-    process::exec_ids(&elf.inode.borrow());
+    process::exec_ids(&elf.vnode.borrow());
     let program = load_elf(&elf, base);
     mm::set_brk(end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -125,18 +125,18 @@ fn program_file(path: &[u8]) -> Result<Program> {
 }
 
 /// The file's first page, where a #! line is, read where it is.
-fn head(inode: &InodeRef) -> &'static [u8] {
-    let inode = inode.borrow();
-    let Body::File(_) = inode.body else { return &[] };
-    let len = inode.stat.size.min(frame::PAGE) as usize;
-    inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
+fn head(vnode: &VnodeRef) -> &'static [u8] {
+    let vnode = vnode.borrow();
+    let Body::File(_) = vnode.body else { return &[] };
+    let len = vnode.stat.size.min(frame::PAGE) as usize;
+    vnode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
 // ## ELF files
 
 /// An ELF file, its headers, and the path in its PT_INTERP, if any.
 struct Elf {
-    inode: InodeRef,
+    vnode: VnodeRef,
     header: elf64_hdr,
     phdrs: Vec<elf64_phdr>,
     interp: Option<Vec<u8>>,
@@ -148,11 +148,11 @@ struct Loaded {
     phnum: u64,
 }
 
-/// The headers of `inode`, if it is an x86-64 executable that loading can't
+/// The headers of `vnode`, if it is an x86-64 executable that loading can't
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
-fn parse(inode: InodeRef) -> Option<Elf> {
-    let file = inode.borrow();
+fn parse(vnode: VnodeRef) -> Option<Elf> {
+    let file = vnode.borrow();
     let Body::File(_) = file.body else { return None };
     let h: elf64_hdr = read(&file, 0);
     if file.stat.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
@@ -186,11 +186,11 @@ fn parse(inode: InodeRef) -> Option<Elf> {
         path.pop_if(|b| *b == 0);
         path
     });
-    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
+    Some(Elf { vnode: vnode.clone(), header: h, phdrs, interp })
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
+fn read<T: Copy>(file: &fs::Vnode, offset: u64) -> T {
     let mut bytes = [0; size_of::<elf64_hdr>()]; // the larger header read (phdr: 56)
     file.read(offset, &mut bytes[..size_of::<T>()]);
     // SAFETY: `T` is an ELF header, integers alone: any bytes (a short
@@ -246,7 +246,7 @@ fn load_elf(elf: &Elf, base: u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            mm::map_fixed(start, file_end, prot, mm::Map::private(elf.inode.clone(), offset));
+            mm::map_fixed(start, file_end, prot, mm::Map::private(elf.vnode.clone(), offset));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
         if end > file_end {

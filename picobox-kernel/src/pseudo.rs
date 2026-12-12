@@ -4,8 +4,8 @@
 //! and a write to it or to /dev/random mixes into that.
 //! /dev and /proc are Linux's pseudo file systems.
 
-use crate::file::{Backing, OpenFileRef, as_inode, unheld};
-use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
+use crate::file::{Backing, OpenFileRef, as_vnode, unheld};
+use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
 use crate::time::{GOLDEN, xorshift};
 use crate::{OneCpu, Result, fd, frame, mm, process, time, user};
 use core::{cell::Cell, mem::offset_of};
@@ -116,17 +116,17 @@ const SELF_NAMES: [&[u8]; 8] =
 static PROC: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
-/// inode's is its place there): boot makes nothing for /proc.
+/// inode's number is its place there): boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
-        let children = meta.children(&meta.dinodes[dir as usize]);
+        let children = meta.children(&meta.inodes[dir as usize]);
         children[meta.search(children, name).unwrap()].ino()
     };
     let proc = child(picobox_image::meta::ROOT, b"proc");
     PROC.set([proc as u64, child(proc, b"self") as u64]);
 }
 
-/// Whether inode `ino` is /proc (0) or /proc/self (1).
+/// Whether inode number `ino` is /proc (0) or /proc/self (1).
 pub fn proc_which(ino: u64) -> Option<usize> {
     PROC.get().iter().position(|&proc| proc == ino)
 }
@@ -142,7 +142,7 @@ fn proc_entries(which: usize) -> Dir {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         let pids = process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
         // Their texts made only when looked up: ps lists /proc often.
-        let unmade = |name: &[u8]| (name.into(), new_inode(S_IFREG | 0o444, Body::EMPTY_FILE));
+        let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
         return Dir::of(pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
     }
     let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
@@ -152,7 +152,7 @@ fn proc_entries(which: usize) -> Dir {
 /// A name not in the metadata: in /proc (`which` 0), meminfo, uptime, or
 /// the directory of the process it numbers; in /proc/self (1), the running
 /// process's file.
-pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
+pub fn lookup_proc(which: usize, name: &[u8]) -> Result<VnodeRef> {
     if which == 1 {
         return pid_file(process::process().pid, name);
     }
@@ -171,7 +171,7 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
 
 /// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in
 /// fd, a `link` unless the walk follows it on.
-pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
+pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
     let text = core::str::from_utf8(name).ok();
     let Body::Proc(file) = dir.borrow().body else { unreachable!() };
     match file {
@@ -183,22 +183,22 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
             if !unheld(&file) {
                 return Err(ELOOP);
             }
-            Ok(if link { fd_link(&file) } else { as_inode(&file) })
+            Ok(if link { fd_link(&file) } else { as_vnode(&file) })
         }
         _ => {
             let tid = text.and_then(|n| n.parse().ok());
             if !process::threads_of(process::process().pid).any(|t| Some(t.tid) == tid) {
                 return Err(ENOENT);
             }
-            Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
+            Ok(new_vnode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }
 }
 
 /// What /proc's directory `n` lists as it is read, beside its names
 /// (getdents64): /proc/self/fd's fds, /proc's and /proc/self's added
-/// names; None for any other inode.
-pub fn listing(n: &Inode) -> Option<Dir> {
+/// names; None for any other vnode.
+pub fn listing(n: &Vnode) -> Option<Dir> {
     match n.body {
         Body::Proc(ProcNode::Fd) => Some(fd_entries()),
         Body::Dir(_) => Some(proc_entries(proc_which(n.ino)?)),
@@ -206,7 +206,7 @@ pub fn listing(n: &Inode) -> Option<Dir> {
     }
 }
 
-/// A /proc file's stat, `st` its inode's: no size, and /proc/self/task's
+/// A /proc file's stat, `st` its vnode's: no size, and /proc/self/task's
 /// links its threads' and two.
 pub fn proc_stat(file: ProcNode, st: &mut stat) {
     (st.st_size, st.st_blocks) = (0, 0);
@@ -222,11 +222,11 @@ fn fd_entries() -> Dir {
     Dir::of(fds)
 }
 
-/// /proc/self/maps' text, made at the first read of its open, the inode
+/// /proc/self/maps' text, made at the first read of its open, the vnode
 /// then a file of it: as Linux makes it as it is read, so an open never
 /// read costs nothing (chromedriver's thread that forks Chrome opens it and
 /// closes it unread).
-pub fn make_maps(file: &InodeRef) -> Result<()> {
+pub fn make_maps(file: &VnodeRef) -> Result<()> {
     let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
     file.borrow_mut().body = Body::EMPTY_FILE;
     // RAM full (no frame taken): the next read tries again, not an EOF.
@@ -235,13 +235,13 @@ pub fn make_maps(file: &InodeRef) -> Result<()> {
 }
 
 /// A process's directory, as it is listed or looked up.
-fn pid_dir(pid: u32) -> InodeRef {
-    new_inode(S_IFDIR | 0o555, Body::Proc(ProcNode::Pid(pid)))
+fn pid_dir(pid: u32) -> VnodeRef {
+    new_vnode(S_IFDIR | 0o555, Body::Proc(ProcNode::Pid(pid)))
 }
 
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
 /// and task only the running process's.
-fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
+fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
     let p = process::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
         process::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
@@ -258,12 +258,12 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
         b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcNode::Task)),
         _ => return pid_text(p, space, name),
     };
-    Ok(new_inode(mode, body))
+    Ok(new_vnode(mode, body))
 }
 
 /// /proc/<pid>'s cmdline, comm, stat, or status (`name`), of process `p`,
 /// whose space is `space` (none for a zombie), as a file of its text.
-fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<InodeRef> {
+fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<VnodeRef> {
     let pid = p.pid;
     // Its first thread's name (once that has exited, another's, where
     // Linux keeps the first's; none once all have).
@@ -302,7 +302,7 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
 /// its colon padded to 16 columns, kB to 8): RAM as sysinfo gives it, all
 /// of the free available, and 0 for what programs only show (libgtop
 /// warns without Shmem and Slab).
-fn meminfo() -> Result<InodeRef> {
+fn meminfo() -> Result<VnodeRef> {
     let total = frame::ram() / 1024;
     let free = frame::free_bytes() / 1024;
     let shown = [("MemTotal:", total), ("MemFree:", free), ("MemAvailable:", free)];
@@ -317,29 +317,29 @@ fn meminfo() -> Result<InodeRef> {
 /// since boot, the clock sysinfo's uptime reads; its idle time 0, as
 /// /proc/stat's (a known difference from Linux). procps' ps exits without it ("/proc must be
 /// mounted"), and takes processes' ages from it.
-fn uptime() -> Result<InodeRef> {
+fn uptime() -> Result<VnodeRef> {
     let hundredths = time::monotonic() / (time::SEC / 100);
     text_file(alloc::format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
 }
 
 /// A /proc file of `text`, made now.
-fn text_file(text: &[u8]) -> Result<InodeRef> {
-    let inode = new_inode(S_IFREG | 0o444, Body::EMPTY_FILE);
-    fs::write(&inode, 0, text)?;
-    Ok(inode)
+fn text_file(text: &[u8]) -> Result<VnodeRef> {
+    let vnode = new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE);
+    fs::write(&vnode, 0, text)?;
+    Ok(vnode)
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
 /// readlink, a listing), as Linux's: a link to its file's path, or to
-/// "kind:[inode]" for a nameless file (an object's number its fstat's).
+/// "kind:[ino]" for a nameless file (an object's number its fstat's).
 /// Followed, it is the file itself (a pipe's end the same end), not its
 /// path walked.
-fn fd_link(file: &OpenFileRef) -> InodeRef {
+fn fd_link(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
     let nameless = |kind| alloc::format!("{kind}:[{}]", f.stat().st_ino).into_bytes();
     let target = match &f.backing {
-        Backing::File { inode, .. } | Backing::Dir { inode, .. } if fs::has_name(inode) => {
-            fs::path_of(inode)
+        Backing::File { vnode, .. } | Backing::Dir { vnode, .. } if fs::has_name(vnode) => {
+            fs::path_of(vnode)
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Backing::Pty(end) if let Some(path) = end.path() => path,
@@ -347,7 +347,7 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
         Backing::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };
-    new_inode(S_IFLNK | 0o777, Body::Symlink(target.into()))
+    new_vnode(S_IFLNK | 0o777, Body::Symlink(target.into()))
 }
 
 // ## The system
