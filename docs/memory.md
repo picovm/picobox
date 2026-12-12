@@ -1,7 +1,7 @@
 # Memory
 
-- **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAME_REFS`.
-- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_USED` counts its frames taken so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAMES`.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `used` counts its frames taken so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
@@ -61,10 +61,14 @@ before a boot with the image's layers, 128 GiB, and its metadata, 1 GiB,
 the room the address space has for them, `picobox_host::boot`; and 4
 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the counts
-of frames taken of RAM's 2 MiB pages at 2 MiB (`HUGE_USED`), each frame's reference count less one
-(`FRAME_REFS`, through which the free lists are linked), and a
+of frames taken of RAM's 2 MiB pages at 2 MiB (`HUGE_PAGES`, a record
+of 8 bytes a page: the count, which the host reads, and the head of
+the page's free frames and its place on its list of pages, the
+kernel's alone; one record, as taking and freeing a frame use both),
+each frame's reference count less one (`FRAMES`, through which each
+page's free frames are linked), and a
 pointer to the vnode of each image inode while one lives
-(`IMAGE_VNODES`, ending at 97 MiB). Then
+(`IMAGE_VNODES`, ending at 97.25 MiB). Then
 the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
 98 MiB, `HEAP_HUGE_PAGES`):
 the two pieces that grow are at the ends, the stack down toward page 0
@@ -83,14 +87,25 @@ before and now: SWE-bench django-16493's patch and tests 94 MB to 23
 (peak 102 to 105, +2%), pip installing numpy and requests twice 229 to
 192 (peak 250 to 268, +7%); the soak, whose steps never idle long
 enough to give back, peaks 75 to 79 (+6%): two ends touch more 2 MiB
-pages before either's freed frames are reused. Each end has
-its free list, reused last freed first (linked through the reference
-counts, which a free frame doesn't use: each free frame's holds the next's
-index, and each end keeps its first and its length, so the lists take no room of their
-own and never run out of it; not through the free frames themselves,
-which give-back zeroes); a freed frame goes to its end's (one compare, with the lowest
-frame handed out from the top), and an end takes the other's freed
-frames only once the two ends meet. The kernel heap holds the file tree (but not
+pages before either's freed frames are reused. Free frames
+are listed by their 2 MiB page, each page's reused last freed first
+(linked through the reference counts, which a free frame doesn't use:
+each free frame's holds the next's place in the page, so the lists take
+no room of their own and never run out of it; not through the free
+frames themselves, which give-back zeroes). Each end has two lists of
+the pages with a frame listed, doubly linked: those with frames taken,
+and those with none, which the host may have taken back. An end takes
+from its first page with frames taken, else from its first with none,
+so a frame comes from a page already backed while there is one (a
+branch's copy, whose give-back took back the pages its original's last
+step freed, then backs no new 2 MiB page for its first command:
+`a_copys_first_frames_are_from_pages_it_holds`). A page moves between
+the lists only as it changes class (its first frame listed, its last
+taken, its count of frames taken to 0 or from it), never a frame at a
+time. A freed frame's page goes on its end's list (one compare, with
+the lowest frame handed out from the top); a page partly never handed
+out joins one only once a frame of it is freed. An end takes the
+other's freed frames only once the two ends meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). It is the first GiB's last piece
 (`HEAP`, from past the tables to RAM's start, 926 MiB), reached
 through the direct map, so nothing is mapped for it, and
@@ -159,10 +174,10 @@ places with room for their limits; they are reached through
 the direct map, so boot maps nothing for them (on the heap, mapping the
 lists' pages, when they had a table of their own, cost startup 4% in
 guest instructions). Each has room for
-its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
-reference count less one, for each of RAM's frames, by its place past
-RAM's start, `frame::refs`, a free frame's the next free one's index;
-63 MiB at RAM's most), and the
+its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its free frames'
+list; 4, a reference count less one, for each of RAM's frames, by its
+place past RAM's start, `frame::refs`, a free frame's the next free
+one's place in its page: 252 KiB and 63 MiB at RAM's most), and the
 host backs only what they fill; the lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
 new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
@@ -239,8 +254,8 @@ and 16 GiB, and a branch of it 2.2-2.4 ms at both, with the same host
 kernel instructions. KVM's own memory with 20 idle environments moved
 `VmallocUsed` by -590 to +860 kB at 2 GiB and +480 to +990 at 16 GiB,
 the host's noise: under 50 kB an environment. What grows with `-m` is
-virtual only: the part of the kernel's tables RAM's frames fill (12 bytes
-a frame, 48 MiB at 16 GiB, backed as filled).
+virtual only: the part of the kernel's tables RAM's frames fill (4 bytes
+a frame and 8 a 2 MiB page, 16 MiB at 16 GiB, backed as filled).
 What a larger `-m` does cost is the limit: past the host's memory over
 the environments running at once (62 GB here, four 16 GiB ones), the
 host's OOM killer, not the guest's, ends a run that grows.
@@ -308,14 +323,18 @@ RAM's top (whole 2 MiB pages there made it 6 MB), however many files the image h
 (`an_idle_shell_is_small` boots one with 300,000). The kernel's tables
 at fixed bases cost it about 12 KB of the serving process's memory at 2
 GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB
-pages of the guest's at 2 GiB): the tables no longer share pages.
+pages of the guest's at 2 GiB): the tables no longer share pages
+(measured with a 2-byte count a 2 MiB page; its 8-byte record makes
+that table 8 KiB at 2 GiB, a 4 KiB page more where an idle shell
+touches both its ends).
 
 Memory goes back to the host when the VM has been idle a while (a live
 environment between commands), and before a branch or a snapshot, both the host's
 doing, which the guest never sees: nothing of it is journaled, and a
 replay has nothing to do for it. The kernel counts each 2 MiB page's
 frames handed out and not freed as it takes and frees them (abi's
-`HUGE_USED`, a u16 a page at 2 MiB, `Frames::used`), and a page whose
+`HUGE_PAGES`, a record a page at 2 MiB, its `used`, beside the page's
+free frames' list, the kernel's alone: `Frames::record`), and a page whose
 count is 0 is free whole. Counting what is taken, not what is free, a
 page that the top end's hand-out reached only in part (the frames
 below `unused`'s end never handed out) is given back once its taken

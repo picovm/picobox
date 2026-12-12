@@ -557,6 +557,27 @@ echo hog $?";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
+/// Once the two ends meet, a program takes the frames files freed at the
+/// other end: in 128 MiB, a 48 MiB file written and removed leaves its
+/// frames on the bottom's lists, and a program then taking all but 24 MiB
+/// of what is free, more than was never handed out, gets them, reads back
+/// what it wrote, and leaves as much free as before (the page where the
+/// ends met counted once), the same in the replay.
+#[test]
+fn a_program_takes_files_frees_once_the_ends_meet() {
+    let free = "python3 -c \"import os; print(os.sysconf('SC_AVPHYS_PAGES') >> 8)\"";
+    let file = "head -c 50331648 /dev/zero > /tmp/f; rm /tmp/f";
+    let fill = "python3 -c \"import os
+n = os.sysconf('SC_AVPHYS_PAGES') * 4096 - (24 << 20)
+b = bytearray(b'x') * n
+print(b.count(b'x') == n)\"";
+    let out = in_128_mib(&format!("{free}; {file}; {fill}; echo $?; {free}"));
+    let lines: Vec<&str> = out.output.lines().collect();
+    assert_eq!((&lines[1..3], out.exit), (&["True", "0"][..], Exit::Code(0)), "{}", out.output);
+    let (before, after): (i64, i64) = (lines[0].parse().unwrap(), lines[3].parse().unwrap());
+    assert!((before - after).abs() <= 1, "free MiB {before}, then {after}");
+}
+
 /// A copy-on-write copy that can't be had ends the process writing: a
 /// parent fills two thirds of free memory and forks, and the child that
 /// writes every page dies (status 9); the parent sees its own pages kept.

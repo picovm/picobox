@@ -111,7 +111,7 @@ impl Responder for Idle {
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited and the shell has
 /// waited idle a while, their pages go back to the host, but those in
-/// 2 MiB pages still partly in use (abi's `HUGE_USED`).
+/// 2 MiB pages still partly in use (abi's `HUGE_PAGES`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
@@ -162,7 +162,7 @@ fn a_wait_gives_back_after_its_delay() {
 }
 
 /// A VM of the most RAM, 63 GiB, with little of it in use gives back as
-/// a small one does: its counts of frames taken, a u16 a 2 MiB page, take 63 KiB.
+/// a small one does: its 2 MiB pages' records, 8 bytes a page, take 252 KiB.
 #[test]
 fn a_large_vm_gives_back() {
     let (vm, _) = give_back_in(picobox_abi::RAM_MAX);
@@ -493,4 +493,28 @@ fn memory_given_back_is_used_again_at_once() {
     let mut host = Captured::lines(&[check]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "kept\nsame\n");
+}
+
+/// A branch's copy takes its first frames from the 2 MiB pages it still
+/// holds, not from those the branch's give-back took back: after a step
+/// that frees 24 MiB, a command in the copy leaves no more of RAM's
+/// 2 MiB pages held than the original held as it branched. (Last freed
+/// first, the copy took them from the pages the step freed last, which
+/// the give-back had taken.)
+#[test]
+fn a_copys_first_frames_are_from_pages_it_holds() {
+    let busybox = image(&reference("busybox"));
+    let mut vm =
+        picobox_host::boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"), true).unwrap();
+    let mut host = Captured::lines(&[&format!("{}; echo $?\n", dd(24))]);
+    assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
+    let command = "/bin/busybox true; echo $?\n";
+    let (vm, copy) = in_a_copy(vm, command, |copy, output| match output {
+        "0\n" => ram_pages_held(copy).len(),
+        _ => usize::MAX,
+    });
+    let copy = copy.expect("the copy failed");
+    let original = ram_pages_held(&vm).len();
+    assert!(copy <= original, "the copy holds {copy} 2 MiB pages, the original {original}");
 }
