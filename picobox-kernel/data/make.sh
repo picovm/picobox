@@ -1,7 +1,10 @@
 #!/bin/sh
 # Remakes every file here, into the directory given (this one by
 # default): `picobox-kernel/data/make.sh [dir]`. The netlink dumps need
-# docker and its python:3-slim image; the rest only perl.
+# docker and its python:3-slim image; the rest only perl. The kernel
+# includes each file as it is. A fresh capture of the dumps differs from
+# these in eth0's MAC address (random in Docker), the counters and the
+# timestamps, so they stay as captured unless what they mean changes.
 set -e
 cd "${1:-$(dirname "$0")}"
 
