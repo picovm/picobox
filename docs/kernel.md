@@ -106,6 +106,21 @@ between the test and the wait isn't lost), and which changes wake a key is the a
 only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an
 unconnected socket names none, and is always ready (`POLLHUP`).
 
+## The kernel's words
+
+One word for one idea, across the modules:
+
+- A function that ends something is `end_*` (`exit` only for exit(2) and a
+  thread's or process's exit); a hook after an event is `after_*`.
+- The scheduler's: "runnable", a thread that may be picked (`can_run`);
+  "queued", in the run queue (`queue`); "yield", giving way (`yield_now`);
+  "ready" only for poll-style readiness and `Run::Ready`; "woken" only
+  `Woke::Woken`.
+- "poll" is the POLL hypercall and what makes one; "wait" is only a thread
+  blocking, or wait4.
+- `hold`/`release` take and drop a reference; a getter is a noun, and
+  `get_mut` when it returns `&mut`.
+
 ## Where state lives
 
 The kernel's state is its statics, each file's in one place (a struct a
