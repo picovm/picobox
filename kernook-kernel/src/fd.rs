@@ -53,13 +53,9 @@ pub struct Files {
 /// none.
 pub fn init() -> Files {
     let fd = |target, flags| Some(Fd { file: open_file(target, flags), cloexec: false });
-    let stdin = Target::Stdin { request: 0 };
+    let out = |channel| fd(Target::Stdio(channel), O_WRONLY);
     Files {
-        fds: alloc::vec![
-            fd(stdin, O_RDONLY),
-            fd(Target::Stdio(STDOUT), O_WRONLY),
-            fd(Target::Stdio(STDERR), O_WRONLY)
-        ],
+        fds: alloc::vec![fd(Target::Stdin(0), O_RDONLY), out(STDOUT), out(STDERR)],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,

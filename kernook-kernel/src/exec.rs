@@ -27,8 +27,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    let loaded = exec(user::path(path)?, argv, envp)?;
-    enter(regs, loaded)
+    enter(regs, exec(user::path(path)?, argv, envp)?)
 }
 
 /// Start the program `exec` loaded, its registers in `regs`; or, where it
