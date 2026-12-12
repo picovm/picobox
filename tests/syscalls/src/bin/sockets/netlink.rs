@@ -2,15 +2,10 @@
 //! iproute2 read it: link, address and route dumps of loopback (only it is
 //! compared), bad and unknown requests, sequence and port ids, EMSGSIZE.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::{EAGAIN, EMSGSIZE};
 use guest::linux::*;
 use guest::net::{AF_INET, MSG_DONTWAIT, SOCK_RAW};
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 const AF_NETLINK: u64 = 16;
 const NETLINK_ROUTE: u64 = 0;
@@ -104,7 +99,7 @@ fn messages(fd: u64, buf: &mut [u8], mut each: impl FnMut(u16, &[u8])) {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let fd = syscall6(__NR_socket, AF_NETLINK, SOCK_RAW as u64, NETLINK_ROUTE, 0, 0, 0) as u64;
     let mut buf = [0u8; 32768];
     send(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 17, 20); // AF_PACKET, as glibc

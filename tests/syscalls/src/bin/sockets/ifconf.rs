@@ -2,16 +2,11 @@
 //! them (Gradle): SIOCGIFCONF to size and list interfaces, then each one's
 //! flags, addresses, and index; short buffers, unknown names (ENODEV).
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ENODEV;
 use guest::ioctl::*;
 use guest::linux::*;
 use guest::net::{AF_INET, SOCK_DGRAM};
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 /// struct ifreq: a name, then a union (an address, the flags, the index).
 const IFREQ: usize = 40;
@@ -60,7 +55,7 @@ fn untouched(b: &[u8]) -> usize {
     b.iter().filter(|&&c| c == UNTOUCHED).count()
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let wanted = guest::args().nth(1).map_or("lo", |a| a.to_str().unwrap());
     let fd = syscall6(__NR_socket, AF_INET as u64, SOCK_DGRAM as u64, 0, 0, 0, 0) as u64;
 

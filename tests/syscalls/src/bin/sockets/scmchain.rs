@@ -1,14 +1,9 @@
 //! A chain of 20,000 socketpairs, each passed inside the next, dropped by
 //! its last close. In the VM only (Linux refuses, ETOOMANYREFS).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 const DEPTH: usize = 20_000;
 
@@ -28,7 +23,7 @@ fn pass(fd: u64, a: u64, b: u64) -> i64 {
     syscall6(__NR_sendmsg, fd, msg.as_ptr() as u64, 0, 0, 0, 0)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (mut a, mut b) = pair(SOCK_STREAM);
     let mut passed = 0;
     for i in 0..DEPTH {

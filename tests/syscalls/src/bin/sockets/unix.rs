@@ -2,9 +2,6 @@
 //! multiprocessing and Chrome pass fds), seqpacket and datagram reads, names
 //! bound at paths and abstract names, shutdown, and the waits between peers.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering::SeqCst};
 use guest::errno::{EADDRINUSE, EAGAIN, ECONNREFUSED, EINVAL, ENOTCONN, EPIPE, EPROTOTYPE};
 use guest::linux::*;
@@ -14,8 +11,6 @@ use guest::net::{
     SOL_SOCKET,
 };
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 fn pair(ty: u32) -> (u64, u64) {
     let mut fds = [0u32; 2];
@@ -45,7 +40,7 @@ fn rights(fd: u64) -> [u64; 3] {
     [20, SOL_SOCKET as u64 | (SCM_RIGHTS as u64) << 32, fd]
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // A pipe's read end, passed: the fd received reads what was written.
     let (a, b) = pair(SOCK_STREAM);
     let (r, w) = guest::pipe(0);

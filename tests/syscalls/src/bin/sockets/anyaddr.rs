@@ -1,14 +1,9 @@
 //! A connect to any address (0.0.0.0, ::) reaches loopback, and every
 //! name involved is 127.0.0.1 or ::1 (Redis's protected mode needs it).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_INET, AF_INET6, SOCK_STREAM};
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 /// Where a sockaddr_in's address is, and a sockaddr_in6's (after its
 /// family, port, and flow): either's port is at 2, big-endian.
@@ -31,7 +26,7 @@ fn name(call: u32, fd: u64) -> [u8; 28] {
     addr
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     for (family, ip) in [(AF_INET, IP4), (AF_INET6, IP6)] {
         let socket = || syscall3(__NR_socket, family as u64, SOCK_STREAM as u64, 0) as u64;
         let listener = socket();

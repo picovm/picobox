@@ -2,16 +2,11 @@
 //! non-blocking Unix connect is EAGAIN and a blocking one (Unix or TCP)
 //! waits for an accept, or is refused once the listener closes.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicI64, AtomicU64, Ordering::SeqCst};
 use guest::errno::{EAGAIN, ECONNREFUSED};
 use guest::linux::*;
 use guest::net::{AF_INET, AF_UNIX, SOCK_STREAM};
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 /// The address a thread connects to, its family, and what its connect
 /// returned (1: not yet).
@@ -79,7 +74,7 @@ fn accept(fd: u64) {
     syscall6(__NR_accept, fd, 0, 0, 0, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut unix = [0u8; ADDR_LEN as usize]; // sockaddr_un: the family, then the path
     unix[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
     unix[2..15].copy_from_slice(b"data/backlog\0");

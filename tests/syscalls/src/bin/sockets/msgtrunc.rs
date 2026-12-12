@@ -2,17 +2,12 @@
 //! `ip` sizes its buffer, on route netlink and Unix seqpacket and datagram
 //! sockets; msg_flags say MSG_TRUNC for a datagram cut short.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::EAGAIN;
 use guest::linux::*;
 use guest::net::{
     AF_UNIX, MSG_DONTWAIT, MSG_PEEK, MSG_TRUNC, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET,
 };
 use guest::{println, syscall3, syscall6};
-
-guest::entry!(main);
 
 const AF_NETLINK: u64 = 16;
 const RTM_GETLINK: u16 = 18;
@@ -67,7 +62,7 @@ fn datagram(what: &str, tx: u64, rx: u64, to: &[u8]) {
     println!("{what}: recvmsg {cut}, MSG_TRUNC {}; {whole}, {}", truncated(flags), truncated(fit));
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let nl = syscall3(__NR_socket, AF_NETLINK, SOCK_RAW as u64, 0) as u64;
     let mut m = [0u8; 20];
     m[..4].copy_from_slice(&20u32.to_le_bytes());

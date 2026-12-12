@@ -23,16 +23,6 @@ doctest = false
 programs = []
 
 [[bin]]
-name = "anyaddr"
-path = "src/bin/anyaddr.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "backlog"
-path = "src/bin/backlog.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "copyup"
 path = "src/bin/copyup.rs"
 required-features = ["programs"]
@@ -73,16 +63,6 @@ path = "src/bin/futex/main.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "ifconf"
-path = "src/bin/ifconf.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "inet"
-path = "src/bin/inet.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "layerdirs"
 path = "src/bin/layerdirs.rs"
 required-features = ["programs"]
@@ -100,16 +80,6 @@ required-features = ["programs"]
 [[bin]]
 name = "mmap"
 path = "src/bin/mmap.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "msgtrunc"
-path = "src/bin/msgtrunc.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "netlink"
-path = "src/bin/netlink.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -163,16 +133,6 @@ path = "src/bin/sched/main.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "scmchain"
-path = "src/bin/scmchain.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "scmmax"
-path = "src/bin/scmmax.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "sharedmap"
 path = "src/bin/sharedmap.rs"
 required-features = ["programs"]
@@ -188,6 +148,11 @@ path = "src/bin/slotreuse.rs"
 required-features = ["programs"]
 
 [[bin]]
+name = "sockets"
+path = "src/bin/sockets/main.rs"
+required-features = ["programs"]
+
+[[bin]]
 name = "symlinkmax"
 path = "src/bin/symlinkmax.rs"
 required-features = ["programs"]
@@ -200,11 +165,6 @@ required-features = ["programs"]
 [[bin]]
 name = "sysvshm"
 path = "src/bin/sysvshm.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "unix"
-path = "src/bin/unix.rs"
 required-features = ["programs"]
 
 [[bin]]

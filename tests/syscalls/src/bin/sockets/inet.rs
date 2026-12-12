@@ -3,9 +3,6 @@
 //! streams as poll, select, and epoll see them, and non-blocking connects.
 //! Arguments: a host server's port, a closed port, and the host's address.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::{EADDRINUSE, ECONNREFUSED, EFAULT, EINPROGRESS, EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
 use guest::net::{
@@ -13,8 +10,6 @@ use guest::net::{
     SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 /// poll of `fd` for `events` alone, at once: its revents.
 fn poll(fd: u64, events: u32) -> u64 {
@@ -26,7 +21,7 @@ fn poll(fd: u64, events: u32) -> u64 {
 /// A struct sockaddr_storage's size: the longest address Linux takes.
 const STORAGE: u64 = 128;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let inet = || syscall4(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
     // 127.0.0.1, port 0, then room past a sockaddr_storage.
     let mut at = [0u8; 2 * STORAGE as usize];

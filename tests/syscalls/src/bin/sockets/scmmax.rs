@@ -2,14 +2,9 @@
 //! all its SCM_RIGHTS messages: one more is EINVAL, before any fd is
 //! looked up (a bad one among them is EINVAL too, not EBADF).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 /// A cmsghdr's length, level and type, in ints, before its fds.
 const HEAD: usize = 4;
@@ -35,7 +30,7 @@ fn pass(fd: u64, file: u32, first: usize, second: usize, second_first: u32) -> i
     syscall6(__NR_sendmsg, fd, msg.as_ptr() as u64, 0, 0, 0, 0)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut fds = [0u32; 2];
     syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds.as_mut_ptr() as u64, 0, 0);
     let (fd, file) = (fds[0] as u64, fds[1]);
