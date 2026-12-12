@@ -253,8 +253,10 @@ the guest (`getsockname` reads it back), but its sends and receives go
 through its host socket, on a port the host picks: nothing sent to the
 bound address arrives, so UDP between the guest's processes doesn't work
 (LMbench's lat_udp; logged as missing). Our layer on top
-of every image (`import::ours`) puts an `/etc/hosts` naming localhost in
-place of the image's, as Docker does in every container, so `localhost` resolves.
+of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
+and the hostname (`kernook`) at the guest's address, in place of the
+image's, as Docker does in every container, so both resolve (sudo warns
+"unable to resolve host" when its own name doesn't).
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's inode (`ENOENT` with no

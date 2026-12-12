@@ -16,7 +16,9 @@ const SEC: i64 = 1_000_000_000;
 
 /// The files every image gets, in place of its own, and their modes.
 const ETC: [(&str, &[u8], u32); 9] = [
-    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n", 0o644),
+    // The guest's hostname (uname's) at its own address, as docker names a
+    // container's: sudo warns "unable to resolve host" without it.
+    ("etc/hosts", b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n172.17.0.2\tkernook\n", 0o644),
     ("etc/resolv.conf", b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n", 0o644),
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
@@ -147,11 +149,10 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
 /// answers (`pseudo.rs`), both opaque, as docker mounts its own over an
 /// image's: what an image has there is never seen. And docker's
 /// /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes them into
-/// every container,
-/// whatever the image has (ubuntu's are empty, busybox has neither):
-/// localhost resolves (loopback is the guest's), and names go to docker's
-/// fallback resolvers, Google's, which are public, so the VMM's policy
-/// needs no exception for them.
+/// every container, whatever the image has (ubuntu's are empty, busybox
+/// has neither): localhost and the hostname resolve (both the guest's),
+/// and names go to docker's fallback resolvers, Google's, which are
+/// public, so the VMM's policy needs no exception for them.
 pub fn ours(out: &mut File) -> io::Result<()> {
     let mut tree = Builder::new(BufWriter::new(out))?;
     let opaque = Node { flags: OPAQUE, ..Node::dir(0o755) };
