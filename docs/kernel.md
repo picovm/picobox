@@ -35,11 +35,15 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
 
 The files are flat; a call into another file names it (`sched::wake`).
-Imports, across the kernel, the VMM, the abi, and the CLI: a type is
-imported by name (`use crate::fs::Inode`), a function is called through
-its module (`fs::lookup`), constants come in by glob where a file uses
-many (`use kernook_abi::*`), and an inline path (`crate::fs::Inode`
-written in the code) only breaks a clash of two names. The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
+Imports, across the kernel, the VMM, the abi, the image, the CLI, and
+Style: a type is imported by name (`use crate::fs::Inode`); a function
+is called through its module (`fs::lookup`), except a crate root's own
+functions (`would_block`, `copy_front`, abi's `read_head`) and the state
+accessors (`process()`, `current()`, `files()`, `mm()`), which come in
+by name; a glob brings a crate's constants, and its types with them
+(`use kernook_abi::*`); and an inline path (`crate::fs::Inode` written
+in the code) only breaks a clash of two names. The code doesn't follow
+it everywhere yet (a known gap: imports not yet by the rule). The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), where the CPU enters the kernel (`arch.rs` hands a page
