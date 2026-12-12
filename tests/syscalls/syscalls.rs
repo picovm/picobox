@@ -5,7 +5,8 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-use picobox_host::journal::{Header, Record};
+use picobox_host::journal::Header;
+use picobox_host::record::Record;
 use picobox_host::{Exit, Input, Layer, Live, Source, Tracing};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};

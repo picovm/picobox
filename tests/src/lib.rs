@@ -7,8 +7,10 @@
 pub mod cases;
 
 use picobox_abi::*;
-use picobox_host::journal::{self, Header, Record, Replay};
+use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
+use picobox_host::record::Record;
+use picobox_host::replay::Replay;
 use picobox_host::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
 use picobox_image::{Builder, Changeset, Kind, Node};
 use serde_json::Value;

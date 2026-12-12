@@ -8,8 +8,9 @@ deterministic, that is enough to run it again, offline.
 ## How journals work
 
 A journal is the abi's messages to the guest, in order, and nothing from
-it. `pbox run --journal FILE` writes one (`journal.rs`, whose module
-comment has the bytes): a header of what ran, a length and the bytes:
+it. `pbox run --journal FILE` writes one (`record.rs`; replay is
+`replay.rs`, and the format `journal.rs`, whose module comment has the
+bytes): a header of what ran, a length and the bytes:
 the image's manifest digest, then the boot block the guest is handed
 first, in abi's encoding (`vmm.md`: the command and environment as
 resolved from its config, the directory, the wall clock at boot, and

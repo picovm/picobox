@@ -1,0 +1,98 @@
+use crate::journal::{Header, branch_header, header_frame};
+use picobox_abi::*;
+use picobox_vmm::respond::timed_out;
+use picobox_vmm::{Host, Then};
+use std::io::{self, IoSlice, Write};
+
+/// Records a run to `out` while `host` serves it, an event per write, so
+/// a journal is whole up to the last event even if the run dies.
+pub struct Record<H, W: Write> {
+    pub(crate) host: H,
+    pub(crate) out: W,
+    pub(crate) header: Header,
+    /// The journal's length so far, as `read` gives it (a branch's,
+    /// its parent's up to its end too): a branch of it starts there.
+    pub(crate) end: u64,
+}
+
+impl<H: Host, W: Write> Record<H, W> {
+    pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
+        let frame = header_frame(header, None);
+        out.write_all(&frame)?;
+        Ok(Record { host, out, header: header.clone(), end: frame.len() as u64 })
+    }
+
+    pub fn host(&mut self) -> &mut H {
+        &mut self.host
+    }
+
+    pub fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// Record to `out` from now on, a forked copy's own journal, a file
+    /// beside this one's, `parent`: a header pointing at `parent` as far
+    /// as it is now, then the responses from here.
+    pub fn branch(&mut self, mut out: W, parent: &str) -> io::Result<()> {
+        out.write_all(&branch_header(&self.header, parent, self.end))?;
+        self.out = out;
+        Ok(())
+    }
+
+    /// The journal's length so far (`end`).
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    /// The run ended; returns the host.
+    pub fn finish(mut self) -> io::Result<H> {
+        self.out.flush()?;
+        Ok(self.host)
+    }
+}
+
+impl<H: Host, W: Write> Host for Record<H, W> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
+    }
+
+    /// Every response, a stop's too: its head, then its data; a POLL's own
+    /// timeout as its channel count alone (`timed_out`), the guest's, which
+    /// a replay makes again.
+    fn respond(
+        &mut self,
+        call: Hypercall,
+        data: &mut [u8],
+        give_back: &mut dyn FnMut(),
+    ) -> io::Result<(Response, usize, Then)> {
+        let (head, n, then) = self.host.respond(call, data, give_back)?;
+        let mut head_bytes = [0; RESPONSE_HEAD];
+        head.write(&mut head_bytes);
+        let channels;
+        let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
+            channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
+            (&channels[..], &[][..])
+        } else {
+            (&head_bytes[..], &data[..n])
+        };
+        let event_len = written_head.len() + written_data.len();
+        let len = (event_len as u32).to_le_bytes();
+        // `framed`'s bytes in one writev, the data not copied (a RECV's is
+        // up to MAX_RECV): a response is in the file whole or not at all.
+        let mut event =
+            [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
+        let mut parts = &mut event[..];
+        while !parts.is_empty() {
+            let written = match self.out.write_vectored(parts) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                written => written?,
+            };
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            IoSlice::advance_slices(&mut parts, written);
+        }
+        self.end += (len.len() + event_len) as u64;
+        Ok((head, n, then))
+    }
+}

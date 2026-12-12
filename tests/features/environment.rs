@@ -6,8 +6,9 @@
 use picobox_host::Run;
 use picobox_host::checkpoint;
 use picobox_host::env::{Env, Server, Snapshot};
-use picobox_host::journal::{Header, Record};
+use picobox_host::journal::Header;
 use picobox_host::oci::DEFAULT_PATH;
+use picobox_host::record::Record;
 use picobox_tests::{LISTEN_AT, free_port, image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};

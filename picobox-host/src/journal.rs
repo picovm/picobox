@@ -11,21 +11,12 @@
 //! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
 //! replay makes its response again. A branch's file holds only its own
 //! events: its journal is its parent's up to the end, then them (`read`).
-//! The guest is deterministic, so the same image, command, and
-//! inputs give the same output and calls: replay responds from the
-//! journal, and checks only that the run asks for exactly the responses
-//! recorded, then exits by itself.
-//! Neither output, requests, nor the exit are kept: a replay's exit is
-//! its own result.
 
 use crate::Run;
 use picobox_abi::*;
-use picobox_vmm::respond::{Source, timed_out};
-use picobox_vmm::{Host, Then, check_response};
-use std::borrow::Cow;
 use std::error::Error;
 use std::fs;
-use std::io::{self, IoSlice, Write};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -77,7 +68,7 @@ pub(crate) fn header_frame(header: &Header, parent: Option<&Parent>) -> Vec<u8> 
 /// The header of a branch's journal, a file beside its parent's
 /// (`parent`, a path), which it names by its file name, so that a
 /// directory moved whole still reads.
-fn branch_header(header: &Header, parent: &str, end: u64) -> Vec<u8> {
+pub(crate) fn branch_header(header: &Header, parent: &str, end: u64) -> Vec<u8> {
     let name = Path::new(parent).file_name().unwrap().to_string_lossy().into_owned();
     header_frame(header, Some(&Parent { name, end }))
 }
@@ -86,99 +77,6 @@ fn branch_header(header: &Header, parent: &str, end: u64) -> Vec<u8> {
 /// their length (u32), then them (read back by `field`).
 fn framed(bytes: &[u8]) -> Vec<u8> {
     [&(bytes.len() as u32).to_le_bytes()[..], bytes].concat()
-}
-
-/// Records a run to `out` while `host` serves it, an event per write, so
-/// a journal is whole up to the last event even if the run dies.
-pub struct Record<H, W: Write> {
-    host: H,
-    out: W,
-    header: Header,
-    /// The journal's length so far, as `read` gives it (a branch's,
-    /// its parent's up to its end too): a branch of it starts there.
-    end: u64,
-}
-
-impl<H: Host, W: Write> Record<H, W> {
-    pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
-        let frame = header_frame(header, None);
-        out.write_all(&frame)?;
-        Ok(Record { host, out, header: header.clone(), end: frame.len() as u64 })
-    }
-
-    pub fn host(&mut self) -> &mut H {
-        &mut self.host
-    }
-
-    pub fn header(&self) -> &Header {
-        &self.header
-    }
-
-    /// Record to `out` from now on, a forked copy's own journal, a file
-    /// beside this one's, `parent`: a header pointing at `parent` as far
-    /// as it is now, then the responses from here.
-    pub fn branch(&mut self, mut out: W, parent: &str) -> io::Result<()> {
-        out.write_all(&branch_header(&self.header, parent, self.end))?;
-        self.out = out;
-        Ok(())
-    }
-
-    /// The journal's length so far (`end`).
-    pub fn end(&self) -> u64 {
-        self.end
-    }
-
-    /// The run ended; returns the host.
-    pub fn finish(mut self) -> io::Result<H> {
-        self.out.flush()?;
-        Ok(self.host)
-    }
-}
-
-impl<H: Host, W: Write> Host for Record<H, W> {
-    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
-    }
-
-    /// Every response, a stop's too: its head, then its data; a POLL's own
-    /// timeout as its channel count alone (`timed_out`), the guest's, which
-    /// a replay makes again.
-    fn respond(
-        &mut self,
-        call: Hypercall,
-        data: &mut [u8],
-        give_back: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
-        let (head, n, then) = self.host.respond(call, data, give_back)?;
-        let mut head_bytes = [0; RESPONSE_HEAD];
-        head.write(&mut head_bytes);
-        let channels;
-        let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
-            channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
-            (&channels[..], &[][..])
-        } else {
-            (&head_bytes[..], &data[..n])
-        };
-        let event_len = written_head.len() + written_data.len();
-        let len = (event_len as u32).to_le_bytes();
-        // `framed`'s bytes in one writev, the data not copied (a RECV's is
-        // up to MAX_RECV): a response is in the file whole or not at all.
-        let mut event =
-            [IoSlice::new(&len), IoSlice::new(written_head), IoSlice::new(written_data)];
-        let mut parts = &mut event[..];
-        while !parts.is_empty() {
-            let written = match self.out.write_vectored(parts) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                written => written?,
-            };
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            IoSlice::advance_slices(&mut parts, written);
-        }
-        self.end += (len.len() + event_len) as u64;
-        Ok((head, n, then))
-    }
 }
 
 /// The journal at `path` whole, as one file holding it all would: a
@@ -393,7 +291,7 @@ struct ReadRun {
 }
 
 /// A call as a person reads it: its op's name, and its channel.
-fn call_name(op: u32, channel: u32) -> String {
+pub(crate) fn call_name(op: u32, channel: u32) -> String {
     format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
 }
 
@@ -409,7 +307,7 @@ fn take<'a>(events: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
 
 /// The next field of `events`: its length, then its bytes. One cut
 /// short is left in `events`, whole, so what is left still starts at it.
-fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+pub(crate) fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     let mut rest = *events;
     let n = u32::from_le_bytes(take(&mut rest, 4)?.try_into().unwrap());
     let bytes = take(&mut rest, n as usize)?;
@@ -417,75 +315,9 @@ fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     Ok(bytes)
 }
 
-/// Replays a journal's events: input comes from them; output goes to
-/// `host` (a `Source` whose stdin is never read), unchecked.
-pub struct Replay<'a, H> {
-    host: H,
-    /// The whole journal, its header first, and what is left of it.
-    journal: &'a [u8],
-    header: Header,
-    events: &'a [u8],
-    /// The responses given so far: the index.
-    at: usize,
-    /// The index the VM stops at (`until`).
-    until: Option<usize>,
-}
-
-impl<'a, H: Source> Replay<'a, H> {
-    pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
-        let (header, events) = parse(journal)?;
-        Ok(Replay { host, journal, header, events, at: 0, until: None })
-    }
-
-    /// The replay of a VM already at `index` (a checkpoint's): its
-    /// responses up to there given, the next is the one after.
-    pub fn from(mut self, index: usize) -> io::Result<Self> {
-        for _ in 0..index {
-            field(&mut self.events)?;
-        }
-        Ok(Replay { at: index, ..self })
-    }
-
-    /// A recording going on from here to `out`, a file beside the
-    /// journal `parent` (the one replayed), served by `host`: a branch of
-    /// it as far as the VM was given it, its header pointing there, then
-    /// `host`'s responses. Only a replay makes one, so a recording can't
-    /// go on from responses its VM wasn't given.
-    pub fn record<L: Host, W: Write>(
-        self,
-        host: L,
-        mut out: W,
-        parent: &str,
-    ) -> io::Result<Record<L, W>> {
-        let end = (self.journal.len() - self.events.len()) as u64;
-        out.write_all(&branch_header(&self.header, parent, end))?;
-        Ok(Record { host, out, header: self.header, end })
-    }
-
-    /// Stop the run after its `index`-th response (`Ran::Stopped`), at
-    /// whatever call that was, the journal read up to it: then `rest` is
-    /// what is left of it. An index is a count of events (`events`).
-    pub fn until(self, index: usize) -> Self {
-        Replay { until: Some(index), ..self }
-    }
-
-    pub fn rest(&self) -> &'a [u8] {
-        self.events
-    }
-
-    /// The run exited, which it must only once every response is taken;
-    /// returns the host.
-    pub fn finish(self) -> io::Result<H> {
-        if !self.events.is_empty() {
-            return Err(diverged("the program exited early"));
-        }
-        Ok(self.host)
-    }
-}
-
 /// The channel count a POLL's own timeout's event holds (`timed_out`), if
 /// `event` is one: 4 bytes, shorter than any response's head.
-fn timeout_channels(event: &[u8]) -> Option<u32> {
+pub(crate) fn timeout_channels(event: &[u8]) -> Option<u32> {
     event.try_into().ok().map(u32::from_le_bytes)
 }
 
@@ -493,67 +325,25 @@ fn timeout_channels(event: &[u8]) -> Option<u32> {
 /// nothing ready on its `channels`, no host time. A POLL awaiting another
 /// count fails `check_response`; a call other than a POLL, given a POLL's
 /// on channel 0 still, fails as another call.
-fn timeout_event(channels: u32) -> Vec<u8> {
+pub(crate) fn timeout_event(channels: u32) -> Vec<u8> {
     let mut event = vec![0; RESPONSE_HEAD + channels as usize * size_of::<u32>()];
     Response { op: POLL, channel: 0, result: 0, time: 0 }.write(&mut event);
     event
 }
 
-fn diverged(what: &str) -> io::Error {
+pub(crate) fn diverged(what: &str) -> io::Error {
     io::Error::other(format!("the replay diverged: {what}"))
-}
-
-impl<H: Source> Host for Replay<'_, H> {
-    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(channel, bytes)
-    }
-
-    /// From the journal, if it responds to this call (its op and channel, in
-    /// the response's head): the VM's sockets are never used (the outside
-    /// world isn't there); one that doesn't fit the call (`check_response`) is a
-    /// corrupted journal's, or a diverged run's. A POLL's own timeout's
-    /// event, its channel count, is made a response here (`timeout_event`).
-    fn respond(
-        &mut self,
-        call: Hypercall,
-        data: &mut [u8],
-        _: &mut dyn FnMut(),
-    ) -> io::Result<(Response, usize, Then)> {
-        if self.events.is_empty() {
-            return Err(diverged("the program asked for input past its end"));
-        }
-        let event = field(&mut self.events)?;
-        let bytes: Cow<[u8]> = match timeout_channels(event) {
-            Some(channels) => timeout_event(channels).into(),
-            None => event.into(),
-        };
-        let (asked, got) = (Response::to(&call, 0, 0), Response::read(&bytes));
-        if (asked.op, asked.channel) != (got.op, got.channel) {
-            let at = self.at;
-            let asked = call_name(asked.op, asked.channel);
-            let got = call_name(got.op, got.channel);
-            return Err(diverged(&format!(
-                "event {at}: the run asked {asked}, the recording's response was {got}"
-            )));
-        }
-        let recorded = &bytes[RESPONSE_HEAD..];
-        let at = self.at;
-        check_response(&call, &got, recorded.len())
-            .map_err(|e| diverged(&format!("event {at}: {e}")))?;
-        self.at += 1;
-        let to = data.get_mut(..recorded.len()).ok_or_else(|| diverged("a smaller buffer"))?;
-        to.copy_from_slice(recorded);
-        let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
-        Ok((got, recorded.len(), then))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use picobox_vmm::respond::{Input, Live};
-    use picobox_vmm::{Exit, Ran};
+    use crate::record::Record;
+    use crate::replay::Replay;
+    use picobox_vmm::respond::{Input, Live, Source};
+    use picobox_vmm::{Exit, Host, Ran, Then};
     use std::fs::File;
+    use std::io::Write;
     use std::os::fd::{AsRawFd, RawFd};
 
     /// Stands in for a VM's host: stdin from a list, output kept.

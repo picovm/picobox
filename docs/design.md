@@ -347,7 +347,7 @@ index:
 |---|---|---|---|---|
 | snapshot & branch | `pbox snapshot`: a live environment → a snapshot | `pbox branch`: a snapshot (or a live environment, a checkpoint, a journal `--at`) → a live environment | `Env::snapshot` → `Snapshot`; `Snapshot::branch`, `Env::branch` → `Env` | `Vm::save`, `Vm::freeze` → `Frozen`; a branch forks, then `Frozen::resume` |
 | checkpoint & restore | `pbox checkpoint`: a snapshot (or a live environment) → bytes | `pbox restore`: bytes → a snapshot | `Snapshot::checkpoint`, `Env::checkpoint`; `start::restore` → `Snapshot` | the same `Frozen`, written and read |
-| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>`: a journal's first events → a snapshot | `journal::Record`; `journal::Replay`, `start::replay` → `Snapshot` | none |
+| record & replay | every run (`--journal` keeps it) | `pbox replay <journal> --at <index>`: a journal's first events → a snapshot | `record::Record`; `replay::Replay`, `start::replay` → `Snapshot` | none |
 
 A branch is a fork of the VMM's process and then a resume, so the VMM's
 word is resume and the host's is branch (one word a layer).
@@ -424,7 +424,7 @@ loopback address (none with `--no-publish`).
 | `time.md` | virtual time; real time from the network | `time.rs` |
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox-vmm/src/respond.rs` |
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
-| `journals.md` | record and replay | `picobox-host/src/journal.rs` |
+| `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
 | `running.md` | `pbox run`, live environments, and by verb branch, snapshot, checkpoint, restore, and replay to an index; `pbox` and `pbox-images`, the binaries; the Python binding, seeing a GUI program | `picobox-host`, `picobox-py` |
 | `rl.md` | Picobox as an RL environment: reset, step, branch, snapshot, what is missing | |
