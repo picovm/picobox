@@ -70,7 +70,8 @@ writes its length to the port: one VM exit, and when the write completes,
 its response is in the response area, which only the VMM writes. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
 whose instruction it decodes and emulates first, so a call costs about a
-fifth less (measured). Not
+sixth less (measured 2026-11-19 on a Xeon Silver 4314: 2.91 µs a call
+against 3.46, 16%; a fifth on the Haswell it was first measured on). Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
 
