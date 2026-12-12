@@ -245,15 +245,9 @@ impl Env {
     }
 
     /// End the environment, its command with it. A stop that fails still
-    /// ends and reaps the server this process started, killing it if the
-    /// request never reached it.
+    /// ends and reaps the server this process started, killed first.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
-        let stopped = py.detach(|| self.env.stop());
-        if stopped.is_err() {
-            py.detach(|| self.kill());
-        }
-        py.detach(|| self.reap());
-        stopped.map_err(ended)
+        self.end(py).map_err(ended)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -268,15 +262,24 @@ impl Env {
         _value: Py<PyAny>,
         _traceback: Py<PyAny>,
     ) -> PyResult<bool> {
-        match py.detach(|| self.env.stop()) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(ended(e)),
-            _ => py.detach(|| self.reap()),
+        match self.end(py) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ended(e)),
+            _ => Ok(false),
         }
-        Ok(false)
     }
 }
 
 impl Env {
+    /// `stop`, the client's error kept for `__exit__` to tell one gone.
+    fn end(&self, py: Python<'_>) -> io::Result<()> {
+        let stopped = py.detach(|| self.env.stop());
+        if stopped.is_err() {
+            py.detach(|| self.kill());
+        }
+        py.detach(|| self.reap());
+        stopped
+    }
+
     /// One this process didn't start (`pbox` serving it).
     fn of(env: env::Env) -> Env {
         Env { env, server: Mutex::new(None) }

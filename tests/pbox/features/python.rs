@@ -465,6 +465,31 @@ print(state())
     assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
 }
 
+/// A `with` whose stop fails otherwise than by the environment being gone
+/// (a server stopped, which doesn't take the stop in its 10 s and is
+/// killed) raises, and still reaps its server.
+#[test]
+fn a_failed_stop_at_a_with_s_end_reaps_its_server() {
+    let script = r#"
+import os, signal, sys, picobox
+try:
+    with picobox.run(sys.argv[1]) as env:
+        pid = next(s["pid"] for s in picobox.list() if s["name"] == env.name)
+        os.kill(pid, signal.SIGSTOP)
+    raise AssertionError("a stop not taken succeeded")
+except picobox.Error:
+    pass
+try:
+    with open(f"/proc/{pid}/stat") as stat:
+        print(stat.read().rsplit(") ", 1)[1][0])
+except FileNotFoundError:
+    print("gone")
+"#;
+    let ran = python().args(["-c", script, &reference("busybox")]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "gone", "the server's state");
+}
+
 /// Servers the test started, killed if still running when it ends (by a
 /// failure: a server that outlived its starter).
 struct Killing(Vec<u32>);
