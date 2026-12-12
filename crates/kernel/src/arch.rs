@@ -586,8 +586,9 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // One `page_fault` refuses during a syscall (the kernel's, as no program
     // code runs then), in the program's half, is absorbed (`mm::absorb`).
-    let fixed = || crate::mm::page_fault(cr2, regs.error & PF_WRITE != 0) || crate::mm::absorb(cr2);
-    if regs.vector == PAGE_FAULT && fixed() {
+    let write = regs.error & PF_WRITE != 0;
+    let fault = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
+    if fault == Some(Ok(())) || fault.is_some() && crate::mm::absorb(cr2) {
         return;
     }
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
@@ -625,6 +626,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             }
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
+            PAGE_FAULT if fault == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,

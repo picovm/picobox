@@ -300,6 +300,16 @@ fn main() -> u64 {
     guest::wait(pid);
     let word = |i| unsafe { mine.add(i).read_volatile() };
     guest::println!("shared mapping, the child's writes: {} {}", word(1), word(2));
+    // A read far past the file's end in a shared mapping of it: SIGBUS,
+    // for the process alone, as Linux's (it had ended the environment).
+    let pid = guest::fork();
+    if pid == 0 {
+        let far = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 1 << 40);
+        unsafe { (far as *const u64).read_volatile() };
+        guest::exit(0);
+    }
+    let signal = guest::wait(pid) & 0x7f;
+    guest::println!("a read far past the file in a shared mapping: signal {signal}");
     // A write() shows in the mapping, and the mapping's writes in read(),
     // while it is mapped and after.
     guest::syscall4(__NR_pwrite64, fd, [9u8; 8].as_ptr() as u64, 8, 24);

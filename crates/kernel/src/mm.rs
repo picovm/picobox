@@ -353,13 +353,13 @@ pub fn shared_phys(addr: u64) -> Option<u64> {
 }
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
-/// here. Returns false if the access is not allowed.
-pub fn page_fault(addr: u64, write: bool) -> bool {
+/// here. The signal for an access not allowed, else none.
+pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), u32> {
     let mm = mm();
-    let Some(v) = vma_at(&mm.vmas, addr) else { return false };
+    let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
     let page = addr & !(PAGE - 1);
     if v.prot & prot_needed(write) == 0 {
-        return false;
+        return Err(SIGSEGV);
     }
     let leaf = paging::leaf_table(mm.pml4, page);
     let e = paging::entry_in(leaf, page);
@@ -369,18 +369,18 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // shared mapping's, or one no longer shared), but a shared
         // mapping's page of the image, whose file is copied up below.
         if !write {
-            return false;
+            return Err(SIGSEGV);
         }
         if !v.map.is_shared() && frame::held_elsewhere(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
             frame::put(frame);
-            return true;
+            return Ok(());
         }
         if !frame::in_image(frame) {
             paging::set_entry(e, page, frame, v.prot);
-            return true;
+            return Ok(());
         }
         frame::put(frame);
     }
@@ -400,7 +400,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
                 paging::set_entry(e, page, frame, v.prot);
             }
         }
-        return true;
+        return Ok(());
     }
     if let Map::Private { inode, offset, .. } | Map::Shared { inode, offset, .. } = &v.map {
         let mut inode = inode.borrow_mut();
@@ -410,14 +410,17 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
         if v.map.is_shared() && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
-            let frame = inode.page_for_write(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
+            // None where RAM can't hold it (a page far past the file's end,
+            // or RAM full): the process's SIGBUS, as Linux's past the end,
+            // not the environment's end.
+            let frame = inode.page_for_write(at / PAGE).ok_or(SIGBUS)?;
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
         } else if write || inode.page(at / PAGE).is_none() {
             let frame = frame::alloc();
             inode.read(at, frame::bytes(frame));
             paging::set_entry(e, page, frame, v.prot);
-            return true;
+            return Ok(());
         }
         // A read maps the file's page in place, with those around it the
         // file has, not mapped yet, read-only: a write faults, and copies
@@ -427,10 +430,10 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             map_around(leaf, page, v, *offset, inode.pages());
         }
-        return true;
+        return Ok(());
     }
     paging::set_entry(e, page, frame::alloc(), v.prot);
-    true
+    Ok(())
 }
 
 /// A read fault's page, with those of the aligned window around it that
