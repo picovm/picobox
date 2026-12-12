@@ -35,10 +35,13 @@ struct Sched {
     /// this (`None`: none has a deadline), so their deadlines are looked at
     /// only once the clock reaches it (`next_runnable`).
     soonest: Cell<Option<u64>> = Cell::new(None),
-    /// The threads that may run, other than the running one, by slot, in
-    /// the order they were queued (`make_runnable`, the only way in): a
-    /// walk of `waiters` (`wait::wake_some`) queues the threads it wakes.
-    queue: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
+    /// The run queue: threads that may run, other than the running one, by
+    /// slot, in the order they were queued (`make_runnable`, the only way
+    /// in). Candidates, not runnable for sure: one may have exited, or lost
+    /// its signal to another thread, since; `next_runnable` asks each again
+    /// as it takes it, which costs less than taking them out at each exit
+    /// or signal.
+    candidates: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The running thread gave the CPU away, others to go first: set by
     /// sched_yield, by a zero-timeout poll's `yield_to_others`, and by a
     /// `Wake::Handoff` that woke someone (processes.md's table of the
@@ -61,7 +64,7 @@ pub(crate) fn make_runnable(i: usize) {
     let t = &mut tasks.threads[i];
     if i != tasks.current.get() && !t.queued {
         t.queued = true;
-        SCHED.queue.get().push_back(i);
+        SCHED.candidates.get().push_back(i);
     }
 }
 
@@ -184,7 +187,7 @@ pub fn sched_yield() -> Result<u64> {
 
 /// Yield if another thread may run; a lone yielder would wait in `idle`.
 pub fn yield_to_others() {
-    if !SCHED.queue.get().is_empty() {
+    if !SCHED.candidates.get().is_empty() {
         SCHED.gave_way.set(true);
     }
 }
@@ -208,7 +211,7 @@ fn next_runnable() -> Option<usize> {
         SCHED.soonest.set(deadlines.filter(|&when| when > now).min());
     }
     let tasks = TASKS.get();
-    while let Some(i) = SCHED.queue.get().pop_front() {
+    while let Some(i) = SCHED.candidates.get().pop_front() {
         tasks.threads[i].queued = false;
         if tasks.threads[i].runnable() {
             return Some(i);

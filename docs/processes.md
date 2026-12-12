@@ -166,7 +166,7 @@ also can't go on (an exit wakes its `clear_child_tid` waiter); and the
 slice's look is taken whenever the count is up, a thread that gave way
 at its slice's end looking too. The next thread is chosen round robin:
 the threads that
-can run, but the running one, wait in a run queue (`Sched.queue`), joining its end as they come to (made, woken by a change,
+can run, but the running one, wait in a run queue (`Sched.candidates`), joining its end as they come to (made, woken by a change,
 sent a signal, past their deadline, or switched from while
 they still could), so the scheduler takes its first, walking the table
 only once a deadline has passed (above) or when no thread can run;

@@ -138,7 +138,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`wait::Waits`: `channels`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the thread's tid (the pid), the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`), an `Unchecked` of its own, and as `Cell`s the soonest deadline, a thread's giving way, and the syscalls since the last POLL | boot; the syscalls' count at each POLL (`poll_blocked`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.candidates`), an `Unchecked` of its own, and as `Cell`s the soonest deadline, a thread's giving way, and the syscalls since the last POLL | boot; the syscalls' count at each POLL (`poll_blocked`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | The waits (`WAIT`) | `wait.rs` | the waiters' lists, each an `Unchecked` of its own (a walk of them queues those it wakes, `sched::make_runnable`), and as `Cell`s the wakes' count and the last wait's number | boot |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
@@ -237,7 +237,7 @@ compiler update or an inlining change could end, not a guarantee.
   through `make_runnable`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `make_runnable`,
   which takes it. Fixed: the run queue is an `Unchecked` of its own
-  (`Sched.queue`), and those loops take the table afresh for each thread.
+  (`Sched.candidates`), and those loops take the table afresh for each thread.
 - `syscall_done` held `SCHED` and its thread across `enlist`, which
   took `SCHED` again and, sweeping a full list, read the table. Fixed:
   `SCHED` is a `OneCpu`, its scalars `Cell`s and its lists `Unchecked`s

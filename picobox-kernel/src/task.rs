@@ -70,7 +70,7 @@ pub(crate) struct Thread {
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes (a wrap: `wake_some`).
     pub(crate) wait_id: u32 = 0,
-    /// In the run queue (`sched.rs`'s `Sched.queue`).
+    /// In the run queue (`sched.rs`'s `Sched.candidates`).
     pub(crate) queued: bool = false,
     /// Its name (comm), NUL-padded: its creator's, then the basename of the
     /// path exec was given (a script's, not its interpreter's: pgrep finds
