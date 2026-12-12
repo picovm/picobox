@@ -16,7 +16,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 ## Numbers
 
 Each workload cold, under `wl` and other runtimes, each on one core
-(the benchmark harness prints these tables; the
+(the benchmarks print these tables; the
 commands are in `eval/src/workloads.rs`; native can't run images whose
 working directory isn't `/`).
 
@@ -228,5 +228,5 @@ the related work.
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
 | `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,800 |
 
-`./test.sh` runs everything that must pass before a push; the repository's rules and
+`./test.sh` runs everything that must pass before a push, the benchmarks measure it; the repository's rules and
 the task list say how to work here and what is next.

@@ -69,7 +69,7 @@ nothing else is runnable, where a container waits it out.
 | Start (`busybox true`) | 11 ms (crun) | 67 ms | ~125 ms (a Linux boot) | — | 6 ms |
 | Overhead on real work | 1.0× (pip) | 1.2× (pip) | ~1× | DetTrace: 3.5× on builds (ptrace) | 1.0× (pip) |
 
-(Measured with the benchmark harness where a number names a
+(Measured with the benchmarks where a number names a
 workload; the others are reported in the related-work notes, in
 the related work.)
 
