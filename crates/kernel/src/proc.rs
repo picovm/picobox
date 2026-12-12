@@ -242,10 +242,12 @@ pub fn reschedule(frame: &mut TrapFrame) {
         }
         let waiting = procs.list.iter().enumerate();
         let earliest = waiting.filter_map(|(i, t)| Some((t.timeout?, i))).min();
+        // A yielding thread only looks: it may be waiting on no socket.
         let left = earliest.map(|(when, _)| when.saturating_sub(time::now()));
-        if let Some(passed) = net::wait(left) {
+        let (before, wait) = (procs.events, if yielded { Some(0) } else { left });
+        if let Some(passed) = net::wait(wait) {
             time::jump_to(time::now() + passed);
-            if earliest.is_none_or(|(when, _)| time::now() < when) {
+            if procs.events != before {
                 continue; // a socket is ready
             }
         }

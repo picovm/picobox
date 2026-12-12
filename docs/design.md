@@ -134,8 +134,9 @@ time jumps to the earliest timeout, and with none it is a deadlock and the
 kernel panics. A thread that yields (`sched_yield`) while no other can run
 counts as waiting too, until something happens: time jumps to the
 earliest timeout, so a thread spinning on `sched_yield` until a sleeper
-wakes doesn't spin forever. (A thread woken by a ready socket runs: it is
-not yielding, though no other thread can run.)
+wakes doesn't spin forever; it only looks at the network, without
+waiting, since what it waits for may be no socket. (A thread woken by a
+ready socket runs: it is not yielding, though no other thread can run.)
 
 A process is a group of threads (its pid is its first thread's tid)
 sharing an address space and fd table. An address space has an id and a
