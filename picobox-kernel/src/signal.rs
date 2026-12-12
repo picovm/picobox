@@ -37,23 +37,13 @@ struct Action {
     mask: u64 = 0,
 }
 
-/// Every signal's action, for signals 1 to _NSIG, each a bit in a mask.
-/// Default isn't derived for arrays over 32, so ProcessSignals' field
-/// gives the default.
-#[derive(Clone, Copy)]
-pub(crate) struct SigActions([Action; _NSIG as usize]);
-
-impl SigActions {
-    fn get_mut(&mut self, sig: u32) -> &mut Action {
-        &mut self.0[sig as usize - 1]
-    }
-}
-
 /// A process's signal state: its handlers, the signals pending on it, and,
 /// for a waiting SIGCHLD, the child that exited last.
 #[derive(Default)]
 pub(crate) struct ProcessSignals {
-    pub(crate) actions: SigActions = SigActions([Action { .. }; _NSIG as usize]),
+    /// Every signal's action, for signals 1 to _NSIG (`action`). Default
+    /// isn't derived for arrays over 32, so the field gives its default.
+    actions: [Action; _NSIG as usize] = [Action { .. }; _NSIG as usize],
     /// The signals sent to the process (kill, a child's SIGCHLD, an alarm),
     /// a bit per signal; any of its threads that doesn't block a signal
     /// takes it.
@@ -64,6 +54,12 @@ pub(crate) struct ProcessSignals {
     /// threads have one signal pending from two senders, both show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
     pub(crate) child_exit: ChildExit,
+}
+
+impl ProcessSignals {
+    fn action(&mut self, sig: u32) -> &mut Action {
+        &mut self.actions[sig as usize - 1]
+    }
 }
 
 /// A pending signal's sender, as the si_pid and si_uid of its siginfo: a
@@ -101,7 +97,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     {
         missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
-    let action = process().signals.actions.get_mut(sig);
+    let action = process().signals.action(sig);
     user::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
@@ -177,9 +173,9 @@ pub fn unmask() {
 }
 
 /// A process's handlers after exec: the default, except for ignored signals.
-fn after_exec(actions: &SigActions) -> SigActions {
+fn after_exec(actions: &[Action; _NSIG as usize]) -> [Action; _NSIG as usize] {
     let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action { .. } };
-    SigActions(actions.0.map(reset))
+    actions.map(reset)
 }
 
 /// A new process's signal state: its parent's handlers, or those exec
@@ -297,7 +293,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits, because its handler may change
     // before it is unblocked (sigtimedwait takes blocked signals this way).
-    let handler = list[first].process.get().signals.actions.get_mut(sig).handler;
+    let handler = list[first].process.get().signals.action(sig).handler;
     let blocked = list[first].signals.mask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !default_kills(pid, sig))) {
         return;
@@ -321,7 +317,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
 pub(crate) fn sigchld_reaps(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
-    let action = *p.signals.actions.get_mut(SIGCHLD);
+    let action = *p.signals.action(SIGCHLD);
     send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
 }
@@ -494,7 +490,7 @@ pub fn deliver(regs: &mut Regs) {
 /// doesn't block the signal; otherwise the process ends, killed by the
 /// signal (Linux forces the default action this way).
 pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
-    let handler = process().signals.actions.get_mut(sig).handler;
+    let handler = process().signals.action(sig).handler;
     let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
     // This kills pid 1 too; a handler whose frame can't be written also
     // kills.
@@ -512,7 +508,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 /// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     let t = current();
-    let Action { handler, flags, restorer, mask } = *process().signals.actions.get_mut(sig);
+    let Action { handler, flags, restorer, mask } = *process().signals.action(sig);
     if handler == SIG_DFL && default_kills(process().pid, sig) {
         kill_current(regs, sig);
         return Acted::LookAgain;
