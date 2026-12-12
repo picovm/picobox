@@ -669,24 +669,37 @@ pub fn walk<T>(
         rest = skip_slashes(after);
         let end = rest.is_empty();
         let (place, inode) = match name {
-            b"." | b"" | b".." if !is_dir(&dir) => return Err(ENOTDIR),
-            // "/" alone ("") is the root, as "." is the directory.
-            b"." | b"" => (Err(EINVAL), Some(dir.clone())),
-            b".." if Rc::ptr_eq(&dir, &fd::root_dir()) => (Err(EINVAL), Some(dir.clone())),
-            b".." => (Err(EINVAL), Some(parent(&dir))),
-            _ => match lookup_one(&dir, name) {
-                Some((_, None)) if let Some(at) = pseudo::proc_which(dir.borrow().ino) => {
-                    (Err(EPERM), Some(pseudo::lookup_proc(at, name)?))
+            // "/" alone ("") is the root, as "." is the directory; the
+            // root's ".." is the root.
+            b"." | b"" | b".." => {
+                if !is_dir(&dir) {
+                    return Err(ENOTDIR);
                 }
-                Some((place, inode)) => (Ok(place), inode),
-                // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
+                let up = name == b".." && !Rc::ptr_eq(&dir, &fd::root_dir());
+                (Err(EINVAL), Some(if up { parent(&dir) } else { dir.clone() }))
+            }
+            // A process's names in /proc: none to make (ENOENT) or remove
+            // (EPERM), as Linux.
+            _ => match lookup_one(&dir, name) {
+                Some((place, Some(inode))) => (Ok(place), Some(inode)),
+                // Not there: in /proc, a process's directory; in
+                // /proc/self, the running process's file (`lookup_proc`).
+                Some((place, None)) => match pseudo::proc_which(dir.borrow().ino) {
+                    Some(at) => (Err(EPERM), Some(pseudo::lookup_proc(at, name)?)),
+                    None => (Ok(place), None),
+                },
+                // None: `dir` is no `Kind::Dir`: a process's directory,
+                // /proc/self/fd or /proc/self/task, whose names `proc_child`
+                // makes; or no directory at all.
                 None if is_dir(&dir) => {
                     (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
                 }
                 None => return Err(ENOTDIR),
             },
         };
-        let target = inode.as_ref().filter(|_| !end || follow).and_then(link_target);
+        // A symlink is followed on the way, and at the end if asked.
+        let follows_link = !end || follow;
+        let target = if follows_link { inode.as_ref().and_then(link_target) } else { None };
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
                 return Err(ELOOP);
