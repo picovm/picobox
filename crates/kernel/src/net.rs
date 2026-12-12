@@ -14,6 +14,8 @@
 //! for that, so only such sockets make time pass for real; with none, time
 //! jumps as usual.
 
+pub mod msg;
+
 use crate::file::{FileRef, open_file};
 use crate::fs::pipe::{Pipe, Stream};
 use crate::fs::{self, Kind};
@@ -26,9 +28,8 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_CMSG_CLOEXEC, MSG_CTRUNC, MSG_DONTWAIT,
-    MSG_NOSIGNAL, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_WR, SO_PASSCRED, SO_TYPE, SOCK_DGRAM,
-    SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, SHUT_RD, SHUT_WR,
+    SO_PASSCRED, SO_TYPE, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET,
 };
 use worldline_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND,
@@ -477,134 +478,6 @@ pub fn recvfrom(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u6
         write_addr(&from, addr, addr_len);
     }
     Ok(n)
-}
-
-fn word(m: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(m[at..at + 8].try_into().unwrap())
-}
-
-/// The buffers of a struct msghdr `m`: its iovecs (at 16, and how many, at
-/// 24); its address is at 0 and the address's length at 8.
-fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
-    let iovs = user::bytes(word(m, 16), word(m, 24) as usize * 16);
-    iovs.chunks(16).map(|v| user::bytes_mut(word(v, 0), word(v, 8) as usize))
-}
-
-/// A send from a struct msghdr `m`: its iovecs, to its address, passing
-/// the files its control messages name (SCM_RIGHTS: on a socketpair; a
-/// sender's own credentials go without being sent).
-fn send_msg(peer: &Peer, m: &[u8], flags: u64) -> Result<u64> {
-    let control = user::bytes(word(m, 32), word(m, 40) as usize);
-    let mut files = Vec::new();
-    let mut at = 0;
-    // Each a struct cmsghdr: its length (u64), level, type, then data.
-    while at + CMSG_HEAD <= control.len() {
-        let len = word(control, at) as usize;
-        let what = (u32_at(control, at + 8), u32_at(control, at + 12));
-        if len < CMSG_HEAD || len > control.len() - at {
-            return Err(EINVAL);
-        }
-        if what == (SOL_SOCKET, SCM_RIGHTS) {
-            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<4>().0 {
-                files.push(fd::file(u32::from_le_bytes(*fd) as u64)?);
-            }
-        }
-        at += len.next_multiple_of(8);
-    }
-    if !files.is_empty() && matches!(peer, Peer::Inet(..)) {
-        crate::host::missing("files passed on a socket not a socketpair (dropped)".into());
-    }
-    let to = user::bytes(word(m, 0), word(m, 8) as u32 as usize);
-    let bytes = iovecs(m).collect::<Vec<_>>().concat();
-    send_to(peer, &bytes, to, files, flags)
-}
-
-/// A struct cmsghdr's length (u64), level, and type (u32s).
-const CMSG_HEAD: usize = 16;
-
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-
-pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    send_msg(&peer(fd, flags)?, user::bytes(msg, 56), flags)
-}
-
-/// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
-/// sent (u32, at 56). glibc's resolver sends its two queries so.
-pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
-    let peer = peer(fd, flags)?;
-    let mut sent = 0;
-    for m in user::bytes_mut(msgs, count as usize * 64).chunks_mut(64) {
-        match send_msg(&peer, m, flags) {
-            Ok(n) => m[56..60].copy_from_slice(&(n as u32).to_le_bytes()),
-            Err(e) if sent == 0 => return Err(e),
-            Err(_) => break,
-        }
-        sent += 1;
-    }
-    Ok(sent)
-}
-
-/// A receive into a struct msghdr, spread over its iovecs, with the
-/// sender's address and, as control messages, what came with the bytes:
-/// the sender's credentials (SCM_CREDENTIALS, with SO_PASSCRED) and the
-/// files passed (SCM_RIGHTS), each given an fd; what doesn't fit in the
-/// control buffer is dropped, MSG_CTRUNC. musl's resolver receives so,
-/// Rust's spawning, and Chrome's processes from each other.
-pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
-    let peer = peer(fd, flags)?;
-    let m = user::bytes_mut(msg, 56);
-    let room = iovecs(m).map(|b| b.len()).sum::<usize>();
-    let mut buf = alloc::vec![0; room.min(IO_BUF_SIZE)];
-    let (n, from, (files, cred)) = recv_from(&peer, &mut buf)?;
-    let mut rest = &buf[..n as usize];
-    for b in iovecs(m) {
-        let k = rest.len().min(b.len());
-        b[..k].copy_from_slice(&rest[..k]);
-        rest = &rest[k..];
-    }
-    if word(m, 0) != 0 {
-        write_addr(&from, word(m, 0), msg + 8);
-    }
-    let control = user::bytes_mut(word(m, 32), word(m, 40) as usize);
-    if !control.is_empty() && matches!(peer, Peer::Inet(..)) {
-        crate::host::missing("control messages on a socket not a socketpair (none come)".into());
-    }
-    let mut used = 0;
-    let mut truncated = false;
-    if let Some(cred) = cred {
-        truncated |=
-            !put_cmsg(control, &mut used, SCM_CREDENTIALS, &cred.map(u32::to_le_bytes).concat());
-    }
-    let sent = files.len();
-    let fit = (control.len().saturating_sub(used + CMSG_HEAD) / 4).min(sent);
-    let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
-    let mut fds = Vec::new();
-    for file in files.into_iter().take(fit) {
-        // No fd left for one (EMFILE): it and the rest are dropped.
-        let Ok(fd) = fd::install(file, 0, cloexec) else { break };
-        fds.extend((fd as u32).to_le_bytes());
-    }
-    if !fds.is_empty() {
-        put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
-    }
-    let msg_flags = if truncated || fds.len() / 4 < sent { MSG_CTRUNC } else { 0 };
-    m[40..48].copy_from_slice(&(used as u64).to_le_bytes());
-    m[48..52].copy_from_slice(&msg_flags.to_le_bytes());
-    Ok(n)
-}
-
-/// A control message, at `used` in `control` if it fits (false if not).
-fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool {
-    let len = CMSG_HEAD + data.len();
-    let Some(c) = control.get_mut(*used..*used + len) else { return false };
-    c[..8].copy_from_slice(&(len as u64).to_le_bytes());
-    c[8..12].copy_from_slice(&SOL_SOCKET.to_le_bytes());
-    c[12..16].copy_from_slice(&ty.to_le_bytes());
-    c[CMSG_HEAD..].copy_from_slice(data);
-    *used = (*used + len.next_multiple_of(8)).min(control.len());
-    true
 }
 
 /// Write a sockaddr (or an option's value) for a caller with room for

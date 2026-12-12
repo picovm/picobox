@@ -4,7 +4,7 @@ The guest has no network stack: its socket calls go to the VMM, which
 makes them on host sockets, so the host's TCP/IP does the protocol.
 Loopback stays inside the guest. The VMM decides where the guest may go.
 
-## How it works
+## How it works (`net.rs`, `net/msg.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets, so
@@ -22,7 +22,8 @@ that come before the next epoll_wait, as a new edge on Linux (a receive
 about to block makes none: two would wake each other for good). An error
 the host gives after data waits in the socket for the next receive. A send can name an address and a
 receive reports the sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
-resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
+resolvers' calls) are `sendto` and `recvfrom` over iovecs (`net/msg.rs`, which also reads and
+writes the control messages a socketpair passes). The kernel
 keeps what programs see: the fd, the addresses, and readiness: poll and
 epoll ask the VMM (a wait with no time to wait), and what a program found
 not ready (a poll, or a receive or send that would block) is what the VMM
