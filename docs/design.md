@@ -257,6 +257,16 @@ that runs untrusted code firewalls what it must).
 
 ## Limits
 
+Out of scope on purpose (a task that needs one stays
+unsupported, its note in the benchmark notes saying why): servers and daemons
+run for others, inbound connections (they would arrive as one more kind
+of input, if ever needed), distributed training, and architectures and
+hosts other than x86-64 no older than Intel's Haswell or AMD's Zen 3 (no
+checks for older hosts). A failure ends the process that caused it, but
+for two: RAM's limit is the VM's (out of memory ends the run; a harness
+gives more with `-m`), and so is every thread blocked for good. The speed
+of preparing an image (pull, convert) is not a goal.
+
 One vCPU per environment; signals as far as programs have needed
 (handlers, `kill`, faults as SIGSEGV and SIGFPE, `alarm` and `setitimer`
 in virtual time, process groups); no preemption between syscalls, so a
