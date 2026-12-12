@@ -154,11 +154,11 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     assert!(waits < 400, "{waits} WAITs");
 }
 
-/// A recvmsg takes all a host stream has, up to its iovecs, as a read
-/// does, past the 64 KiB a call to the VMM carries: an edge-triggered
-/// reader takes a short read as the socket drained.
+/// A recvmsg on a host stream takes what one RECV brings, some and at
+/// most `MAX_RECV` (65,484), however much waits and however large its
+/// iovecs: a short read, as POSIX allows (`read` takes all there is).
 #[test]
-fn a_recvmsg_takes_all_there_is() {
+fn a_recvmsg_takes_one_receive() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     // 100,000 bytes on one connection, then a byte on another once they
     // are sent (the host's first window may hold back the last of them).
@@ -167,7 +167,7 @@ fn a_recvmsg_takes_all_there_is() {
 a = socket.create_connection(('172.17.0.1', {port}))
 b = socket.create_connection(('172.17.0.1', {port}))
 b.recv(1)
-print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
+print(0 < a.recvmsg_into([bytearray(100), bytearray(200000)])[0] <= 65484)",
         port = server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || {
@@ -250,9 +250,9 @@ print(got, time.monotonic() - start < 1)",
 }
 
 /// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
-/// each recvmsg takes one. The first fills recvmsg's first part, and a
-/// loop for more of a stream took the second into it, cutting the first
-/// to the second's 5 bytes and losing the second. (The first itself
+/// each recvmsg takes one. The first filled recvmsg's first part, and
+/// its loop for more (since cut) took the second into it, cutting the
+/// first to the second's 5 bytes and losing the second. (The first itself
 /// comes cut to `MAX_RECV`, without MSG_TRUNC: a known gap.)
 #[test]
 fn recvmsg_takes_one_large_datagram() {

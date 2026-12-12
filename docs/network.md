@@ -113,10 +113,11 @@ copied, and its `recvmsg` no `MSG_TRUNC` in `msg_flags`), so a read of a busy co
 host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per `MAX_RECV` while each came
 full, as Linux's does (tokio takes a short read as the socket drained
-and waits for an edge; uv's downloads timed out so), and a recvmsg's
-too, through its 64 KiB bounce buffer for the iovecs a part at a time
-while each part came full; a datagram's, one RECV, as one datagram is
-one receive. Each arrival is
+and waits for an edge; uv's downloads timed out so). A recvmsg is one
+RECV, through a bounce buffer of at most `MAX_RECV` for its iovecs: a
+stream's takes at most that however much waits, a short read POSIX
+allows (the loop that took more while each part came full, e6fe0d7b,
+had no named program; cut 2026-11-14), a datagram's one datagram. Each arrival is
 a new edge for EPOLLET, as on Linux, read dry or not (mio registers
 every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
 come to a socket readable already, so the VMM watches each host socket
