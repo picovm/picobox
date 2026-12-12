@@ -2,12 +2,10 @@
 //! their API sockets, and what lists them (`pbox ps`) and finds a dead
 //! server's (`pbox gc`).
 
-use super::{doing_of, name_of};
+use super::name_of;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::fs;
 use std::io;
-use std::mem;
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -63,16 +61,12 @@ pub struct Listing {
     /// the record's file): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
     pub memory: u64,
-    /// What it has run, its `<name>.doing` (`doing_of`), as it
-    /// is listed (null in the record's file, and a snapshot's).
-    pub doing: Value,
 }
 
 /// This process's record as the server of the API socket `socket`,
-/// `<name>.json` beside it, before the socket is bound (so a socket always
-/// has one; one without a socket yet is starting): written aside, then
-/// linked into place whole, so no reader sees part of one; a name taken
-/// fails the link, as `listen`'s.
+/// `<name>.json` beside it, written before the socket is bound, so a
+/// socket always has one: aside, then linked into place whole; a name
+/// taken fails the link.
 fn write_record(
     socket: &Path,
     image: &str,
@@ -91,7 +85,6 @@ fn write_record(
         addr,
         unreachable: unreachable.to_vec(),
         memory: 0, // read from /proc as it is listed
-        doing: Value::Null,
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
     fs::write(&aside, serde_json::to_vec(&status)?)?;
@@ -113,16 +106,9 @@ pub(super) fn listen_with_record(
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the API socket `socket` and, first, its record (`write_record`),
-/// and what it has run (`doing_of`) unless it was recorded: a
-/// recording's stays.
+/// Remove the API socket `socket` and, first, its record (`write_record`).
 pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
-    let data = socket.parent().and_then(Path::parent).unwrap();
-    let doing = doing_of(data, name_of(socket));
-    if !is_recorded(&doing) {
-        let _ = fs::remove_file(doing);
-    }
     fs::remove_file(socket)
 }
 
@@ -151,8 +137,7 @@ pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
 
 /// The records in the data directory `data` whose servers have gone
 /// (`listed`), and the API sockets beside such a record or none: what `pbox
-/// gc` removes, as a server killed (`--end-with`'s) can't remove its own.
-/// By the records alone, as `listed` says why.
+/// gc` removes, as a killed server can't remove its own.
 pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
         return Ok(Vec::new());
@@ -173,52 +158,17 @@ pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The record at `path`, if its server is there: its pid is a process's
-/// that started when the record's did (not another's since), and not a
-/// zombie's (which holds no memory). Read from /proc alone: a connect to
-/// the socket would wake the guest, a few responses in its journal. One
-/// whose socket isn't bound yet, its server starting, is there. None for
-/// one removed since too.
+/// The record at `path`, if its server is there: its pid is a process
+/// that started when the record's did, and not a zombie. Read from /proc
+/// alone: a connect to the socket would wake the guest, adding responses
+/// to its journal. One whose server is still starting is there.
 pub(crate) fn listed(path: &Path) -> Option<Listing> {
     let mut listing: Listing = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     if pid_start(listing.pid) != Some(listing.pid_start) {
         return None;
     }
     listing.memory = resident(listing.pid)?;
-    listing.doing = read_doing(&doing_of(path.parent()?.parent()?, &listing.name));
     Some(listing)
-}
-
-/// Whether the environment whose `doing_of` file is `doing` was
-/// recorded: its first line names a journal.
-fn is_recorded(doing: &Path) -> bool {
-    let Ok(file) = fs::File::open(doing) else { return false };
-    let mut first = String::new();
-    let _ = io::BufRead::read_line(&mut io::BufReader::new(file), &mut first);
-    let first: Value = serde_json::from_str(&first).unwrap_or_default();
-    first["journal"].is_string()
-}
-
-/// What an environment has run, its `doing_of` file's lines folded:
-/// `{"journal", "parent", "running", "done"}`, a copy's source and
-/// index (else null), the command running (or null) and
-/// those that ended, oldest first, each its start's and end's fields; null
-/// for none (a snapshot's, or one gone and not recorded).
-pub fn read_doing(file: &Path) -> Value {
-    let Ok(text) = fs::read_to_string(file) else { return Value::Null };
-    let (mut first, mut running, mut done) = (Value::Null, Value::Null, Vec::new());
-    // The last line, if cut short (being written), fails to parse: left out.
-    for line in text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
-        if line.get("journal").is_some() {
-            first = line;
-        } else if line.get("argv").is_some() {
-            running = line;
-        } else if let (Value::Object(ran), Value::Object(end)) = (&mut running, line) {
-            ran.extend(end);
-            done.push(mem::take(&mut running));
-        }
-    }
-    json!({"journal": first["journal"], "parent": first["parent"], "running": running, "done": done})
 }
 
 /// When process `pid` started, in clock ticks since boot (its stat's 22nd
@@ -250,6 +200,7 @@ fn resident(pid: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     /// A record is listed while its pid is the process that wrote it, and
     /// not once that pid is another's (its start differs) or no process's;
@@ -305,29 +256,5 @@ mod tests {
         let accepted = listener.accept().map(|_| ()).map_err(|e| e.kind());
         assert_eq!(accepted, Err(io::ErrorKind::WouldBlock), "gc connected to a live server");
         fs::remove_dir_all(&data).unwrap();
-    }
-
-    /// What an environment ran, its lines folded: its journal, each
-    /// command's start and end as one, the one running; a last line cut
-    /// short (being written) left out.
-    #[test]
-    fn what_ran_folds_its_lines() {
-        let file = std::env::temp_dir().join(format!("pbox-doing-{}", process::id()));
-        let lines = [
-            r#"{"journal":"/j"}"#,
-            r#"{"argv":["true"],"started":1.0,"at":1}"#,
-            r#"{"code":0,"ended":2.0,"after":1}"#,
-            r#"{"argv":["sleep","9"],"started":3.0,"at":5}"#,
-            r#"{"code":1,"ended""#,
-        ];
-        fs::write(&file, lines.join("\n")).unwrap();
-        let doing = read_doing(&file);
-        assert!(is_recorded(&file));
-        fs::remove_file(&file).unwrap();
-        assert_eq!(doing["journal"], "/j");
-        let ran =
-            json!({"argv": ["true"], "started": 1.0, "at": 1, "code": 0, "ended": 2.0, "after": 1});
-        assert_eq!(doing["done"], json!([ran]));
-        assert_eq!(doing["running"]["argv"], json!(["sleep", "9"]));
     }
 }

@@ -4,7 +4,7 @@
 use super::list::{Parent, listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, request};
 use super::start::{free_address, random_hex};
-use super::{doing_of, is_readable, name_of, private_file};
+use super::{is_readable, name_of, private_file};
 use crate::checkpoint;
 use crate::counts::Counts;
 use crate::record::Recorder;
@@ -13,17 +13,16 @@ use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
 use picobox_vmm::{Ran, Vm};
-use serde_json::{Value, json};
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// A forked child's answer to a client's ask of a paused VM: a copy's
 /// (`branch_child`) or a snapshot's (`snapshot_child`).
@@ -53,24 +52,20 @@ pub struct Server {
     /// The responses the VM has been given, its journal's (`--at`'s)
     /// index: a copy's goes on from its original's, as its journal does.
     pub index: u64,
-    /// With an owner (`Options::owner`), a pidfd of its
-    /// owner, the process that started it (a copy's: its original's,
-    /// inherited): readable once the owner has ended, and then the server
-    /// ends too (`stdin`, `snapshot_child`).
+    /// With an owner (`Options::owner`), a pidfd of the process that
+    /// started it (a copy inherits its original's): readable once the owner
+    /// has ended, and then the server ends too.
     owner: Option<OwnedFd>,
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
     wait: OwnedFd,
     /// What a command's wait polls: one epoll, kept across commands,
     /// holding the running command's client alone (`watch`), so an exec
-    /// opens no fd. Empty, never readable, once its client is let go
-    /// (closed, so out of it).
+    /// opens no fd. Empty once its client is let go.
     command_wait: OwnedFd,
     /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
     image: String,
-    /// What it runs, written as it goes (`doing_of`), once it serves.
-    doing: Option<File>,
     /// What keeps its listeners' place on the host, beside its VM's
     /// address (`Net::listen_at`).
     pub held: Held,
@@ -84,9 +79,8 @@ pub enum Held {
     #[default]
     Nothing,
     /// The socket holding its address, `Net::listen_at`, for it alone
-    /// (`start.rs`'s `hold_address`). Whether it has one is the address's
-    /// to say (`disown` asks it): a test's VM is given one with nothing
-    /// holding it.
+    /// (`start.rs`'s `hold_address`). Whether it has an address is
+    /// `listen_at`'s to say: a test's VM has one with nothing holding it.
     Address(UdpSocket),
     /// No address yet: a snapshot's, or a copy's until it has one of its
     /// own, where it listens again on each of these channels at its port,
@@ -126,7 +120,6 @@ impl Server {
             asked: None,
             console,
             index: 0,
-            doing: None,
             held: Held::Nothing,
         })
     }
@@ -166,13 +159,12 @@ impl Server {
         }
     }
 
-    /// The command's end (init's EXITED message, written on CONTROL; its
-    /// i32 code), after its output: its client's answer ends. What the
-    /// guest hasn't read of CONTROL (messages its command outran) is
-    /// dropped.
+    /// The command's end (init's EXITED message, its i32 code), after its
+    /// output: its client's answer ends. What the guest hasn't read of
+    /// CONTROL is dropped.
     fn exited(&mut self, exited: &[u8]) {
         // Buffers a large stdin or EXEC grew go back to the host, not only
-        // to the heap; a small command's stay (a trim each cost an exec 5 us).
+        // to the heap; a small command's stay, as a trim each is costly.
         let grown = self.from_client.capacity().max(self.request.capacity()) > MOST_STDIN;
         if grown {
             self.request = Vec::new();
@@ -186,39 +178,11 @@ impl Server {
         self.given = 0;
         let command = std::mem::replace(&mut self.command, Command::Idle);
         let code = exited.get(HEAD..).unwrap_or_default(); // the guest's bytes
-        // Noted before its client hears, so its end is there once it has.
-        if !matches!(command, Command::Idle) {
-            let exit = <[u8; 4]>::try_from(code).ok().map(i32::from_le_bytes);
-            self.note(json!({"code": exit, "ended": now(), "after": self.index}));
-        }
         if let Command::For { mut client, counter, .. } = command {
             let counts = counter.map(|counter| Counts::read(&counter));
             let reply = protocol::exited(code, self.index, counts);
             let _ = client.write_all(&message(reply::EXITED, &reply));
         }
-    }
-
-    /// A line of what it runs (`doing_of`), in one write; one that fails
-    /// to be written is lost: what it says is for people (`pbox ps
-    /// --json`).
-    fn note(&mut self, line: Value) {
-        if let Some(doing) = &mut self.doing {
-            let _ = doing.write_all(format!("{line}\n").as_bytes());
-        }
-    }
-
-    /// What it runs, begun (`doing_of`), the owner's alone (arguments may
-    /// hold what a journal does), its first line its journal, if recorded
-    /// (`journal`, in full), and a copy's `parent`, its source and index,
-    /// as its record's (so a recording, once gone, still says where it
-    /// branched).
-    fn begin_doing(&mut self, journal: Option<&str>, parent: Option<Parent>) {
-        let Some(path) = &self.path else { return };
-        let data = path.parent().and_then(Path::parent).unwrap();
-        let file = doing_of(data, name_of(path));
-        let dir = file.parent().unwrap();
-        self.doing = fs::create_dir_all(dir).and_then(|_| private_file(&file)).ok();
-        self.note(json!({"journal": journal, "parent": parent}));
     }
 
     /// The next ask, when no command runs: a client's EXEC, its message
@@ -254,8 +218,6 @@ impl Server {
                         continue;
                     }
                     self.give(&message(request::EXEC, &payload));
-                    let argv = crate::argv(&payload);
-                    self.note(json!({"argv": argv, "started": now(), "at": self.index}));
                     return Ok(None);
                 }
                 Ask::Stop => {
@@ -352,12 +314,6 @@ impl Server {
     }
 }
 
-/// Seconds since 1970, to the millisecond.
-fn now() -> f64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    (since.as_millis() as f64) / 1000.0
-}
-
 /// What a client asked that its server answers once the VM has stopped.
 enum Asked {
     /// A stop: the client told `STOPPED` once the journal is whole.
@@ -373,9 +329,8 @@ enum Asked {
 const ASK_WITHIN: Duration = Duration::from_secs(10);
 
 /// The next client on `listener`, and its ask, read whole: an error for
-/// none taken (out of fds: EMFILE), none for one gone, its ask cut short
-/// or not come within `ASK_WITHIN`, or no ask a server takes (a branch's
-/// of no copies among them).
+/// none taken (EMFILE), none for one gone, its ask cut short or late
+/// (`ASK_WITHIN`), or an ask no server takes.
 fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
     let (mut client, _) = listener.accept()?;
     client.set_read_timeout(Some(ASK_WITHIN))?;
@@ -388,15 +343,14 @@ fn next_ask(listener: &UnixListener) -> io::Result<Option<(UnixStream, Ask)>> {
 }
 
 /// The command a live environment runs, if any, as its server sees it.
-/// Its client is watched (the server's `command_wait`) for more, while it
-/// is `writing` and init isn't `feeding`, or else for its hangup (a
-/// harness's timeout): the command is then killed.
+/// Its client is watched (`command_wait`) for more while it is `writing`
+/// and init isn't `feeding`, else for its hangup, which kills the command.
 enum Command {
     Idle,
     /// Running, for `client`; `feeding`: init holds a STDIN of its client's
     /// not yet taken, and its next waits (init's flow control).
-    /// `counter`: with `pbox exec --stat`, the guest's counters
-    /// (none inside: this host has none), read at its end.
+    /// `counter`: with `pbox exec --stat`, the guest's counters, if this
+    /// host has them, read at its end.
     For {
         client: UnixStream,
         writing: bool,
@@ -476,21 +430,14 @@ impl Drop for Server {
 pub(super) type Served = Recorder<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
-/// or keeping a snapshot of it when one asks. The copy (a branch, `branch_child`)
-/// or the snapshot (`snapshot_child`), in a new process, gets a new name and socket
-/// beside ours. A copy journals to a file of its own, a branch of
-/// `host`'s journal (if any, a full path) as far as it is; a snapshot
-/// keeps that point for its copies, its process the VM's state then.
-/// Returns once the VM is gone, after answering the stop.
+/// (`branch_child`) or keeping a snapshot of it (`snapshot_child`) when one
+/// asks, each in a new process with a new name and socket beside ours. A
+/// copy journals to a branch of `host`'s journal as far as it is. Returns
+/// once the VM is gone, after answering the stop.
 pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     // SAFETY: SIG_IGN, no handler to run.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-    // A copy's is begun before its name is answered (`own`).
-    if host.host.source.doing.is_none() {
-        let journal = host.journal.as_ref().map(|journal| journal.name.as_str());
-        host.host.source.begin_doing(journal, None);
-    }
     loop {
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
@@ -514,8 +461,8 @@ pub fn serve(mut vm: Vm, mut host: Served) -> Result<(), Box<dyn Error>> {
     if let Some(Asked::Stop(mut stopper)) = asked {
         let _ = stopper.write_all(&message(reply::STOPPED, &[]));
     } // the stop's connection ended: it returns
-    // KVM's teardown (closing the vCPU's fd waits for RCU, 15-20 ms) after
-    // the answer, as `pbox run` exits before it.
+    // KVM's teardown (closing the vCPU's fd waits for RCU) after the
+    // answer, as `pbox run` exits before it.
     drop(vm);
     Ok(())
 }
@@ -543,14 +490,12 @@ pub(super) fn exit(done: Result<(), Box<dyn Error>>) -> ! {
 }
 
 /// A snapshot's forked child's answer to a checkpoint ask: the snapshot,
-/// pointing at the journal `host` recorded up to it, and its index
-/// there, written to a new file beside that journal,
-/// `<journal>.<name>.checkpoint`, its owner's alone (as a journal is);
-/// `TAKEN` and its path to `client` once the file is made, `WRITTEN`
-/// once it is whole. Only a recorded environment's has one, and a name
-/// (a file name) is written once; refused or failed, `client` hears why
-/// (`STDERR`), and removes the file `TAKEN` named, as it does whenever
-/// no `WRITTEN` comes.
+/// pointing at `host`'s journal and its index there, written to a new file
+/// beside it, `<journal>.<name>.checkpoint`, its owner's alone; `TAKEN` and
+/// its path to `client` once the file is made, `WRITTEN` once it is whole.
+/// Only a recorded environment has one, and a name is written once;
+/// refused or failed, `client` hears why (`STDERR`) and removes the file
+/// `TAKEN` named, as it does whenever no `WRITTEN` comes.
 fn write_checkpoint(
     snapshot: &picobox_vmm::VmState,
     host: &Served,
@@ -573,17 +518,14 @@ fn write_checkpoint(
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
-/// when we end (until `own` gives us one of our own), nor its VM's
-/// sockets ours to use (our copies of them closed: in the copy, a call on
-/// a channel dialed before is ECONNRESET; its listeners, if the
-/// host's, are kept to listen on again in a copy, `branch_child`). Returns a new API socket's
-/// path beside the parent's, `<name>.<kind>` for a new name, and what the
-/// copy's record names as its source (`write_record`): the parent's name and
-/// index.
+/// (until `own` gives us one), nor its VM's sockets ours to use (closed: a
+/// call on a channel dialed before is ECONNRESET in the copy; listeners are
+/// kept to listen on again, `branch_child`). Returns a new API socket's
+/// path beside the parent's, `<name>.<kind>`, and the copy's source for its
+/// record (`write_record`): the parent's name and index.
 fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, Parent)> {
     let live = &mut host.host;
     let theirs = live.source.path.take().expect("the parent's socket");
-    live.source.doing = None; // the parent's
     let parent = Parent { name: name_of(&theirs).to_owned(), index: live.source.index };
     // Its listeners if at an address (a snapshot's, at none, kept as
     // they are), to listen on again at one of its own.
@@ -595,9 +537,8 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, Parent)> {
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving a new socket,
-/// `<name>.sock`, until it is stopped. Its original's listeners, if the
-/// host's, are the host's again before it resumes, at an address of its
-/// own (`listen_again`).
+/// `<name>.sock`, until it is stopped, its original's listeners the
+/// host's again at an address of its own (`listen_again`).
 fn branch_child(
     snapshot: picobox_vmm::VmState,
     mut host: Served,
@@ -617,12 +558,11 @@ fn branch_child(
     serve(vm, host)
 }
 
-/// A copy's listeners (`Held::Pending`), if any, the host's again at
-/// an address of its own: each of its original's, on its channel at its
-/// port, so the guest sees no change. One the host can't take there (or
-/// each, with no address free) is the guest's alone, as a lost listener
-/// is (`network.md`), so a branch never fails for a port: returned, why
-/// each is (`Listing::unreachable`).
+/// A copy's listeners (`Held::Pending`), if any, the host's again at an
+/// address of its own, each on its channel at its port, so the guest sees
+/// no change. One the host can't take there is the guest's alone
+/// (`network.md`), so a branch never fails for a port; returned, why each
+/// is (`Listing::unreachable`).
 fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
     let Held::Pending(listeners) = mem::take(held) else { return Vec::new() };
     let unreachable =
@@ -645,13 +585,11 @@ fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
-/// socket, from now on, journaling (a copy of a recorded run) to
-/// `<journal>.<name>`, a branch of `host`'s journal as far as it had
-/// recorded it, nothing of it copied; then answer `client`
-/// with the name, `path`'s stem. Its record (`write_record`) names `parent`,
-/// the source and its index, and its listeners `unreachable` on the host.
-/// The journal is written once the socket is ours, so a copy that fails
-/// before it serves leaves none.
+/// socket, journaling (a copy of a recorded run) to `<journal>.<name>`, a
+/// branch of `host`'s journal as far as it is; then answer `client` with
+/// the name, `path`'s stem. Its record (`write_record`) names `parent` and
+/// its listeners `unreachable` on the host. The journal is written once
+/// the socket is ours, so a copy that fails before it serves leaves none.
 fn own(
     host: &mut Served,
     path: PathBuf,
@@ -669,14 +607,9 @@ fn own(
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     server.command_wait = epoll(&[], 0)?;
-    if copy {
-        if let Some(original) = &host.journal {
-            let journal = format!("{}.{name}", original.name);
-            host.branch(Box::new(private_file(&journal)?), journal)?;
-        }
-        // Its record of what it runs, there once its name is.
-        let journal = host.journal.as_ref().map(|journal| journal.name.as_str());
-        host.host.source.begin_doing(journal, Some(parent));
+    if copy && let Some(original) = &host.journal {
+        let journal = format!("{}.{name}", original.name);
+        host.branch(Box::new(private_file(&journal)?), journal)?;
     }
     // A line each: a batch's copies answer on the one connection.
     let _ = client.write_all(format!("{name}\n").as_bytes());
@@ -696,14 +629,12 @@ fn snapshot_child(
 }
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
-/// shared copy-on-write with the environment if it is one's, and no KVM
-/// VM) and serves its API socket, `host`'s: `b` makes a new environment
-/// from it, `c` writes its checkpoint into the file the client made, and
-/// `s` ends it, each but the last in a child, so the snapshot stays for
-/// the next. It has no journal:
-/// `host` is the environment's recording as far as the snapshot, and
-/// each copy's is a branch of it there (`own`), so a snapshot costs the
-/// same whatever the journal's size.
+/// shared copy-on-write with the environment, and no KVM VM) and serves
+/// its API socket: `b` makes a new environment from it, `c` writes its
+/// checkpoint, and `s` ends it, each but the last in a child, so the
+/// snapshot stays for the next. It has no journal of its own: each copy's
+/// is a branch of `host`'s (`own`), so a snapshot costs the same whatever
+/// the journal's size.
 pub(super) fn serve_snapshot(
     snapshot: picobox_vmm::VmState,
     host: Served,
@@ -759,10 +690,8 @@ pub(super) fn serve_snapshot(
 }
 
 /// An epoll of `listener` and, if any, the owner's pidfd: what a server's
-/// idle wait polls, readable once a client or the owner's end is there.
-/// One pollable fd for the two, so the VMM's wait, which polls a single
-/// `stdin_fd`, takes it as it is. Each copy makes its own, and its own
-/// `command_wait` (a fork shares an epoll with its original).
+/// idle wait polls, as the VMM's wait polls a single `stdin_fd`. Each copy
+/// makes its own (a fork shares an epoll with its original).
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
     let owner = owner.map(|owner| owner.as_raw_fd());
     let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
@@ -777,12 +706,12 @@ fn epoll(fds: &[i32], events: u32) -> io::Result<OwnedFd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
 
-    /// A copy listens again on its original's listeners' channels, at their
-    /// ports, at a free address of its own; a port the host can't take
-    /// there (one listened on at every address) is the guest's alone, why
-    /// returned.
+    /// A copy listens again on its original's listeners' ports at a free
+    /// address of its own; a port the host can't take there is the guest's
+    /// alone, why returned.
     #[test]
     fn a_copy_listens_again_at_its_own_address() {
         let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -805,10 +734,8 @@ mod tests {
         assert!(net.listen_at.is_some(), "its address kept");
     }
 
-    /// An exec asked with one fd left, the accept's (the guest's sockets
-    /// at the limit), runs: its watch takes no fd (`command_wait`), so the
-    /// environment never ends for one. In a process of its own, the test
-    /// binary again, its fd limit 64.
+    /// An exec asked with one fd left, the accept's, runs: its watch takes
+    /// no fd (`command_wait`). In a process of its own, its fd limit 64.
     #[test]
     fn an_exec_with_one_fd_left_ends_no_environment() {
         const ALONE: &str = "PBOX_TEST_ONE_FD_LEFT";

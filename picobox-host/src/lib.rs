@@ -1,8 +1,7 @@
-//! The host's side, but for the VMM: images (pulling them into the data
-//! directory and converting their layers to our format), journals, live
-//! environments and their checkpoints, and the kernel a VM boots. The `pbox` command
-//! (bin/pbox.rs) runs them. The VMM (`picobox_vmm`) is ours alone: what its
-//! users need of it, we re-export.
+//! The host's side, but for the VMM: images (pulled into the data
+//! directory and converted to our format), journals, live environments and
+//! their checkpoints, and the kernel a VM boots. The `pbox` command
+//! (bin/pbox.rs) runs them. What users need of the VMM, we re-export.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -72,8 +71,7 @@ pub const INIT_DIGEST: u64 = {
 const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
 /// RAM unless a run asks for another size (`pbox run -m`). The host
-/// allocates only what the guest touches. Files aren't in it: tokio
-/// builds and tests in 1 GiB, ruff in 2.
+/// allocates only what the guest touches. Files aren't in it.
 pub const RAM_SIZE: u64 = 2 << 30;
 // RAM is whole 2 MiB pages, the host's unit of it (`-m` is rounded up to one too).
 const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
@@ -132,7 +130,7 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
 }
 
 /// The arguments of the EXEC whose payload is `payload` (`exec_message`'s),
-/// for people to read (what `env::doing_of` names).
+/// for people to read (a journal's commands).
 pub fn argv(payload: &[u8]) -> Vec<String> {
     let Some(argc) = payload.get(FLAGS..FLAGS + 4) else { return Vec::new() };
     let argc = u32::from_le_bytes(argc.try_into().unwrap()) as usize;
@@ -181,11 +179,9 @@ pub(crate) fn host_has_kernel_features() -> Result<(), String> {
     }
 }
 
-/// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
-/// long and whose metadata is `meta` bytes, are within abi's limits (the
-/// kernel's tables' room for RAM, guest memory's for the image). Its inodes were counted as it was
-/// made (picobox-image's `write_meta` refuses past INODES_MAX): the
-/// metadata's length can't bound them, as 1 GiB holds 32 million.
+/// Whether `ram` bytes of RAM, and an image whose layers are `layers` bytes
+/// and whose metadata is `meta` bytes, are within abi's limits. Its inodes
+/// were counted as it was made (`write_meta` refuses past INODES_MAX).
 fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
     if !(64 << 20..=RAM_MAX).contains(&ram) {
         return Err("a VM's RAM is 64 MiB or more, and 63 GiB at most");
@@ -217,10 +213,8 @@ fn kernel() -> io::Result<(RawFd, usize)> {
     Ok((FILE.get_or_init(|| file).as_raw_fd(), KERNEL_LEN))
 }
 
-/// `kernel`'s file, written unless there (in the same directory aside,
-/// synced, then linked unless one is there: runs and threads at once
-/// each write their own, of the same bytes, and the first stays, as the
-/// VMs of the run that wrote it map it: `store::install`).
+/// `kernel`'s file, written unless there (aside, synced, then linked
+/// unless one is there: `store::install`).
 fn kernel_file() -> io::Result<File> {
     let path = store::kernel_path(&store::data_dir());
     if let Ok(file) = File::open(&path) {
@@ -274,17 +268,15 @@ pub fn image(layers: &[ImageFile]) -> io::Result<Image> {
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
-/// it (`Ran::Signal`: one of no concern here, a terminal's Ctrl-Z and
-/// `fg`, SIGSTOP and SIGCONT) is run on from.
+/// it (`Ran::Signal`: a terminal's Ctrl-Z and `fg`, say) is run on from.
 pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
     Ok(run_with(vm, host, None)?.0)
 }
 
 /// `run`, traced to `trace` if it is given (trace.rs's `Trace`). If the
-/// kernel panics, the guest is refused (an exit the VM never makes, a bad
-/// request), or the run ends in an error (a replay's divergence), where
-/// the guest was goes to stderr first (`trace::report`). With how it
-/// ran, what `host` saw of its calls (`counts::Calls`, a stat's).
+/// kernel panics, the guest is refused, or the run ends in an error (a
+/// replay's divergence), where the guest was goes to stderr first
+/// (`trace::report`). Returns how it ran and what `host` saw of its calls.
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Responder,

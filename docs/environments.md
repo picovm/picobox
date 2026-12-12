@@ -210,7 +210,7 @@ request asks for: written once by the server, before it binds the
 socket (aside, then hard-linked into place, so no reader sees part of
 one, and a name taken fails the link as the socket's does), and
 removed with the socket when the server ends (`write_record`, `remove_with_record`):
-`{"name", "image", "pid", "pid_start", "started", "parent", "addr", "unreachable", "memory", "doing"}`, the image's
+`{"name", "image", "pid", "pid_start", "started", "parent", "addr", "unreachable", "memory"}`, the image's
 reference as `pbox run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
@@ -219,8 +219,8 @@ copied at, or null, and `addr`, where its servers are on the host
 ([running.md](running.md)'s "Seeing a GUI program"), or null (`--no-publish`, a snapshot), and
 `unreachable`, a branch's listeners the host couldn't take at its
 address, a line each saying why ([network.md](network.md); `pbox branch` prints
-them on stderr), empty for any other, and `memory` 0 and `doing` null
-(each read as it is listed, below). A branch of a snapshot names the snapshot; an
+them on stderr), empty for any other, and `memory` 0
+(read as it is listed, below). A branch of a snapshot names the snapshot; an
 environment replayed `--at` or restored has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
 start fails, the process that wrote the record removes it and the
@@ -239,30 +239,7 @@ to one: a connect wakes a waiting guest and writes to its journal
 too) prints them oldest first, a line each: its name, image, memory,
 and address, and a copy's `from <source> at <index>`, its source there
 or gone; `pbox ps --json` prints a record a line,
-with its `memory` in bytes and its `doing` (below).
-
-What an environment has run is `recordings/<name>.doing` in the data
-directory (`env/mod.rs`'s `doing_of`), for people to see (`pbox ps
---json`'s `doing`), never the guest's: JSON lines, appended
-as it goes, the owner's alone (0600: arguments can hold what a journal
-does). The first is `{"journal"}`, its journal's full path or null,
-written as the server starts serving (a copy's: its own journal, the
-branch of its original's, and its own commands from there); then each
-command's start, `{"argv", "started", "at"}`, its arguments (init's
-EXEC's, lib.rs's `argv`), when it started in seconds since 1970, and
-the journal index then, as the server gives it to init; and its end,
-`{"code", "ended", "after"}`, its exit code, when, and the index after
-it (its `x` reply's). `read_doing` folds them, a last line cut short
-left out, into `{"journal", "running", "done"}`: the command running or
-null, and every one that ended, oldest first. `remove_with_record` removes the
-file with the record unless the environment was recorded: a
-recording's stays once it is gone, a record of a recording
-with no live environment (`ps_shows_what_an_environment_runs`). It is a
-file and not a request: reading a
-file perturbs nothing, where a request would wake the guest into its
-journal (above), and one sent while a command runs would wait for it to
-end (the server accepts no other client meanwhile). A snapshot has
-none: it runs nothing.
+with its `memory` in bytes.
 
 ## Branch (`Env::branch`, `pbox branch`)
 
