@@ -5,7 +5,7 @@
 //! vCPU.
 
 use kvm_bindings::*;
-use kvm_ioctls::{Kvm, VcpuExit};
+use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -95,73 +95,94 @@ impl Drop for Mmap {
     }
 }
 
-/// Run `cmd` (argv) with environment `env` in directory `cwd` (created if
-/// missing), in a fresh VM whose file system
-/// is `image` (worldline-image format), sending its output to `console`
-/// and kernel messages to `log`.
-pub fn run(
-    image: &Mmap,
-    cmd: &[&str],
-    env: &[&str],
-    cwd: &str,
-    console: &mut dyn Write,
-    log: &mut dyn Write,
-    profile: bool,
-) -> Result<Exit, Box<dyn Error>> {
-    // Guest memory: declared first so that it outlives the VM.
-    let mut ram = Mmap::anon(RAM_SIZE as usize)?;
-    let ram_ptr = ram.ptr;
-    let ram = ram.as_mut_slice();
+/// A VM: guest RAM, the image mapped read-only, and one vCPU. With no
+/// devices or interrupts, this and guest RAM are all of its state.
+pub struct Vm<'a> {
+    // Dropped in this order: the vCPU and the VM before the memory they map.
+    vcpu: VcpuFd,
+    _vm: VmFd,
+    ram: Mmap,
+    /// The VM must not outlive the image it maps.
+    _image: &'a Mmap,
+}
 
-    ram[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
-    let mut boot = (image.len() as u64).to_le_bytes().to_vec();
-    boot.extend((cmd.len() as u32).to_le_bytes());
-    boot.extend((env.len() as u32).to_le_bytes());
-    let flags = if profile { BOOT_PROFILE } else { 0 };
-    boot.extend(flags.to_le_bytes());
-    for s in cmd.iter().chain(env).chain([&cwd]) {
-        boot.extend(s.as_bytes());
-        boot.push(0);
-    }
-    ram[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
-
-    let kvm = Kvm::new()?;
-    let vm = kvm.create_vm()?;
-    let regions = [
-        (0, RAM_SIZE, ram_ptr, 0),
-        (
-            IMAGE,
-            image.len() as u64,
-            image.as_ptr() as *mut u8,
-            KVM_MEM_READONLY,
-        ),
-    ];
-    for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
-        unsafe {
-            vm.set_user_memory_region(kvm_userspace_memory_region {
-                slot: slot as u32,
-                flags,
-                guest_phys_addr,
-                memory_size,
-                userspace_addr: ptr as u64,
-            })?;
+impl<'a> Vm<'a> {
+    /// A fresh VM about to start the kernel, which will run `cmd` (argv)
+    /// with environment `env` in directory `cwd` (created if missing), on
+    /// the file system `image` (worldline-image format).
+    pub fn new(
+        image: &'a Mmap,
+        cmd: &[&str],
+        env: &[&str],
+        cwd: &str,
+        profile: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut ram = Mmap::anon(RAM_SIZE as usize)?;
+        let mem = ram.as_mut_slice();
+        mem[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
+        let mut boot = (image.len() as u64).to_le_bytes().to_vec();
+        boot.extend((cmd.len() as u32).to_le_bytes());
+        boot.extend((env.len() as u32).to_le_bytes());
+        let flags = if profile { BOOT_PROFILE } else { 0 };
+        boot.extend(flags.to_le_bytes());
+        for s in cmd.iter().chain(env).chain([&cwd]) {
+            boot.extend(s.as_bytes());
+            boot.push(0);
         }
+        mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
+
+        let kvm = Kvm::new()?;
+        let vm = kvm.create_vm()?;
+        let regions = [
+            (0, RAM_SIZE, ram.ptr, 0),
+            (
+                IMAGE,
+                image.len() as u64,
+                image.as_ptr() as *mut u8,
+                KVM_MEM_READONLY,
+            ),
+        ];
+        for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
+            unsafe {
+                vm.set_user_memory_region(kvm_userspace_memory_region {
+                    slot: slot as u32,
+                    flags,
+                    guest_phys_addr,
+                    memory_size,
+                    userspace_addr: ptr as u64,
+                })?;
+            }
+        }
+        let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice(), KERNEL_ADDR)?;
+        Ok(Vm {
+            vcpu,
+            _vm: vm,
+            ram,
+            _image: image,
+        })
     }
 
-    let mut vcpu = arch::create_vcpu(&kvm, &vm, ram, KERNEL_ADDR)?;
-    loop {
-        match vcpu.run()? {
-            VcpuExit::MmioWrite(reg @ (CONSOLE | LOG), data) => {
-                let len = u64::from_le_bytes(data.try_into()?) as usize;
-                let bytes = &ram[OUT_BUF as usize..][..len.min(OUT_BUF_SIZE)];
-                match reg {
-                    CONSOLE => console.write_all(bytes)?,
-                    _ => log.write_all(bytes)?,
+    /// Run until the program exits or the kernel panics, sending the
+    /// program's output to `console` and kernel messages to `log`.
+    pub fn run(
+        &mut self,
+        console: &mut dyn Write,
+        log: &mut dyn Write,
+    ) -> Result<Exit, Box<dyn Error>> {
+        loop {
+            match self.vcpu.run()? {
+                VcpuExit::MmioWrite(reg @ (CONSOLE | LOG), data) => {
+                    let len = u64::from_le_bytes(data.try_into()?) as usize;
+                    let bytes = &self.ram[OUT_BUF as usize..][..len.min(OUT_BUF_SIZE)];
+                    match reg {
+                        CONSOLE => console.write_all(bytes)?,
+                        _ => log.write_all(bytes)?,
+                    }
                 }
+                VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
+                VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
+                exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
-            VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
-            VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
-            exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
         }
     }
 }

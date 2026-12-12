@@ -1,7 +1,7 @@
 //! Shared by the tests that run programs in the VM.
 
 use std::process::Command;
-use worldline_vmm::{Exit, Mmap};
+use worldline_vmm::{Exit, Mmap, Vm};
 
 const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -21,7 +21,8 @@ pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
 pub fn vm_log(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str) -> (Outcome, String) {
     let run = || {
         let (mut output, mut log) = (Vec::new(), Vec::new());
-        let exit = worldline_vmm::run(image, cmd, env, cwd, &mut output, &mut log, false).unwrap();
+        let mut vm = Vm::new(image, cmd, env, cwd, false).unwrap();
+        let exit = vm.run(&mut output, &mut log).unwrap();
         let output = String::from_utf8_lossy(&output).into();
         (
             Outcome { output, exit },
