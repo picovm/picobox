@@ -1,7 +1,7 @@
-//! The file system: one in-memory tree that starts as the image (mapped
-//! read-only at IMAGE) and is filled in lazily. A directory's entries are
-//! read from the image on first use; a file's data is the image's until a
-//! page of it is written, which copies that page into a frame (`Data`). Deleting just removes the node, so
+//! The file system: one in-memory tree that starts as the image (at the
+//! start of the disk, DISK) and is filled in lazily. A directory's entries
+//! are read from the image on first use; a file's data is its pages on the
+//! disk, the image's written in place (`Data`). Deleting just removes the node, so
 //! there are no whiteouts, and since the tree lives in guest memory, a
 //! fork of the VM copies it too.
 
@@ -73,16 +73,19 @@ pub enum Kind {
     Fifo(pipe::PipeRef),
 }
 
-/// A regular file's contents: each page written so far is a frame of its
-/// own, which mappings of the file map too, over the image's bytes (or
-/// zeros) for the rest. So the first write of an image file copies the
-/// page it touches, not the file, and files take frames from the pool
-/// programs do, giving them back when deleted.
+/// A regular file's contents, in pages on the disk, which mappings of the
+/// file map too: a file from the image starts as its pages there (its
+/// own, as the flattener page-aligns every file), written in place, and
+/// pages past them are frames of its own, given back when it is deleted.
+/// A page's bytes past the end are zeros; a page it has none of reads as
+/// zeros.
 #[derive(Default)]
 pub struct Data {
-    /// What the image has of it: none of a new file, cut by truncation.
-    image: &'static [u8],
-    /// Page index to frame. A frame's bytes past the end are zeros.
+    /// The file's first page in the image, and how many of its pages there
+    /// are its (none for a new file; truncation cuts them).
+    image: u64,
+    image_pages: u64,
+    /// Page index to frame, for pages past the image's.
     frames: BTreeMap<u64, u64>,
     len: u64,
 }
@@ -97,22 +100,16 @@ impl Data {
         let n = self.len.saturating_sub(off).min(out.len() as u64) as usize;
         for (index, in_page, part) in pieces(off, n) {
             let out = &mut out[part];
-            match self.frames.get(&index) {
-                Some(&frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
-                None => {
-                    let at = (index * PAGE) as usize + in_page;
-                    let image = self.image.get(at..).unwrap_or_default();
-                    let k = image.len().min(out.len());
-                    out[..k].copy_from_slice(&image[..k]);
-                    out[k..].fill(0);
-                }
+            match self.page(index) {
+                Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
+                None => out.fill(0),
             }
         }
         n
     }
 
     /// Write `bytes` at `off`, growing the file: how much went in before
-    /// RAM ran down to the reserve (ENOSPC if nothing did), as a full tmpfs.
+    /// the disk was full (ENOSPC if nothing did).
     pub fn write(&mut self, off: u64, bytes: &[u8]) -> Result<usize> {
         if bytes.is_empty() {
             return Ok(0);
@@ -131,8 +128,10 @@ impl Data {
     }
 
     pub fn truncate(&mut self, len: u64) {
-        self.image = &self.image[..self.image.len().min(len as usize)];
-        if let Some(&frame) = self.frames.get(&(len / PAGE)) {
+        // The image's pages past the end are no longer the file's (a
+        // mapping of one keeps it as it was: a known difference from Linux).
+        self.image_pages = self.image_pages.min(len.div_ceil(PAGE));
+        if let Some(frame) = self.page(len / PAGE) {
             frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
         }
         // A frame past the end that a mapping still maps stays, zeroed, so
@@ -149,27 +148,22 @@ impl Data {
         self.len = len;
     }
 
-    /// The frame of page `index`, made on first use from the image's
-    /// bytes; None if RAM is down to the files' reserve.
+    /// Page `index`, made (zeroed) if the file has none; None if the disk
+    /// is full.
     pub fn frame(&mut self, index: u64) -> Option<u64> {
-        if let Some(&frame) = self.frames.get(&index) {
-            return Some(frame);
-        }
-        let frame = frame::alloc_file()?;
-        self.read(index * PAGE, frame::bytes(frame));
-        self.frames.insert(index, frame);
-        Some(frame)
+        self.page(index).or_else(|| {
+            let frame = frame::alloc_disk()?;
+            self.frames.insert(index, frame);
+            Some(frame)
+        })
     }
 
-    /// What a private mapping can map of page `index` without copying it,
-    /// read-only: its frame, or a whole, page-aligned image page.
-    pub fn mappable(&self, index: u64) -> Option<u64> {
-        if let Some(&frame) = self.frames.get(&index) {
-            return Some(frame);
+    /// Page `index`, if the file has it: in the image, or a frame.
+    pub fn page(&self, index: u64) -> Option<u64> {
+        if index < self.image_pages {
+            return Some(self.image + index * PAGE);
         }
-        let image = self.image.get((index * PAGE) as usize..)?;
-        let whole = image.len() >= PAGE as usize && (image.as_ptr() as u64).is_multiple_of(PAGE);
-        whole.then(|| image.as_ptr() as u64 - worldline_abi::DIRECT_MAP)
+        self.frames.get(&index).copied()
     }
 }
 
@@ -210,7 +204,7 @@ pub enum Dev {
 
 pub fn image() -> Image<'static> {
     let len = crate::boot().image_len as usize;
-    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::IMAGE), len) };
+    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::DISK), len) };
     Image::new(bytes)
 }
 
@@ -270,8 +264,14 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: Some(e.index) },
         S_IFLNK => Kind::Symlink(img.data(&e).to_vec()),
         _ => {
-            let image = img.data(&e);
-            Kind::File(Data { image, frames: BTreeMap::new(), len: image.len() as u64 })
+            let data = img.data(&e);
+            let len = data.len() as u64;
+            Kind::File(Data {
+                image: data.as_ptr() as u64 - worldline_abi::DIRECT_MAP,
+                image_pages: len.div_ceil(PAGE),
+                frames: BTreeMap::new(),
+                len,
+            })
         }
     };
     let node = Rc::new(RefCell::new(Node {

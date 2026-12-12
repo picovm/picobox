@@ -1,14 +1,14 @@
 # Images
 
 An OCI image (layers of tarballs) is pulled once and flattened into our
-own read-only format, which the guest maps as memory: no unpacking per
+own format, which each VM maps privately as its disk: no unpacking per
 run, no overlay, and VMs share one copy in the host's page cache.
 
 ## How images work
 
 `wl pull` fetches an image from its registry into the data directory,
 `~/.local/share/worldline` (`store::data_dir`, the same whatever
-directory `wl` runs in), and flattens it into our read-only format there.
+directory `wl` runs in), and flattens it into our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept as an OCI image layout
 (`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our flattened images are a
@@ -40,9 +40,11 @@ parses an image. The format (`crates/image/src/lib.rs`, which describes
 its bytes) is the contract between flattener and kernel, which are one
 build, so it has no magic or version. Directories' children are sorted by
 name, so a directory lists in the same order everywhere, and the kernel
-reads them all into its tree on the directory's first use. A file of
-4 KiB or more starts on a page boundary, so its pages map straight into
-programs. The entries come last, so the writer can stream data as layers
+reads them all into its tree on the directory's first use. Every file
+starts on a page boundary and has its pages to itself (zeros after it),
+so its pages map straight into programs and the guest writes the file in
+place (+3 to 6% of an image: python:3-slim 117 to 124 MiB, a SWE-bench
+image 2.79 to 2.86 GiB). The entries come last, so the writer can stream data as layers
 are read and add the entries once the tree is final.
 
 The image's config (entrypoint, command, environment, working directory,

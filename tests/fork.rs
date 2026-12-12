@@ -8,13 +8,19 @@ use std::time::Instant;
 use worldline_tests::{Captured, boot, image, reference};
 use worldline_vmm::Exit;
 
-/// A shell writes a line to a file, and the VM forks while it waits for
-/// the next: each copy then appends its own and sees only its own, so
-/// guest memory and the vCPU went over, and the copies are apart.
+/// A shell writes a line to a file, and 200 MiB (the disk grows past the
+/// image several times), and the VM forks while it waits for the next
+/// line: each copy then appends its own to that file and to one from the
+/// image (written in place), writes 300 MiB more (growing its own disk),
+/// and sees only its own, so guest memory, the disk, and the vCPU went
+/// over, and the copies are apart.
 #[test]
 fn fork() {
     let busybox = image(&reference("busybox"));
-    let script = "read a; echo $a > /tmp/f; read b; echo $b >> /tmp/f; cat /tmp/f";
+    let script = "read a; echo $a > /tmp/f; dd if=/dev/zero of=/tmp/big bs=1M count=200; \
+        read b; echo $b >> /tmp/f; echo $b >> /etc/passwd; \
+        dd if=/dev/zero of=/tmp/more bs=1M count=300; cat /tmp/f; tail -1 /etc/passwd; \
+        wc -c < /tmp/big";
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/", true);
     let mut host = Captured::lines(&["before\n"]);
@@ -37,6 +43,7 @@ fn fork() {
     from_child.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
     assert_eq!(exit, Exit::Code(0));
-    assert_eq!(String::from_utf8_lossy(&host.output), "before\nparent\n");
-    assert_eq!(String::from_utf8_lossy(&theirs), "before\nchild\n");
+    let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
+    assert_eq!(String::from_utf8_lossy(&host.output), out("parent"));
+    assert_eq!(String::from_utf8_lossy(&theirs), out("child"));
 }

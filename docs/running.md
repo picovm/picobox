@@ -9,7 +9,7 @@ environment, copy-on-write, between two commands.
 `wl run` starts an image as `docker run` would: its config (read from
 the data directory by `store::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
-override, RAM (8 GiB, or `-m` as `512m` or `2g`), the environment (with
+override, RAM (2 GiB, or `-m` as `512m` or `8g`; files are not in it), the environment (with
 Docker's default `PATH` and `HOME` when missing), and the working
 directory, which the boot block passes to the kernel (created if
 missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace

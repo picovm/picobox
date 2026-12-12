@@ -167,6 +167,18 @@ fn main() -> u64 {
     }
     guest::close(fd);
     at(__NR_unlinkat, c"data/w/p.bin", 0);
+    // A deleted file's page, reused by the next file, reads as zeros.
+    let fd = new(c"data/w/old.bin", O_CREAT | O_WRONLY);
+    guest::write(fd, &[b'a'; 4096]);
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/old.bin", 0);
+    let fd = new(c"data/w/new.bin", O_CREAT | O_RDWR);
+    guest::write(fd, b"x");
+    syscall3(__NR_ftruncate, fd, 4096, 0);
+    let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 4096, 0);
+    println!("reused page: read {n}, {} nonzero", nonzero(&buf[..n as usize]));
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/new.bin", 0);
 
     // A file from the image, cut and grown, then emptied by O_TRUNC.
     let fd = new(c"data/sub/inner.txt", O_RDWR);

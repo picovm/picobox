@@ -384,7 +384,7 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, PathBuf), Box<dyn 
 
 /// What flattening writes: bump it when that changes (the format, or what
 /// `import` adds), since images are kept under it.
-const FLATTENED: u32 = 3;
+const FLATTENED: u32 = 4;
 
 /// Flatten manifest `hex` into images/, unless already there.
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {

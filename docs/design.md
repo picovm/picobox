@@ -195,13 +195,15 @@ not from noise.
 
 ### Images mapped in place
 
-An image is flattened once into a read-only format whose large files are
-page-aligned, and mapped into the guest as a memory slot: the kernel maps
+An image is flattened once into a format whose files are page-aligned,
+and each VM maps it privately as the start of its disk: the kernel maps
 image pages straight into programs (shared libraries, Python's standard
-library) and copies a page only when it is written. So starting costs
-nothing per file, many VMs share one copy of an image in the host's page
-cache, and the file system the guest sees is the image plus its own
-writes, in guest memory, which forks with it.
+library) and writes files in place, and the host copies a page only when
+it is written, for that VM alone. So starting costs nothing per file,
+many VMs share one copy of an image in the host's page cache, and the
+file system the guest sees is the image plus its own writes, on its
+disk, which forks with it. Files' pages aren't in RAM, so `-m` limits
+programs, as docker's does.
 
 ### Docker's interface, kept outside the kernel
 

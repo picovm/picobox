@@ -1,16 +1,17 @@
 # Memory
 
-Guest RAM is one pool the kernel splits between its heap and page
-frames, and each process gets an address space whose pages arrive on
-first touch: zeroed, copied, or, for the image's own pages and a file's
-frames, mapped in place. `fork` shares everything copy-on-write.
-Allocation is in a fixed order, so the same run gets the same addresses.
+Guest RAM is one pool the kernel splits between its heap and programs'
+page frames; files' pages are on the disk, a second region that starts
+as the image. Each process gets an address space whose pages arrive on
+first touch: zeroed, copied, or, for a file's pages, mapped in place.
+`fork` shares everything copy-on-write. Allocation is in a fixed order,
+so the same run gets the same addresses.
 
 ## Physical memory (`frame.rs`)
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. Two ends use
-4 KiB pages instead: below `small_pages` (24 MiB with 8 GiB), where the
+4 KiB pages instead: below `small_pages` (9 MiB with 2 GiB), where the
 kernel, the frame lists, and the start of the heap touch little, and the
 top 2 MiB, where programs' frames start (an idle shell's few hundred KB
 would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
@@ -22,9 +23,9 @@ it is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 The kernel heap (`linked_list_allocator`, which carves allocations from
 the bottom; a buddy allocator writes into every half it splits) holds the
-file tree (but not files' data, which is in frames), and grows up from 2
-MiB, 2 MiB at a time. Page frames are handed out from the top of RAM down (RAM's size
-comes in the boot block: 8 GiB, or `wl run -m`). When they would meet,
+file tree (but not files' data, which is on the disk), and grows up from
+2 MiB, 2 MiB at a time. Page frames are handed out from the top of RAM down (RAM's size
+comes in the boot block: 2 GiB, or `wl run -m`). When they would meet,
 16 MiB is kept for the kernel (page tables, its heap).
 
 The heap's first allocations are the list of free frames and each
@@ -38,17 +39,37 @@ A program's page that would take the reserve (`frame::alloc_user`) kills
 the process (SIGKILL; 137, as Docker's OOM killer; the run ends if it was
 pid 1). Meanwhile it gets a scratch frame (one below the heap, not
 counted, so mapping it any number of times is free), so that a fault, or
-the kernel's copy into its memory, completes. A file's page that would
-take twice that (`frame::alloc_file`) is `ENOSPC` to the write, as a full
-tmpfs answers, so the writer isn't killed at its next page. Files and programs draw on the same frames, so a file can fill
-what programs leave, and a deleted file's frames go to programs (with a
-file's data in one heap buffer, doubled as it grew, a file reached a
-third of RAM, and the heap never gave it back).
+the kernel's copy into its memory, completes.
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count, since
-fork shares them (and a file's frames count the file's own reference).
-The image's pages are mapped in place and never counted. A shell waiting for its first command holds about 2.5 MB of
+fork shares them.
+
+## The disk
+
+Files' pages are not in RAM: `-m` limits programs, as docker's does, and
+a task can write more than RAM holds. The disk (`DISK` in `crates/abi`,
+up to 128 GiB) is the image, then room for files' new pages, and it is
+the VM's own: the VMM maps the image file private, so a page the guest
+only reads stays shared with other VMs in the host's page cache, and one
+it writes is copied by the host, for this VM (and its forks) alone. The
+flattener gives every file pages of its own, so a file from the image is
+written in place, in its pages (`fs::Data`); a file's pages past those,
+or a new file's, are frames the kernel hands out from the image's end up
+(`frame::alloc_disk`), counted (a file's frame counts one more, the
+file's own), freed when the file goes, and given back to the host as
+RAM's are. The image's pages are never counted or freed: a deleted
+file's stay, and so does the host's copy of any written. A full disk is
+`ENOSPC` to the write.
+
+The VMM maps only as much of the disk as files have needed: KVM keeps
+two bytes for each page of a memory slot, used or not (0.16 ms and 0.5
+MiB of host memory for each GiB, here), so a 128 GiB disk mapped at boot
+cost 20 ms a start and 70 MB a VM. At boot it maps the image; when the
+kernel runs out of frames, it asks for more (`GROW`), doubling the disk
+(at least 64 MiB), and the VMM maps the new part as a slot of its own.
+
+A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
 bottom it touches (whole 2 MiB pages there made it 6).
 
@@ -72,25 +93,24 @@ page the first time the guest touches it.
 
 A process's address space (`Space`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and optionally a file and offset
-(for `mmap` of a file). A file's written pages are frames of its own
-(`fs::Data`), and mappings map those frames, as Linux's page cache does:
-a `MAP_SHARED` mapping maps them writable, in any process and across
-`fork`, so the mappings, `read`, and `write` see each other at once
-(mvnd's client and its daemon meet in a shared file; Go's linker writes
-its output so). Pages are allocated on first touch, in the page fault
-handler:
+(for `mmap` of a file). Mappings of a file map its pages on the disk, as
+Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
+any process and across `fork`, so the mappings, `read`, and `write` see
+each other at once (mvnd's client and its daemon meet in a shared file;
+Go's linker writes its output so). Pages are allocated on first touch, in
+the page fault handler:
 
 - anonymous: a zeroed frame;
-- a shared file mapping's: the file's frame for that page, made then if
-  the file has none (from the image's bytes);
-- a private file mapping's, read: the file's frame, or the image's own
-  frame if the page there is whole and page-aligned, mapped read-only (a
+- a shared file mapping's: the file's page, made then (zeroed) if the
+  file has none;
+- a private file mapping's, read: the file's page, mapped read-only (a
   write copies it);
-- any other file page: a copy of the data (the tail past the end of the
-  file reads as zero).
+- any other file page: a copy of the data (zeros past the end of the
+  file).
 
 Truncating a file frees its frames past the end, but a mapped one stays,
-zeroed, so that its mappings see the file if it grows again.
+zeroed, so that its mappings see the file if it grows again; an image
+page past the end is just no longer the file's (a known difference from Linux).
 
 `fork` shares every mapped page, read-only in both processes (but a
 shared mapping's, which stay writable), with one TLB flush; a write

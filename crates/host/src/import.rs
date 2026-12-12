@@ -233,12 +233,15 @@ mod tests {
         // A hard link is the same inode, with two names.
         let (bb, sh) = (img.child(&bin, b"busybox").unwrap(), img.child(&bin, b"sh").unwrap());
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
-        // A file of a page or more starts on a page boundary.
-        let big = img.data(&img.child(&bin, b"big").unwrap());
-        assert_eq!(
-            (big.len(), (big.as_ptr() as usize - bytes.as_ptr() as usize) % 4096),
-            (5000, 0)
-        );
+        // Every file has pages of its own: it starts on a page boundary,
+        // and zeros follow it to the next one (the guest writes it there).
+        for (dir, name) in [(&bin, &b"big"[..]), (&bin, b"sh"), (&etc, b"passwd")] {
+            let data = img.data(&img.child(dir, name).unwrap());
+            let off = data.as_ptr() as usize - bytes.as_ptr() as usize;
+            let end = (off + data.len()).next_multiple_of(4096);
+            assert_eq!(off % 4096, 0, "{name:?} isn't page-aligned");
+            assert!(bytes[off + data.len()..end].iter().all(|&b| b == 0), "{name:?} shares a page");
+        }
         let ls = img.child(&bin, b"ls").unwrap();
         assert_eq!(ls.mode & S_IFMT, S_IFLNK);
         assert_eq!(img.data(&ls), b"busybox");

@@ -2,7 +2,7 @@
 //! they arrive, then, once the tree is final, names and the entries. Only
 //! metadata stays in memory. Contents later replaced or removed stay in the
 //! image, unreferenced (3% of python:3-slim), and so does the padding that
-//! page-aligns large files (another 3%).
+//! page-aligns every file (another 6%).
 
 use crate::{ENTRY, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -85,18 +85,9 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Write `data` out, for a file node.
     pub fn file(&mut self, mut data: impl Read) -> io::Result<Kind> {
-        // A file of a page or more starts on a page boundary, so that the
-        // kernel can map its pages in place; smaller ones stay packed.
-        let mut head = Vec::with_capacity(PAGE as usize);
-        (&mut data).take(PAGE).read_to_end(&mut head)?;
-        if head.len() as u64 == PAGE {
-            let pad = self.end.next_multiple_of(PAGE) - self.end;
-            io::copy(&mut io::repeat(0).take(pad), &mut self.out)?;
-            self.end += pad;
-        }
+        self.end = pad(&mut self.out, self.end)?;
         let off = self.end;
-        self.out.write_all(&head)?;
-        let len = head.len() as u64 + io::copy(&mut data, &mut self.out)?;
+        let len = io::copy(&mut data, &mut self.out)?;
         self.end += len;
         self.files += 1;
         Ok(Kind::File(Blob { off, len, id: self.files }))
@@ -194,7 +185,9 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Write names and the entries, fill in the header, and return `out`.
     pub fn finish(self) -> io::Result<W> {
-        let Builder { nodes, mut out, mut end, .. } = self;
+        let Builder { nodes, mut out, end, .. } = self;
+        // The last file's last page is its own too.
+        let mut end = pad(&mut out, end)?;
 
         // Lay out entries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since
@@ -271,6 +264,16 @@ impl<W: Write + Seek> Builder<W> {
 }
 
 /// Write `bytes` at `end`, unless already written; return their offset.
+/// Zeros from `end` to the next page boundary, where a file starts: each
+/// file's pages are its own, so the kernel maps them in place and writes
+/// the file there (the rest of its last page is zeros, as a file's page
+/// past its end must be).
+fn pad(out: &mut impl Write, end: u64) -> io::Result<u64> {
+    let to = end.next_multiple_of(PAGE);
+    io::copy(&mut io::repeat(0).take(to - end), out)?;
+    Ok(to)
+}
+
 fn push<'a>(
     stored: &mut HashMap<&'a [u8], u64>,
     out: &mut impl Write,

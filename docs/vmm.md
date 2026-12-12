@@ -1,14 +1,14 @@
 # The VMM: the boundary
 
 `crates/vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only, and one register through
+vCPU, guest RAM, a disk that starts as the image, and one register through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through that
 register. About 600 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the boot block, the run loop that answers the guest's calls, and `fork` |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and `fork` |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
 | `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets, and where they may reach |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets |
@@ -26,11 +26,13 @@ Before the guest starts, the host gives `Vm::new` the kernel binary
 the boot block (the image's length, the wall clock at boot, flags, argv,
 envp, and cwd), and the image. The image is the only host data the guest
 reads, by design: no host mounts or shared directories. A
-program's files are the image plus what it writes, all in guest memory, so
-nothing on the host changes under it and a fork of the VM forks its files.
+program's files are the image plus what it writes, on the VM's own disk
+(the image mapped private), so nothing on the host changes under it and
+a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `wl run -i`, and in a live environment, where stdin carries
-the commands), uses the network, and gives freed memory back.
+the commands), uses the network, gives freed memory back, and grows its
+disk.
 
 That is the VMM's whole interface: one MMIO register, `CALL`
 (`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
@@ -57,12 +59,13 @@ VMM (bounds checks keep it safe); what its programs choose (a socket's
 family, an address) is, as `network.md` says.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, guest RAM, and the image it maps. Everything else (the file
+the KVM VM, guest RAM, and the disk. Everything else (the file
 tree, processes, time, even `IO_BUF`) is in guest RAM, but for a run's
 host sockets (`Net`, which the `Host` holds). `Vm::run` turns the exits
 into calls on a `Host` (stdout, stderr, log, read, net): the terminal for
 `wl run`, a buffer in tests, a journal wrapping either. It answers
-`WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s methods; a
+`WRITE`, `READ`, `RELEASE`, `GROW`, and `EXIT` (`GROW` itself, the rest
+through the `Host`'s methods); a
 `NET_*` request goes whole to `Host::net`, which passes it to
 `Net::call`, so that a journal wrapping the `Host` records the answer. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
@@ -77,19 +80,24 @@ and read XCR0 with `xgetbv`, which numpy does at start-up.
 ## Memory map and boot
 
 Guest physical memory (`crates/abi`) is RAM at 0, MMIO at 256 GiB, and
-the image at 384 GiB, out of RAM's way. RAM is 8 GiB, of which the host
-allocates only what is touched, but KVM's bookkeeping for the memory
-slot grows with its size: 0.16 ms a GiB, so a start takes 6.0 ms, not
-4.9 ms with 1 GiB, which cargo builds outgrow. The kernel's frame lists
+the disk at 384 GiB, out of RAM's way. RAM is 2 GiB, of which the host
+allocates only what is touched, but KVM's bookkeeping for a memory slot
+grows with its size, used or not: 0.16 ms and 0.5 MiB of host memory a
+GiB (write tracking, which Ubuntu's kernels build in). Files aren't in
+RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
 take room for all of RAM, but the host backs only what they fill. Most
 of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
-image is a read-only memory slot: the VMM gets the image file mapped, so
-its pages load on first touch and VMs share them in the host's page
-cache.
+disk (`Mmap::disk`) is 128 GiB of host address space reserved for
+nothing, the image file mapped private over its start: its pages load on
+first touch, VMs share those they only read in the host's page cache,
+and the host copies one a VM writes, for it alone; a fork copies the
+disk as it does RAM. KVM has only what the kernel grew it to (`GROW`),
+a memory slot each time, which `Vm::fork`'s copy registers again
+(`memory.md`).
 
 The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
-and the first 512 GiB of physical memory (RAM, MMIO, the image) at
+and the first 512 GiB of physical memory (RAM, MMIO, the disk) at
 `DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the
 kernel's entry. The lower half of every address space belongs to the
 program.

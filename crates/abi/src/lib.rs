@@ -14,7 +14,9 @@
 //! 0x40_0000_0000  CALL: the one register. Writing the length (u64) of a
 //!                 request in IO_BUF asks the VMM for it; when the write
 //!                 completes, the answer is in IO_BUF
-//! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
+//! 0x60_0000_0000  DISK: the file system image (worldline-image), then
+//!                 room for files' new pages, DISK_SIZE bytes in all; the
+//!                 VM's own copy, written in place (docs/memory.md)
 //! ```
 //!
 //! The kernel runs in the higher half: it is linked at
@@ -34,6 +36,8 @@
 //!               at its end); data: the bytes
 //! RELEASE       data: free frames' addresses (u64s), which the host may
 //!               take back (they read as their old data or zero after)
+//! GROW          data: the disk's new end (u64, bytes from DISK, at most
+//!               DISK_SIZE), which the VMM maps from the old one on
 //! EXIT          handle: the program's exit code, or EXIT_PANIC if the
 //!               kernel panicked (after logging why); the VM is done
 //! NET_SOCKET    handle: the type (SOCK_STREAM or SOCK_DGRAM), data: the
@@ -100,7 +104,7 @@ pub struct Boot {
 pub const IO_BUF: u64 = 0x1c_0000;
 pub const IO_BUF_SIZE: usize = 64 << 10;
 
-/// The register and the image sit far above RAM (256 and 384 GiB),
+/// The register and the disk sit far above RAM (256 and 384 GiB),
 /// within the kernel's 512 GiB direct map, so RAM can grow.
 pub const CALL: u64 = 0x40_0000_0000;
 
@@ -115,6 +119,7 @@ pub const WRITE: u32 = 8;
 pub const READ: u32 = 9;
 pub const RELEASE: u32 = 10;
 pub const EXIT: u32 = 11;
+pub const GROW: u32 = 12;
 /// WRITE's streams: the program's fds 1 and 2, and kernel messages.
 pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
@@ -152,7 +157,9 @@ pub fn write_head<T>(buf: &mut [u8], head: T) {
 /// Room for a sockaddr_in6, the largest internet address.
 pub const NET_ADDR_SIZE: usize = 28;
 
-pub const IMAGE: u64 = 0x60_0000_0000;
+pub const DISK: u64 = 0x60_0000_0000;
+/// To the end of the 512 GiB the kernel's direct map covers.
+pub const DISK_SIZE: u64 = 128 << 30;
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
 /// the vCPU in them, and the kernel's GDT has them.

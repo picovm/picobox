@@ -233,9 +233,9 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             arch::map(space.pml4, page, frame, v.prot);
             return true;
         }
-        // A read maps the file's frame or image page in place, read-only;
+        // A read maps the file's page in place, read-only;
         // a write faults and copies it.
-        if !write && let Some(frame) = data.mappable(at / PAGE) {
+        if !write && let Some(frame) = data.page(at / PAGE) {
             frame::share(frame);
             arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
             return true;

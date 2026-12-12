@@ -1,5 +1,6 @@
-//! Our read-only image format: a container image's file system, flattened
-//! once on the host (`wl pull`) and read in place by the guest kernel.
+//! Our image format: a container image's file system, flattened once on
+//! the host (`wl pull`) and used in place by the guest kernel, each VM in
+//! its own copy (the host's file is never written).
 //! The format is the contract between the two, so writer and reader live
 //! here together.
 //!
@@ -14,9 +15,10 @@
 //! (crates/host/src/store.rs), and only this build writes and reads it.
 //!
 //! The entries come last so that a writer can stream file data out as
-//! layers are read and add the entries once the tree is final. The data of
-//! a file of 4096 bytes or more starts at a multiple of 4096, so that its
-//! pages can be mapped in place.
+//! layers are read and add the entries once the tree is final. Each file's
+//! data starts at a multiple of 4096 and has its pages to itself (zeros
+//! after it to the next page), so that the kernel can map them in place and
+//! write the file there.
 //!
 //! Entry fields (little-endian): mode (type and permissions), uid, gid,
 //! parent index, name offset and length, link count, mtime, size, `off`,

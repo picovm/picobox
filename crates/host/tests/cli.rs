@@ -131,8 +131,9 @@ fn a_stuck_command_is_killed() {
 
 /// Out of memory (`-m 128m`), a program that wants more is killed (137),
 /// whether it or the kernel (a read into its memory) touches the page,
-/// as Docker's OOM killer does, and a file that can't grow gets ENOSPC, as
-/// a full tmpfs answers: not a kernel panic.
+/// as Docker's OOM killer does: not a kernel panic. Files aren't in that
+/// memory (they are on the disk), so one larger than it fits, as under
+/// Docker's `-m`.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -156,8 +157,8 @@ fn out_of_memory() {
     let read =
         "import mmap; open('/dev/zero', 'rb', buffering=0).readinto(mmap.mmap(-1, 200 << 20))";
     assert_eq!(run(read), (Some(137), String::new()));
-    let fill = "import errno\nf = open('/tmp/f', 'wb')\ntry:\n    for i in range(300): f.write(b'x' * (1 << 20)); f.flush()\nexcept OSError as e: print(errno.errorcode[e.errno])";
-    assert_eq!(run(fill), (Some(0), "ENOSPC\n".into()));
+    let fill = "import os\nf = open('/tmp/f', 'wb')\nfor i in range(300): f.write(b'x' * (1 << 20))\nf.close()\nprint(os.path.getsize('/tmp/f') >> 20)";
+    assert_eq!(run(fill), (Some(0), "300\n".into()));
     // The VM goes on after a big process is killed: its frames, freed at
     // once, fit the kernel's list of free frames (over 4 GiB of them, a
     // list grown on the heap needed more than the reserve), and go back to

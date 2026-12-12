@@ -22,6 +22,6 @@ const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
 
 /// A fresh VM, with our kernel, to do `run` on `image`; the kernel sends its
 /// log if `log`.
-pub fn boot<'a>(image: &'a Mmap, run: &Run, log: bool) -> Result<Vm<'a>, Box<dyn Error>> {
+pub fn boot(image: &Mmap, run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, image, run, log)
 }

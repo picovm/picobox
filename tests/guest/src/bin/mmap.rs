@@ -183,17 +183,24 @@ fn main() -> u64 {
     guest::println!("written back: {back:?}");
 
     // A shared mapping of a file from the image: a write through it is in
-    // the file. Cut to nothing and grown again, the mapping reads zeros;
-    // unlinked, it still takes writes.
+    // the file; unlinked, it still takes writes. One of a file the run
+    // made, cut to nothing and grown again, reads zeros (one of a file from
+    // the image keeps its pages).
     let fd = guest::open(c"data/hello.txt", O_RDWR) as u64;
     let p = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, fd, 0) as *mut u8;
     unsafe { p.write_volatile(b'J') };
     let mut hello = [0u8; 5];
     guest::syscall4(__NR_pread64, fd, hello.as_mut_ptr() as u64, 5, 0);
     guest::println!("image file, shared: {:?}", core::str::from_utf8(&hello));
-    guest::syscall3(__NR_ftruncate, fd, 0, 0);
-    guest::syscall3(__NR_ftruncate, fd, 4096, 0);
-    guest::println!("cut and grown, mapped: {}", unsafe { p.read_volatile() });
+    let cut = c"data/cut".as_ptr() as u64;
+    let flags = (O_RDWR | O_CREAT) as u64;
+    let made = guest::syscall4(__NR_openat, AT_FDCWD as u64, cut, flags, 0o644) as u64;
+    guest::write(made, &[1; 4096]);
+    let q = guest::syscall6(__NR_mmap, 0, 4096, shared, MAP_SHARED as u64, made, 0) as *mut u8;
+    unsafe { q.write_volatile(3) };
+    guest::syscall3(__NR_ftruncate, made, 0, 0);
+    guest::syscall3(__NR_ftruncate, made, 4096, 0);
+    guest::println!("cut and grown, mapped: {}", unsafe { q.read_volatile() });
     let at = AT_FDCWD as u64;
     guest::syscall3(__NR_unlinkat, at, c"data/hello.txt".as_ptr() as u64, 0);
     unsafe { p.add(1).write_volatile(1) };

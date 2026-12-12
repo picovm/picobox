@@ -81,7 +81,7 @@ line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
 program is gone), and loads it: each segment is mapped
 from the file with its protections, like `mmap` (pages load on first touch,
-in place when the file has the page: its frame, or a whole image page), with the rest of its last file
+in place: the file's page on the disk), with the rest of its last file
 page zeroed when `.bss` starts there; segments sharing a page are not
 supported. If it names an interpreter (`PT_INTERP`, the image's own
 `ld.so`), that is loaded too and runs first, doing the dynamic linking with

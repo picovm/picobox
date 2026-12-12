@@ -15,15 +15,17 @@ use std::sync::{Mutex, OnceLock};
 use worldline_image::{Builder, Node};
 use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 
-/// How much of `vm`'s guest RAM the host holds now and can't take back, in
-/// bytes: resident, less what was freed lazily. RAM is several mappings
-/// (huge pages or not): all of them count.
+/// How much of `vm`'s guest RAM and disk the host holds now and can't take
+/// back, in bytes: its own pages (anonymous: not the image's pages in the
+/// page cache, shared, but its copies of those it wrote), less what was
+/// freed lazily. Each is several mappings (huge pages or not, the image or
+/// not): all of them count.
 pub fn resident(vm: &Vm) -> usize {
     let mut kb = 0;
     for line in ram_smaps(vm).lines() {
         let mut fields = line.split_whitespace();
         match (fields.next(), fields.next().map(|v| v.parse::<usize>())) {
-            (Some("Rss:"), Some(Ok(v))) => kb += v,
+            (Some("Anonymous:"), Some(Ok(v))) => kb += v,
             (Some("LazyFree:"), Some(Ok(v))) => kb -= v,
             _ => {}
         }
@@ -31,18 +33,18 @@ pub fn resident(vm: &Vm) -> usize {
     kb << 10
 }
 
-/// /proc/self/smaps' lines for `vm`'s guest RAM: each of its mappings, and
-/// what the host holds of it.
+/// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
+/// mappings, and what the host holds of it.
 pub fn ram_smaps(vm: &Vm) -> String {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let ram = vm.ram();
+    let memory = vm.memory();
     let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
     let mut out = String::new();
     let mut inside = false;
     for line in smaps.lines() {
         let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
         if let Some((from, to)) = range.filter(|(f, _)| f.chars().all(|c| c.is_ascii_hexdigit())) {
-            inside = parse(from) < ram.end && parse(to) > ram.start;
+            inside = memory.iter().any(|m| parse(from) < m.end && parse(to) > m.start);
         }
         if inside {
             out += line;
@@ -201,7 +203,7 @@ impl Host for Captured {
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
-pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm<'a> {
+pub fn boot(image: &Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
     let run = Run {
         cmd: strings(cmd),

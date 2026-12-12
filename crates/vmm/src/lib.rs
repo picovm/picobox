@@ -1,6 +1,6 @@
-//! Minimal KVM VMM (x86-64). Maps a file system image read-only into the
-//! guest, copies the kernel it is given and the command into guest RAM,
-//! and starts the kernel, which does everything else. The memory map and
+//! Minimal KVM VMM (x86-64). Maps guest RAM and a disk (the file system
+//! image, mapped private) into the guest, copies the kernel it is given
+//! and the command into guest RAM, and starts the kernel, which does everything else. The memory map and
 //! the one register's requests are defined in `worldline-abi`; arch.rs
 //! sets up the vCPU.
 
@@ -9,13 +9,14 @@ use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE,
-    KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, REQUEST_HEAD, Request,
-    STDERR, STDOUT, WRITE, read_head, write_head,
+    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, GROW, IO_BUF,
+    IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, REQUEST_HEAD,
+    Request, STDERR, STDOUT, WRITE, read_head, write_head,
 };
 
 mod arch;
@@ -23,9 +24,10 @@ mod net;
 
 /// RAM unless a run asks for another size (`wl run -m`; `Vm::new` takes
 /// any). The host allocates only what the guest touches, but registering
-/// memory with KVM takes time in proportion to its size (about 0.16 ms a
-/// GiB). Large cargo builds need more than 1 GiB; Docker sets no limit.
-pub const RAM_SIZE: u64 = 8 << 30;
+/// memory with KVM costs in proportion to its size (about 0.16 ms and 0.5
+/// MiB of host memory a GiB). Files aren't in it (they are on the disk):
+/// SWE-bench Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
+pub const RAM_SIZE: u64 = 2 << 30;
 
 pub use net::{Net, Reach, socket_addr};
 
@@ -94,6 +96,8 @@ pub enum Exit {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
+    /// An image's file, which each VM maps again as its disk.
+    file: Option<File>,
 }
 
 // An image is mapped read-only, so VMs on several threads can share it.
@@ -117,13 +121,35 @@ impl Mmap {
         Ok(m)
     }
 
-    /// An image file, read-only, rounded up to whole pages. The guest reads
-    /// it in place: pages load on first touch, and VMs running the same
-    /// image share them in the host's page cache.
+    /// An image file, read-only, rounded up to whole pages.
     pub fn image(path: &Path) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
-        Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())
+        let mut m = Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
+        m.file = Some(file);
+        Ok(m)
+    }
+
+    /// A VM's disk: its own copy of `image`, then zeros, DISK_SIZE in all.
+    /// The image is mapped private, so its pages load on first touch, VMs
+    /// running it share those they only read in the host's page cache, and
+    /// the host copies one when the guest first writes it; fork copies the
+    /// disk as it does RAM. Untouched, the rest costs nothing here; the
+    /// guest has only what it grew it to (`Vm::disk_ends`).
+    fn disk(image: &Mmap) -> io::Result<Self> {
+        if image.len > DISK_SIZE as usize {
+            return Err(io::Error::other("the image is larger than the disk"));
+        }
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let disk = Self::new(DISK_SIZE as usize, prot, flags, -1)?;
+        let fd = image.file.as_ref().unwrap().as_raw_fd();
+        let at = disk.ptr.cast();
+        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
+        if unsafe { libc::mmap(at, image.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(disk)
     }
 
     fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
@@ -132,7 +158,7 @@ impl Mmap {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Mmap { ptr: ptr as *mut u8, len })
+        Ok(Mmap { ptr: ptr as *mut u8, len, file: None })
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
@@ -153,31 +179,30 @@ impl Drop for Mmap {
     }
 }
 
-/// A VM: guest RAM, the image mapped read-only, and one vCPU. With no
-/// devices or interrupts, this and guest RAM are all of its state (but for
-/// a run's host sockets, which its `Host` holds).
-pub struct Vm<'a> {
+/// A VM: guest RAM, its disk, and one vCPU. With no devices or
+/// interrupts, this and its memory are all of its state (but for a run's
+/// host sockets, which its `Host` holds).
+pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
     /// Kept open: the vCPU belongs to it.
-    _vm: VmFd,
+    vm: VmFd,
     ram: Mmap,
-    /// The VM must not outlive the image it maps.
-    image: &'a Mmap,
+    disk: Mmap,
+    /// Where the disk's memory slots start and end: 0, the image's end,
+    /// then one more for each time the guest grew it (GROW). KVM keeps 2
+    /// bytes for each page of a slot, used or not (0.16 ms and 0.5 MiB a
+    /// GiB, here), so the disk is as large as files have needed.
+    disk_ends: Vec<u64>,
     /// Paused at a read of stdin of at most this many bytes.
     paused: Option<usize>,
 }
 
-impl<'a> Vm<'a> {
+impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
     /// `run` on the file system `image` (worldline-image format), and send
     /// its log (`Host::log`) if `log`.
-    pub fn new(
-        kernel: &[u8],
-        image: &'a Mmap,
-        run: &Run,
-        log: bool,
-    ) -> Result<Self, Box<dyn Error>> {
+    pub fn new(kernel: &[u8], image: &Mmap, run: &Run, log: bool) -> Result<Self, Box<dyn Error>> {
         let memory = run.memory;
         if !(64 << 20..=CALL).contains(&memory) {
             return Err("a VM's memory is 64 MiB to 256 GiB (MMIO is above)".into());
@@ -205,15 +230,17 @@ impl<'a> Vm<'a> {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let (kvm, vm) = kvm_vm(&ram, image)?;
+        let disk = Mmap::disk(image)?;
+        let disk_ends = vec![0, image.len as u64];
+        let (kvm, vm) = kvm_vm(&ram, &disk, &disk_ends)?;
         let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, ram, image, paused: None })
+        Ok(Vm { vcpu, vm, ram, disk, disk_ends, paused: None })
     }
 
-    /// Where guest RAM is in this process, for measuring what the host
-    /// holds of it.
-    pub fn ram(&self) -> std::ops::Range<usize> {
-        self.ram.ptr as usize..self.ram.ptr as usize + self.ram.len
+    /// Where guest RAM and the disk are in this process, for measuring what
+    /// the host holds of them.
+    pub fn memory(&self) -> [std::ops::Range<usize>; 2] {
+        [&self.ram, &self.disk].map(|m| m.ptr as usize..m.ptr as usize + m.len)
     }
 
     /// A copy of this paused VM in a new process: `fork` returns true
@@ -227,9 +254,9 @@ impl<'a> Vm<'a> {
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error().into()),
             0 => {
-                let (kvm, vm) = kvm_vm(&self.ram, self.image)?;
+                let (kvm, vm) = kvm_vm(&self.ram, &self.disk, &self.disk_ends)?;
                 self.vcpu = arch::restore(&kvm, &vm, &state)?;
-                self._vm = vm;
+                self.vm = vm;
                 Ok(true)
             }
             _ => Ok(false),
@@ -264,7 +291,17 @@ impl<'a> Vm<'a> {
                         }
                         (RELEASE, _) => {
                             let frames = data.as_chunks::<8>().0.iter();
-                            release(frames.map(|f| u64::from_le_bytes(*f)).collect(), &self.ram);
+                            let frames = frames.map(|f| u64::from_le_bytes(*f)).collect();
+                            release(frames, &self.ram, &self.disk);
+                        }
+                        (GROW, _) => {
+                            let end: u64 = read_head(data);
+                            let start = *self.disk_ends.last().unwrap();
+                            // Past the disk, the slot would map the VMM's own memory.
+                            assert!(start < end && end <= self.disk.len as u64);
+                            let slot = self.disk_ends.len() as u32;
+                            map(&self.vm, slot, DISK + start, &self.disk, start..end)?;
+                            self.disk_ends.push(end);
                         }
                         (EXIT, EXIT_PANIC) => return Ok(Exit::KernelPanic),
                         (EXIT, code) => return Ok(Exit::Code(code as u8)),
@@ -303,36 +340,43 @@ impl<'a> Vm<'a> {
     }
 }
 
-/// Give the host back the guest's free `frames` (from the guest: only
-/// page-aligned ones in RAM count), a run of adjacent ones at a time,
+/// Give the host back the guest's free `frames`, in RAM or on its disk
+/// (from the guest: only page-aligned ones in them count), a run of
+/// adjacent ones at a time,
 /// lazily: the host takes them when it is short of memory, and until then
 /// the guest's next use costs no fault-in. What they read after is the old
 /// data or zeros, so the guest zeroes a frame it reuses.
-fn release(mut frames: Vec<u64>, ram: &Mmap) {
-    frames.retain(|&f| f % PAGE_SIZE == 0 && f < ram.len as u64);
+fn release(mut frames: Vec<u64>, ram: &Mmap, disk: &Mmap) {
     frames.sort_unstable();
-    let mut runs = frames.chunk_by(|a, b| b - a == PAGE_SIZE);
-    for run in &mut runs {
-        let addr = unsafe { ram.ptr.add(run[0] as usize) };
-        unsafe { libc::madvise(addr.cast(), run.len() * PAGE_SIZE as usize, libc::MADV_FREE) };
+    for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE) {
+        let (memory, at) = if run[0] < DISK { (ram, run[0]) } else { (disk, run[0] - DISK) };
+        let len = run.len() * PAGE_SIZE as usize;
+        if at % PAGE_SIZE == 0 && at as usize + len <= memory.len {
+            let addr = unsafe { memory.ptr.add(at as usize) };
+            unsafe { libc::madvise(addr.cast(), len, libc::MADV_FREE) };
+        }
     }
 }
 
-/// A KVM VM with `ram` and `image` in its memory.
-fn kvm_vm(ram: &Mmap, image: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
+/// A KVM VM with `ram` and the disk to `disk_ends` in its memory.
+fn kvm_vm(ram: &Mmap, disk: &Mmap, disk_ends: &[u64]) -> Result<(Kvm, VmFd), Box<dyn Error>> {
     let kvm = Kvm::new()?;
     let vm = kvm.create_vm()?;
-    let region = |slot, guest_phys_addr, memory_size, userspace_addr, flags| {
-        let r = kvm_userspace_memory_region {
-            slot,
-            flags,
-            guest_phys_addr,
-            memory_size,
-            userspace_addr,
-        };
-        unsafe { vm.set_user_memory_region(r) }
-    };
-    region(0, 0, ram.len as u64, ram.ptr as u64, 0)?;
-    region(1, IMAGE, image.len() as u64, image.as_ptr() as u64, KVM_MEM_READONLY)?;
+    map(&vm, 0, 0, ram, 0..ram.len as u64)?;
+    for (slot, ends) in (1..).zip(disk_ends.windows(2)) {
+        map(&vm, slot, DISK + ends[0], disk, ends[0]..ends[1])?;
+    }
     Ok((kvm, vm))
+}
+
+/// Map `bytes` of `memory` into `vm` at `at`, as memory slot `slot`.
+fn map(vm: &VmFd, slot: u32, at: u64, memory: &Mmap, bytes: Range<u64>) -> io::Result<()> {
+    let region = kvm_userspace_memory_region {
+        slot,
+        flags: 0,
+        guest_phys_addr: at,
+        memory_size: bytes.end - bytes.start,
+        userspace_addr: memory.ptr as u64 + bytes.start,
+    };
+    unsafe { vm.set_user_memory_region(region) }.map_err(io::Error::from)
 }

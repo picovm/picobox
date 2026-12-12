@@ -170,7 +170,8 @@ Peak memory (MB, all a run starts, in a cgroup of its own; the least in bold):
 <!-- /benchmark macro -->
 
 `wl`'s memory includes its own kernel and the VM (about 5 MB) and the
-files a run writes (in memory, as in a tmpfs).
+files a run writes (on its disk, in memory: the host copies an image's
+page when it is written).
 
 Kernel operations (the benchmarks), each many times in a tiny static
 program (`tests/guest/src/bin/ops.rs`), in `wl` and natively on this host,
@@ -225,8 +226,8 @@ host faulting pages in.
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
-`-m <size>` (RAM: `512m`, `2g`; 8 GiB without; out of it, a process is
-killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
+`-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
+of it, a process is killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `wl run --log` (and `wl replay --log`) shows the kernel's log, among it
@@ -248,8 +249,9 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
   boundary is also what the journal records: the answers that came in,
   not the guest's syscalls.
 - **The file system is memory.** An image is flattened once into a
-  read-only format the guest maps in place, shared between VMs; writes
-  live in the VM's memory, so fork covers files too.
+  format each VM maps privately as its disk, shared between VMs until
+  one writes a page; writes live in the VM's memory, so fork covers
+  files too.
 - **Cooperative scheduling and virtual time.** Threads switch only at
   syscalls, which are deterministic points; time advances as the program
   reads it and jumps when everything waits.
@@ -265,7 +267,7 @@ the related work.
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~4,900 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~70 |
-| `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~300 |
+| `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~1,800 |
 | `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, live environments, forks, memory, the store's concurrent pulls, the docs' and the core's size checks | ~3,100 |
 
