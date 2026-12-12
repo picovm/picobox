@@ -28,8 +28,8 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 
 `pbox run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (its size held by
-`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is one
-hypercall: bytes on numbered channels, by nine synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
+`tests/repo/size.rs`), behind a VMM whose whole interface to the guest is nine
+hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of them, its events, replays the run
@@ -59,12 +59,12 @@ server to init as they are. The kernel's console, on CONSOLE, is output alone.
 
 Most of what Picobox does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
-everything else crosses one hypercall.** Processes, files, sockets'
+everything else crosses nine hypercalls.** Processes, files, sockets'
 guest side, the clock: all live in guest memory, in our kernel's data
 structures. So:
 
 - **Determinism** needs only that the kernel be deterministic and that
-  what comes in through the hypercall be recorded: there is nothing else.
+  what comes in through the hypercalls be recorded: there is nothing else.
   `tests/features/images.rs`'s `two_runs_are_the_same` checks it on a Python
   program printing what differs between two runs under Linux (clocks,
   randomness, hash seeds, addresses, temporary names, directory order,
@@ -76,8 +76,8 @@ structures. So:
 - **Fork** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
   without being named.
-- **The security boundary** is that hypercall: the VMM responds to its nine
-  calls and no other exit, reads each request only as abi's `decode`
+- **The security boundary** is those hypercalls: the VMM responds to the nine
+  and no other exit, reads each request only as abi's `decode`
   makes it a `Hypercall` (refusing any the kernel never makes), bounds
   every number the guest gives before it addresses host memory, and
   makes only internet sockets (every address a request names is an
@@ -390,7 +390,7 @@ loopback address (none with `--no-publish`).
 
 | Document | What | Code |
 |---|---|---|
-| `vmm.md` | the boundary: one hypercall and its nine calls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox-host/src/respond.rs` |
+| `vmm.md` | the boundary: the nine hypercalls, memory map, boot, what the profiler and the trace read | `picobox-vmm`, `picobox-abi`, `picobox-host/src/respond.rs` |
 | `kernel.md` | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs`, `paging.rs` |
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |

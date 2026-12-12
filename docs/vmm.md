@@ -1,8 +1,8 @@
 # The VMM: the boundary
 
 `picobox-vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, the image mapped read-only after it, and one hypercall
-through which the guest asks the host for anything. It is the security
+vCPU, guest RAM, the image mapped read-only after it, and nine hypercalls,
+each a write to one I/O port, through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall, the first of the three interfaces (`design.md`): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
@@ -59,7 +59,7 @@ At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `pbox run -i`, and in a live environment, where stdin carries
 the commands; the host responds with the end at once for a run with none), uses the network, and gives freed memory back.
 
-That is the VMM's whole interface: one hypercall, an `out` to the I/O
+That is the VMM's whole interface: nine hypercalls, each an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `Shared` at
 `HYPERCALL_AREA`'s start in guest RAM, is a request area (a `Request`
 head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
