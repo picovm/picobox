@@ -329,7 +329,10 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
 /// thread that yielded with nothing else runnable waits like this too, so
 /// spinning on sched_yield lets a sleeper wake. Out of line (it has two
 /// callers), so the exit path's common case needs none of its frame:
-/// inlined there, the frame cost every syscall 16 instructions.
+/// inlined there, the frame cost every syscall 16 instructions. Never
+/// inlined, not left to LLVM: the trace (host's trace.rs) probes its first
+/// instruction to see each switch, and an inlined copy has none.
+#[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
     let (tasks, sched) = (TASKS.get(), SCHED.get());
     fire_alarms();

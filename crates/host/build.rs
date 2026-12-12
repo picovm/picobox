@@ -43,7 +43,9 @@ fn main() {
     }
     std::fs::write(elf.with_extension("bin"), flat).unwrap();
     // Where the kernel's trace probes (src/trace.rs): the addresses of
-    // symbols, found by the end of their mangled names.
+    // symbols, found by their whole v0-mangled name, `_RNv`, the path's
+    // tags and the crate's hash (letters and digits), then the path in the
+    // kernel crate; a static's may have a `.0` after.
     let symtab = headers.iter().find(|s| s.sh_type == SHT_SYMTAB).unwrap();
     let names = &image[headers[symtab.sh_link as usize].sh_offset as usize..];
     let symbols: Vec<(&[u8], u64)> = (0..symtab.sh_size / size_of::<elf64_sym>() as u64)
@@ -52,21 +54,28 @@ fn main() {
         .map(|s| (&names[s.st_name as usize..], s.st_value))
         .map(|(name, addr)| (&name[..name.iter().position(|&b| b == 0).unwrap()], addr))
         .collect();
-    let symbol = |end: &str| {
-        let ends = |name: &[u8]| name.strip_suffix(b".0").unwrap_or(name).ends_with(end.as_bytes());
-        symbols.iter().find(|(name, _)| ends(name))
+    let symbol = |path: &str| {
+        let path = format!("_14kernook_kernel{path}");
+        let is = |name: &[u8]| {
+            let name = name.strip_suffix(b".0").unwrap_or(name);
+            let head = name.strip_suffix(path.as_bytes()).and_then(|h| h.strip_prefix(b"_RNv"));
+            head.is_some_and(|head| head.iter().all(u8::is_ascii_alphanumeric))
+        };
+        symbols.iter().find(|(name, _)| is(name))
     };
-    for (env, end) in [
+    for (env, path) in [
         ("HANDLE_SYSCALL", "14handle_syscall"),
-        ("MONOTONIC_NS", "12MONOTONIC_NS"),
-        ("TASKS", "5TASKS"),
-        ("RESCHEDULE", "10reschedule"),
+        ("MONOTONIC_NS", "4time12MONOTONIC_NS"),
+        ("TASKS", "4proc5TASKS"),
+        ("RESCHEDULE", "5sched10reschedule"),
     ] {
-        println!("cargo:rustc-env=KERNOOK_{env}={}", symbol(end).unwrap().1);
+        println!("cargo:rustc-env=KERNOOK_{env}={}", symbol(path).unwrap().1);
     }
     // The debug counters, where a debug kernel has them.
-    for (env, end) in [("FRAMES_TAKEN", "12FRAMES_TAKEN"), ("HEAP_ALLOCS", "11HEAP_ALLOCS")] {
-        if let Some((_, addr)) = symbol(end) {
+    for (env, path) in
+        [("FRAMES_TAKEN", "5frame12FRAMES_TAKEN"), ("HEAP_ALLOCS", "5frame11HEAP_ALLOCS")]
+    {
+        if let Some((_, addr)) = symbol(path) {
             println!("cargo:rustc-env=KERNOOK_{env}={addr}");
         }
     }
