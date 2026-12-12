@@ -11,7 +11,6 @@
 
 use crate::fd;
 use crate::file::{OpenFile, Target};
-use crate::fs::{self, Kind};
 use crate::{BLOCK, Result, mm, net, sched, signal, time, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
@@ -136,13 +135,13 @@ struct Interest {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let inode = fs::new_inode(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
-    fd::install_target(Target::File(inode), O_RDWR, flags as u32 & EPOLL_CLOEXEC)
+    let epoll = Target::Epoll(Epoll(Default::default()));
+    fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 fn interests(epfd: u64) -> Result<Interests> {
-    match &fd::get(epfd)?.borrow().inode().ok_or(EINVAL)?.borrow().kind {
-        Kind::Epoll(Epoll(map)) => Ok(map.clone()),
+    match &fd::get(epfd)?.borrow().target {
+        Target::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
 }

@@ -155,10 +155,10 @@ absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file is of a `Target`: a file of
 the tree (its inode), or an object no path names, which has no inode,
-no record, and no inode number (an eventfd; a later change moves the
+no record, and no inode number (an eventfd, an epoll; a later change moves the
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): an eventfd
-`S_IFREG` 0600, one name, no size, time 0, and one number for them all
+or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's.
 An open file's operations (`OpenFile`'s
@@ -316,7 +316,7 @@ is fd N's file itself, not its path walked (a pipe's end is the same
 end: bash's `<(...)` hands a pipe on as `/dev/fd/N`), and `/dev/fd`,
 `/dev/stdin`, `/dev/stdout`, and `/dev/stderr` are links into it. An
 object's is an inode made for the walk (`fs::object_inode`), whose stat
-is the object's fstat; an eventfd's doesn't open (`EACCES`, as Linux's
+is the object's fstat; an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
 anonymous inode).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a

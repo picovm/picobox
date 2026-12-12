@@ -464,7 +464,16 @@ fn main() -> u64 {
     // (futimens isn't asked: the host's, not root, fails EACCES first.)
     println!("its link anon_inode: {anon}; its /dev/fd opens {opened}");
     println!("its fchmod {fchmod}, fchown {fchown}");
-    for fd in [eventfd, other, dup] {
+    // An epoll's is the same anonymous inode's, as Linux's.
+    let epoll = guest::syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let link = fd_link(epoll as i64, &mut target).starts_with(b"anon_inode:");
+    let opened = guest::open(guest::path!("/dev/fd/{epoll}").cstr(), O_RDONLY);
+    let fchmod = guest::syscall3(__NR_fchmod, epoll, 0o644, 0);
+    println!(
+        "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd opens {opened}, fchmod {fchmod}",
+        id(epoll) == id(eventfd)
+    );
+    for fd in [eventfd, other, dup, epoll] {
         guest::close(fd);
     }
     // From the fd directory itself; its "." is a directory, no link.

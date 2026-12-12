@@ -13,7 +13,7 @@
 
 use crate::fd::{self, install};
 use crate::fs::{self, InodeRef, Kind, Pages, Walk, path_at};
-use crate::poll::EventFd;
+use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
 use crate::pseudo::{self, ProcFile};
 use crate::pty::End;
@@ -46,6 +46,7 @@ pub struct OpenFile {
 pub enum Target {
     File(InodeRef),
     EventFd(EventFd),
+    Epoll(Epoll),
 }
 
 impl OpenFile {
@@ -70,8 +71,8 @@ impl OpenFile {
 
     /// An object's number and record, as its fstat says them, made from its
     /// kind as Linux's anonymous inode answers: one number for every
-    /// eventfd (Linux's one inode for them all), past any tree file's; one
-    /// name, no size, time 0.
+    /// eventfd and epoll (Linux's one inode for them all), past any tree
+    /// file's; one name, no size, time 0.
     pub fn object_record(&self) -> (u64, Dinode) {
         (u64::MAX, Dinode { mode: S_IFREG | 0o600, nlink: 1, ..Dinode::default() })
     }
@@ -98,6 +99,7 @@ impl OpenFile {
         let file = match &self.target {
             Target::File(file) => file,
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
+            Target::Epoll(_) => return Err(EINVAL),
         };
         make_maps(file)?;
         let mut inode = file.borrow_mut();
@@ -112,7 +114,6 @@ impl OpenFile {
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
-            Kind::Epoll(_) => return Err(EINVAL),
             // A directory, /proc's too (the other kinds open as another).
             _ => return Err(EISDIR),
         };
@@ -129,6 +130,7 @@ impl OpenFile {
         let file = match &self.target {
             Target::File(file) => file,
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, off)),
+            Target::Epoll(_) => return Err(EINVAL),
         };
         let mut inode = file.borrow_mut();
         let n = match &mut inode.kind {
@@ -147,7 +149,7 @@ impl OpenFile {
             }
             Kind::Pty(end) => end.write(bytes, nonblock)? as u64,
             Kind::Socket(socket) => socket::send(socket, nonblock, bytes, &[], Vec::new(), 0)?,
-            // An epoll fd's (a directory isn't opened to write).
+            // A directory isn't opened to write; a symlink with O_PATH.
             _ => return Err(EINVAL),
         };
         Ok((n, off))
@@ -167,6 +169,7 @@ impl OpenFile {
                 _ => ((true, true), 0),
             },
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
+            Target::Epoll(_) => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
