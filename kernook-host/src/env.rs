@@ -456,9 +456,9 @@ pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
 }
 
 /// `nook run -d --addr`'s address held for one environment: in 127/8,
-/// not in 127.0.0.0/24 (127.0.0.1, where connects to a guest's own
-/// loopback go and the host's services are, and systemd-resolved's
-/// 127.0.0.53), and no other live environment's. A UDP socket bound at
+/// not in 127.0.0.0/24 (127.0.0.1, where the host's services are, a
+/// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
+/// environment's. A UDP socket bound at
 /// its port 65535 holds it (a guest's listeners are TCP), freed when the
 /// environment's process ends.
 pub fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {

@@ -1272,7 +1272,8 @@ fn journals_and_checkpoints_are_private() {
 /// host only at the address `nook run -d --addr` gave it, none without one
 /// (benchmark runs isolated); two on one port at different addresses each
 /// reach only their own, and a connect to localhost with no listener inside
-/// goes to the host's 127.0.0.1, never another's. An address outside 127/8,
+/// is refused there, never another's, nor is another's reached through the
+/// gateway (the host's 127.0.0.1 alone). An address outside 127/8,
 /// in 127.0.0.0/24, or another live environment's is refused.
 #[test]
 fn inbound_only_at_an_environments_own_addr() {
@@ -1338,7 +1339,7 @@ while True:
     );
     let reach = format!(
         "import socket
-for at in ('127.0.0.1', '{b_at}'):
+for at in ('127.0.0.1', '{b_at}', '172.17.0.1'):
     try: print(socket.create_connection((at, {port}), timeout=5).recv(100))
     except OSError as e: print(type(e).__name__)"
     );
@@ -1353,6 +1354,6 @@ for at in ('127.0.0.1', '{b_at}'):
     assert_eq!(refused, [(false, true); 4]);
     assert_eq!(inside.trim(), none);
     assert_eq!(at_localhost, "connection refused");
-    assert_eq!(from_a, "ConnectionRefusedError\nConnectionRefusedError\n");
+    assert_eq!(from_a, "ConnectionRefusedError\n".repeat(3));
     assert_eq!((at_a, at_b), (a, b));
 }

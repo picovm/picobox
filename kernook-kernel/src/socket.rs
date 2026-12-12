@@ -29,7 +29,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Range;
 use kernook_abi::*;
 use linux_raw_sys::errno::*;
@@ -294,8 +294,8 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 
 /// Connecting inside the guest is done at once, to a listener's queue;
 /// outside, the VMM connects (`Outbound::connect`). A stream to our own
-/// address with no listener on the port goes to the VMM too, so to the
-/// host's.
+/// address with no listener on the port is refused: the guest's loopback
+/// is its own, as a container's (the host is at the gateway).
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
     let s = &mut *socket.borrow_mut();
@@ -327,19 +327,14 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
-    // Only a stream has a listener to reach (a datagram goes to the host).
-    if is_own_addr(at)
-        && s.ty == SOCK_STREAM
-        && let Some(listener) = port_listener(&socket, at)
-    {
+    // Only a stream has a listener to reach (a datagram goes to the host,
+    // whose VMM refuses its loopback).
+    if is_own_addr(at) && s.ty == SOCK_STREAM {
+        let listener = port_listener(&socket, at).ok_or(ECONNREFUSED)?;
         connect_inside(&socket, s, &listener, Addr::Inet(at))?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
-    // A stream to one of our own addresses with no listener here goes to
-    // the host's loopback, never to an environment's address in 127/8
-    // (`nook run -d --addr`), where its listeners are.
-    let at = if s.ty == SOCK_STREAM && is_own_addr(at) { host_loopback(at) } else { at };
     host.connect(s.family, at, nonblock)
 }
 
@@ -1042,19 +1037,6 @@ fn is_family(addr: &[u8], family: u32) -> bool {
 fn is_own_addr(at: SocketAddr) -> bool {
     let ip = at.ip().to_canonical();
     ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
-}
-
-/// The host's loopback in `at`'s form, at its port: 127.0.0.1 (IPv4, or
-/// IPv4-mapped), or ::1.
-fn host_loopback(at: SocketAddr) -> SocketAddr {
-    let ip: IpAddr = match at {
-        SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-        SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some() => {
-            Ipv4Addr::LOCALHOST.to_ipv6_mapped().into()
-        }
-        SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
-    };
-    SocketAddr::new(ip, at.port())
 }
 
 /// Any internet address of `family`, port 0.

@@ -23,12 +23,36 @@ fn replay_repeats_the_network() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let receive = format!(
         "import socket, time
-socket.create_connection(('127.0.0.1', {})).recv(1)
+socket.create_connection(('172.17.0.1', {})).recv(1)
 print(time.time_ns())",
         server.local_addr().unwrap().port()
     );
     let serving = thread::spawn(move || server.accept().unwrap().0.write_all(b"x").unwrap());
     vm(image(&reference("python")), &["python3", "-c", &receive]);
+    serving.join().unwrap();
+}
+
+/// The guest's loopback is its own, as a container's: a connect to a
+/// server on the host's 127.0.0.1 is refused at once in the guest
+/// (nothing listens inside), and reaches it through the gateway,
+/// 172.17.0.1; cloud metadata, 169.254.169.254, is EPERM, the VMM's
+/// refusal. `vm` replays it the same.
+#[test]
+fn the_host_only_at_the_gateway() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import errno, socket
+P = {}
+for at in (('127.0.0.1', P), ('169.254.169.254', 80)):
+    try: socket.create_connection(at, timeout=5)
+    except OSError as e: print(errno.errorcode[e.errno])
+print(socket.create_connection(('172.17.0.1', P)).recv(2))",
+        server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || server.accept().unwrap().0.write_all(b"hi").unwrap());
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let want = "ECONNREFUSED\nEPERM\nb'hi'\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     serving.join().unwrap();
 }
 
@@ -40,7 +64,7 @@ fn a_sleep_after_a_dry_read_is_virtual() {
     let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
     let script = format!(
         "import socket, time
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 s.setblocking(False)
 try: s.recv(10)
 except BlockingIOError: pass
@@ -68,14 +92,14 @@ fn one_wait_per_poll() {
     let talker = TcpListener::bind("127.0.0.1:0").unwrap();
     let script = format!(
         "import os, select, socket
-ss = [socket.create_connection(('127.0.0.1', {})) for _ in range(16)]
+ss = [socket.create_connection(('172.17.0.1', {})) for _ in range(16)]
 p = select.poll()
 ep = select.epoll()
 for s in ss: p.register(s, select.POLLIN); ep.register(s, select.EPOLLIN)
 for _ in range(100): p.poll(0); ep.poll(0); select.select(ss, [], [], 0)
 print(len(p.poll(0)), len(ep.poll(0)), len(select.select(ss, ss, [], 0)[1]))
 def talking():
-    r = socket.create_connection(('127.0.0.1', {})); r.recv(1, socket.MSG_PEEK)
+    r = socket.create_connection(('172.17.0.1', {})); r.recv(1, socket.MSG_PEEK)
     return [r.fileno(), os.dup(r.fileno())], ss[:8] + [r] + ss[8:]
 fds, xs = talking(); p = select.poll()
 for s in xs + fds[1:]: p.register(s, select.POLLIN)
@@ -136,8 +160,8 @@ fn a_recvmsg_takes_all_there_is() {
     // are sent (the host's first window may hold back the last of them).
     let script = format!(
         "import socket
-a = socket.create_connection(('127.0.0.1', {port}))
-b = socket.create_connection(('127.0.0.1', {port}))
+a = socket.create_connection(('172.17.0.1', {port}))
+b = socket.create_connection(('172.17.0.1', {port}))
 b.recv(1)
 print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
         port = server.local_addr().unwrap().port()
@@ -168,11 +192,11 @@ fn an_edge_on_a_sockets_next_channel_is_news() {
         "import select, socket
 s = socket.socket(); s.setblocking(False)
 ep = select.epoll()
-s.connect_ex(('127.0.0.1', {closed}))
+s.connect_ex(('172.17.0.1', {closed}))
 ep.register(s, select.EPOLLIN | select.EPOLLOUT | select.EPOLLET)
 print(bool(ep.poll(5)), s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0)
-s.connect_ex(('127.0.0.1', {}))
-q = socket.create_connection(('127.0.0.1', {}))
+s.connect_ex(('172.17.0.1', {}))
+q = socket.create_connection(('172.17.0.1', {}))
 select.select([q], [], [], 0.3)
 print([e & select.EPOLLOUT != 0 for _, e in ep.poll(2)])",
         server.local_addr().unwrap().port(),
@@ -203,7 +227,7 @@ threads = [threading.Thread(target=received, args=(a,)), threading.Thread(target
 for t in threads: t.start()
 time.sleep(0.1)
 start = time.monotonic()
-for s in (a, b): s.sendto(b'ping', ('127.0.0.1', {}))
+for s in (a, b): s.sendto(b'ping', ('172.17.0.1', {}))
 for t in threads: t.join()
 print(got, time.monotonic() - start < 1)",
         echo.local_addr().unwrap().port()
@@ -223,30 +247,26 @@ print(got, time.monotonic() - start < 1)",
 
 /// An ICMP datagram socket (Linux's ping socket, unprivileged within the
 /// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
-/// host's, as a UDP socket is: an echo to 127.0.0.1 gets the reply, the
-/// host's kernel setting the identifier and checksum, and the replay
-/// repeats it; connected, then disconnected (AF_UNSPEC: still a ping
-/// socket, not UDP), and ICMPv6's to ::1. The host's ping_group_range
+/// host's, as a UDP socket is: an echo to the gateway gets the reply
+/// (from the host's 127.0.0.1), the host's kernel setting the identifier
+/// and checksum, and the replay repeats it; connected, then disconnected
+/// (AF_UNSPEC: still a ping socket, not UDP). The host's ping_group_range
 /// must take the test's user (it fails at the first send otherwise).
 #[test]
 fn a_ping_socket_gets_the_hosts_reply() {
     let script = "import ctypes, socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
-s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 1]) + b'kernook', ('127.0.0.1', 0))
+s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 1]) + b'kernook', ('172.17.0.1', 0))
 reply, (host, _) = s.recvfrom(100)
 print(reply[0], reply[6:], host)
-s.connect(('127.0.0.1', 0))
+s.connect(('172.17.0.1', 0))
 s.send(bytes([8, 0, 0, 0, 0, 0, 0, 2]))
 print(s.recv(100)[7])
 ctypes.CDLL(None).connect(s.fileno(), bytes(16), 16)
-s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 3]), ('127.0.0.1', 0))
-print(s.recvfrom(100)[0][7])
-s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_ICMPV6)
-s6.sendto(bytes([128, 0, 0, 0, 0, 0, 0, 4]), ('::1', 0))
-reply, (host, *_) = s6.recvfrom(100)
-print(reply[0], reply[7], host)";
+s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 3]), ('172.17.0.1', 0))
+print(s.recvfrom(100)[0][7])";
     let got = vm(image(&reference("python")), &["python3", "-c", script]);
-    let want = "0 b'\\x00\\x01kernook' 127.0.0.1\n2\n3\n129 4 ::1\n";
+    let want = "0 b'\\x00\\x01kernook' 127.0.0.1\n2\n3\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
 }
 
@@ -278,7 +298,7 @@ def drain(s):
         got += len(s.recv(1 << 16))
     print(got == SIZE)
 before = free()
-send_all(socket.create_connection(('127.0.0.1', {})))
+send_all(socket.create_connection(('172.17.0.1', {})))
 a, b = socket.socketpair()
 reader = threading.Thread(target=drain, args=(b,))
 reader.start()
@@ -300,16 +320,14 @@ print(before - free())",
     assert!(lost < 8, "sending 64 MiB took {lost} MiB");
 }
 
-/// The network: fetching from a server on the host with busybox's wget
-/// and Python's urllib (the server answers late, so the guest waits for
-/// its socket; the guest reaches wherever the host does), DNS lookups
-/// with musl and glibc through the host's systemd-resolved, and the calls' edge
-/// cases. Each run is recorded, and replays the same offline, once the
-/// servers are gone.
+/// The network: fetching from a server on the host, at the gateway, with
+/// busybox's wget and Python's urllib (the server answers late, so the
+/// guest waits for its socket), and the calls' edge cases. Each run is
+/// recorded, and replays the same offline, once the servers are gone.
 #[test]
 fn network() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", server.local_addr().unwrap());
+    let url = format!("http://172.17.0.1:{}/", server.local_addr().unwrap().port());
     let urllib = format!(
         "import urllib.request; print(urllib.request.urlopen('{url}').read().decode(), end='')"
     );
@@ -318,7 +336,7 @@ fn network() {
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
     let spin = format!(
         "import os, socket, threading
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 threading.Thread(target=s.recv, args=(1,), daemon=True).start()
 for _ in range(1000): os.sched_yield()
 print('spun')",
@@ -347,12 +365,12 @@ print(before < {} <= time.time())",
         "import socket, select, errno
 P = {}
 s = socket.socket(); s.setblocking(False)
-print(errno.errorcode[s.connect_ex(('127.0.0.1', P))])
+print(errno.errorcode[s.connect_ex(('172.17.0.1', P))])
 try: s.getpeername()
 except OSError as e: print(errno.errorcode[e.errno])
 print(select.select([], [s], [], 0.5)[1] == [])
-print(errno.errorcode[s.connect_ex(('127.0.0.1', P))])
-try: socket.create_connection(('127.0.0.1', P), timeout=0.5)
+print(errno.errorcode[s.connect_ex(('172.17.0.1', P))])
+try: socket.create_connection(('172.17.0.1', P), timeout=0.5)
 except OSError as e: print(e)",
         full.local_addr().unwrap().port()
     );
@@ -362,7 +380,7 @@ except OSError as e: print(e)",
     let sink = TcpListener::bind("127.0.0.1:0").unwrap();
     let writev = format!(
         "import os, socket
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 bufs = [memoryview(b'a' * 100000), memoryview(b'b' * 100000)]
 while bufs:
     n = os.writev(s.fileno(), bufs)
@@ -388,8 +406,8 @@ print(b''.join(iter(lambda: s.recv(100), b'')).decode())",
     let blast = TcpListener::bind("127.0.0.1:0").unwrap();
     let big_recv = format!(
         "import select, socket
-s = socket.create_connection(('127.0.0.1', {}))
-quiet = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
+quiet = socket.create_connection(('172.17.0.1', {}))
 select.select([quiet], [], [], 0.5)
 print(len(s.recv(1 << 20)) > 65536)",
         blast.local_addr().unwrap().port(),
@@ -405,7 +423,7 @@ print(len(s.recv(1 << 20)) > 65536)",
     let echo = TcpListener::bind("127.0.0.1:0").unwrap();
     let edge = format!(
         "import select, socket
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 s.setblocking(False)
 ep = select.epoll()
 ep.register(s, select.EPOLLIN | select.EPOLLET)
@@ -435,8 +453,8 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLIN)], s.recv(10))",
     let unread = format!(
         "import select, socket, threading, time
 P = {}
-s = socket.create_connection(('127.0.0.1', P))
-bell = socket.create_connection(('127.0.0.1', P))
+s = socket.create_connection(('172.17.0.1', P))
+bell = socket.create_connection(('172.17.0.1', P))
 s.setblocking(False); bell.setblocking(False)
 ep = select.epoll()
 ep.register(s, select.EPOLLIN | select.EPOLLET)
@@ -472,8 +490,8 @@ s.send(b'g'); rung(); select.select([s], [], [], 0); t.join()",
     let drain = TcpListener::bind("127.0.0.1:0").unwrap();
     let room = format!(
         "import select, socket
-s = socket.create_connection(('127.0.0.1', {}))
-quiet = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
+quiet = socket.create_connection(('172.17.0.1', {}))
 s.setblocking(False)
 ep = select.epoll()
 ep.register(s, select.EPOLLOUT | select.EPOLLET)
@@ -504,8 +522,8 @@ print(ep.poll(5) == [(s.fileno(), select.EPOLLOUT)])",
     let hung_up = format!(
         "import select, socket, time
 P = {}
-s = socket.create_connection(('127.0.0.1', P))
-r = socket.create_connection(('127.0.0.1', P))
+s = socket.create_connection(('172.17.0.1', P))
+r = socket.create_connection(('172.17.0.1', P))
 s.shutdown(socket.SHUT_WR)
 ep = select.epoll()
 ep.register(s, select.EPOLLIN | select.EPOLLET)
@@ -533,9 +551,9 @@ print(got, time.monotonic() - t < 2)",
     let peek = format!(
         "import errno, socket
 P = {}
-s = socket.create_connection(('127.0.0.1', P))
+s = socket.create_connection(('172.17.0.1', P))
 print(s.recv(5, socket.MSG_PEEK), s.recv(5))
-try: s.connect(('127.0.0.1', P))
+try: s.connect(('172.17.0.1', P))
 except OSError as e: print(errno.errorcode[e.errno])",
         hello.local_addr().unwrap().port()
     );
@@ -548,7 +566,7 @@ except OSError as e: print(errno.errorcode[e.errno])",
     let slow = TcpListener::bind("127.0.0.1:0").unwrap();
     let window = format!(
         "import socket
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 s.setblocking(False)
 sent = 0
 try:
@@ -575,7 +593,7 @@ print(int(s.recv(20)) == sent)",
     let late = TcpListener::bind("127.0.0.1:0").unwrap();
     let yielding = format!(
         "import os, socket, threading
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 done = False
 def spin():
     while not done: os.sched_yield()
@@ -597,11 +615,11 @@ done = True; t.join()",
     let refused = format!(
         "import socket, select, errno
 s = socket.socket(); s.setblocking(False)
-print(errno.errorcode[s.connect_ex(('127.0.0.1', {closed}))])
+print(errno.errorcode[s.connect_ex(('172.17.0.1', {closed}))])
 print(select.select([], [s], [], 5)[1] == [s])
 print(errno.errorcode[s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)])
 print(s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR))
-try: socket.create_connection(('127.0.0.1', {closed}))
+try: socket.create_connection(('172.17.0.1', {closed}))
 except ConnectionRefusedError: print('refused')"
     );
     // A connection reset after bytes: the error once, then the end, and
@@ -609,7 +627,7 @@ except ConnectionRefusedError: print('refused')"
     let rude = TcpListener::bind("127.0.0.1:0").unwrap();
     let reset = format!(
         "import socket, select
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 try:
     while select.select([s], [], [], 5)[0] and s.recv(10): pass
 except ConnectionResetError: print('reset')
@@ -631,8 +649,8 @@ except BrokenPipeError: print('EPIPE')",
     let abrupt = TcpListener::bind("127.0.0.1:0").unwrap();
     let after_bytes = format!(
         "import select, socket
-s = socket.create_connection(('127.0.0.1', {}))
-quiet = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
+quiet = socket.create_connection(('172.17.0.1', {}))
 select.select([quiet], [], [], 0.5)
 print(len(s.recv(1 << 20)))
 try: s.send(b'x')
@@ -651,25 +669,19 @@ except ConnectionResetError: print('reset')",
     let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
     let close = format!(
         "import socket, time
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 s.setblocking(False)
 try:
     while True: s.send(b'z' * 65536)
 except BlockingIOError: pass
 before = time.time()
 s.close()
-socket.create_connection(('127.0.0.1', {})).close()
+socket.create_connection(('172.17.0.1', {})).close()
 print(time.time() - before < 5)",
         deaf.local_addr().unwrap().port(),
         silent.local_addr().unwrap().port()
     );
     let deafening = thread::spawn(move || deaf.accept().unwrap().0);
-    // DNS asks the host's systemd-resolved stub (the run's resolv.conf
-    // naming it in place of our layer's), which answers a name under
-    // .localhost itself (RFC 6761): the host must run it.
-    let stub = "echo nameserver 127.0.0.53 > /etc/resolv.conf && ";
-    let getaddrinfo = format!("{stub}python3 -c \"{GETADDRINFO}\" nook.localhost");
-    let nslookup = format!("{stub}nslookup nook.localhost | {ANSWERS}");
     let runs = [
         ("python", vec!["python3", "-c", &close], "True\n"),
         ("python", vec!["python3", "-c", &window], "full\nTrue\n"),
@@ -702,8 +714,6 @@ print(time.time() - before < 5)",
             vec!["python3", "-c", &connect_timeout],
             "EINPROGRESS\nENOTCONN\nTrue\nEALREADY\ntimed out\n",
         ),
-        ("python", vec!["sh", "-c", &getaddrinfo], "['127.0.0.1', '::1']\n"),
-        ("busybox", vec!["sh", "-c", &nslookup], "Address: 127.0.0.1\nAddress: ::1\n"),
     ];
     let serving = thread::spawn(move || {
         for _ in 0..4 {
@@ -983,7 +993,7 @@ try: l.accept()
 except OSError as e: print(e.strerror)
 print(select.select([l], [], [], 0)[0] == [])
 os.close(fds.pop())
-socket.create_connection(('127.0.0.1', {go_port}))
+socket.create_connection(('172.17.0.1', {go_port}))
 select.select([l], [], [], 30)
 a, _ = l.accept()
 a.sendall(b'accepted')"
@@ -1033,7 +1043,7 @@ try: l.accept()
 except OSError as e: print(e.strerror)
 print(select.select([l], [], [], 0)[0] == [])
 held.pop(0).close()
-socket.create_connection(('127.0.0.1', {go_port})).close()
+socket.create_connection(('172.17.0.1', {go_port})).close()
 select.select([l], [], [], 30)
 a, _ = l.accept()
 a.sendall(b'accepted')"

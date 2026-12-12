@@ -24,8 +24,7 @@
 # docker: a case's expected output is in its json. The slow cases (a browser,
 # LibreOffice, a Go build) run with `cargo test --release --test apps -- --ignored`.
 # Once the images are pulled (into data/), nothing here reaches beyond this
-# host (the network's DNS asks the host's systemd-resolved stub, which it
-# must run); the internet's cases (DNS upstream, PyPI) run with
+# host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
 # touches socket.rs, net.rs, or the VMM's net.rs. Harbor's trials of a
 # task built by docker (two sharing its image, one cancelled in its build)

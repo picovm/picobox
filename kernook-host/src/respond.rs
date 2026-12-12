@@ -9,14 +9,15 @@
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
 //! programs see it. The kernel is ours and makes its calls right; the
-//! sockaddrs it gives go to the host's calls as they are (a datagram's
-//! sendto's as its program gave it, which the host's Linux checks as the
-//! program's own would), only DIAL's family ours to check: an internet
-//! socket; where they go is the host network's to say, as for a
+//! sockaddrs it gives go to the host's calls where `outside` says (the
+//! host's own addresses only at the gateway; a datagram's sendto's as its
+//! program gave it, which the host's Linux checks as the program's own
+//! would), only DIAL's family otherwise ours to check: an internet
+//! socket; where else they go is the host network's to say, as for a
 //! container.
 
 use kernook_abi::*;
-use kernook_vmm::{Call, Host, Then};
+use kernook_vmm::{Call, Host, Then, outside};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::Ipv4Addr;
@@ -127,7 +128,7 @@ impl<S: Source> Host for Live<S> {
 }
 
 /// A guest's host sockets, by the channel the guest dialed. They reach
-/// wherever the host's do.
+/// wherever the host's do, but the host's own addresses (`outside`).
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
@@ -363,9 +364,11 @@ fn check(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
-/// Connect `fd` to the sockaddr `at`, or ask again how its connect goes:
-/// Linux's answer, as the program's own repeated connect would get it.
+/// Connect `fd` to the sockaddr `at` (where `outside` says), or ask again
+/// how its connect goes: Linux's answer, as the program's own repeated
+/// connect would get it.
 fn connect(fd: i32, at: &[u8]) -> i64 {
+    let Some(at) = outside(at) else { return -libc::EPERM as i64 };
     check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
 }
 
@@ -387,9 +390,10 @@ fn connect_again(fd: i32, at: &[u8]) -> i64 {
     if reset { 0 } else { connect(fd, at) }
 }
 
-/// Bytes to a stream's peer, or a datagram to the sockaddr before them (its
-/// `to_len` bytes; a stream's none): what the socket takes now.
+/// Bytes to a stream's peer, or a datagram to the sockaddr before them
+/// (where `outside` says; a stream's none): what the socket takes now.
 fn send(fd: i32, to: &[u8], bytes: &[u8]) -> i64 {
+    let Some(to) = outside(to) else { return -libc::EPERM as i64 };
     let to_len = to.len();
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     check(unsafe {

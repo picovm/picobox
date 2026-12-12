@@ -12,7 +12,7 @@ counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (`Call`, `parse`, `request_len`, and RELEASE's range check `runs`), which validates the guest's bytes and never acts, the section a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (`Call`, `parse`, `request_len`, RELEASE's range check `runs`, and `outside`, where a sockaddr goes on the host: the host's own addresses only at the gateway), which validates the guest's bytes and never acts, the section a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
 | `kernook-vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `kernook-host/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
 | `kernook-abi` | what both sides share, in four sections, in this order: the calls (the port and buffer, then each call's constants under its own comment: the call numbers, DIAL's modes, HANGUP's hows, EXIT's flags, WAIT's and RECV's, and the fixed channels), the request and response heads (`Request`, `Response`, `read_head`, `write_head`), the memory layout (with the boot page tables' entries), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the MSRs the kernel sets; the release programs see) |
@@ -212,7 +212,7 @@ each a hypercall (the port write's bytes, then bytes written at
 HYPERCALL_BUF, then `hypercall`, a stop gone on from as
 `Vm::run` does; a step that once walked made-up registers is skipped: the
 walk is the host's now, through `kernel_word`). Every sockaddr points
-at its own loopback peers, so nothing dials out (a network namespace
+at its own loopback peers, through the gateway, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 response is checked, and the VM's sockets are all closed after. What `calls`
 found is kept in `kernook-host/tests/found` (the inputs that panicked the
@@ -229,11 +229,16 @@ sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 the VM (the VMM reads a DIAL's family, and makes only internet sockets:
 TCP, UDP, or, for DIAL_PING, the family's ICMP datagram socket, never a
 raw one).
-The rest of each sockaddr, and a datagram SEND's, which comes with each
-send, the VMM passes to the host's calls as they are; a sendto's is the
-program's own, which the host's Linux checks as it would the program's
-(a Unix socket's path is `EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on
-an IPv6 one).
+Each sockaddr a socket goes to, a DIAL's, a DIAL again's, and a
+datagram SEND's, which comes with each send, passes `outside` first
+(the Policy section, called by the live host's `connect` and `send`):
+the gateway, 172.17.0.1 (IPv4 or v4-mapped), becomes the host's
+127.0.0.1, and the host's other own addresses (loopback, any address,
+link-local, the rest of 172.17/16) are `EPERM` at once (`network.md`),
+whatever the kernel asks; the rest the VMM passes to the host's calls as
+they are. A sendto's is the program's own, which the host's Linux checks
+as it would the program's (a Unix socket's path is `EAFNOSUPPORT` on an
+IPv4 socket, `EINVAL` on an IPv6 one).
 
 The VMM's state is one struct, `Vm` (`kernook-vmm/src/lib.rs`): the vCPU,
 the KVM VM, and guest memory (RAM and the image) with RAM's size; a

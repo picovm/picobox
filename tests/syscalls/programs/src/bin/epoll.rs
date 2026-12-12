@@ -232,10 +232,13 @@ fn main() -> u64 {
         Todo { ctl: Some((ep, r)), write: Some(w) }
     });
     let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
-    let mut to = [0u8; 16]; // 127.0.0.1:port
+    // Where the host is: the gateway in the VM, loopback natively.
+    let host: core::net::Ipv4Addr =
+        guest::args().nth(2).unwrap().to_str().unwrap().parse().unwrap();
+    let mut to = [0u8; 16]; // host:port
     to[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
     to[2..4].copy_from_slice(&port.to_be_bytes());
-    to[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    to[4..8].copy_from_slice(&host.octets());
     let mut round = 0..3;
     let mut connected = [0i64; 3];
     let host = rounds(|ep| {

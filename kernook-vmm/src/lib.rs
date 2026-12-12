@@ -16,6 +16,7 @@ use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, RawFd};
 use std::{ptr, slice};
 
@@ -27,8 +28,9 @@ pub use kvm_bindings::kvm_regs;
 // ## Policy
 //
 // This section validates the guest's bytes and never acts on them: a
-// request becomes a `Call` (`request_len`, `parse`), and RELEASE's pages
-// runs within RAM (`runs`), before anything uses them. A security review
+// request becomes a `Call` (`request_len`, `parse`), RELEASE's pages
+// runs within RAM (`runs`), and a sockaddr where it goes on the host
+// (`outside`), before anything uses them. A security review
 // reads this section; the fuzzer's `parse` target drives its `parse`.
 
 /// A guest's request, parsed, its fields in range: each a thing the VMM
@@ -109,6 +111,47 @@ pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
     call.ok_or_else(|| {
         format!("{never}: op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes")
     })
+}
+
+/// The host's address on the guest's network (Docker's gateway): the one
+/// address of the host's the guest reaches, at its loopback.
+pub const GATEWAY: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 1);
+
+/// AWS's IPv6 instance metadata, unique-local where IPv4's is link-local.
+const AWS_METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
+
+/// Where the guest's sockaddr `at` (a DIAL's, a DIAL again's, a
+/// datagram's SEND's) goes on the host: the gateway, IPv4 or v4-mapped, is
+/// the host's 127.0.0.1; the host's other own addresses are refused,
+/// None (EPERM, as a cgroup connect hook answers): loopback, any address,
+/// link-local (cloud metadata at 169.254.169.254; AWS's IPv6 one at
+/// fd00:ec2::254 too), and the rest of
+/// 172.17/16 (other containers'). Any other address, family, or a
+/// sockaddr too short for one goes as it is, for the host's call to answer.
+pub fn outside(at: &[u8]) -> Option<Vec<u8>> {
+    let family = at.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
+    // The address: a sockaddr_in's at 4, a sockaddr_in6's at 8. An IPv4
+    // UDP socket's sendto reads AF_UNSPEC's as AF_INET's.
+    let v4 = at.get(4..8).and_then(|ip| <[u8; 4]>::try_from(ip).ok());
+    let v6 = at.get(8..24).and_then(|ip| <[u8; 16]>::try_from(ip).ok());
+    let ip = match (family, v4, v6) {
+        (Some(libc::AF_INET | libc::AF_UNSPEC), Some(v4), _) => IpAddr::from(v4),
+        (Some(libc::AF_INET6), _, Some(v6)) => IpAddr::from(v6),
+        _ => return Some(at.to_vec()),
+    };
+    let mut at = at.to_vec();
+    match ip.to_canonical() {
+        IpAddr::V4(GATEWAY) => {
+            // An IPv4 address's 4 bytes, or a v4-mapped one's last 4.
+            let start = if ip.is_ipv4() { 4 } else { 20 };
+            at[start..start + 4].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+        }
+        IpAddr::V4(v4) if v4.is_link_local() || v4.octets()[..2] == [172, 17] => return None,
+        IpAddr::V6(v6) if v6.is_unicast_link_local() || v6 == AWS_METADATA_V6 => return None,
+        ip if ip.is_loopback() || ip.is_unspecified() => return None,
+        _ => {}
+    }
+    Some(at)
 }
 
 /// The request's length, from the hypercall's port write `port`: as the

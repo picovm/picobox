@@ -7,7 +7,7 @@
 use host::{Host, Live, Source, Then, parse};
 use kernook_abi::*;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddrV4, TcpListener};
+use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
 use host::respond;
@@ -61,11 +61,26 @@ fn wait(channel: u32, events: i16) -> Vec<u8> {
     [&FOREVER.to_le_bytes()[..], &entry].concat()
 }
 
-/// An IPv4 address's sockaddr_in, as a program gives it.
+/// An internet address's sockaddr_in or sockaddr_in6, as a program
+/// gives it.
 fn sockaddr_of(at: &str) -> Vec<u8> {
-    let at: SocketAddrV4 = at.parse().unwrap();
-    let family = (libc::AF_INET as u16).to_le_bytes();
-    [&family[..], &at.port().to_be_bytes(), &at.ip().octets(), &[0; 8]].concat()
+    let at: SocketAddr = at.parse().unwrap();
+    let port = at.port().to_be_bytes();
+    match at {
+        SocketAddr::V4(at) => {
+            let family = (libc::AF_INET as u16).to_le_bytes();
+            [&family[..], &port, &at.ip().octets(), &[0; 8]].concat()
+        }
+        SocketAddr::V6(at) => {
+            let family = (libc::AF_INET6 as u16).to_le_bytes();
+            [&family[..], &port, &[0; 4], &at.ip().octets(), &[0; 4]].concat()
+        }
+    }
+}
+
+/// A host listener's address as the guest reaches it: at the gateway.
+fn at_gateway(listener: &TcpListener) -> Vec<u8> {
+    sockaddr_of(&format!("172.17.0.1:{}", listener.local_addr().unwrap().port()))
 }
 
 const MOST: u32 = MAX_RECV as u32;
@@ -226,7 +241,7 @@ fn a_channel_unknown_is_reset() {
 #[test]
 fn a_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
+    let at = at_gateway(&listener);
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |op, ch, flags, data: &[u8]| {
         let arg = if op == RECV { 16 } else { 0 };
@@ -284,7 +299,7 @@ fn only_internet_addresses() {
     // A sockaddr_un of /run/x, in the 16 bytes `call` gives SEND's sockaddr.
     let mut unix = [0; 16];
     unix[..8].copy_from_slice(&[&(libc::AF_UNIX as u16).to_le_bytes()[..], b"/run/x"].concat());
-    assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
+    assert_eq!(call(DIAL, DIAL_DATAGRAM, &(libc::AF_INET as u16).to_le_bytes()).0, 0);
     assert_eq!(call(SEND, 0, &[&unix[..], b"x"].concat()).0, -libc::EAFNOSUPPORT as i64);
     let mut request = [&[0; REQUEST_HEAD][..], &unix].concat();
     write_head(&mut request, Request { op: DIAL, channel: 4, arg: 0, flags: DIAL_STREAM });
@@ -292,7 +307,7 @@ fn only_internet_addresses() {
 }
 
 /// A ping socket (DIAL_PING) is the host's ICMP datagram socket of the
-/// family, never a raw one: its echo to 127.0.0.1 brings a reply, after
+/// family, never a raw one: its echo to the gateway brings a reply, after
 /// the sender's sockaddr. A DIAL_PING of no internet family (a Unix one,
 /// or a family cut short) ends the VM, with an error.
 #[test]
@@ -301,7 +316,7 @@ fn a_ping_socket_is_icmp_only() {
     let mut call = |op, flags, data: &[u8]| call(&mut host, op, 4, 16, flags, data);
     assert_eq!(call(DIAL, DIAL_PING, &(libc::AF_INET as u16).to_le_bytes()).0, 0);
     let echo = [8, 0, 0, 0, 0, 0, 0, 1];
-    assert_eq!(call(SEND, 0, &[&sockaddr_of("127.0.0.1:0")[..], &echo].concat()).0, 8);
+    assert_eq!(call(SEND, 0, &[&sockaddr_of("172.17.0.1:0")[..], &echo].concat()).0, 8);
     call(WAIT, 0, &wait(4, libc::POLLIN));
     let (n, _, reply) = call(RECV, 0, &[]);
     assert_eq!((n, reply.get(SOCKADDR_IN6_SIZE)), (8, Some(&0)), "an echo reply");
@@ -371,7 +386,7 @@ fn at_most_64_listeners() {
 #[test]
 fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
+    let at = at_gateway(&listener);
     let mut host = Live::new(Input(vec![], 0));
     let mut call = |op, arg, flags, data: &[u8]| call(&mut host, op, 4, arg, flags, data);
     let first = call(DIAL, 0, DIAL_STREAM, &at).0;
@@ -393,6 +408,79 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let (n, _, bytes) = call(RECV, 64, 0, &[]);
     assert_eq!((n, bytes), (5, b"bytes".to_vec()));
     assert_eq!(call(RECV, 64, 0, &[]).0, -libc::ECONNRESET as i64);
+}
+
+/// The host is reached only at the gateway, 172.17.0.1 (IPv4 or
+/// v4-mapped), its 127.0.0.1: a DIAL, a DIAL again, or a datagram's SEND
+/// to its other loopback addresses, any address, link-local ones (cloud
+/// metadata) or the rest of 172.17/16 is EPERM at once, as a cgroup
+/// connect hook answers, whatever a taken-over kernel asks (ours refuses
+/// a program's connect to loopback itself).
+#[test]
+fn the_host_only_at_the_gateway() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (tcp_port, udp_port) =
+        (listener.local_addr().unwrap().port(), udp.local_addr().unwrap().port());
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call =
+        |op, channel, arg, flags, data: &[u8]| call(&mut host, op, channel, arg, flags, data);
+    let (v4, v6) = ((libc::AF_INET as u16).to_le_bytes(), (libc::AF_INET6 as u16).to_le_bytes());
+    assert_eq!(call(DIAL, 4, 0, DIAL_DATAGRAM, &v4).0, 0);
+    assert_eq!(call(DIAL, 5, 0, DIAL_DATAGRAM, &v6).0, 0);
+    let eperm = -libc::EPERM as i64;
+    let refused = [
+        "127.0.0.1",
+        "127.0.9.9",
+        "169.254.169.254",
+        "0.0.0.0",
+        "172.17.0.2",
+        "[::1]",
+        "[::]",
+        "[fe80::1]",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:169.254.169.254]",
+        "[fd00:ec2::254]",
+    ];
+    for ip in refused {
+        let at = sockaddr_of(&format!("{ip}:{tcp_port}"));
+        assert_eq!(call(DIAL, 6, 0, DIAL_STREAM, &at).0, eperm, "DIAL {ip}");
+        let to = sockaddr_of(&format!("{ip}:{udp_port}"));
+        let datagram = if to.len() == 16 { 4 } else { 5 };
+        let send = [&to[..], b"x"].concat();
+        assert_eq!(call(SEND, datagram, to.len() as u32, 0, &send).0, eperm, "SEND {ip}");
+    }
+    // AF_UNSPEC's address, which an IPv4 UDP socket's sendto reads as
+    // AF_INET's, is checked as one.
+    let mut unspec = sockaddr_of(&format!("127.0.0.1:{udp_port}"));
+    unspec[..2].copy_from_slice(&(libc::AF_UNSPEC as u16).to_le_bytes());
+    assert_eq!(call(SEND, 4, 16, 0, &[&unspec[..], b"x"].concat()).0, eperm, "SEND AF_UNSPEC");
+    // An address beyond the host goes as it is (TEST-NET-1, going on), a
+    // sockaddr too short for one too, for the host's call to answer.
+    let beyond = sockaddr_of("192.0.2.1:9");
+    let going_on = [0, -libc::EINPROGRESS as i64];
+    assert!(going_on.contains(&call(DIAL, 6, 0, DIAL_STREAM, &beyond).0), "DIAL beyond");
+    assert_eq!(call(HANGUP, 6, 0, HANGUP_CLOSE, &[]).0, 0);
+    let short = &sockaddr_of(&format!("127.0.0.1:{udp_port}"))[..6];
+    let send = [short, b"x"].concat();
+    assert_eq!(call(SEND, 4, 6, 0, &send).0, -libc::EINVAL as i64, "SEND short");
+    // The gateway, IPv4 and v4-mapped, reaches the host's 127.0.0.1.
+    for (channel, ip) in [(6, "172.17.0.1"), (7, "[::ffff:172.17.0.1]")] {
+        let at = sockaddr_of(&format!("{ip}:{tcp_port}"));
+        assert_eq!(call(DIAL, channel, 0, DIAL_STREAM, &at).0, 0, "DIAL {ip}");
+        call(WAIT, 0, 0, 0, &wait(channel, libc::POLLOUT));
+        for refused in ["127.0.9.9", "169.254.169.254", "[::1]"] {
+            let again = sockaddr_of(&format!("{refused}:{tcp_port}"));
+            assert_eq!(call(DIAL, channel, 0, DIAL_AGAIN, &again).0, eperm, "again {refused}");
+        }
+        assert_eq!(call(DIAL, channel, 0, DIAL_AGAIN, &at).0, 0, "again {ip}");
+        drop(listener.accept().unwrap());
+        let to = sockaddr_of(&format!("{ip}:{udp_port}"));
+        let datagram = if to.len() == 16 { 4 } else { 5 };
+        let send = [&to[..], b"x"].concat();
+        assert_eq!(call(SEND, datagram, to.len() as u32, 0, &send).0, 1, "SEND {ip}");
+        assert_eq!(udp.recv(&mut [0; 2]).unwrap(), 1);
+    }
 }
 
 /// What fuzzing found (kernook-vmm/fuzz's cargo-fuzz target), kept in

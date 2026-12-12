@@ -61,8 +61,9 @@ structures. So:
   calls and no other exit, bounds every number the guest gives before
   it addresses host memory, and makes only internet sockets (it reads a
   dial's family, and a listen's address, the host's 127.0.0.1 only,
-  which it moves to the environment's `--addr`; the host's Linux reads
-  the rest of each address, as the program's own would): a guest can reach nothing else.
+  which it moves to the environment's `--addr`; and each address a
+  socket goes to, the host's own only at the gateway, the rest the host's
+  Linux reads, as the program's own would): a guest can reach nothing else.
 
 And because the kernel is ours, virtual time makes runs faster, not
 only repeatable: a `sleep` or a test's timeout returns at once when
@@ -316,9 +317,11 @@ while the model thinks.
 The guest has no network stack and no network card: an internet
 socket's connection is a byte channel the VMM dials on a host socket, so
 the host's TCP/IP does the protocol (as gVisor's host network and libkrun's TSI do). Loopback
-stays in the guest, as a container's localhost does; the rest goes
-wherever the host's sockets go, the host's own addresses too (a host
-that runs untrusted code firewalls what it must); in an environment
+stays in the guest, as a container's localhost does; the host is reached
+only at the gateway, 172.17.0.1, its loopback (its other loopback,
+link-local, and metadata addresses refused at the VMM); the rest goes
+wherever the host's sockets go (a host that runs untrusted code
+firewalls what it must, its LAN-facing services too); in an environment
 started with `--addr`, a guest's TCP listener is one on the host at
 that address too.
 

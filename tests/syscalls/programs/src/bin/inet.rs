@@ -10,7 +10,8 @@
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable. A host stream dissolved (connect to AF_UNSPEC) is hung up
-//! (the first argument is a host server's port); one given a bad
+//! (the first argument is a host server's port, the third where the host
+//! is: the gateway in the VM, loopback natively); one given a bad
 //! sockaddr is EFAULT and kept. A connection has no IP options to read.
 //! A non-blocking connect
 //! the host refuses (the second, a port closed) polls writable, with an
@@ -128,9 +129,13 @@ fn main() -> u64 {
     println!("unconnected: recv ENOTCONN {}, send EPIPE {}", enotconn(recv), -send == EPIPE as i64);
     println!("unconnected: blocking read ENOTCONN {}", enotconn(guest::read(s, &mut buf)));
 
-    // A host server's (the argument: its port, at 127.0.0.1).
+    // A host server's (the first argument its port, the third where the
+    // host is).
     let port: u16 = guest::args().nth(1).unwrap().to_str().unwrap().parse().unwrap();
+    let host: core::net::Ipv4Addr =
+        guest::args().nth(3).unwrap().to_str().unwrap().parse().unwrap();
     at[2..4].copy_from_slice(&port.to_be_bytes());
+    at[4..8].copy_from_slice(&host.octets());
     // Connected to it, then dissolved (connect to AF_UNSPEC): nothing goes
     // to it or comes from it (Linux's first call is ECONNRESET, ours EPIPE:
     // a known gap), and a connect after makes a new connection.

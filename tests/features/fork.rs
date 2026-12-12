@@ -108,12 +108,12 @@ fn fork_resets_connections() {
     });
     let script = format!(
         "import select, socket
-s = socket.create_connection(('127.0.0.1', {}))
+s = socket.create_connection(('172.17.0.1', {}))
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(1)
-to = ('127.0.0.1', {})
+to = ('172.17.0.1', {})
 u.sendto(b'a', to); u.recv(10)
-c = socket.socket(); c.setblocking(False); c.connect_ex(('127.0.0.1', {}))
-e = socket.create_connection(('127.0.0.1', {}))
+c = socket.socket(); c.setblocking(False); c.connect_ex(('172.17.0.1', {}))
+e = socket.create_connection(('172.17.0.1', {}))
 ep = select.epoll(); ep.register(e, select.EPOLLIN | select.EPOLLET)
 ep.poll(5); e.recv(1)
 input()
