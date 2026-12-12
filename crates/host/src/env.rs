@@ -38,6 +38,7 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -278,9 +279,11 @@ type Served = Record<Server, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
-/// or the snapshot (`keep`), in a new process, gets a new id and
-/// socket beside ours, and its own journal: `record`'s (if any) so far.
-/// Returns once the VM is gone, after answering the stop.
+/// or the snapshot (`keep`), in a new process, gets a new id and socket
+/// beside ours. A copy journals to a file of its own, starting as
+/// `record` (if any) so far; a snapshot keeps only `record` open and its
+/// length then, for its copies. Returns once the VM is gone, after
+/// answering the stop.
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -320,7 +323,7 @@ fn answer(
     ask: u8,
     snapshot: kernook_vmm::Snapshot,
     host: Served,
-    from: Option<(String, u64)>,
+    from: Option<(String, File, u64)>,
     path: PathBuf,
     mut client: UnixStream,
 ) -> ! {
@@ -339,10 +342,15 @@ fn disown(host: &mut Served) {
     server.path = PathBuf::new();
 }
 
-/// The journal `record` (if any) and its length now, which a new copy's
-/// or snapshot's journal starts as (`own`).
-fn so_far(record: &Option<String>) -> io::Result<Option<(String, u64)>> {
-    record.as_ref().map(|file| Ok((file.clone(), fs::metadata(file)?.len()))).transpose()
+/// The journal `record` (if any), open, and its length now: a copy's
+/// journal starts as that much of it (`own`), a branch's now, a
+/// snapshot's copies' later. Open, so the prefix is that file's even if
+/// its name is replaced meanwhile; it only grows past the length.
+fn so_far(record: &Option<String>) -> io::Result<Option<(String, File, u64)>> {
+    let Some(name) = record else { return Ok(None) };
+    let file = File::open(name)?;
+    let len = file.metadata()?.len();
+    Ok(Some((name.clone(), file, len)))
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
@@ -350,7 +358,7 @@ fn so_far(record: &Option<String>) -> io::Result<Option<(String, u64)>> {
 fn copy(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
-    from: Option<(String, u64)>,
+    from: Option<(String, File, u64)>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
@@ -366,14 +374,14 @@ fn copy(
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
-/// socket, from now on, journaling to `<journal>.<id>` (returned), which
-/// starts as `from`'s journal up to its length (`so_far`'s) and which a
-/// branch of it starts from in turn; then answer `client` with the id,
-/// `path`'s stem. The journal is written once the socket is ours, so a
-/// copy that fails before it serves leaves none.
+/// socket, from now on, journaling (a copy, with `from`) to
+/// `<journal>.<id>` (returned), which starts as `from`'s journal up to its
+/// length (`so_far`'s); then answer `client` with the id, `path`'s stem.
+/// The journal is written once the socket is ours, so a copy that fails
+/// before it serves leaves none.
 fn own(
     host: &mut Served,
-    from: Option<(String, u64)>,
+    from: Option<(String, File, u64)>,
     path: PathBuf,
     mut client: UnixStream,
 ) -> io::Result<Option<String>> {
@@ -382,10 +390,18 @@ fn own(
     server.listener = UnixListener::bind(&path)?;
     server.path = path;
     let journal = match from {
-        Some((file, len)) => {
-            let journal = format!("{file}.{id}");
+        Some((name, file, len)) => {
+            let journal = format!("{name}.{id}");
             let mut out = File::create(&journal)?;
-            io::copy(&mut File::open(file)?.take(len), &mut out)?;
+            // At offsets: a snapshot's copies share the file's position.
+            let mut chunk = vec![0; 1 << 20];
+            let mut at = 0;
+            while at < len {
+                let n = chunk.len().min((len - at) as usize);
+                file.read_exact_at(&mut chunk[..n], at)?;
+                out.write_all(&chunk[..n])?;
+                at += n as u64;
+            }
             host.set_out(Box::new(out));
             Some(journal)
         }
@@ -399,17 +415,20 @@ fn own(
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
 /// environment from it, `c` writes it to the client as a checkpoint, and
-/// `s` ends it, removing its journal. Each copy resumes, and each
-/// checkpoint is written, in a child, so the snapshot stays for the next.
+/// `s` ends it. Each copy resumes, and each checkpoint is written, in a
+/// child, so the snapshot stays for the next. It has no journal: `from`
+/// is the environment's, open, and its length at the snapshot, and each
+/// copy starts its own as that much of it (`own`), so a snapshot costs
+/// the same whatever the journal's size.
 fn keep(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
-    from: Option<(String, u64)>,
+    from: Option<(String, File, u64)>,
     path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     disown(&mut host);
-    let record = own(&mut host, from, path, client)?;
+    own(&mut host, None, path, client)?;
     loop {
         let Ok((mut client, _)) = host.host().listener.accept() else { continue };
         let mut ask = Vec::new();
@@ -420,7 +439,6 @@ fn keep(
             &[ask @ (b'b' | b'c')] => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().path.with_file_name(format!("{id}.sock"));
-                let Ok(from) = so_far(&record) else { continue };
                 // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
                     answer(ask, snapshot, host, from, path, client)
@@ -429,12 +447,8 @@ fn keep(
             b"s" => {
                 let _ = client.write_all(&[TAKEN]);
                 // Our memory freed and socket removed before `client` is
-                // told. Our journal goes too: the environment's up to
-                // here, copied for copies.
+                // told.
                 drop(snapshot);
-                if let Some(journal) = &record {
-                    let _ = fs::remove_file(journal);
-                }
                 drop(host);
                 let _ = client.write_all(&[STOPPED]);
                 return Ok(());

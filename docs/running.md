@@ -195,19 +195,21 @@ snapshot stays for the next:
 - **checkpoint** (`Env::checkpoint`, `nook checkpoint <snapshot> <file>`):
   it writes itself to the client as a checkpoint (Checkpoint, below).
 - **stop** (`Env::stop`, `nook stop <snapshot>`; never busy, so never
-  killed): it ends, its memory
-  freed and its journal (below) removed: the environment's up to the
-  snapshot, kept only for copies to start from.
+  killed): it ends, its memory freed.
 
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
-`--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
-the snapshot) copied (as a branch's is, `own`) to
-`<file>.<snapshot>.<id>`; so a branch of a snapshot
+`--record`). A snapshot has none: it keeps the environment's journal
+open and its length at the snapshot (`so_far`), and each copy copies that
+much of it (as a branch's is, `own`, 1 MiB at a time, at offsets since
+the copies share the file's position) to `<file>.<id>`; so a branch of a snapshot
 replays from the start, without the commands the environment ran after
-the snapshot. The processes that serve environments
-and snapshots ignore `SIGCHLD`, so the copies they fork, ended, leave
-nothing behind. Each forked child first lets go of its parent's socket
+the snapshot, and the snapshot costs the same whatever the journal's
+size. Open, the file is the snapshot's even if its name is removed or
+replaced; the environment only appends to it, stopped or killed (a step
+past its timeout, the benchmark harness) included. The processes that serve
+environments and snapshots ignore `SIGCHLD`, so the copies they fork,
+ended, leave nothing behind. Each forked child first lets go of its parent's socket
 path (`disown`), so that if it fails before it has its own, it doesn't
 remove the parent's on its way out. With `--log`, each copy (of an
 environment or a snapshot) writes its kernel's log to its own
@@ -217,8 +219,11 @@ Costs: a branch of a snapshot was measured on the old host only, to
 measure again here. A snapshot (`nook snapshot`, from the command line)
 of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms
 (2026-11-12), 120 kB of its own when taken, then what the environment
-rewrites after it. The first request to a new environment, whatever it
-is, takes longer when the image's files are cold in the host's page
+rewrites after it. Of a recorded busybox environment with a 200 MB
+journal on this host's ext4 disk, 5.6 to 6.7 ms (2026-11-13), as with a
+1 MB one (4.8 to 6.2), where copying the 200 MB journal, as a snapshot
+did before, took 83 to 166 ms. The first request to a new environment,
+whatever it is, takes longer when the image's files are cold in the host's page
 cache: the guest is still booting into its command server, reading the
 image's pages from disk (it is mapped in place). fix-git's 12 mapped
 files (317 MB) evicted (`posix_fadvise` DONTNEED), a new environment's

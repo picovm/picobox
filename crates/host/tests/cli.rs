@@ -582,10 +582,12 @@ fn snapshot_and_branch() {
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
-/// A branch of a snapshot journals the snapshot's journal (the
-/// environment's up to the snapshot, the commands since left out), then
-/// its own: it replays the branch; the snapshot's own goes when it is
-/// stopped. With `nook snapshot` and `nook branch` of a snapshot.
+/// A snapshot copies no journal: it keeps where in the environment's it
+/// was taken, and a branch of it journals that much of the environment's
+/// (the commands since left out), then its own, even once the
+/// environment is stopped (a step past its timeout: a benchmark runner) and
+/// its journal's name taken by another run's: it replays the branch.
+/// With `nook snapshot` and `nook branch` of a snapshot.
 #[test]
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -594,16 +596,22 @@ fn snapshot_journals() {
     nook(&["exec", id, "echo", "before"]);
     let snapshot = nook(&["snapshot", id]);
     let snapshot = snapshot.trim();
+    let copied = format!("{journal}.{snapshot}");
+    assert!(!std::path::Path::new(&copied).exists(), "a snapshot copied the journal");
     assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
+    nook(&["stop", id]);
+    let moved = format!("{journal}.moved");
+    std::fs::rename(&journal, &moved).unwrap();
+    nook(&["run", "--record", &journal, &pinned("busybox"), "echo", "another"]);
     let copy = nook(&["branch", snapshot]);
     let copy = copy.trim();
     assert_eq!(nook(&["exec", copy, "echo", "branched"]), "branched\n");
-    for env in [id, copy, snapshot] {
+    for env in [copy, snapshot] {
         nook(&["stop", env]);
     }
-    let own = format!("{journal}.{snapshot}");
-    assert!(!std::path::Path::new(&own).exists(), "the stopped snapshot's journal is left");
-    let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{copy}")]);
+    // The environment's journal is its own still, whole.
+    assert!(nook(&["replay", &moved]).contains("dropped"));
+    let replayed = nook(&["replay", &format!("{journal}.{copy}")]);
     assert!(replayed.contains("before\n") && replayed.contains("branched"), "{replayed}");
     assert!(!replayed.contains("dropped"), "{replayed}");
 }
