@@ -228,6 +228,19 @@ fn stdout_and_stderr_apart() {
     assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));
 }
 
+/// The command is searched on PATH in order: past a directory that isn't
+/// there and one without it, to the first that has it, which is the path
+/// /proc/self/exe gives (an applet is a hard link, its own file); and
+/// found nowhere, it's a shell's "command not found".
+#[test]
+fn command_found_on_path() {
+    let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
+    let found = vm_log(busybox(), &["readlink", "/proc/self/exe"], &env, "/", None).0;
+    assert_eq!((&found.output[..], found.exit), ("/bin/readlink\n", Exit::Code(0)));
+    let nowhere = vm_log(busybox(), &["nowhere"], &env, "/", None).0;
+    assert_eq!(nowhere.exit, Exit::Code(127));
+}
+
 /// `script` run by the python image's python3 from its stdin (`vm_log`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {

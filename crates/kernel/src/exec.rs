@@ -106,18 +106,24 @@ fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(NodeRef, 
     let is_program = |path: &[u8]| {
         let node = fs::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().inode.mode;
-        if mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
-            Ok((node, path.to_vec()))
-        } else {
-            Err(EACCES)
-        }
+        let program = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
+        program.then(|| (node, path.to_vec())).ok_or(EACCES)
     };
     if !search || cmd.contains(&b'/') {
         return is_program(cmd);
     }
     let path = envp.iter().find_map(|e| e.strip_prefix(b"PATH=")).unwrap_or(b"");
+    // One buffer for every entry's candidate, not a path made for each:
+    // most miss (busybox's `true` is in the default PATH's sixth).
+    let mut candidate = Vec::new();
     path.split(|&b| b == b':')
-        .find_map(|dir| is_program(&[dir, b"/", cmd].concat()).ok())
+        .find_map(|dir| {
+            candidate.clear();
+            candidate.extend_from_slice(dir);
+            candidate.push(b'/');
+            candidate.extend_from_slice(cmd);
+            is_program(&candidate).ok()
+        })
         .ok_or(ENOENT)
 }
 
