@@ -258,6 +258,7 @@ dependencies = [
  "clap",
  "kernook-abi",
  "kernook-host",
+ "kernook-image",
  "kernook-tests",
  "libc",
  "serde",
