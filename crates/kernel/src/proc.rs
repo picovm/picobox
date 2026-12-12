@@ -291,7 +291,7 @@ const SLICE: u32 = 1000;
 /// to the next one that can, round robin. With none, we wait for the
 /// sockets programs wait on, if any, up to the earliest timeout, and time
 /// passes as long as that took; otherwise time jumps to the earliest
-/// timeout; with no timeout either, it is a deadlock. A thread that yielded
+/// timeout; with no timeout either, the processes stuck so are killed. A thread that yielded
 /// with no other able to run is as if it waited, until something happens
 /// (time jumps to the earliest timeout, so that spinning on sched_yield
 /// lets a sleeper wake).
@@ -339,8 +339,24 @@ pub fn reschedule(frame: &mut TrapFrame) {
             }
         }
         let Some((when, i)) = earliest else {
-            assert!(yielded, "deadlock: every thread is blocked");
-            break cur;
+            if yielded {
+                break cur;
+            }
+            // Every thread blocked for good: nothing (no timeout, socket,
+            // or stdin) will wake them. Their processes are killed, as a
+            // harness's timeout would kill them, so a live environment's
+            // shell (pid 1) reports the command's end and lives on; with
+            // pid 1 the one stuck, the run ends, as killed.
+            let stuck = procs.list.iter().filter(|t| t.tid == t.pid && !t.exited && t.pid != 1);
+            let stuck: Vec<u32> = stuck.map(|t| t.pid).collect();
+            if stuck.is_empty() {
+                crate::log!("every thread is blocked for good: the run ends, killed");
+                crate::sys_exit(128 + SIGKILL as u64);
+            }
+            for pid in stuck {
+                let _ = kill(pid as u64, SIGKILL as u64);
+            }
+            continue;
         };
         time::jump_to(when);
         time_out(&mut procs.list[i]);

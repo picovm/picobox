@@ -23,8 +23,11 @@ to be accepted, or a signal is sent. Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
-time jumps to the earliest timeout, and with none it is a deadlock and the
-kernel panics. A thread that yields (`sched_yield`) while no other can run
+time jumps to the earliest timeout, and with none the threads are stuck
+for good: their processes are killed (SIGKILL), as a harness's timeout
+would kill them, so a live environment's shell (pid 1) reports the
+command's end (137) and lives on; with only pid 1 stuck, the run ends,
+as killed (137). A thread that yields (`sched_yield`) while no other can run
 counts as waiting too, until something happens: time jumps to the
 earliest timeout, so a thread spinning on `sched_yield` until a sleeper
 wakes doesn't spin forever; it only looks at the network, without

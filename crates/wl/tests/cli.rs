@@ -8,11 +8,15 @@ fn wl(args: &[&str]) -> String {
     String::from_utf8(out.unwrap().stdout).unwrap()
 }
 
-/// busybox, pinned as the tests pin it.
-fn busybox() -> String {
+/// An image, pinned as the tests pin it.
+fn pinned(name: &str) -> String {
     let spec: serde_json::Value =
         serde_json::from_str(include_str!("../../../eval/containers.json")).unwrap();
-    spec["busybox"]["image"].as_str().unwrap().into()
+    spec[name]["image"].as_str().unwrap().into()
+}
+
+fn busybox() -> String {
+    pinned("busybox")
 }
 
 /// The network by default, as docker's; `--network none`, none (a DNS
@@ -94,4 +98,22 @@ fn output_ends_with_wl() {
     let mut all = Vec::new();
     let read = out.read_to_end(&mut all);
     assert_eq!((read.ok(), &all[..]), (Some(3), &b"hi\n"[..]), "output still open");
+}
+
+/// A command stuck for good (a thread waiting on a lock it holds, nothing
+/// else to run) is killed, as a harness's timeout would kill it, and the
+/// environment lives on.
+#[test]
+fn a_stuck_command_is_killed() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let id = wl(&["run", "-d", "--network", "none", &pinned("python")]).trim().to_owned();
+    let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
+    let status = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args(["exec", &id, "python3", "-c", stuck])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    let after = wl(&["exec", &id, "echo", "alive"]);
+    wl(&["stop", &id]);
+    assert_eq!((status.code(), after.as_str()), (Some(137), "alive\n"));
 }
