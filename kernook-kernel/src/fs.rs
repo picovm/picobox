@@ -1101,17 +1101,6 @@ pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
     Ok(Walk { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
 }
 
-/// The directory at `path`, made 0755 where missing, as `mkdir -p`.
-pub fn mkdir_p(path: &[u8]) -> Result<InodeRef> {
-    let mut dir = tree_root();
-    for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
-        let made = walk_from(Found::Inode(dir.clone()), name)
-            .and_then(|w| create(&w, S_IFDIR | 0o755, Body::Dir(Dir::default())));
-        dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of))?;
-    }
-    as_dir(dir) // the last name a file
-}
-
 /// `inode`, if it is a directory.
 pub fn as_dir(inode: InodeRef) -> Result<InodeRef> {
     if is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }

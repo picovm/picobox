@@ -2,8 +2,8 @@
 //! user mode (static or dynamically linked; processes and threads), and
 //! implements their syscalls. The CPU's own code is in arch.rs (its setup;
 //! entry, traps, entering user mode; the VMM enters `_start` there), and
-//! paging.rs. The VMM's boot information (see kernook-abi) gives our init,
-//! which the kernel boots as pid 1, and what init runs.
+//! paging.rs. The kernel boots our init, a file of our layer, as pid 1;
+//! the VMM's boot information (see kernook-abi) gives what init runs.
 //!
 //! Sections, in order:
 //! - The log macros, `log!` and `missing!`.
@@ -168,12 +168,12 @@ pub fn would_block(nonblock: bool) -> u32 {
 
 // ## Boot and the syscalls
 
-/// Where the kernel puts our init, the boot block's (kernook-init).
-const INIT: &[u8] = b"/.kernook/init";
+/// Our init (kernook-init), a file of our layer over every image.
+const INIT: &[u8] = b"/kernook-init";
 
 extern "C" fn kmain() -> ! {
     arch::init();
-    let (boot, init, control) = read_boot(hypercall::boot_block());
+    let (boot, control) = read_boot(hypercall::boot_block());
     time::init_clock(boot.boot_time_ns);
     pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
@@ -181,7 +181,7 @@ extern "C" fn kmain() -> ! {
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // Copied before the first call, which writes over the boot block.
-    let (init, control) = (init.to_vec(), control.to_vec());
+    let control = control.to_vec();
     hypercall::PORT.get().logging = boot.log != 0;
     fs::init(meta, inodes);
     net::init(control);
@@ -189,14 +189,6 @@ extern "C" fn kmain() -> ! {
     pseudo::init_proc(&meta);
 
     // Our init, pid 1, with no arguments: what to run is CONTROL's.
-    let dir = fs::mkdir_p(b"/.kernook");
-    let at = |dir| fs::walk_from(fs::Found::Inode(dir), b"init");
-    let Ok(file) = dir.and_then(|dir| fs::create(&at(dir)?, S_IFREG | 0o555, fs::Body::EMPTY_FILE))
-    else {
-        log!("an image with its own /.kernook/init");
-        hypercall::exit(125) // as Docker's run refusing a container it can't make
-    };
-    fs::write(&file, 0, &init).unwrap();
     let (entry, sp) = exec::exec(INIT, alloc::vec![INIT.to_vec()], Vec::new()).unwrap().unwrap();
     arch::enter_user(&Regs::new(entry, sp))
 }

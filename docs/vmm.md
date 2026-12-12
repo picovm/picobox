@@ -39,8 +39,8 @@ the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s sta
 reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
 RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
-abi's `Boot` head, where the image's metadata is among it, then our
-init's file (`kernook::INIT`) and CONTROL's first frame, init's (the
+abi's `Boot` head, where the image's metadata is among it, then
+CONTROL's first frame, our init's (the
 command, its environment and directory: `RUN` or `SERVE`,
 `kernook-init`), by abi's `boot_block`; init searches `PATH`, in the
 guest; the kernel reads it back with abi's `read_boot` before its first call, which writes over it), and the image's files: its

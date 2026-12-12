@@ -121,9 +121,9 @@ But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
 access, and readlink (`inode_at`, `found_at`), open's create
 (`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
-through the shared copy). The nine others that change a name (rename's
-two, mkdir, mknod, symlink, link, a Unix socket's bind, a pty's
-/dev/pts/N made and removed, and `mkdir_p`) share one: `fs::walk_to`
+through the shared copy). The eight others that change a name (rename's
+two, mkdir, mknod, symlink, link, a Unix socket's bind, and a pty's
+/dev/pts/N made and removed) share one: `fs::walk_to`
 (from a dirfd) and `walk_from` (from a directory) return the end. None
 of them follows a symlink at the end, so its name is the path's own
 last (`fs::last_name`), and the end borrows the path; fs.rs's `walk_arg`
@@ -216,7 +216,10 @@ mounts hide them: boot names nothing. A device is an inode of type
 `S_IFCHR`, its number in its dinode's `off` (stat's `st_rdev`), which
 `from_lower` makes a device inode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
-numbers from the metadata (`pseudo::init_proc`). The devices
+numbers from the metadata (`pseudo::init_proc`). Our init is there too,
+`/kernook-init` (`running.md`): `ls -l` shows it 16,384 bytes, its ELF
+then zeros to `INIT_ROOM`, so that no image's tree changes with init's
+bytes (`images.md`); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 

@@ -22,9 +22,11 @@
 //! tree/<c>.<t>/<hex>       the tree of the image of manifest <hex>: its
 //!                          layers merged (`kernook_image::write_tree`),
 //!                          as tree version <t> (`TREE`) writes it
-//! tree/<c>.<t>/ours        our layer over every image (`import::ours`),
-//!   and ours.json          kept under `TREE`, so a change to it makes
-//!                          trees again, converting no layer
+//! tree/<c>.<t>/ours-<i>    our layer over every image (`import::ours`),
+//!   and ours-<i>.json      kept under `TREE`, so a change to it makes
+//!                          trees again, converting no layer; and by
+//!                          our init's digest <i> (`INIT_DIGEST`), whose
+//!                          bytes alone change no tree (`INIT_ROOM`)
 //! ```
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
@@ -355,7 +357,7 @@ const CHANGESET: u32 = 15;
 /// What `write_tree` writes: bump it when that changes (the kernel's
 /// format), since trees are kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
-const TREE: u32 = 31;
+const TREE: u32 = 32;
 
 /// The blocks of the layer blob `hex`.
 pub fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -461,11 +463,16 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
     Ok(Layer::open(&path)?)
 }
 
+/// Where our layer is kept, for this nook's init.
+fn ours_path(data: &Path) -> PathBuf {
+    tree_path(data, &format!("ours-{:016x}", crate::INIT_DIGEST))
+}
+
 /// Our layer over every image (`import::ours`), mapped, written unless
 /// already there: kept under `TREE`, so a change to it makes trees again,
 /// and no image's layer is converted again for it.
 pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
-    let path = tree_path(data, "ours");
+    let path = ours_path(data);
     fs::create_dir_all(converted(data, ""))?;
     fs::create_dir_all(tree_path(data, ""))?;
     if !path.exists() {
@@ -507,7 +514,7 @@ pub fn gc(
         }
     }
     let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), tree_path(data, "")];
-    let ours = tree_path(data, "ours");
+    let ours = ours_path(data);
     let mut keep: HashSet<PathBuf> =
         [data.join("oci/names"), data.join("oci/names.lock"), changeset(&ours), ours].into();
     for (_, hex) in &names {
@@ -914,7 +921,7 @@ mod tests {
         assert!(kept.iter().all(|path| path.exists()));
         assert!(converted(&data, &layer).exists() && tree_path(&data, &named).exists());
         assert!(changeset(&converted(&data, &layer)).exists());
-        assert!(tree_path(&data, "ours").exists() && live.exists());
+        assert!(ours_path(&data).exists() && live.exists());
         assert!(complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
@@ -959,7 +966,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "f74a1cc43c634647"));
-        assert_eq!((TREE, digest(&tree).as_str()), (31, "ffb198fbc1c01eb0"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "bbc503b725b9ea9f"));
+        assert_eq!((TREE, digest(&tree).as_str()), (32, "05cffe8821d02a27"));
     }
 }

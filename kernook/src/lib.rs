@@ -39,9 +39,29 @@ const KERNEL_SYMTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-k
 const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kernook-kernel.strtab"));
 /// KERNEL's digest (build.rs): what a samples file is checked by.
 pub const KERNEL_DIGEST: &str = env!("KERNOOK_KERNEL_DIGEST");
-/// Our init (kernook-init), built for its own target, as the kernel is:
-/// the boot block carries it, and the kernel boots it as pid 1.
+/// Our init (kernook-init), built for its own target, as the kernel is: a
+/// file of our layer (`import::ours`, /kernook-init), which the kernel
+/// boots as pid 1.
 pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_KERNOOK_INIT"));
+/// INIT's file in our layer, zeros after it: one length whatever its bytes,
+/// so our layer's changeset, and so every image's tree, stay the same as
+/// init changes, and only our layer's blocks are kept per init
+/// (`store::ours`, by `INIT_DIGEST`).
+pub const INIT_ROOM: usize = 16 << 10;
+const _: () = assert!(
+    INIT.len() <= INIT_ROOM,
+    "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's TREE (every tree changes)"
+);
+/// INIT's FNV-1a, at compile time.
+pub const INIT_DIGEST: u64 = {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut i = 0;
+    while i < INIT.len() {
+        hash = (hash ^ INIT[i] as u64).wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    hash
+};
 // The kernel, its bss too (the flat binary holds it as zeros), fits its slot.
 const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 
@@ -73,21 +93,19 @@ pub struct Run {
 
 impl Run {
     /// The boot block that starts this run, on an image whose metadata is
-    /// at `meta` (past its layers), with `init` (ours, `INIT`; none in a
-    /// journal's header), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: bool, init: &[u8]) -> Vec<u8> {
+    /// at `meta` (past its layers), the kernel logging as `log` says.
+    pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
         let kind = if self.serve { kernook_init::SERVE } else { kernook_init::RUN };
         let control = command_frame(kind, &self.cwd, &self.cmd, &self.env, &[]);
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
             seed: self.seed,
-            init: init.len() as u32,
             control: control.len() as u32,
             log: log as u8,
             ram: self.ram,
         };
-        boot_block(head, init, &control)
+        boot_block(head, &control)
     }
 }
 
@@ -119,7 +137,7 @@ pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>
     if run.ram < 64 << 20 || run.ram + image_len > MEMORY_MAX {
         return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
     }
-    let boot = run.boot_block(meta, log, INIT);
+    let boot = run.boot_block(meta, log);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }

@@ -59,14 +59,13 @@ impl Parent {
 
 /// `header` as a journal's first record, framed by its length (u32): the
 /// image, NUL-ended, then the boot block the run hands its guest first
-/// (abi's bytes, `Run::boot_block`), but for three fields that aren't the
+/// (abi's bytes, `Run::boot_block`), but for two fields that aren't the
 /// run's: the metadata's place (the image gives it: a replay finds it
-/// again), our init (the nook's, `INIT`) and the log level (a replay logs
-/// as it asks), each 0 or empty; then `parent`'s name, NUL-ended, and
-/// its end (none: empty, and 0).
+/// again) and the log level (a replay logs as it asks), each 0; then
+/// `parent`'s name, NUL-ended, and its end (none: empty, and 0).
 pub(crate) fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
     let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
-    let boot = header.run.boot_block(0, false, &[]);
+    let boot = header.run.boot_block(0, false);
     let parts: [&[u8]; 6] =
         [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
     framed(&parts.concat())
@@ -203,7 +202,7 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
     if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
     }
-    let (boot, _, control) = read_boot(block);
+    let (boot, control) = read_boot(block);
     let (argc, envc, strings, _) = kernook_init::command(&control[kernook_init::HEAD..]);
     let mut strings = strings.split(|&b| b == 0).map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n).collect::<Result<Vec<_>, _>>();

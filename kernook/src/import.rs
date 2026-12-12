@@ -166,7 +166,9 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// every container, whatever the image has (ubuntu's are empty, busybox
 /// has neither): localhost and the hostname resolve (both the guest's),
 /// and names go to docker's fallback resolvers, Google's, which are
-/// public, so the VMM's policy needs no exception for them.
+/// public, so the VMM's policy needs no exception for them. And our init,
+/// /kernook-init (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
+/// an image's own is hidden by it.
 pub fn ours(out: &mut File) -> io::Result<Changeset> {
     let mut tree = Builder::new(BufWriter::new(out))?;
     let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
@@ -187,6 +189,9 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
         let kind = tree.file(data)?;
         tree.insert(path, Node::new(kind, mode));
     }
+    let zeros = io::repeat(0).take((crate::INIT_ROOM - crate::INIT.len()) as u64);
+    let kind = tree.file(crate::INIT.chain(zeros))?;
+    tree.insert("kernook-init", Node::new(kind, 0o555));
     tree.finish()
 }
 
@@ -586,7 +591,8 @@ mod tests {
         let bytes = |v: &View| v.0.iter().map(|l| l.to_vec()).collect::<Vec<_>>();
         assert!(bytes(&img) == bytes(&again), "converting twice gives different layers");
         assert!(*img.1 == *again.1, "writing the metadata twice gives different metadata");
-        assert_eq!(img.names(&[]), ["bin", "dev", "etc", "opaque", "proc"]); // and the kernel's
+        let root = ["bin", "dev", "etc", "kernook-init", "opaque", "proc"]; // and ours
+        assert_eq!(img.names(&[]), root);
         assert_eq!(img.names(&["bin"]), ["big", "busybox", "ls", "sh"]);
         assert_eq!(img.names(&["etc"]), ["hosts", "passwd", "resolv.conf"]); // and docker's
         assert_eq!(img.names(&["opaque"]), ["new"]);
@@ -656,7 +662,8 @@ mod tests {
             file(t, "r/new", b"new");
         });
         let img = build("types", GZIP, &[lower, upper]).unwrap();
-        assert_eq!(img.names(&[]), ["dev", "etc", "p", "proc", "q", "r"]); // dev, proc: the kernel's
+        let root = ["dev", "etc", "kernook-init", "p", "proc", "q", "r"]; // dev, proc, init: ours
+        assert_eq!(img.names(&[]), root);
         assert_eq!(img.data(&["p"]), b"a file");
         assert_eq!(img.names(&["q"]), ["z"]);
         assert_eq!(img.names(&["r"]), ["new"]);
@@ -913,6 +920,20 @@ mod tests {
         });
         let own = build("own", GZIP, &[own]).unwrap();
         assert_eq!(own.data(&["etc", "resolv.conf"]), b"nameserver 8.8.8.8\nnameserver 8.8.4.4\n");
+    }
+
+    /// Our init is /kernook-init in every image, in place of the image's
+    /// own, a file or a directory: INIT, then zeros to INIT_ROOM.
+    #[test]
+    fn our_init_over_the_image() {
+        let mut ours = crate::INIT.to_vec();
+        ours.resize(crate::INIT_ROOM, 0);
+        let a_file = tar_layer(|t| file(t, "kernook-init", b"own"));
+        let a_dir = tar_layer(|t| file(t, "kernook-init/own", b"own"));
+        for (name, layer) in [("init-file", a_file), ("init-dir", a_dir)] {
+            let img = build(name, GZIP, &[layer]).unwrap();
+            assert_eq!(img.data(&["kernook-init"]), ours, "{name}");
+        }
     }
 
     /// /dev's devices, shm, and links, and /proc and /proc/self, are the kernel's

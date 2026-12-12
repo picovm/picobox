@@ -31,9 +31,10 @@ opt-level = 1
 # one, 442,528 bytes with it (-81 KB).
 codegen-units = 1
 
-# Our init, which every boot block carries (512 KiB at most): optimized
-# for size and stripped in a debug build too (unoptimized, with its debug
-# information, it outgrew the block).
+# Our init, a file of our layer (16 KiB at most, `kernook::INIT_ROOM`):
+# optimized for size and stripped in a debug build too (7.7 KB; release
+# 9.8 KB): unoptimized, with its debug information, it outgrew the 512 KiB
+# boot block that once carried it.
 [profile.dev.package.kernook-init]
 opt-level = "s"
 debug = false

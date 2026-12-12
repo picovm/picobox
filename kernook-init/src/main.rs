@@ -1,4 +1,4 @@
-//! Our init, /.kernook/init (docs/running.md, "init"): pid 1, which the
+//! Our init, /kernook-init (docs/running.md, "init"): pid 1, which the
 //! kernel boots with no arguments. Its fds: 0 CONTROL, the host's frames
 //! (lib.rs), 1 and 2 the stdout and stderr channels, 3 EVENTS, its own
 //! answers; 0 and 3 close-on-exec, and no other process can open them

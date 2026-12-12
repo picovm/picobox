@@ -65,7 +65,7 @@ except kernook.Error as e:
 with kernook.restore(checkpoint) as restored:
     assert restored.exec(["test", "-f", "/made"]).exit_code == 1
 r = env.exec(["sh", "-c", forged])
-assert (r.stdout, r.exit_code) == (b"/.kernook/init 0\n", 4), r
+assert (r.stdout, r.exit_code) == (b"/kernook-init 0\n", 4), r
 env.stop()
 
 # Back to the end of `cat` (before /made) and of `touch`.

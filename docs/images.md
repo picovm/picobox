@@ -95,7 +95,8 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the blocks as the files come and
 keeps the changeset, whiteouts and opaque directories in it; every image
-gets one more layer, ours, written once for all, over the image's: the
+gets one more layer, ours, written once for each init (by its digest),
+over the image's: the
 kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
 devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
 /proc (`cpuinfo`, `version`, `filesystems`, `net`'s `dev` and `route`, `self`'s
@@ -103,7 +104,11 @@ devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
 every other name there as it is looked up: `files.md`), both opaque, so
 an image's names there are hidden, as docker's mounts hide them; and
 docker's `/etc/hosts` and `/etc/resolv.conf` (`network.md`), in place of
-the image's (`import::ours`, kept under `TREE`'s version, so a change to
+the image's; and our init, `/kernook-init` (`running.md`), in place of
+any of the image's, zeros after it to 16 KiB (`INIT_ROOM`), so that
+its bytes change neither our layer's changeset nor any image's tree:
+our layer's blocks alone are kept per init, by its digest (`store.rs`)
+(`import::ours`, kept under `TREE`'s version, so a change to
 it converts no image's layer). An image's own devices (and FIFOs) aren't
 converted. The VMM never parses a layer, nor a tree. The formats
 (`kernook-image/src/lib.rs`, which describes them) are the contract
@@ -212,7 +217,8 @@ way). With images (`nook gc <image>...`) it first forgets those names
 does; Harbor's environment and the benchmark harness
 remove the images they built so. Then it marks what the names left
 reach at the current versions (each named manifest, its config and
-layers as pulled, our layers of them, its tree, and our layer) and
+layers as pulled, our layers of them, its tree, and our layer for this
+nook's init: another init's is swept, and made again at its next run) and
 sweeps the rest of the current versions' `oci/`, `layers/`, and `tree/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside

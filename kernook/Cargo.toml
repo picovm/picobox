@@ -23,7 +23,7 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 kernook-abi.workspace = true
 kernook-image = { workspace = true, features = ["std"] }
 kernook-vmm = { path = "../kernook-vmm" }
-# Our init (/.kernook/init), which a VM boots (`INIT`), built for the
+# Our init (/kernook-init), a file of our layer (`INIT`), built for the
 # bare-metal target as the kernel is; its library the control protocol.
 kernook-init = { path = "../kernook-init", artifact = "bin", target = "x86_64-unknown-none", lib = true }
 

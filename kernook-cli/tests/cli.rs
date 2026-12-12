@@ -807,7 +807,7 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
-/// pid 1 is our init (`/.kernook/init`, as `ps` and /proc/1/cmdline show
+/// pid 1 is our init (`/kernook-init`, as `ps` and /proc/1/cmdline show
 /// it), and an orphan's parent; the image's command runs in the background,
 /// its output dropped, the environment living on after it ends, or after
 /// one that isn't there, unsaid.
@@ -816,12 +816,12 @@ fn pid_1_is_our_init() {
     let id = format!("init-{}", std::process::id());
     let entrypoint = "echo out; echo err >&2; echo started > /tmp/e";
     nook(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
-    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /.kernook/init'; \
+    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /kernook-init'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
     let shown = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
     nook(&["stop", &id]);
     let out = String::from_utf8_lossy(&shown.stdout);
-    assert_eq!(out, "/.kernook/init\0\n1\nPPid:\t1\nstarted\n");
+    assert_eq!(out, "/kernook-init\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
     let none = nook(&["run", "-d", &pinned("busybox"), "nosuch"]).trim().to_owned();
     let next = nook_command().args(["exec", &none, "echo", "next"]).output().unwrap();
@@ -1606,11 +1606,11 @@ fn remove_an_image() {
         "a layer is left"
     );
     // Our layer, which every image gets, stays: no image names it.
-    assert_eq!(
-        left(kernook::store::tree_path(&store, "")),
-        ["ours", "ours.json"],
-        "a tree is left"
-    );
+    // Kept by its init's digest, nook's (this test's build of init may
+    // differ).
+    let trees = left(kernook::store::tree_path(&store, ""));
+    let ours = trees.first().filter(|name| name.starts_with("ours-")).expect("our layer");
+    assert_eq!(trees, [ours.clone(), format!("{ours}.json")], "a tree is left");
     assert_eq!(left(kernook::store::blob(&store, "")), Vec::<String>::new(), "a blob is left");
     assert!(!nook(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
     assert!(!nook(&["gc", "localhost/built"]).status.success(), "no such image, removed");

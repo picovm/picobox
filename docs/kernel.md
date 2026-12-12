@@ -376,7 +376,7 @@ left as the caller's bytes, as Linux's.
 
 ## Programs (`exec.rs`)
 
-`exec` runs the program at the path it is given (at boot, our init's, `/.kernook/init`),
+`exec` runs the program at the path it is given (at boot, our init's, `/kernook-init`),
 follows a `#!`
 line to its interpreter (4 deep at most, then `ELOOP`), checks the ELF
 file and its interpreter can be loaded (`ENOEXEC` if not, before the old
