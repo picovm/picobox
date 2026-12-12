@@ -3,9 +3,8 @@
 
 use core::ptr::null_mut;
 use guest::linux::*;
-use guest::{println, syscall3};
+use guest::{println, syscall3, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut CHILDREN: u32 = 0;
 static mut HANDLED: u32 = 0;
 

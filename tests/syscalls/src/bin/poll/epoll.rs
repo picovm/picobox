@@ -9,9 +9,8 @@ use guest::net::{
     SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_SNDBUF, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM,
     SOL_SOCKET, TCP_NODELAY,
 };
-use guest::{println, syscall3, syscall4};
+use guest::{println, syscall3, syscall4, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 /// The other thread's round (u32::MAX: done), and what it does in it.
 static mut ROUND: u32 = 0;
 static mut TODO: Todo = NOTHING;

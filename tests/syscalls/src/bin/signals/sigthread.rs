@@ -4,10 +4,9 @@
 
 use core::ptr::null;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4};
+use guest::{println, syscall3, syscall4, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
-static mut STACK2: [u64; 2048] = [0; 2048];
+static mut STACK2: guest::Stack = [0; 2048];
 static mut GOT: u32 = 0;
 static NEVER: u32 = 0;
 

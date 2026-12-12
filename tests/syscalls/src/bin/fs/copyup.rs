@@ -6,7 +6,7 @@
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
-/// data/big's length (and data/big2's): syscalls.rs's fixture's.
+/// data/big's length (and data/big2's): tests/main.rs's FIXTURE.
 const BIG: u64 = 64 * 4096 + 100;
 
 fn pread(fd: u64, buf: &mut [u8], off: u64) -> i64 {

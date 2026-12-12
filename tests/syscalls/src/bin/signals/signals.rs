@@ -4,7 +4,7 @@
 
 use guest::errno::{EAGAIN, EINTR, EINVAL, EPERM, EPIPE, ESRCH};
 use guest::linux::*;
-use guest::{println, syscall6};
+use guest::{println, syscall6, STACK};
 
 static mut GOT: [i64; 4] = [0; 4];
 static mut CODE: i32 = 0;
@@ -34,11 +34,10 @@ extern "C" fn handler(sig: i32, info: *const i32, _uc: *const u8) {
 static mut PIPE: (u64, u64) = (0, 0);
 
 static mut DONE: u32 = 0;
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut WOKEN: u32 = 0;
 static mut CAUGHT: u32 = 0;
 static mut TID: u32 = 0;
-static mut STACK2: [u64; 2048] = [0; 2048];
+static mut STACK2: guest::Stack = [0; 2048];
 
 extern "C" fn count(_: i32) {
     unsafe { CAUGHT += 1 };

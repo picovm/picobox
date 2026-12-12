@@ -15,7 +15,7 @@ static FAMILY: AtomicU64 = AtomicU64::new(0);
 static RETURNED: AtomicI64 = AtomicI64::new(1);
 /// A stack for each `waits` call: a thread never woken still runs on its
 /// own.
-static mut STACKS: [[u64; 2048]; 3] = [[0; 2048]; 3];
+static mut STACKS: [guest::Stack; 3] = [[0; 2048]; 3];
 
 const ADDR_LEN: u64 = 16; // a sockaddr_in's, and the sockaddr_un below's
 

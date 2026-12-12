@@ -369,7 +369,7 @@ fn names() {
 static SOCKET: AtomicU64 = AtomicU64::new(0);
 static RETURNED: AtomicI64 = AtomicI64::new(1);
 /// A stack for each, as a thread never woken keeps its own.
-static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+static mut STACKS: [guest::Stack; 2] = [[0; 2048]; 2];
 
 extern "C" fn reader() {
     let mut byte = [0u8; 1];

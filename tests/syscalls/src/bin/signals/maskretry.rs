@@ -5,7 +5,7 @@
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
-static mut STACKS: [[u64; 2048]; 3] = [[0; 2048]; 3];
+static mut STACKS: [guest::Stack; 3] = [[0; 2048]; 3];
 static mut EPOLL: u64 = 0;
 static mut READY: u64 = 0;
 static mut TIMEOUT: u64 = 0;

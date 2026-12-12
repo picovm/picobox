@@ -5,9 +5,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use guest::linux::*;
-use guest::{println, syscall3, syscall4};
+use guest::{println, syscall3, syscall4, STACK, sleep_ms};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 /// The fd the waiter waits on.
 static FD: AtomicI64 = AtomicI64::new(0);
 /// What its wait returned; 0 while it waits.
@@ -21,11 +20,6 @@ fn now_ms() -> u64 {
     let mut ts = [0u64; 2];
     syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
     ts[0] * 1000 + ts[1] / 1_000_000
-}
-
-fn sleep_ms(ms: u64) {
-    let ts = [0u64, ms * 1_000_000];
-    syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0);
 }
 
 /// The waiter's result: its wait's return (1 more, so that a return of 0
@@ -66,7 +60,7 @@ fn result() -> i64 {
     RESULT.swap(0, SeqCst) - 1
 }
 
-static mut STACK2: [u64; 2048] = [0; 2048];
+static mut STACK2: guest::Stack = [0; 2048];
 
 pub fn run() -> u64 {
     // A poll of an eventfd closed meanwhile; a new eventfd written.

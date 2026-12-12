@@ -4,9 +4,8 @@
 
 use guest::errno::EAGAIN;
 use guest::linux::*;
-use guest::{futex, println, syscall3};
+use guest::{futex, println, syscall3, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut WORD: u32 = 0;
 static mut GOT: i64 = 1;
 static mut AFTER: u32 = 0;

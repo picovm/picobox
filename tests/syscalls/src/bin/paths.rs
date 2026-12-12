@@ -44,14 +44,14 @@ fn create(path: &CStr, mode: u64) -> u64 {
     guest::syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, mode) as u64
 }
 
-/// Run as `prog exe`: the program's own path, by /proc/self/exe.
+/// Run as `paths exe`: the program's own path, by /proc/self/exe.
 fn exe() -> u64 {
     let mut buf = [0u8; 512];
     println!("exe: {}", link(c"/proc/self/exe", &mut buf));
     0
 }
 
-/// Run `path` as `prog exe`, and wait for it.
+/// Run `path` as `paths exe`, and wait for it.
 fn run(path: &CStr) {
     if guest::fork() == 0 {
         let argv = [path.as_ptr(), c"exe".as_ptr(), core::ptr::null()];

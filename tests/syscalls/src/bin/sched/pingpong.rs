@@ -1,10 +1,9 @@
 //! Two threads ping-pong over two pipes, so the kernel switches between
 //! them every round: main writes 3 bytes and reads 5, the other the reverse.
 
-use guest::{pipe, read, thread, write};
+use guest::{pipe, read, thread, write, STACK};
 
 const ROUNDS: usize = 20;
-static mut STACK: [u64; 2048] = [0; 2048];
 /// The pipes' ends: main to the other thread, and back.
 static mut PING: (u64, u64) = (0, 0);
 static mut PONG: (u64, u64) = (0, 0);

@@ -6,12 +6,11 @@
 use core::ptr::null_mut;
 use guest::errno::EINTR;
 use guest::linux::*;
-use guest::{futex, monotonic, println, syscall3};
+use guest::{futex, monotonic, println, syscall3, STACK};
 
 const ROUNDS: u32 = 100;
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut WORD: u32 = 0;
-static mut CHILD_STACK: [u64; 2048] = [0; 2048];
+static mut CHILD_STACK: guest::Stack = [0; 2048];
 
 extern "C" fn child() {}
 

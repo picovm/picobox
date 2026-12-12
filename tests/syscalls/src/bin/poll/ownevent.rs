@@ -7,7 +7,7 @@ use guest::linux::*;
 use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{println, syscall3, syscall4};
 
-static mut STACKS: [[u64; 2048]; 3] = [[0; 2048]; 3];
+static mut STACKS: [guest::Stack; 3] = [[0; 2048]; 3];
 static mut LISTENERS: [u64; 2] = [0; 2];
 static mut RESULTS: [i64; 2] = [0; 2];
 static DONE: AtomicU32 = AtomicU32::new(0);

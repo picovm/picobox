@@ -4,7 +4,7 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, syscall6};
+use guest::{println, syscall3, syscall4, syscall6, STACK};
 
 /// An address no mapping covers.
 const BAD: u64 = 8;
@@ -368,7 +368,6 @@ extern "C" fn ignore(_sig: i32) {}
 /// /dev/zero's fd and the gap for `read_gap`, its child's.
 static mut ZERO: u64 = 0;
 static mut GAP: u64 = 0;
-static mut STACK: [u64; 2048] = [0; 2048];
 
 /// The vfork child's read of 10 pages into the gap, then its exit.
 extern "C" fn read_gap() {

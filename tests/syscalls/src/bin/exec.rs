@@ -9,12 +9,11 @@
 
 use guest::errno::{E2BIG, ELOOP, ENOEXEC};
 use guest::linux::*;
-use guest::{println, syscall3};
+use guest::{STACK, println, syscall3};
 use linux_raw_sys::auxvec::{AT_EXECFN, AT_RANDOM};
 
 guest::entry!(main);
 
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut MAP: u64 = 0;
 /// One argument, NUL-terminated, under the 128 KiB each may be.
 static ARG: [u8; 64 * 1024] = {
@@ -179,7 +178,7 @@ fn main() -> u64 {
     unsafe { VFORKED = *b"vfork 0\0" };
     unsafe { VFORKED[6] += r as u8 };
     let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
-    let top = (&raw mut STACK as u64) + size_of::<[u64; 2048]>() as u64;
+    let top = (&raw mut STACK as u64) + size_of::<guest::Stack>() as u64;
     unsafe { guest::spawn(flags, top, core::ptr::null_mut(), core::ptr::null_mut(), vfork_exec) };
     guest::write(w, b"x");
     guest::wait(-1);

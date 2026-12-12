@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use guest::linux::*;
-use guest::{println, syscall3, thread};
+use guest::{println, syscall3, thread, STACK};
 
 const ROUNDS: u64 = 10_000;
 /// Natively the two run at once, done in about `ROUNDS` each.
@@ -13,7 +13,6 @@ const MOST: u64 = 10_000_000;
 static COUNTS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static OTHER_DONE: AtomicBool = AtomicBool::new(false);
 static OTHER_SAW: AtomicBool = AtomicBool::new(false);
-static mut STACK: [u64; 2048] = [0; 2048];
 
 /// Thread `me`'s loop: whether it saw both reach `ROUNDS`.
 fn spin(me: usize) -> bool {

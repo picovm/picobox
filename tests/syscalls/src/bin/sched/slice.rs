@@ -9,8 +9,8 @@ use guest::println;
 
 static SPUN: AtomicBool = AtomicBool::new(false);
 static READ: AtomicBool = AtomicBool::new(false);
-static mut SPUN_STACK: [u64; 2048] = [0; 2048];
-static mut READ_STACK: [u64; 2048] = [0; 2048];
+static mut SPUN_STACK: guest::Stack = [0; 2048];
+static mut READ_STACK: guest::Stack = [0; 2048];
 
 /// A bound, so the spinning ends: a fraction of a second.
 const TRIES: u64 = 1 << 28;

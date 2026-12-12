@@ -105,9 +105,22 @@ pub fn syscall3(nr: u32, a: u64, b: u64, c: u64) -> i64 {
 /// TLS ones).
 pub const THREAD: u32 = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
 
+/// A thread's stack, 16 KiB.
+pub type Stack = [u64; 2048];
+
+/// The stack of a program's other thread, where it has one: a program
+/// runs alone in its process, so the cases of a binary share it.
+pub static mut STACK: Stack = [0; 2048];
+
+/// Sleeps `ms` milliseconds; nanosleep's result.
+pub fn sleep_ms(ms: u64) -> i64 {
+    let time = [ms / 1000, ms % 1000 * 1_000_000];
+    syscall3(__NR_nanosleep, time.as_ptr() as u64, 0, 0)
+}
+
 /// A thread that runs `f` on `stack`, then exits; its tid.
-pub fn thread(stack: *mut [u64; 2048], f: extern "C" fn()) -> i64 {
-    let top = stack as u64 + size_of::<[u64; 2048]>() as u64;
+pub fn thread(stack: *mut Stack, f: extern "C" fn()) -> i64 {
+    let top = stack as u64 + size_of::<Stack>() as u64;
     unsafe { spawn(THREAD as u64, top, null_mut(), null_mut(), f) }
 }
 
@@ -216,10 +229,10 @@ macro_rules! println {
     }};
 }
 
-/// `cases!(a, b)`: a binary of several programs, its cases, each a module
-/// of its own (`a.rs`, whose `pub fn run() -> u64` is the program's
-/// `main`), the one run picked by argv[0]'s last component, which
-/// tests-common's build.rs links to the binary under each case's name.
+/// `cases!(a, b)`: a binary of several programs, its cases, each in a
+/// module of its own (`a.rs`, whose `pub fn run() -> u64` is its `main`).
+/// argv[0]'s last component picks the one run; tests-common's build.rs
+/// links the binary under each case's name.
 #[macro_export]
 macro_rules! cases {
     ($($case:ident),+) => {

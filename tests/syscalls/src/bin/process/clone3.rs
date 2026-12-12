@@ -3,11 +3,10 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{futex, println, syscall3};
+use guest::{futex, println, syscall3, STACK};
 
 static mut SHARED: u64 = 0;
 static mut TID: u32 = 0;
-static mut STACK: [u64; 2048] = [0; 2048];
 /// Where the thread's stack was, a local's address.
 static mut HERE: u64 = 0;
 
@@ -34,7 +33,7 @@ pub fn run() -> u64 {
     let mut args: clone_args = unsafe { core::mem::zeroed() };
     args.flags = (guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID) as u64;
     (args.parent_tid, args.child_tid) = (&raw mut TID as u64, &raw mut TID as u64);
-    (args.stack, args.stack_size) = (&raw mut STACK as u64, size_of::<[u64; 2048]>() as u64);
+    (args.stack, args.stack_size) = (&raw mut STACK as u64, size_of::<guest::Stack>() as u64);
     let tid = unsafe { guest::spawn3(&args, size, child) };
     loop {
         let t = unsafe { (&raw const TID).read_volatile() };

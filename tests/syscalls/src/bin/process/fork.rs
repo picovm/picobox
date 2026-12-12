@@ -206,7 +206,7 @@ fn rusage() {
     }
 }
 
-static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+static mut STACKS: [guest::Stack; 2] = [[0; 2048]; 2];
 
 extern "C" fn vfork_child() {
     guest::thread(unsafe { &raw mut STACKS[1] }, ends_its_process);

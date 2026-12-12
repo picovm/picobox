@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3};
 
-static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+static mut STACKS: [guest::Stack; 2] = [[0; 2048]; 2];
 static mut EMPTY: u64 = 0;
 static mut RESULTS: [i64; 2] = [1; 2];
 /// Natively the two may end at once, on two CPUs.

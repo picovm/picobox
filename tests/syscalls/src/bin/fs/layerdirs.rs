@@ -1,6 +1,6 @@
 //! A directory's names over the image's: removed, remade, renamed, linked,
 //! and listed while removed, in the image's `lower` and in a copy made here.
-//! Listings print names in getdents order (syscalls.rs sorts the host's).
+//! Listings print names in getdents order (tests/main.rs sorts the host's).
 
 use guest::linux::*;
 use guest::net::{AF_UNIX, SOCK_STREAM};

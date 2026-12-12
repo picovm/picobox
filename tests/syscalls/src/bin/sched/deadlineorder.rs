@@ -6,7 +6,7 @@ use guest::linux::*;
 use guest::{futex, println, syscall3, syscall4, syscall6};
 
 const SLEEPERS: usize = 4;
-static mut STACKS: [[u64; 2048]; SLEEPERS + 1] = [[0; 2048]; SLEEPERS + 1];
+static mut STACKS: [guest::Stack; SLEEPERS + 1] = [[0; 2048]; SLEEPERS + 1];
 /// Which sleeper this one is, as each is made.
 static mut NEXT: usize = 0;
 /// The sleepers' one deadline, a timespec on the monotonic clock.
@@ -18,8 +18,8 @@ static mut POLLED: u64 = 0;
 /// The poller's two results.
 static mut POLLS: [i64; 2] = [9; 2];
 
-fn stack(i: usize) -> *mut [u64; 2048] {
-    unsafe { (&raw mut STACKS).cast::<[u64; 2048]>().add(i) }
+fn stack(i: usize) -> *mut guest::Stack {
+    unsafe { (&raw mut STACKS).cast::<guest::Stack>().add(i) }
 }
 
 fn sleep_us(us: u64) {

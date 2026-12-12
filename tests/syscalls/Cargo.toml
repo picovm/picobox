@@ -11,7 +11,10 @@ publish.workspace = true
 # The test programs (src/bin/), no_std static executables built for the
 # bare-metal target, run in the VM against their native output
 # (expected/) by tests/main.rs; src/lib.rs is what they share, used as
-# `guest::...`.
+# `guest::...`. A binary a topic (src/bin/<topic>/, a file a case), which
+# runs the case argv[0] names (`guest::cases!`); exec, paths and slotreuse
+# are binaries of their own, as they run themselves under other names,
+# and syscallregs, whose _start is its own.
 [lib]
 name = "guest"
 test = false
@@ -24,77 +27,62 @@ programs = []
 
 [[bin]]
 name = "cpu"
-path = "src/bin/cpu/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "exec"
-path = "src/bin/exec.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "fs"
-path = "src/bin/fs/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "futex"
-path = "src/bin/futex/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "memory"
-path = "src/bin/memory/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "paths"
-path = "src/bin/paths.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "pipes"
-path = "src/bin/pipes/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "poll"
-path = "src/bin/poll/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "process"
-path = "src/bin/process/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "pty"
-path = "src/bin/pty/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "sched"
-path = "src/bin/sched/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "signals"
-path = "src/bin/signals/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "slotreuse"
-path = "src/bin/slotreuse.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "sockets"
-path = "src/bin/sockets/main.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "syscallregs"
-path = "src/bin/syscallregs.rs"
 required-features = ["programs"]
 
 [[test]]
@@ -102,7 +90,7 @@ name = "syscalls"
 path = "tests/main.rs"
 
 [dependencies]
-linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "errno", "general", "ioctl", "net", "no_std", "system"] }
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "ioctl", "net", "no_std", "system"] }
 
 # The tests' alone: cargo test also builds the programs (tests-common's
 # artifact dependency) with the dev-dependencies of the package it tests.

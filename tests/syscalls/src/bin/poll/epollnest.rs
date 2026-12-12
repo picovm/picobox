@@ -4,7 +4,7 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4};
+use guest::{println, syscall3, syscall4, sleep_ms};
 
 fn epoll() -> u64 {
     syscall3(__NR_epoll_create1, 0, 0, 0) as u64
@@ -33,11 +33,6 @@ fn polled(fd: u64) -> i16 {
     pollfd[4..6].copy_from_slice(&((POLLIN | POLLOUT) as i16).to_le_bytes());
     syscall3(__NR_poll, pollfd.as_mut_ptr() as u64, 1, 0);
     i16::from_le_bytes([pollfd[6], pollfd[7]])
-}
-
-fn sleep_ms(ms: u64) {
-    let time = [0u64, ms * 1_000_000];
-    syscall3(__NR_nanosleep, time.as_ptr() as u64, 0, 0);
 }
 
 pub fn run() -> u64 {

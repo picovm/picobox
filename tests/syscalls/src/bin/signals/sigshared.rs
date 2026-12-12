@@ -4,10 +4,9 @@
 
 use guest::errno::EINTR;
 use guest::linux::*;
-use guest::{println, syscall3, syscall4, syscall6};
+use guest::{println, syscall3, syscall4, syscall6, STACK, sleep_ms};
 
-static mut STACK: [u64; 2048] = [0; 2048];
-static mut STACK2: [u64; 2048] = [0; 2048];
+static mut STACK2: guest::Stack = [0; 2048];
 static NEVER: u32 = 0;
 /// The tid of the thread the handler ran on.
 static mut HANDLED_ON: i64 = 0;
@@ -45,11 +44,6 @@ fn handled_on() -> i64 {
 
 fn polled() -> u32 {
     unsafe { (&raw const POLLED).read_volatile() }
-}
-
-fn sleep_ms(ms: u64) -> i64 {
-    let ts = [ms / 1000, ms % 1000 * 1_000_000];
-    syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0)
 }
 
 fn wait_forever() -> ! {

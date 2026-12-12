@@ -4,21 +4,20 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{futex, monotonic, println};
+use guest::{futex, monotonic, println, STACK};
 
 static mut SHARED: u64 = 0;
 static mut OPENED: i64 = -1;
 static mut TID: u32 = 0;
-static mut STACK: [u64; 2048] = [0; 2048];
-static mut STACK2: [u64; 2048] = [0; 2048];
-static mut STACK3: [u64; 2048] = [0; 2048];
-static mut STACK4: [u64; 2048] = [0; 2048];
-static mut STACK5: [u64; 2048] = [0; 2048];
-static mut STACK6: [u64; 2048] = [0; 2048];
-static mut STACK7: [u64; 2048] = [0; 2048];
-static mut STACK8: [u64; 2048] = [0; 2048];
-static mut STACK9: [u64; 2048] = [0; 2048];
-static mut STACK10: [u64; 2048] = [0; 2048];
+static mut STACK2: guest::Stack = [0; 2048];
+static mut STACK3: guest::Stack = [0; 2048];
+static mut STACK4: guest::Stack = [0; 2048];
+static mut STACK5: guest::Stack = [0; 2048];
+static mut STACK6: guest::Stack = [0; 2048];
+static mut STACK7: guest::Stack = [0; 2048];
+static mut STACK8: guest::Stack = [0; 2048];
+static mut STACK9: guest::Stack = [0; 2048];
+static mut STACK10: guest::Stack = [0; 2048];
 static mut BLOCKED: u32 = 0;
 static mut CAUGHT: u32 = 0;
 

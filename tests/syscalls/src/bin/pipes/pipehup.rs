@@ -4,7 +4,7 @@
 
 use guest::linux::*;
 use guest::net::{AF_UNIX, SHUT_WR, SOCK_STREAM};
-use guest::{println, syscall3, syscall4, syscall6};
+use guest::{println, syscall3, syscall4, syscall6, sleep_ms};
 
 /// The waits' timeout: the close must wake them well before it, within
 /// `IN_TIME_NS`.
@@ -33,11 +33,6 @@ fn closed_by_child<T>(child_closes_read: bool, wait: impl FnOnce(u64) -> T) -> (
     guest::wait(child);
     guest::close(ours);
     (got, in_time)
-}
-
-fn sleep_ms(ms: u64) {
-    let ts = [ms / 1000, ms % 1000 * 1_000_000];
-    syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0);
 }
 
 /// epoll_wait on `fd` (EPOLLIN) beside a pipe that stays empty, as

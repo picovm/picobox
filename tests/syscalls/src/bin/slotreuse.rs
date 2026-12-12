@@ -6,12 +6,12 @@
 #![no_main]
 
 use guest::linux::*;
-use guest::{futex, println, syscall3};
+use guest::{futex, println, sleep_ms, syscall3};
 
 guest::entry!(main);
 
 const ROUNDS: usize = 2;
-static mut STACKS: [[u64; 2048]; 4 * ROUNDS + 2] = [[0; 2048]; 4 * ROUNDS + 2];
+static mut STACKS: [guest::Stack; 4 * ROUNDS + 2] = [[0; 2048]; 4 * ROUNDS + 2];
 /// The shared futex word (a MAP_SHARED page, so its key is the page's).
 static mut WORD: *const u32 = core::ptr::null();
 static mut EARLY_WOKE: u32 = 0;
@@ -21,13 +21,8 @@ static mut TURNS: [u8; 4] = [0; 4];
 static mut TURN: usize = 0;
 static mut DONE: u32 = 0;
 
-fn stack(i: usize) -> *mut [u64; 2048] {
-    unsafe { (&raw mut STACKS).cast::<[u64; 2048]>().add(i) }
-}
-
-fn sleep_ms(ms: u64) {
-    let ts = [ms / 1000, ms % 1000 * 1_000_000];
-    syscall3(__NR_nanosleep, ts.as_ptr() as u64, 0, 0);
+fn stack(i: usize) -> *mut guest::Stack {
+    unsafe { (&raw mut STACKS).cast::<guest::Stack>().add(i) }
 }
 
 fn word() -> *const u32 {

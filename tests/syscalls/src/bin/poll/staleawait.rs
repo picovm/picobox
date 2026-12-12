@@ -4,9 +4,8 @@
 //! E's write must not wake. The test counts the waits in the trace.
 
 use guest::linux::*;
-use guest::{println, syscall3, syscall4};
+use guest::{println, syscall3, syscall4, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut FDS: [u64; 4] = [0; 4]; // the epoll, C, E, F
 static mut READY: [bool; 3] = [false; 3];
 static mut DONE: bool = false;

@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
 
-static mut STACKS: [[u64; 2048]; 4] = [[0; 2048]; 4];
+static mut STACKS: [guest::Stack; 4] = [[0; 2048]; 4];
 static WORDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static WOKEN: AtomicU32 = AtomicU32::new(0);
 /// The word each waiter waits on.

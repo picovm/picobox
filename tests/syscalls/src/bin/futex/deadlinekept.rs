@@ -3,9 +3,8 @@
 
 use guest::errno::ETIMEDOUT;
 use guest::linux::*;
-use guest::{futex, monotonic, println, syscall3};
+use guest::{futex, monotonic, println, syscall3, STACK};
 
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut GOT: i64 = 1;
 static mut WAITED: u64 = 0;
 

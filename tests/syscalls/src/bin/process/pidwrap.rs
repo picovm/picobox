@@ -3,15 +3,14 @@
 //! reads /proc/sys/kernel/pid_max).
 
 use guest::linux::*;
-use guest::{futex, println};
+use guest::{futex, println, STACK};
 
 /// Linux's PID_MAX_LIMIT on x86-64, pid_max's largest.
 const PID_MAX: i64 = 4_194_304;
 
 static mut TID: u32 = 0;
-static mut STACK: [u64; 2048] = [0; 2048];
 static mut HOLDER_TID: u32 = 0;
-static mut HOLDER_STACK: [u64; 2048] = [0; 2048];
+static mut HOLDER_STACK: guest::Stack = [0; 2048];
 /// Set when the holder may exit.
 static mut DONE: u32 = 0;
 
@@ -28,7 +27,7 @@ extern "C" fn holder() {
 }
 
 /// A thread running `f` on `stack`, its tid in `tid` until it exits.
-fn spawn(stack: *mut [u64; 2048], tid: *mut u32, f: extern "C" fn()) -> i64 {
+fn spawn(stack: *mut guest::Stack, tid: *mut u32, f: extern "C" fn()) -> i64 {
     let flags = guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     let top = unsafe { stack.cast::<u64>().add(2048) } as u64;
     let made = unsafe { guest::spawn(flags as u64, top, tid, tid, f) };

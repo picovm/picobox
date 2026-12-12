@@ -17,7 +17,7 @@ fn console_only_when_asked() {
 }
 
 /// `--trace` prints a line per syscall, which `--console` doesn't, and a
-/// journal recorded without it replays with it (`a_trace_changes_nothing`);
+/// journal recorded without it replays with it (the syscalls tier's `signals_traced`);
 /// an environment (`-d`) refuses it.
 #[test]
 fn trace_only_when_asked() {

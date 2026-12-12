@@ -7,7 +7,7 @@ use guest::linux::*;
 use guest::{println, syscall3};
 
 const N: usize = 4;
-static mut STACKS: [[u64; 2048]; N + 1] = [[0; 2048]; N + 1];
+static mut STACKS: [guest::Stack; N + 1] = [[0; 2048]; N + 1];
 static mut READ_ENDS: [u64; N] = [0; N];
 // Atomic: natively the threads run on other CPUs.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
