@@ -501,13 +501,13 @@ enum Place {
 
 /// `dir`'s entry `name` and its place: the program's, else the metadata's,
 /// by binary search there, its inode made now and kept (none for the
-/// names beside it).
-fn lookup_one(dir: &InodeRef, name: &[u8]) -> (Place, Option<InodeRef>) {
+/// names beside it); none if `dir` is no `Kind::Dir`. One borrow of `dir`.
+fn lookup_one(dir: &InodeRef, name: &[u8]) -> Option<(Place, Option<InodeRef>)> {
     let mut n = dir.borrow_mut();
-    let (dinode, d) = n.dir().unwrap();
+    let Inode { dinode, kind: Kind::Dir(d), .. } = &mut *n else { return None };
     let key = key(name);
     if let Some(inode) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
-        return (Place::Added, Some(inode.clone()));
+        return Some((Place::Added, Some(inode.clone())));
     }
     let meta: &'static Meta = META.get();
     let children = meta.children(dinode);
@@ -515,17 +515,17 @@ fn lookup_one(dir: &InodeRef, name: &[u8]) -> (Place, Option<InodeRef>) {
         Some(_) => Ok(d.hint as usize),
         None => meta.search(dinode, name),
     };
-    let Ok(at) = at else { return (Place::Added, None) };
+    let Ok(at) = at else { return Some((Place::Added, None)) };
     let place = Place::Image(at as u32);
     if d.is_gone(at) {
-        return (place, None);
+        return Some((place, None));
     }
     d.hint = at as u32;
     let ino = children[at].ino;
     let inode = INODES.get()[ino as usize]
         .clone()
         .unwrap_or_else(|| from_image(ino, dinode.off + at as u32, Rc::downgrade(dir)));
-    (place, Some(inode))
+    Some((place, Some(inode)))
 }
 
 /// Give `inode` the name `name` in `dir`, free at `place`: `dir` its
@@ -615,24 +615,22 @@ fn walk<T>(
             rest.split_at(rest.iter().position(|&b| b == b'/').unwrap_or(rest.len()));
         rest = skip_slashes(after);
         let end = rest.is_empty();
-        if !is_dir(&dir) {
-            return Err(ENOTDIR);
-        }
         let (place, inode) = match name {
+            b"." | b"" | b".." if !is_dir(&dir) => return Err(ENOTDIR),
             // "/" alone ("") is the root, as "." is the directory.
             b"." | b"" => (Err(EINVAL), Some(dir.clone())),
             b".." if Rc::ptr_eq(&dir, &fd::root_dir()) => (Err(EINVAL), Some(dir.clone())),
             b".." => (Err(EINVAL), Some(parent(&dir))),
-            // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
-            _ if matches!(dir.borrow().kind, Kind::Proc(_)) => {
-                let link = !follow && end;
-                (Err(EPERM), Some(pseudo::proc_child(&dir, name, link)?))
-            }
             _ => match lookup_one(&dir, name) {
-                (_, None) if let Some(at) = pseudo::proc_which(dir.borrow().ino) => {
+                Some((_, None)) if let Some(at) = pseudo::proc_which(dir.borrow().ino) => {
                     (Err(EPERM), Some(pseudo::lookup_proc(at, name)?))
                 }
-                (place, inode) => (Ok(place), inode),
+                Some((place, inode)) => (Ok(place), inode),
+                // A process's names: none to make (ENOENT) or remove (EPERM), as Linux.
+                None if is_dir(&dir) => {
+                    (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
+                }
+                None => return Err(ENOTDIR),
             },
         };
         let target = inode.as_ref().filter(|_| !end || follow).and_then(link_target);
