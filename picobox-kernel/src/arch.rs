@@ -66,24 +66,18 @@ const TSS_AVAILABLE: u64 = 0x89;
 /// be bad). Only rsp0 and the I/O map base are used.
 #[repr(C, packed)]
 struct Tss {
-    _reserved: u32,
+    _reserved: u32 = 0,
     /// Where faults in user mode switch to.
-    rsp0: u64,
+    rsp0: u64 = 0,
     /// rsp1, rsp2, ist1-7, and reserved words.
-    _unused: [u64; 11],
-    _reserved_2: u16,
+    _unused: [u64; 11] = [0; 11],
+    _reserved_2: u16 = 0,
     /// Where the bitmap of ports a program may use starts. It points past
     /// the end, so there is no bitmap and a program's `in`/`out` faults
     /// (only the kernel reaches the VMM's port).
-    iomap_base: u16,
+    iomap_base: u16 = size_of::<Tss>() as u16,
 }
-static mut TSS: Tss = Tss {
-    _reserved: 0,
-    rsp0: 0,
-    _unused: [0; 11],
-    _reserved_2: 0,
-    iomap_base: size_of::<Tss>() as u16,
-};
+static mut TSS: Tss = Tss { .. };
 /// The CPU's own exceptions, vectors 0-31: all there is to handle here.
 const EXCEPTIONS: usize = 32;
 /// The IDT: for each vector (an exception's or interrupt's number), the
