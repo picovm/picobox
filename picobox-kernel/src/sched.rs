@@ -541,8 +541,10 @@ fn switch(regs: &mut Regs, next: usize) {
 
 /// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`FutexKey`), its
 /// timeout, or a signal; FUTEX_WAKE wakes up to `val` of its waiters.
-/// A bitset is taken as match-any, which glibc passes.
-pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u64> {
+/// A bitset is taken as match-any, which glibc passes. FUTEX_WAKE_OP
+/// (VLC's GUI) wakes on `addr`, changes `addr2`, and wakes `utime` (val2)
+/// more there if its old value passes the test.
+pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) -> Result<u64> {
     let op = op as u32;
     let cmd = op & FUTEX_CMD_MASK as u32;
     let bitset = bitset as u32;
@@ -575,6 +577,38 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u6
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
+        FUTEX_WAKE_OP => {
+            if addr % 4 != 0 || addr2 % 4 != 0 {
+                return Err(EINVAL);
+            }
+            // val3 (`bitset`): the op, its argument, the test, the test's
+            // argument; the arguments are signed 12-bit numbers.
+            let arg = (bitset << 8) as i32 >> 20;
+            let arg = if bitset >> 28 & FUTEX_OP_OPARG_SHIFT != 0 { 1 << (arg & 31) } else { arg };
+            let old = user::read_struct::<i32>(addr2)?;
+            let new = match bitset >> 28 & 7 {
+                FUTEX_OP_SET => arg,
+                FUTEX_OP_ADD => old.wrapping_add(arg),
+                FUTEX_OP_OR => old | arg,
+                FUTEX_OP_ANDN => old & !arg,
+                FUTEX_OP_XOR => old ^ arg,
+                _ => return Err(ENOSYS),
+            };
+            user::write_struct(addr2, &new)?;
+            let test = (bitset << 20) as i32 >> 20;
+            let passes = match bitset >> 24 & 0xf {
+                FUTEX_OP_CMP_EQ => old == test,
+                FUTEX_OP_CMP_NE => old != test,
+                FUTEX_OP_CMP_LT => old < test,
+                FUTEX_OP_CMP_LE => old <= test,
+                FUTEX_OP_CMP_GT => old > test,
+                FUTEX_OP_CMP_GE => old >= test,
+                _ => return Err(ENOSYS),
+            };
+            let woken = futex_wake(futex_key(addr, op), val);
+            let woken2 = if passes { futex_wake(futex_key(addr2, op), utime) } else { 0 };
+            Ok(woken + woken2)
+        }
         _ => Err(missing!(ENOSYS, "futex op {cmd}")),
     }
 }

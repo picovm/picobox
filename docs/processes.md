@@ -198,7 +198,10 @@ physical address (`mm::shared_phys`), so a wake in one process reaches a
 waiter in another, as Linux keys it by its page (glibc's process-shared
 semaphores, which Python's multiprocessing locks are, in `/dev/shm`). A
 `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET` bitset is taken as
-match-any, which glibc passes; any other is logged as missing. A
+match-any, which glibc passes; any other is logged as missing.
+`FUTEX_WAKE_OP` (VLC's GUI) is Linux's: it wakes on the first word,
+applies its op to the second, and wakes there too if the second's old
+value passes its test. A
 thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
 (pthread_join), and the last thread's exit ends the process;
 `exit_group` ends them all. `execve` replaces the program after checking

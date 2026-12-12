@@ -31,6 +31,7 @@ execve of a bad path: EFAULT true
 the file renamed to it: still there true
 select of bad fd sets: EFAULT true
 a futex wait at a bad address: EFAULT true
+a futex wake op on a bad address: EFAULT true
 poll of bad pollfds: EFAULT true
 then the kernel's reads there: EFAULT [true, true]
 select of two bad sets far apart: EFAULT true, a page between kept true

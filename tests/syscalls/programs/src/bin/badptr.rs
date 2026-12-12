@@ -160,6 +160,10 @@ fn main() -> u64 {
     println!("select of bad fd sets: EFAULT {}", efault(select));
     let futex = guest::futex(BAD as *const u32, FUTEX_WAIT, 0, 0);
     println!("a futex wait at a bad address: EFAULT {}", efault(futex));
+    let word = 0u32;
+    let wake_op = FUTEX_WAKE_OP as u64;
+    let futex = syscall6(__NR_futex, (&raw const word) as u64, wake_op, 1, 1, BAD, 0);
+    println!("a futex wake op on a bad address: EFAULT {}", efault(futex));
     println!("poll of bad pollfds: EFAULT {}", efault(syscall3(__NR_poll, BAD, 1, u64::MAX)));
     let after = [BAD, BAD + 64 * 4096].map(|at| efault(syscall3(__NR_access, at, F_OK as u64, 0)));
     println!("then the kernel's reads there: EFAULT {after:?}");
