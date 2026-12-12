@@ -109,7 +109,9 @@ the page fault handler:
 - a shared file mapping's: the file's page, made then (zeroed) if the
   file has none;
 - a private file mapping's, read: the file's page, mapped read-only (a
-  write copies it);
+  write copies it), and with it those of the aligned 32 KiB around it
+  that the file has and that aren't mapped yet (`FAULT_AROUND`, as
+  Linux's fault-around: a file is read near where it was last read);
 - any other file page: a copy of the data (zeros past the end of the
   file).
 

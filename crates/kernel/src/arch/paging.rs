@@ -80,6 +80,16 @@ pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
     }
 }
 
+/// Map `frame` at `addr` if nothing is mapped there; whether it was.
+pub fn map_new(pml4: u64, addr: u64, frame: u64, prot: u32) -> bool {
+    let e = entry(pml4, addr, true).unwrap();
+    let new = *e & PRESENT == 0;
+    if new {
+        *e = frame | flags(prot);
+    }
+    new
+}
+
 /// The frame mapped at `addr`, if any.
 pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
     entry(pml4, addr, false).map(|e| *e & ADDR_MASK)

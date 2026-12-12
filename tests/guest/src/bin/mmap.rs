@@ -205,6 +205,43 @@ fn main() -> u64 {
     guest::syscall4(__NR_pread64, fd, back.as_mut_ptr() as u64, 24, 0);
     guest::println!("written back: {back:?}");
 
+    // A read of one page of a private file mapping maps those around it
+    // too, read-only (as Linux's fault-around does; natively, mincore
+    // counts the file's pages in the page cache, mapped or not). Page i of
+    // the file holds i + 1.
+    const WINDOW: usize = 8 * 4096;
+    let fd = guest::open(c"data/around", O_RDWR | O_CREAT) as u64;
+    for i in 0..16 {
+        guest::write(fd, &[i + 1; 4096]);
+    }
+    let room = mmap(4 * WINDOW as u64) as u64;
+    let aligned = room.next_multiple_of(WINDOW as u64);
+    let map = |at: u64, prot: u32, offset: u64| {
+        let fixed = (MAP_PRIVATE | MAP_FIXED) as u64;
+        guest::syscall6(__NR_mmap, at, WINDOW as u64, prot as u64, fixed, fd, offset)
+    };
+    map(aligned, PROT_READ, 0);
+    unsafe { (aligned as *const u8).read_volatile() };
+    let mut resident = [0u8; 8];
+    guest::syscall3(__NR_mincore, aligned, WINDOW as u64, resident.as_mut_ptr() as u64);
+    guest::println!("file pages mapped after a read of one: {}", resident.iter().sum::<u8>());
+    // Writable, from the file's page 8: a page written stays the copy when
+    // a read maps its neighbours, and a neighbour written is copied too.
+    let rw = aligned + WINDOW as u64;
+    map(rw, PROT_READ | PROT_WRITE, WINDOW as u64);
+    let page = |i: u64| (rw + i * 4096) as *mut u8;
+    unsafe { page(3).write_volatile(99) };
+    guest::syscall3(__NR_madvise, rw, 4096, MADV_DONTNEED as u64);
+    let first = unsafe { page(0).read_volatile() };
+    unsafe { page(1).write_volatile(77) };
+    let bytes =
+        [first, unsafe { page(1).read() }, unsafe { page(3).read() }, unsafe { page(5).read() }];
+    let mut file = [0u8; 2];
+    guest::syscall4(__NR_pread64, fd, file.as_mut_ptr() as u64, 1, 9 * 4096);
+    guest::syscall4(__NR_pread64, fd, file[1..].as_mut_ptr() as u64, 1, 11 * 4096);
+    guest::println!("private file mapping around a read: {bytes:?}, the file {file:?}");
+    guest::close(fd);
+
     // A shared mapping of a file from the image: a write through it is in
     // the file; unlinked, it still takes writes. One of a file the run
     // made, cut to nothing and grown again, reads zeros (one of a file from
