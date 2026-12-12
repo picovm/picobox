@@ -144,7 +144,7 @@ pub fn parse<'a>(
 
 /// Whether variables `vars` (pointers to their strings) set `name`
 /// (`NAME=`), even empty.
-pub fn sets(vars: &[usize], name: &[u8]) -> bool {
+pub fn has_var(vars: &[usize], name: &[u8]) -> bool {
     vars.iter().any(|&p| cstr(p as *const u8).starts_with(name))
 }
 
@@ -162,7 +162,7 @@ pub fn defaults(envp: &mut [usize], mut envc: usize, room: &mut [u8; DEFAULTS_RO
     let mut uts = [0u8; 6 * UTS_FIELD];
     let mut at = 0;
     for name in [&b"PATH="[..], b"HOME=", b"HOSTNAME="] {
-        if sets(&envp[..envc], name) {
+        if has_var(&envp[..envc], name) {
             continue;
         }
         let value = match name {

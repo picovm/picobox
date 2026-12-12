@@ -165,7 +165,7 @@ fn declare(
 const OURS: [&str; 6] = ["dev", "proc", "sys", "etc/hosts", "etc/resolv.conf", "pbox-init"];
 
 /// Whether layer path `path` is one of `OURS`, under one, or above one.
-fn through_ours(path: &str) -> bool {
+fn is_through_ours(path: &str) -> bool {
     let under = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
     path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
 }
@@ -414,7 +414,7 @@ impl Building<'_> {
         let [at, hex, size] = fields[..] else { panic!("a cache entry: {entry}") };
         let at: u64 = at.parse()?;
         fs::hard_link(cached.join("journal"), journal)?;
-        if oci::here(self.data, hex) {
+        if oci::is_here(self.data, hex) {
             eprintln!("pbox build: cached, sha256:{hex}");
             return Ok(Some((hex.to_owned(), size.parse()?)));
         }
@@ -608,7 +608,7 @@ impl Building<'_> {
             return Err("a source with `..` is not supported".into());
         }
         let paths: Vec<String> = sources.iter().map(|src| layer_path(&Value::Null, src)).collect();
-        if let Some(path) = paths.iter().find(|path| through_ours(path)) {
+        if let Some(path) = paths.iter().find(|path| is_through_ours(path)) {
             return Err(format!("/{path}: through pbox's own files, not supported").into());
         }
         let hex = if let Ok(n) = from.parse::<usize>() {
@@ -648,7 +648,7 @@ impl Building<'_> {
         let cached = store::step_cache(self.data).join(key);
         let entry = self.entry(&cached);
         let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
-        if let Some((hex, size)) = hit.filter(|(hex, _)| oci::here(self.data, hex)) {
+        if let Some((hex, size)) = hit.filter(|(hex, _)| oci::is_here(self.data, hex)) {
             eprintln!("pbox build: cached, sha256:{hex}");
             return Ok((hex.to_owned(), size.parse()?));
         }

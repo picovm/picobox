@@ -389,7 +389,7 @@ impl Regs {
         [self.rdi, self.rsi, self.rdx, self.r10, self.r8, self.r9]
     }
 
-    pub fn in_user_mode(&self) -> bool {
+    pub fn is_in_user_mode(&self) -> bool {
         self.cs & 0b11 == 3 // the selector's privilege level (RPL): 3, a program's
     }
 

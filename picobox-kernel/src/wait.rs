@@ -138,7 +138,7 @@ pub(crate) struct Waits {
 /// A thread's entry in a list of `Waiters.waiters`. It is live while the
 /// thread is still in the wait it was in when listed (`Waiting`, with the
 /// same `wait_id`); otherwise it is stale, and dropped at the list's next
-/// walk (`live`).
+/// walk (`is_live`).
 struct Waiter {
     slot: usize,
     wait_id: u32,
@@ -157,7 +157,7 @@ pub(crate) enum FutexKey {
 
 impl Thread {
     /// Whether its wait looks at `key`, by its keys or its host channels.
-    fn waits_on(&self, key: Key) -> bool {
+    fn is_waiting_on(&self, key: Key) -> bool {
         let channel = |a: &inet::Await| Key::Channel(a.channel.number()) == key;
         self.waits.keys.contains(&key) || self.waits.channels.iter().any(channel)
     }
@@ -183,7 +183,7 @@ impl Thread {
     /// Whether it was just switched to at a syscall that waits, and woken,
     /// so it runs the syscall again first, before a signal
     /// (`signal::deliver`).
-    pub(crate) fn retries(&self) -> bool {
+    pub(crate) fn is_retrying(&self) -> bool {
         matches!(self.run, Run::Waiting { woke: Woke::Woken | Woke::Again, .. })
     }
 
@@ -276,7 +276,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     let mut count = 0;
     WAIT.waiters.get()[bucket(key)].retain(|w| {
         let threads = &mut TASKS.get().threads;
-        let live = live(threads, w);
+        let live = is_live(threads, w);
         if !live || w.on != key || count == n {
             return live;
         }
@@ -285,7 +285,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
         // a futex's wake would be lost on another thread, or a vfork parent
         // made to clone again).
         let t = &mut threads[w.slot];
-        if t.waits_on(key)
+        if t.is_waiting_on(key)
             && let Run::Waiting { woke: woke @ Woke::No, .. } = &mut t.run
         {
             *woke = Woke::Woken;
@@ -301,7 +301,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
 /// stale: a thread's wait number changes only when it waits again, so a
 /// wait that ended (the syscall done, an exit) is told by the thread's
 /// `Run`.
-fn live(threads: &[Thread], w: &Waiter) -> bool {
+fn is_live(threads: &[Thread], w: &Waiter) -> bool {
     let t = &threads[w.slot];
     t.wait_id == w.wait_id && matches!(t.run, Run::Waiting { .. })
 }
@@ -422,7 +422,7 @@ pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
     for on in t.waits.keys.iter().copied().chain(channels) {
         let list = &mut WAIT.waiters.get()[bucket(on)];
         if list.len() == list.capacity() {
-            list.retain(|w| live(threads, w));
+            list.retain(|w| is_live(threads, w));
         }
         list.push_back(Waiter { slot, wait_id, on });
     }

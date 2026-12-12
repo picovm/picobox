@@ -34,7 +34,7 @@ struct Feeding {
 }
 
 impl Feeding {
-    fn going(&self) -> bool {
+    fn is_going(&self) -> bool {
         self.left > 0 || self.at < self.end
     }
 }
@@ -88,7 +88,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
         // last response before the idle wait; read while a STDIN message is
         // fed too, so a SIGNAL never waits behind stdin a command doesn't
         // take (the host sends the next STDIN only once this one is taken).
-        let feeding = running.as_ref().is_some_and(|command| command.feeding.going());
+        let feeding = running.as_ref().is_some_and(|command| command.feeding.is_going());
         let mut head = [0u8; HEAD];
         let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
         if got == 0 {
@@ -191,7 +191,7 @@ fn start(
             return exited(1);
         };
         memory.user = found;
-        if !home_set && !sets(&memory.envp[..envc], b"HOME=") {
+        if !home_set && !has_var(&memory.envp[..envc], b"HOME=") {
             memory.envp[n] = memory.user.home.as_ptr() as usize;
             n += 1;
         }
@@ -202,7 +202,7 @@ fn start(
     for i in 0..base_envc {
         let var = cstr(memory.base_env[i] as *const u8);
         let name = &var[..var.iter().position(|&b| b == b'=').map_or(var.len(), |i| i + 1)];
-        if !sets(&memory.envp[..own], name) {
+        if !has_var(&memory.envp[..own], name) {
             memory.envp[n] = memory.base_env[i];
             n += 1;
         }
@@ -210,7 +210,7 @@ fn start(
     // A terminal's TERM, as tmux needs: docker's `xterm` (ncurses-base's, so
     // in an image's terminfo where a client's may not be), unless its
     // variables set one.
-    if terminal && !sets(&memory.envp[..n], b"TERM=") {
+    if terminal && !has_var(&memory.envp[..n], b"TERM=") {
         memory.envp[n] = c"TERM=xterm".as_ptr() as usize;
         n += 1;
     }
@@ -328,7 +328,7 @@ fn feed(child: &mut Child, chunk: &mut [u8]) {
         end_input(child);
         drop_bytes(left, chunk);
     }
-    if !child.feeding.going() {
+    if !child.feeding.is_going() {
         taken();
     }
 }

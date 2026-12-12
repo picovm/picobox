@@ -108,7 +108,7 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
         time::advance_clock();
         t
     };
-    if !t.is_ready() || SCHED.yielded.get() || switch_due(t) {
+    if !t.is_ready() || SCHED.yielded.get() || is_switch_due(t) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -119,7 +119,7 @@ pub fn after_syscall(regs: &mut Regs, ret: Result<u64>) {
 /// say) is taken as it would be after a syscall: a thread spinning on
 /// rdtsc while it waits for another (a timing loop) lets that one run.
 pub fn after_rdtsc(regs: &mut Regs) {
-    if switch_due(current()) {
+    if is_switch_due(current()) {
         reschedule(regs);
         signal::deliver(regs);
     }
@@ -128,7 +128,7 @@ pub fn after_rdtsc(regs: &mut Regs) {
 /// Whether thread `t`, which could go on, should switch out instead
 /// because an alarm is due, a signal it doesn't block is waiting, or its
 /// slice is up.
-fn switch_due(t: &Thread) -> bool {
+fn is_switch_due(t: &Thread) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::now());
     let signal = t.pending() & !t.signals.mask != 0;
     alarm || signal || time::now() - SCHED.slice_start.get() >= SLICE

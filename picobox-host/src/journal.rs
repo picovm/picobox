@@ -9,7 +9,7 @@
 //! and the network, with the host's time where something came,
 //! `time.md`), as written into the call area, a length (u32) and
 //! those bytes, but a POLL's own timeout, which brings nothing and is held
-//! as its channel count alone, a u32 (`timed_out`, `timeout_channels`):
+//! as its channel count alone, a u32 (`is_timed_out`, `timeout_channels`):
 //! replay makes its response again. A branch's file holds only its own
 //! events: its journal is its parent's up to the end, then them (`read`),
 //! so a journal read starts with its chain's boot header.
@@ -205,7 +205,7 @@ pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
 /// one dialed channel as one line (its bytes counting peeks and a
 /// datagram's sender too); POLLs and other responses with no data left
 /// out. `verbose`: every response instead, a POLL's own timeout (its
-/// channel count, `timed_out`) as "timeout".
+/// channel count, `is_timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, all) = parse(journal)?;
     let first = events(all)
@@ -315,7 +315,7 @@ pub(crate) fn field<'a>(events: &mut &'a [u8]) -> io::Result<&'a [u8]> {
     Ok(bytes)
 }
 
-/// The channel count a POLL's own timeout's event holds (`timed_out`), if
+/// The channel count a POLL's own timeout's event holds (`is_timed_out`), if
 /// `event` is one: 4 bytes, shorter than any response's head.
 fn timeout_channels(event: &[u8]) -> Option<u32> {
     event.try_into().ok().map(u32::from_le_bytes)

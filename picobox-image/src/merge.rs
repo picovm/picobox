@@ -55,7 +55,7 @@ impl Merged {
     }
 
     /// Its metadata is still to come from an older layer.
-    fn implied(&self) -> bool {
+    fn is_implied(&self) -> bool {
         self.shown == self.at && self.mode & IMPLIED != 0
     }
 
@@ -67,7 +67,7 @@ impl Merged {
             self.closed = true;
             return;
         }
-        if self.implied() && mode & IMPLIED == 0 {
+        if self.is_implied() && mode & IMPLIED == 0 {
             self.shown = at;
         }
         if !self.opaque {
@@ -77,8 +77,8 @@ impl Merged {
     }
 
     /// Whether older layers can add nothing: no entries, nor metadata.
-    fn done(&self) -> bool {
-        self.closed || (self.opaque && !self.implied())
+    fn is_done(&self) -> bool {
+        self.closed || (self.opaque && !self.is_implied())
     }
 }
 
@@ -89,7 +89,7 @@ pub fn root(layers: &[Meta]) -> Merged {
         (0..layers.len()).rev().map(|layer| ((layer, ROOT), mode(layers, (layer, ROOT))));
     let (at, mode) = found.next().unwrap();
     let mut m = Merged::new(at, mode);
-    while !m.done()
+    while !m.is_done()
         && let Some((at, mode)) = found.next()
     {
         m.under(at, mode);

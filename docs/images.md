@@ -53,7 +53,7 @@ COPY --from's from its source image), and
 a layer whose blob a
 store still holds from before
 converts again from it. A layer counts as here,
-for a pull, if either is (`oci::here`): a pull fetches only what neither
+for a pull, if either is (`oci::is_here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again (a replay or a restore says so too). Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of

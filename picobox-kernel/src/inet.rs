@@ -121,7 +121,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 /// response said POLLIN and no read has found it empty since. If not, it is
 /// awaited. A poll of CONTROL makes no hypercall of its own, so all it knows
 /// is that last response.
-pub fn control_ready() -> bool {
+pub fn is_control_ready() -> bool {
     let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {
         wait::await_channel(Channel::CONTROL, POLLIN);
@@ -220,7 +220,7 @@ pub enum Inet {
     /// A stream before its connect.
     Unconnected,
     /// A stream's connect whose outcome the program hasn't had yet (a poll
-    /// finding it `established`, connect again, or SO_ERROR tells it). It is
+    /// finding it `is_established`, connect again, or SO_ERROR tells it). It is
     /// not connected, though the host's socket may be, with its bytes coming
     /// already.
     Connecting(HostChannel, SocketAddr),
@@ -327,7 +327,7 @@ impl Inet {
     }
 
     /// How a connect that went on is going: done, going on, or failed (and
-    /// then not connected). It is done if a POLL found it `established`,
+    /// then not connected). It is done if a POLL found it `is_established`,
     /// reset if a POLL found it gone (POLLNVAL: a branch's copy's, where a
     /// DIAL would dial anew), and otherwise the host is asked again (a DIAL
     /// on its channel), as Linux's repeated connect answers it.
@@ -337,7 +337,7 @@ impl Inet {
         let again = Hypercall::Dial { channel: channel.id, kind: DialKind::Tcp { to: peer } };
         let events = readiness(channel.id).ready;
         let status = match events {
-            events if established(events) => Ok(0),
+            events if is_established(events) => Ok(0),
             events if events & POLLNVAL != 0 => Err(ECONNRESET),
             _ => hypercall::call(&again).0,
         };
@@ -508,7 +508,7 @@ impl Inet {
         // Here the program is told its connect is done (`advance_connect` asks
         // nothing then), so it is connected from now on, whatever a later
         // POLL that doesn't ask for POLLOUT responds.
-        if matches!(self, Inet::Connecting(..)) && established(events) {
+        if matches!(self, Inet::Connecting(..)) && is_established(events) {
             let _ = self.advance_connect();
         }
         events & (POLLIN | POLLOUT | POLLERR | POLLHUP)
@@ -521,7 +521,7 @@ impl Inet {
 /// its errno is the host's to say), and not gone (POLLNVAL: a branch's
 /// copy's, which the host's ECONNRESET fails). If it was reset since, it
 /// was still done, as the host's connect again would answer.
-fn established(events: u32) -> bool {
+fn is_established(events: u32) -> bool {
     events & (POLLOUT | POLLERR | POLLHUP | POLLNVAL) == POLLOUT
 }
 

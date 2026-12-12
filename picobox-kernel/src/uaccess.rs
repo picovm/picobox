@@ -85,7 +85,7 @@ pub fn read_struct<T>(addr: u64) -> Result<T> {
     // SAFETY: a checked range (above); `T` is plain data, integers, for
     // which any bytes are a value (as each caller's is).
     let value = unsafe { (addr as *const T).read_unaligned() };
-    if absorbed() { Err(EFAULT) } else { Ok(value) }
+    if has_absorbed() { Err(EFAULT) } else { Ok(value) }
 }
 
 /// `len` bytes from the program's memory at `addr`, read through at once
@@ -97,7 +97,7 @@ pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
         // SAFETY: a reference's byte; volatile, so the read isn't dropped.
         unsafe { core::ptr::read_volatile(b) };
     }
-    if absorbed() { Err(EFAULT) } else { Ok(bytes) }
+    if has_absorbed() { Err(EFAULT) } else { Ok(bytes) }
 }
 
 /// Write `value` at `addr` if a mapping allows it. This is for writes
@@ -161,7 +161,7 @@ pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
         (zeros != 0).then(|| i * 8 + byte - skip)
     });
     match nul.filter(|&len| len < room) {
-        Some(_) if absorbed() => Err(EFAULT),
+        Some(_) if has_absorbed() => Err(EFAULT),
         Some(len) => Ok(memory(addr, len)),
         None if room < max => Err(EFAULT),
         None => Err(too_long),
@@ -251,7 +251,7 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     fenced_record(); // set before the syscall's first access, which may fault
     let ret = syscall();
     fenced_record().in_syscall.set(false);
-    if !absorbed() {
+    if !has_absorbed() {
         return ret; // nearly every syscall: put_back not called
     }
     // Log its first page, so that a kernel bug's wild access shows. It is
@@ -281,7 +281,7 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
 /// Whether the syscall has had a fault absorbed so far. A syscall about to
 /// act for good on what it read (a path, a struct, a file's write) checks
 /// this and fails first.
-pub fn absorbed() -> bool {
+pub fn has_absorbed() -> bool {
     !fenced_record().saved.get().is_empty()
 }
 

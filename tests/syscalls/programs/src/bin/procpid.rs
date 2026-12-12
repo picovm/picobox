@@ -27,12 +27,12 @@ fn read<'a>(pid: i64, file: &str, buf: &'a mut [u8; 512]) -> Option<&'a [u8]> {
 }
 
 /// Whether /proc lists `name`.
-fn listed(name: &[u8]) -> bool {
-    lists(c"/proc", name)
+fn is_listed(name: &[u8]) -> bool {
+    has_entry(c"/proc", name)
 }
 
 /// Whether directory `dir` lists `name`.
-fn lists(dir: &core::ffi::CStr, name: &[u8]) -> bool {
+fn has_entry(dir: &core::ffi::CStr, name: &[u8]) -> bool {
     let fd = guest::open(dir, O_RDONLY | O_DIRECTORY);
     if fd < 0 {
         return false;
@@ -58,8 +58,8 @@ fn lists(dir: &core::ffi::CStr, name: &[u8]) -> bool {
 }
 
 /// Whether `dir` lists each of `names`.
-fn lists_all(dir: &core::ffi::CStr, names: &[&str]) -> bool {
-    names.iter().all(|name| lists(dir, name.as_bytes()))
+fn has_entries(dir: &core::ffi::CStr, names: &[&str]) -> bool {
+    names.iter().all(|name| has_entry(dir, name.as_bytes()))
 }
 
 /// File `path`'s bytes, as many as `buf` holds, if it opens.
@@ -81,7 +81,7 @@ fn read_all<'a>(path: &core::ffi::CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
 }
 
 /// Whether files `a` and `b` read the same, both opening.
-fn same(a: &core::ffi::CStr, b: &core::ffi::CStr) -> bool {
+fn is_same(a: &core::ffi::CStr, b: &core::ffi::CStr) -> bool {
     let (mut x, mut y) = ([0u8; 16384], [0u8; 16384]);
     let a = read_all(a, &mut x);
     a.is_some() && a == read_all(b, &mut y)
@@ -128,7 +128,7 @@ fn show(pid: i64, when: &str) {
         256,
     );
     let exe = n > 0 && link[..n as usize].ends_with(name);
-    let listed = listed(path!("{pid}").cstr().to_bytes());
+    let listed = is_listed(path!("{pid}").cstr().to_bytes());
     println!(
         "{when}: listed {listed}, stat {stat:?}, parent {status:?}, cmdline {cmdline:?}, exe {exe}"
     );
@@ -150,7 +150,7 @@ fn main() -> u64 {
     let selfs = buf[..n.max(0) as usize].starts_with(path!("{me} (").cstr().to_bytes());
     println!("no /proc/-1 {mine}; its own {own}; /proc/self/stat its own {selfs}");
     // Its names in the image too, beside the processes.
-    println!("/proc lists self {}, cpuinfo {}", listed(b"self"), listed(b"cpuinfo"));
+    println!("/proc lists self {}, cpuinfo {}", is_listed(b"self"), is_listed(b"cpuinfo"));
     // /proc/self: a link to the process's number, a directory through it.
     let mut link = [0u8; 32];
     let (at, path) = (AT_FDCWD as u64, c"/proc/self".as_ptr() as u64);
@@ -160,12 +160,13 @@ fn main() -> u64 {
     let (dir, link) = (mode(0) == S_IFDIR, mode(AT_SYMLINK_NOFOLLOW) == S_IFLNK);
     println!("/proc/self links to its pid {its_pid}, a directory {dir}, itself a link {link}");
     let pids = path!("/proc/{me}/mounts");
-    let mounts = same(c"/proc/mounts", c"/proc/self/mounts") && same(c"/proc/mounts", pids.cstr());
+    let mounts =
+        is_same(c"/proc/mounts", c"/proc/self/mounts") && is_same(c"/proc/mounts", pids.cstr());
     let pids = path!("/proc/{me}/mountinfo");
-    let mountinfo = same(c"/proc/self/mountinfo", pids.cstr());
+    let mountinfo = is_same(c"/proc/self/mountinfo", pids.cstr());
     println!("/proc/mounts, self's, and <pid>'s the same {mounts}; mountinfo {mountinfo}");
     let own = ["fd", "maps", "task"];
-    let names = lists_all(c"/proc/self", &PID_NAMES) && lists_all(c"/proc/self", &own);
+    let names = has_entries(c"/proc/self", &PID_NAMES) && has_entries(c"/proc/self", &own);
     println!("/proc/self lists its names {names}");
     for round in ["first", "second"] {
         let (r, w) = guest::pipe(0);
@@ -194,19 +195,19 @@ fn main() -> u64 {
             syscall3(__NR_sched_yield, 0, 0, 0);
         }
         show(child, round);
-        let names = lists_all(path!("/proc/{child}").cstr(), &PID_NAMES);
-        let mounts = same(c"/proc/mounts", path!("/proc/{child}/mounts").cstr());
+        let names = has_entries(path!("/proc/{child}").cstr(), &PID_NAMES);
+        let mounts = is_same(c"/proc/mounts", path!("/proc/{child}/mounts").cstr());
         println!("{round}: lists its names {names}, its mounts /proc's {mounts}");
         guest::close(w);
         let mut info = [0u8; 128];
         let (flags, id) = (WEXITED | WNOWAIT, child as u64);
         syscall4(__NR_waitid, P_PID as u64, id, info.as_mut_ptr() as u64, flags as u64);
         show(child, "exited");
-        let names = lists_all(path!("/proc/{child}").cstr(), &PID_NAMES);
+        let names = has_entries(path!("/proc/{child}").cstr(), &PID_NAMES);
         println!("exited: lists its names {names}");
         guest::wait(child);
         let gone = guest::stat(path!("/proc/{child}").cstr(), 0).is_err();
-        let listed = listed(path!("{child}").cstr().to_bytes());
+        let listed = is_listed(path!("{child}").cstr().to_bytes());
         println!("reaped: /proc/<pid> gone {gone}, listed {listed}");
     }
     0

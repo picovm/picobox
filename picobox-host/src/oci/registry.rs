@@ -2,7 +2,7 @@
 //! pull token), and what a pull fetches into the store's oci/blobs/, each
 //! blob checked against its digest.
 
-use super::{amd64, blob, complete, here, hexes, sha256, sha256_hex};
+use super::{amd64, blob, hexes, is_complete, is_here, sha256, sha256_hex};
 use crate::store::write_aside;
 use serde_json::Value;
 use std::error::Error;
@@ -164,7 +164,7 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
     // needs no registry (Docker Hub limits pulls, and a caller that pins
     // each image it pulled need not ask it again).
     if let Version::Digest(hex) = &reference.version
-        && complete(data, hex)?
+        && is_complete(data, hex)?
     {
         return Ok(hex.to_owned());
     }
@@ -183,7 +183,7 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
     if let Some(digest) = amd64(&manifest)? {
         (bytes, hex, manifest) = get(digest)?;
     }
-    let missing = hexes(&manifest)?.into_iter().filter(|hex| !here(data, hex));
+    let missing = hexes(&manifest)?.into_iter().filter(|hex| !is_here(data, hex));
     thread::scope(|s| {
         let fetches: Vec<_> = missing
             .map(|hex| {

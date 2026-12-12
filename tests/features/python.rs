@@ -227,7 +227,7 @@ time.sleep(600)
         starter.kill().unwrap(); // SIGKILL
         starter.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while let Some(left) = started.0.iter().find(|server| running(server)) {
+        while let Some(left) = started.0.iter().find(|server| is_running(server)) {
             assert!(Instant::now() < deadline, "{left} left running");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -401,7 +401,7 @@ struct Killing(Vec<String>);
 
 impl Drop for Killing {
     fn drop(&mut self) {
-        for pid in self.0.iter().filter(|pid| running(pid)) {
+        for pid in self.0.iter().filter(|pid| is_running(pid)) {
             let _ = Command::new("kill").args(["-KILL", pid]).status();
         }
     }
@@ -424,7 +424,7 @@ fn servers(args: &[&str]) -> Vec<String> {
 
 /// Whether process `pid` runs (exists, and isn't a zombie: one has closed
 /// its files).
-fn running(pid: &str) -> bool {
+fn is_running(pid: &str) -> bool {
     let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
     let state = stat.rsplit_once(") ").map(|(_, rest)| &rest[..1]);
     state != Some("Z")

@@ -661,7 +661,7 @@ fn image_files_are_copied_not_written() {
         .lines()
         .filter_map(|l| {
             let words: Vec<&str> = l.split_whitespace().collect();
-            let kernel = words.last().is_some_and(|path| kernel_file(path));
+            let kernel = words.last().is_some_and(|path| is_kernel_file(path));
             let image = words[0].contains('-') && words.len() == 6 && !kernel;
             image.then(|| words[1].to_owned())
         })
@@ -965,7 +965,7 @@ fn the_kernel_is_mapped_not_copied() {
     let mut host = Captured::lines(&[]);
     assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     let smaps = smaps(&vm);
-    let mut lines = smaps.lines().skip_while(|l| !kernel_file(l));
+    let mut lines = smaps.lines().skip_while(|l| !is_kernel_file(l));
     assert!(lines.next().is_some(), "no mapping of the kernel's file:\n{smaps}");
     let field = |lines: &[&str], name: &str| -> usize {
         let line = lines.iter().find(|l| l.starts_with(name)).unwrap();
@@ -988,7 +988,7 @@ fn image_copies(vm: &Vm) -> usize {
     for line in smaps.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         if words[0].contains('-') {
-            let kernel = words.last().is_some_and(|path| kernel_file(path));
+            let kernel = words.last().is_some_and(|path| is_kernel_file(path));
             file = words.len() == 6 && !kernel;
         } else if file && words[0] == "Anonymous:" {
             kb += words[1].parse::<usize>().unwrap();
@@ -1020,6 +1020,6 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
 
 /// Whether `line` (an smaps header's, or its path) ends in the kernel's
 /// file (`picobox_host::kernel`), mapped into its slot.
-fn kernel_file(line: &str) -> bool {
+fn is_kernel_file(line: &str) -> bool {
     line.ends_with(&format!("/kernel/{}", picobox_host::KERNEL_DIGEST))
 }

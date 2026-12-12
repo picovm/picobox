@@ -487,7 +487,7 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
 fn socket_of(fd: u64, flags: u32) -> Result<(SocketRef, bool)> {
     let file = fd::hold(fd)?;
     let open = file.borrow();
-    let nonblock = open.nonblock() || flags & MSG_DONTWAIT != 0;
+    let nonblock = open.is_nonblocking() || flags & MSG_DONTWAIT != 0;
     let Backing::Socket(socket) = &open.backing else { return Err(ENOTSOCK) };
     Ok((socket.clone(), nonblock))
 }
@@ -546,7 +546,7 @@ pub fn send(
 /// a time, with none after a SEND that absorbed a fault (a huge buffer
 /// over a gap would go out as zeros without end).
 fn output(channel: Channel, bytes: &[u8]) -> u64 {
-    for chunk in bytes.chunks(MAX_SEND).take_while(|_| !uaccess::absorbed()) {
+    for chunk in bytes.chunks(MAX_SEND).take_while(|_| !uaccess::has_absorbed()) {
         crate::hypercall::output(channel, chunk);
     }
     bytes.len() as u64
@@ -614,7 +614,7 @@ pub fn ready(socket: &SocketRef) -> u32 {
         // Once its peer's writing is shut, it reads to the end: POLLIN and
         // POLLRDHUP; shut both ways, POLLHUP too, as on Linux.
         State::Connected { ends, .. } => {
-            let ended = ends.ended();
+            let ended = ends.has_ended();
             let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
             let hup = if ended && ends.room() == Err(EPIPE) { POLLHUP } else { 0 };
             ends.ready() | rdhup | hup
@@ -631,7 +631,7 @@ pub fn ready(socket: &SocketRef) -> u32 {
         }
         State::Unconnected | State::Host(Inet::Unconnected) => POLLOUT | POLLHUP,
         State::Host(host) => host.ready(s.ino),
-        State::Fixed(Channel::CONTROL) if inet::control_ready() => POLLIN | POLLOUT,
+        State::Fixed(Channel::CONTROL) if inet::is_control_ready() => POLLIN | POLLOUT,
         State::Fixed(_) => POLLOUT,
     }
 }

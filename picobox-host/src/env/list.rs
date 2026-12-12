@@ -120,7 +120,7 @@ pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
     let data = socket.parent().and_then(Path::parent).unwrap();
     let doing = doing_of(data, name_of(socket));
-    if !recorded(&doing) {
+    if !is_recorded(&doing) {
         let _ = fs::remove_file(doing);
     }
     fs::remove_file(socket)
@@ -191,7 +191,7 @@ pub(crate) fn listed(path: &Path) -> Option<Listing> {
 
 /// Whether the environment whose `doing_of` file is `doing` was
 /// recorded: its first line names a journal.
-fn recorded(doing: &Path) -> bool {
+fn is_recorded(doing: &Path) -> bool {
     let Ok(file) = fs::File::open(doing) else { return false };
     let mut first = String::new();
     let _ = io::BufRead::read_line(&mut io::BufReader::new(file), &mut first);
@@ -322,7 +322,7 @@ mod tests {
         ];
         fs::write(&file, lines.join("\n")).unwrap();
         let doing = read_doing(&file);
-        assert!(recorded(&file));
+        assert!(is_recorded(&file));
         fs::remove_file(&file).unwrap();
         assert_eq!(doing["journal"], "/j");
         let ran =

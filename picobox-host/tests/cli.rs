@@ -356,7 +356,7 @@ fn exec_stat_counts_a_command() {
     let (value, name) = line.split_once("  ").expect(&text);
     assert_eq!(name, "instructions\n");
     assert_eq!(stderr(&[&env, "true"]), "", "a plain exec's");
-    if !run_counts() {
+    if !can_count() {
         assert_eq!((counts, value), ([None; 3], "unavailable"), "the host has no counter");
         return;
     }
@@ -366,7 +366,7 @@ fn exec_stat_counts_a_command() {
 }
 
 /// Whether `pbox run --stat` counts the guest's instructions on this host.
-fn run_counts() -> bool {
+fn can_count() -> bool {
     let run = ["run", "--stat=json", &pinned("busybox"), "true"];
     let out = pbox_command().args(run).output().unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();

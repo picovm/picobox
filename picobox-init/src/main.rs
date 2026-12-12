@@ -34,7 +34,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_init::*;
 use serve::serve;
-use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, parse, sets};
+use spawn::{DEFAULTS, DEFAULTS_ROOM, Spawn, Stdio, child, defaults, has_var, parse};
 use sys::*;
 use user::User;
 
@@ -103,7 +103,7 @@ extern "C" fn main(sp: *const usize) -> ! {
     memory.entry_user = user;
     // Whether the image's variables set HOME: then every command has
     // theirs, whatever its user.
-    let home_set = sets(&envp[..envc], b"HOME=");
+    let home_set = has_var(&envp[..envc], b"HOME=");
     // On main's stack: main never returns, so they outlive every exec.
     let mut room = [0u8; DEFAULTS_ROOM];
     defaults(envp, envc, &mut room, &memory.entry_user);

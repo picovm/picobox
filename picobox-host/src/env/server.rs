@@ -4,7 +4,7 @@
 use super::list::{Parent, listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, request};
 use super::start::{free_address, random_hex};
-use super::{doing_of, name_of, private_file, readable};
+use super::{doing_of, is_readable, name_of, private_file};
 use crate::checkpoint;
 use crate::counts::Count;
 use crate::record::Recorder;
@@ -132,8 +132,8 @@ impl Server {
     }
 
     /// Whether the owner (`Options::owner`) has ended.
-    fn orphaned(&self) -> bool {
-        self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
+    fn is_orphaned(&self) -> bool {
+        self.owner.as_ref().is_some_and(|owner| is_readable(owner.as_raw_fd(), 0))
     }
 
     /// A chunk of the command's output to its client; a client gone (timed
@@ -225,10 +225,10 @@ impl Server {
     /// then the guest's to read (None); else what the guest's read finds.
     fn ask(&mut self) -> io::Result<Option<Input>> {
         loop {
-            if !readable(self.wait.as_raw_fd(), 0) {
+            if !is_readable(self.wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
-            if self.orphaned() {
+            if self.is_orphaned() {
                 return Ok(Some(Input::Read(0))); // end of input, as a stop's
             }
             let Ok(next) = next_ask(&self.listener) else {
@@ -297,7 +297,7 @@ impl Server {
                     return Ok(None);
                 }
             }
-            if !readable(self.command_wait.as_raw_fd(), 0) {
+            if !is_readable(self.command_wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
             // Watched for its hangup alone (`watch`): it hung up.
@@ -713,10 +713,10 @@ pub(super) fn serve_snapshot(
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     loop {
         let server = &host.host.source;
-        if !readable(server.wait.as_raw_fd(), -1) {
+        if !is_readable(server.wait.as_raw_fd(), -1) {
             continue; // a signal cut the wait short
         }
-        if server.orphaned() {
+        if server.is_orphaned() {
             return Ok(()); // its socket removed with `host`, as a stop's
         }
         let Ok(next) = next_ask(&server.listener) else {

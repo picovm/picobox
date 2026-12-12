@@ -9,7 +9,7 @@ run images and environments is in [running.md](running.md).
 ## Live environments (`picobox-host/src/env/`)
 
 In seven files: `env/mod.rs` (the module comment, what the others
-export, and the helpers they share: `name_of`, `doing_of`, `readable`,
+export, and the helpers they share: `name_of`, `doing_of`, `is_readable`,
 `private_file`), `protocol.rs` (the API socket's bytes, below), `server.rs`
 (the server, and the branches, snapshots, and checkpoints it forks),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`

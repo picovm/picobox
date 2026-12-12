@@ -358,8 +358,8 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     // A lock needs the matching access mode, as on Linux (SQLite deletes the
     // WAL if a read-only connection gets a write lock as it closes).
     let wrong_mode = match l_type {
-        F_WRLCK => !f.writable(),
-        F_RDLCK => !f.readable(),
+        F_WRLCK => !f.is_writable(),
+        F_RDLCK => !f.is_readable(),
         _ => false,
     };
     if cmd != F_GETLK && wrong_mode {

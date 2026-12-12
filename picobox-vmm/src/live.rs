@@ -39,7 +39,7 @@ const GIVE_BACK_AFTER_MS: i32 = 1_000;
 /// passed (a zero one's look finding nothing too). The guest can predict
 /// it, so it carries no host time, and a journal holds it as its channel
 /// count alone, which a replay makes a response again (`Replay::respond`).
-pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
+pub fn is_timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let poll_done = matches!(call, Hypercall::Poll { .. }) && result == 0;
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
 }
@@ -130,7 +130,7 @@ impl<S: HostIo> Responder for Live<S> {
                 }
                 // With the host's time where input came: a result not -errno,
                 // nor a POLL's own timeout, which brings nothing.
-                let came = result >= 0 && !timed_out(&call, result, &data[..len]);
+                let came = result >= 0 && !is_timed_out(&call, result, &data[..len]);
                 let time = if came { host_time() } else { 0 };
                 return Ok((Response::to(&call, result, time), len, Then::Run));
             }

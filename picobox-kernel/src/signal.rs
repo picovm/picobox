@@ -272,7 +272,7 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
 /// (`thread`; a signal to the process keeps no sender: a known difference from Linux).
 /// It is dropped if unblocked and ignored (explicitly or by default), or,
 /// for pid 1, if unblocked, left at its default, and fatal by default
-/// (`default_kills`).
+/// (`is_killed_by_default`).
 pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
@@ -284,7 +284,7 @@ pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
     // before it is unblocked (sigtimedwait takes blocked signals this way).
     let handler = list[first].process.get().signals.action(sig).handler;
     let blocked = list[first].signals.mask & bit(sig) != 0;
-    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !default_kills(pid, sig))) {
+    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !is_killed_by_default(pid, sig))) {
         return;
     }
     match thread {
@@ -337,7 +337,7 @@ fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
 /// the signals whose default ignores them, nor for those whose default
 /// stops the process (nothing here stops a process, so that is logged),
 /// nor for pid 1, which Linux spares as a namespace's init.
-fn default_kills(pid: u32, sig: u32) -> bool {
+fn is_killed_by_default(pid: u32, sig: u32) -> bool {
     if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
         return false;
     }
@@ -463,7 +463,7 @@ pub fn deliver(regs: &mut Regs) {
         // (a child's exit both ends wait4 and sends SIGCHLD). If it blocks
         // again, it gets the signal then (a syscall whose deadline passed,
         // such as a sleep, returns 0 first).
-        if ready == 0 || t.retries() {
+        if ready == 0 || t.is_retrying() {
             return;
         }
         let sig = ready.trailing_zeros() + 1;
@@ -495,7 +495,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
 fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.action(sig);
-    if handler == SIG_DFL && default_kills(process().pid, sig) {
+    if handler == SIG_DFL && is_killed_by_default(process().pid, sig) {
         return kill_current(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {

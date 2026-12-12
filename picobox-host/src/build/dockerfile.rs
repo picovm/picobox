@@ -76,7 +76,7 @@ fn heredocs(command: &str) -> Result<Vec<String>, String> {
         let rest = command[at..].trim_start_matches('<');
         from = command.len() - rest.len();
         let here_string = from - at > 2;
-        if here_string || in_quotes(&command[..at]) {
+        if here_string || is_in_quotes(&command[..at]) {
             continue;
         }
         if rest.starts_with('-') {
@@ -95,7 +95,7 @@ fn heredocs(command: &str) -> Result<Vec<String>, String> {
 /// Whether the end of `text` is inside quotes (`'...'` or `"..."`), a
 /// backslash escaping the next character outside single quotes, as the
 /// shell reads them.
-fn in_quotes(text: &str) -> bool {
+fn is_in_quotes(text: &str) -> bool {
     let mut quote = None;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

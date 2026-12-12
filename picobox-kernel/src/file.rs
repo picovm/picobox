@@ -144,15 +144,15 @@ impl OpenFile {
         (ino, Stat { perm_index, nlink: 1, ..Stat::default() }, rdev)
     }
 
-    pub fn readable(&self) -> bool {
+    pub fn is_readable(&self) -> bool {
         self.flags & O_ACCMODE != O_WRONLY
     }
 
-    pub fn writable(&self) -> bool {
+    pub fn is_writable(&self) -> bool {
         self.flags & O_ACCMODE != O_RDONLY
     }
 
-    pub fn nonblock(&self) -> bool {
+    pub fn is_nonblocking(&self) -> bool {
         self.flags & O_NONBLOCK != 0
     }
 
@@ -160,10 +160,10 @@ impl OpenFile {
     /// position, which moves on (other kinds have no position). Returns the
     /// bytes read.
     fn read_at(&mut self, out: &mut [u8], at: Option<u64>) -> Result<u64> {
-        if !self.readable() {
+        if !self.is_readable() {
             return Err(EBADF);
         }
-        let nonblock = self.nonblock();
+        let nonblock = self.is_nonblocking();
         let (file, pos) = match &mut self.backing {
             Backing::File { vnode, pos } => (&*vnode, pos),
             Backing::Dir { .. } => return Err(EISDIR),
@@ -201,10 +201,10 @@ impl OpenFile {
     /// which takes only what it wrote; None for any other file.
     fn peek(&self, out: &mut [u8]) -> Option<Result<u64>> {
         let Backing::Pipe(ends) = &self.backing else { return None };
-        if !self.readable() {
+        if !self.is_readable() {
             return Some(Err(EBADF));
         }
-        Some(ends.recv(out, self.nonblock(), MSG_PEEK, false).map(|r| r.len))
+        Some(ends.recv(out, self.is_nonblocking(), MSG_PEEK, false).map(|r| r.len))
     }
 
     /// Write `bytes` at `at`, or else at its position, which moves on past
@@ -212,10 +212,10 @@ impl OpenFile {
     /// its end, by a pwrite too, as on Linux. Returns the bytes taken, and
     /// where they went.
     fn write_at(&mut self, bytes: &[u8], at: Option<u64>) -> Result<(u64, u64)> {
-        if !self.writable() {
+        if !self.is_writable() {
             return Err(EBADF);
         }
-        let (nonblock, append) = (self.nonblock(), self.flags & O_APPEND != 0);
+        let (nonblock, append) = (self.is_nonblocking(), self.flags & O_APPEND != 0);
         let (file, pos) = match &mut self.backing {
             Backing::File { vnode, pos } => (&*vnode, pos),
             // SIGPIPE if no reader is left (a socket's is `socket::send`'s,
@@ -264,8 +264,8 @@ impl OpenFile {
             Backing::Inotify => 0,
             _ => POLLIN | POLLOUT,
         };
-        let unreadable = if self.readable() { 0 } else { POLLIN };
-        let unwritable = if self.writable() { 0 } else { POLLOUT };
+        let unreadable = if self.is_readable() { 0 } else { POLLIN };
+        let unwritable = if self.is_writable() { 0 } else { POLLOUT };
         ready & !(unreadable | unwritable)
     }
 
@@ -274,11 +274,11 @@ impl OpenFile {
     /// alone, learns that a child's stdin closed (python-chess waits for
     /// that after its engine quits).
     fn ends_ready(&self, ends: &PipeEnds) -> u32 {
-        let broken = self.writable() && ends.room() == Err(EPIPE);
+        let broken = self.is_writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left, as on Linux: subprocess and asyncio
         // read a child's output to it.
-        let ended = ends.ended() && self.readable();
+        let ended = ends.has_ended() && self.is_readable();
         let error = if broken { POLLERR } else { 0 };
         let hangup = if ended { POLLHUP } else { 0 };
         ends.ready() | error | hangup
@@ -511,7 +511,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut vnode = f.vnode().ok_or(EINVAL)?.borrow_mut();
     match &mut vnode.body {
-        Body::File(_) if f.writable() => vnode.truncate(len)?,
+        Body::File(_) if f.is_writable() => vnode.truncate(len)?,
         _ => return Err(EINVAL),
     }
     Ok(0)
@@ -543,7 +543,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
         return Err(ESPIPE);
     }
-    if !out.borrow().writable() {
+    if !out.borrow().is_writable() {
         return Err(EBADF);
     }
     if count == 0 {
@@ -568,7 +568,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         Err(e) => return crate::signal::sigpipe(Err(e)),
     };
     if room == 0 {
-        return Err(would_block(out.borrow().nonblock()));
+        return Err(would_block(out.borrow().is_nonblocking()));
     }
     // From a regular file, copy a page a step up to the count (cp copies a
     // file in one call), but no more than Linux's most for one call, which a

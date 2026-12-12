@@ -70,7 +70,7 @@ fn kb(text: &str, key: &str) -> Option<u64> {
 
 /// Whether `field` is seconds as /proc/uptime writes them: digits, a
 /// point, two digits.
-fn seconds(field: &str) -> bool {
+fn is_seconds(field: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let Some((whole, hundredths)) = field.split_once('.') else { return false };
     digits(whole) && digits(hundredths) && hundredths.len() == 2
@@ -90,7 +90,7 @@ fn main() -> u64 {
     println!("MemFree near freeram: {}", free.abs_diff(info.freeram * unit) < NEAR);
     let uptime = text(c"/proc/uptime");
     let line = uptime.strip_suffix('\n').unwrap_or("");
-    let fields = line.split_once(' ').map(|(up, idle)| [up, idle].map(seconds));
+    let fields = line.split_once(' ').map(|(up, idle)| [up, idle].map(is_seconds));
     println!("/proc/uptime a line of two numbers of seconds: {}", fields == Some([true; 2]));
     0
 }

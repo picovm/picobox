@@ -311,9 +311,9 @@ impl Hypercall<'_> {
     /// The time rule: whether its response may bring input from outside
     /// (stdin, the network), the only responses that may carry the host's
     /// time, -errno or not (a live host gives an -errno none, nor a POLL's
-    /// own timeout: live.rs's `timed_out`). `Response::to` keeps a time
+    /// own timeout: live.rs's `is_timed_out`). `Response::to` keeps a time
     /// by it, and a replay checks a recorded one by it.
-    pub fn brings_input(&self) -> bool {
+    pub fn can_bring_input(&self) -> bool {
         matches!(self, Recv { .. } | Accept { .. } | Poll { .. })
     }
 }
@@ -366,10 +366,10 @@ pub struct Response {
 }
 
 impl Response {
-    /// The response to `call`, its time by the time rule (`brings_input`).
+    /// The response to `call`, its time by the time rule (`can_bring_input`).
     pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
         let (Request { op, channel, .. }, ..) = call.parts();
-        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
+        Response { op, channel, result, time: if call.can_bring_input() { time } else { 0 } }
     }
 
     /// The head at `buf`'s start, its fields little-endian in order.

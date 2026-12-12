@@ -36,7 +36,7 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
         // A gc at once may have taken a layer the fetch
         // found here: then it fetches again.
         let _lock = lock_names(data)?;
-        if complete(data, &hex)? {
+        if is_complete(data, &hex)? {
             edit_names(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
             return Ok(hex);
         }
@@ -121,7 +121,7 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
         {
             let digest = format!("sha256:{name}");
             let hex = sha256_hex(&digest)?;
-            if !here(data, hex) {
+            if !is_here(data, hex) {
                 store_blob(data, hex, &mut entry, "docker save wrote")?;
             }
         }
@@ -142,7 +142,7 @@ pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn
         Some(image) => sha256_hex(image)?,
         None => hex,
     };
-    if !complete(data, hex)? {
+    if !is_complete(data, hex)? {
         return Err(gone.into());
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
@@ -266,13 +266,13 @@ pub(crate) fn digest(descriptor: &Value) -> Result<&str, Box<dyn Error>> {
 }
 
 /// Whether manifest `hex` and all it names are here.
-pub(crate) fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn is_complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     let named = named(data, hex)?;
-    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| here(data, h))))
+    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| is_here(data, h))))
 }
 
 /// Whether blob `hex` is here: as pulled, or, a layer, as we converted it.
-pub(crate) fn here(data: &Path, hex: &str) -> bool {
+pub(crate) fn is_here(data: &Path, hex: &str) -> bool {
     blob(data, hex).exists() || layer_path(data, hex).exists()
 }
 

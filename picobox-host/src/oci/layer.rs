@@ -3,7 +3,7 @@
 //! without NODUMP, and on stderr each changed directory's names,
 //! `listings`).
 
-use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
+use super::{blob, edit_names, is_complete, lock_names, name, sha256_hex};
 use crate::ImageFile;
 use crate::env::{Entry, bytes, read_entry};
 use crate::store::{self, write_aside};
@@ -158,7 +158,7 @@ impl<W: Write> Writer<'_, W> {
             // moved is copied whole; one in place is walked only to the
             // changed directories under it.
             let image_dir = nodump && self.base.is_dir(ino);
-            let walk_image = image_dir && (moved || self.changed_below(&at));
+            let walk_image = image_dir && (moved || self.has_changed_below(&at));
             if self.changed.contains_key(&at) || walk_image {
                 self.todo.push((at, ino, below));
             }
@@ -167,7 +167,7 @@ impl<W: Write> Writer<'_, W> {
     }
 
     /// Whether a changed directory is under `path`.
-    fn changed_below(&self, path: &str) -> bool {
+    fn has_changed_below(&self, path: &str) -> bool {
         let prefix = format!("{path}/");
         let first = self.changed.range(prefix.clone()..).next();
         first.is_some_and(|(p, _)| p.starts_with(&prefix))
@@ -465,7 +465,7 @@ impl Manifest {
 /// is here (a `gc` at once may have taken a blob before it was named).
 pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(), Box<dyn Error>> {
     let _lock = lock_names(data)?;
-    if !complete(data, hex)? {
+    if !is_complete(data, hex)? {
         return Err(format!("{reference}: a blob of its image is gone: run it again").into());
     }
     edit_names(data, |names| name(names, reference, hex))

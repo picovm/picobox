@@ -3,7 +3,7 @@
 
 use crate::journal::{Header, Origin, Prefix, frame};
 use picobox_abi::*;
-use picobox_vmm::live::timed_out;
+use picobox_vmm::live::is_timed_out;
 use picobox_vmm::{Responder, Then};
 use std::io::{self, IoSlice, Write};
 
@@ -56,7 +56,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
     }
 
     /// Every response, a stop's too: its head, then its data; a POLL's own
-    /// timeout as its channel count alone (`timed_out`), the guest's, which
+    /// timeout as its channel count alone (`is_timed_out`), the guest's, which
     /// a replay makes again.
     fn respond(
         &mut self,
@@ -68,7 +68,7 @@ impl<H: Responder, W: Write> Responder for Recorder<H, W> {
         let mut head_bytes = [0; RESPONSE_HEAD];
         head.write(&mut head_bytes);
         let channels;
-        let (written_head, written_data) = if timed_out(&call, head.result, &data[..n]) {
+        let (written_head, written_data) = if is_timed_out(&call, head.result, &data[..n]) {
             channels = ((n / size_of::<u32>()) as u32).to_le_bytes();
             (&channels[..], &[][..])
         } else {

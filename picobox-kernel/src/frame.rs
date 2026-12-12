@@ -224,7 +224,7 @@ pub fn ram() -> u64 {
 
 /// Whether `frame` is the image's, which is never written (I1:
 /// `docs/files.md`).
-pub fn in_image(frame: u64) -> bool {
+pub fn is_in_image(frame: u64) -> bool {
     frame >= LAYERS
 }
 
@@ -287,7 +287,7 @@ fn fresh(lifetime: Lifetime, zero: bool) -> Option<u64> {
 /// One more mapping of `frame`. The image's frames are never freed, so
 /// they need no count: the image holds each for good.
 pub fn hold(frame: u64) {
-    if !in_image(frame) {
+    if !is_in_image(frame) {
         *refs(frame) += 1;
     }
 }
@@ -295,7 +295,7 @@ pub fn hold(frame: u64) {
 /// Whether a write must copy `frame` first (a shared mapping's frame is
 /// never copied). An image frame always must, because the image holds it.
 pub fn has_other_holders(frame: u64) -> bool {
-    in_image(frame) || *refs(frame) > 0
+    is_in_image(frame) || *refs(frame) > 0
 }
 
 /// Drop one holder of `frame`; the last holder frees it (never an image
@@ -304,7 +304,7 @@ pub fn has_other_holders(frame: u64) -> bool {
 /// out of line too, fork +2.04%).
 #[inline(always)]
 pub fn release(frame: u64) {
-    if in_image(frame) {
+    if is_in_image(frame) {
         return;
     }
     let count = refs(frame);

@@ -240,7 +240,7 @@ the one special case, a compare), and it always counts as held
 elsewhere (`has_other_holders`). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file to RAM if it isn't yet and maps the copy's
-page; `frame::in_image` tells which. A file's copy, its pages
+page; `frame::is_in_image` tells which. A file's copy, its pages
 past it, or a new file's, are RAM's (`fs::Vnode::page_for_write`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and
 the page cache: what a run wrote counts, a file from the image whole
@@ -412,7 +412,7 @@ and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block, which would otherwise leave a VMA
 a block). An `mprotect` that makes VMAs alike joins them again
-(`mm::joins`): glibc's arenas grow a `PROT_NONE` reservation a chunk at
+(`mm::can_join`): glibc's arenas grow a `PROT_NONE` reservation a chunk at
 a time, which would otherwise leave a mapping a chunk; `PROT_NONE` keeps a page's frame in an entry not present (as
 Linux's `_PAGE_PROTNONE`), so the kernel faults on it as the program
 does; `mremap` (no flag but `MREMAP_MAYMOVE`: the others `EINVAL`, logged)

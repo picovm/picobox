@@ -16,7 +16,7 @@ guest::entry!(main);
 const ROUNDS: usize = 20;
 
 /// select on `fd` for reading, with a zero timeout: whether it is ready.
-fn ready(fd: u64) -> bool {
+fn is_ready(fd: u64) -> bool {
     let mut set = [0u64; 16];
     set[fd as usize / 64] |= 1 << (fd % 64);
     let tv = [0u64; 2];
@@ -29,7 +29,7 @@ fn main() -> u64 {
     let (pong_read, pong_write) = pipe(0);
     let start = monotonic();
     for _ in 0..100 {
-        ready(ping_read);
+        is_ready(ping_read);
     }
     println!("{}", (monotonic() - start) / 1000);
     let child = fork();
@@ -37,7 +37,7 @@ fn main() -> u64 {
         let mut most = 0;
         for _ in 0..ROUNDS {
             let mut empty = 0;
-            while !ready(ping_read) {
+            while !is_ready(ping_read) {
                 empty += 1;
             }
             most = most.max(empty);

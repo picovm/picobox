@@ -125,7 +125,7 @@ impl<H: HostIo> Responder for Replay<'_, H> {
 /// Whether a recorded `response` (its head, and `len` bytes of data) fits
 /// `call` as the run asks it now: a read's count at most what it asked, an
 /// accept's channel the one it named, a POLL's data a word for each pair,
-/// and the host's time only where input comes (`brings_input`). A run
+/// and the host's time only where input comes (`can_bring_input`). A run
 /// that asks otherwise than the recorded one did has diverged.
 fn fits(call: &Hypercall, response: &Response, len: usize) -> bool {
     let result = response.result;
@@ -135,5 +135,5 @@ fn fits(call: &Hypercall, response: &Response, len: usize) -> bool {
         Hypercall::Poll { channels, .. } => result >= 0 && len == channels.len() * size_of::<u32>(),
         _ => true,
     };
-    fits && (response.time == 0 || call.brings_input())
+    fits && (response.time == 0 || call.can_bring_input())
 }

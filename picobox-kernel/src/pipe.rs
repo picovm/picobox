@@ -117,12 +117,12 @@ impl Pipe {
         Key::Room(self.ino)
     }
 
-    fn no_reader(&self) -> bool {
+    fn has_no_reader(&self) -> bool {
         self.readers == Some(0)
     }
 
     /// No writer left: once empty, a read is the end.
-    fn no_writer(&self) -> bool {
+    fn has_no_writer(&self) -> bool {
         self.writers == Some(0)
     }
 
@@ -190,7 +190,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
 /// would. Opening unblocks no one: a read waits for bytes or for the last
 /// writer to go, a write for room, and a pipe made anew has no one in it.
 pub fn open_fifo(pipe: &mut PipeRef, flags: u32) -> PipeEnds {
-    if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
+    if pipe.borrow().has_no_reader() && pipe.borrow().has_no_writer() {
         *pipe = Pipe::new();
     }
     open_end(pipe, flags)
@@ -284,7 +284,7 @@ impl PipeEnds {
         let Some(rx) = &self.rx else { return Ok(Received::default()) };
         let mut pipe = rx.borrow_mut();
         if pipe.buf.is_empty() {
-            if pipe.no_writer() {
+            if pipe.has_no_writer() {
                 return Ok(Received::default());
             }
             wait::wait_on(pipe.read_side());
@@ -380,7 +380,7 @@ impl PipeEnds {
         let Some(tx) = &self.tx else { return Ok(0) };
         wait::wait_on(tx.borrow().write_side());
         let p = tx.borrow();
-        if p.no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
+        if p.has_no_reader() { Err(EPIPE) } else { Ok(CAPACITY.saturating_sub(p.buf.len())) }
     }
 
     /// The events that ever came to it: the writes to what it reads and
@@ -394,7 +394,7 @@ impl PipeEnds {
     /// (POLLOUT), now.
     /// Each side is waited on whatever it finds, as an EPOLLET entry that
     /// reported it waits for its next write (or for room). The end of a
-    /// read is told apart, by `ended` (poll's hangup).
+    /// read is told apart, by `has_ended` (poll's hangup).
     pub fn ready(&self) -> u32 {
         let has_bytes = self.rx.as_ref().is_some_and(|p| {
             wait::wait_on(p.borrow().read_side());
@@ -408,8 +408,8 @@ impl PipeEnds {
 
     /// Whether what this reads has no writer left, or it reads nothing
     /// (shut for reading): its reads come to their end.
-    pub fn ended(&self) -> bool {
-        self.rx.as_ref().is_none_or(|p| p.borrow().no_writer())
+    pub fn has_ended(&self) -> bool {
+        self.rx.as_ref().is_none_or(|p| p.borrow().has_no_writer())
     }
 }
 
@@ -424,7 +424,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     if bytes.is_empty() && !packets {
         return Ok(0);
     }
-    if pipe.no_reader() {
+    if pipe.has_no_reader() {
         return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
     }
     if packets && bytes.len() > CAPACITY {

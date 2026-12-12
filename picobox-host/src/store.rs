@@ -475,7 +475,7 @@ pub(crate) fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oci::{complete, here, sha256};
+    use crate::oci::{is_complete, is_here, sha256};
     use serde_json::json;
 
     /// A manifest of `layers` and `config` (each a blob's hex).
@@ -488,7 +488,7 @@ mod tests {
     /// A layer converted is here though its blob is gone: a pinned pull of
     /// an image whose layers are all ours stays offline (this digest isn't on
     /// Docker Hub), and one sharing a layer with it fetches only the layer
-    /// neither has (the one not `here`).
+    /// neither has (the one not `is_here`).
     #[test]
     fn converted_layers_need_no_blob() {
         let data = std::env::temp_dir().join(format!("pbox-converted-{}", process::id()));
@@ -504,7 +504,7 @@ mod tests {
         let hex = sha256(&first);
         fs::write(blob(&data, &hex), &first).unwrap();
         assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
-        assert!(here(&data, &shared) && !here(&data, &other));
+        assert!(is_here(&data, &shared) && !is_here(&data, &other));
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -670,7 +670,7 @@ mod tests {
         assert_eq!(swept, goes);
         assert!(goes.iter().all(|path| !path.exists()));
         assert!(meta_path(&data, &kept).exists() && layer_path(&data, &shared).exists());
-        assert!(complete(&data, &kept).unwrap());
+        assert!(is_complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert!(stale_kernel.exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
@@ -681,7 +681,7 @@ mod tests {
         // and ours) fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
         fs::remove_file(layer_path(&data, &shared)).unwrap();
-        assert!(!complete(&data, &kept).unwrap());
+        assert!(!is_complete(&data, &kept).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -709,7 +709,7 @@ mod tests {
         conversion.lock().unwrap();
         let paths = |gone: Vec<(PathBuf, u64)>| gone.into_iter().map(|g| g.0).collect::<Vec<_>>();
         assert!(paths(gc(&data, &[]).unwrap()).is_empty(), "a held blob went");
-        assert!(complete(&data, &named).unwrap());
+        assert!(is_complete(&data, &named).unwrap());
         drop(conversion);
         assert_eq!(paths(gc(&data, &[]).unwrap()), [blob(&data, &converting)]);
         let named_blobs = [&named, &done, &pending, &config];
@@ -802,7 +802,7 @@ mod tests {
         assert!(layer_path(&data, &layer).exists() && meta_path(&data, &named).exists());
         assert!(changeset(&layer_path(&data, &layer)).exists());
         assert!(ours_path(&data).exists() && live.exists() && ours_kernel.exists());
-        assert!(complete(&data, &named).unwrap());
+        assert!(is_complete(&data, &named).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -825,6 +825,6 @@ mod tests {
             include_str!("oci/import.rs"),
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "bc993735d47648a6"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "ea5bc6ad067c1090"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "180dbb8a686b81cc"));
     }
 }

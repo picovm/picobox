@@ -447,7 +447,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // done, the run ends; otherwise the process is killed below (and pid
     // 1's end is the run's end), with the log saying why.
     if paged == Some(Err(Fault::OutOfMemory)) {
-        if !regs.in_user_mode() {
+        if !regs.is_in_user_mode() {
             frame::out_of_memory();
         }
         log!("out of memory: pid {} killed", task::process().pid);
@@ -456,7 +456,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     if paged == Some(Ok(())) || absorbed {
         return;
     }
-    if regs.in_user_mode() {
+    if regs.is_in_user_mode() {
         // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
         // time instead. glibc's ld.so uses rdtsc at startup. An int 0x80
         // faults too, and is logged.
@@ -509,7 +509,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             return signal::fault(sig, code, addr, regs);
         }
     }
-    let mode = if regs.in_user_mode() { "user" } else { "kernel" };
+    let mode = if regs.is_in_user_mode() { "user" } else { "kernel" };
     panic!(
         "exception {} in {mode} mode at rip={:#x}, error code {:#x}, cr2={cr2:#x}",
         regs.vector, regs.rip, regs.error

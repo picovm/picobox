@@ -140,13 +140,13 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
 // holds, so none of them takes `mm()` again while its caller holds it
 // (`Unchecked`'s rule).
 impl Mm {
-    /// Map [start, end), joined to the VMAs beside it where `joins` says.
+    /// Map [start, end), joined to the VMAs beside it where `can_join` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
         let vma = Vma { start, end, prot, map };
         let vmas = &mut self.vmas;
         let at = vmas.partition_point(|other| other.start < start);
-        let below = at > 0 && joins(&vmas[at - 1], &vma);
-        let above = vmas.get(at).is_some_and(|next| joins(&vma, next));
+        let below = at > 0 && can_join(&vmas[at - 1], &vma);
+        let above = vmas.get(at).is_some_and(|next| can_join(&vma, next));
         match (below, above) {
             (true, true) => vmas[at - 1].end = vmas.remove(at).end,
             (true, false) => vmas[at - 1].end = end,
@@ -155,7 +155,7 @@ impl Mm {
         }
     }
 
-    /// Join each VMA in `range` to its neighbours where `joins` says, once
+    /// Join each VMA in `range` to its neighbours where `can_join` says, once
     /// mprotect has changed their protection.
     fn join(&mut self, range: Range<usize>) {
         let vmas = &mut self.vmas;
@@ -163,7 +163,7 @@ impl Mm {
         // removal moves none of the pairs still to look at.
         let uppers = range.start.max(1)..(range.end + 1).min(vmas.len());
         for i in uppers.rev() {
-            if joins(&vmas[i - 1], &vmas[i]) {
+            if can_join(&vmas[i - 1], &vmas[i]) {
                 vmas[i - 1].end = vmas.remove(i).end;
             }
         }
@@ -220,7 +220,7 @@ impl Mm {
 /// keeps the list (which find_gap walks on every mmap) from growing with
 /// each malloc'd block. The stack, just above the mmap area, is never
 /// joined, because glibc looks for it in /proc/self/maps.
-fn joins(lower: &Vma, upper: &Vma) -> bool {
+fn can_join(lower: &Vma, upper: &Vma) -> bool {
     let anon = matches!((&lower.map, &upper.map), (Map::Anon, Map::Anon));
     let touching = lower.end == upper.start;
     anon && touching && lower.prot == upper.prot && upper.end != STACK_TOP
@@ -240,7 +240,7 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
 /// Whether the `len` bytes from `addr` are covered by VMAs with no gap,
 /// each allowing any of `prot`'s bits (0 accepts any mapping). This is
 /// where a page fault would map the pages.
-fn covered(addr: u64, len: u64, prot: u32) -> bool {
+fn is_covered(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
@@ -409,14 +409,14 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end this way).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    if !covered(addr, end - addr, 0) {
+    if !is_covered(addr, end - addr, 0) {
         return Err(ENOMEM);
     }
     // Check that the vector is writable throughout before writing a byte,
     // because a fault part way would be absorbed, and the loop would go on
     // over every page.
     let n = (end - addr) / PAGE_SIZE;
-    if !covered(vec, n, PROT_WRITE) {
+    if !is_covered(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
     let out = uaccess::bytes_mut(vec, n as usize)?;
@@ -457,7 +457,7 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
 /// mapping copies its file to RAM).
 fn page_prot(vma: &Vma, frame: u64) -> u32 {
     let read_only =
-        frame::in_image(frame) || (!vma.map.is_shared() && frame::has_other_holders(frame));
+        frame::is_in_image(frame) || (!vma.map.is_shared() && frame::has_other_holders(frame));
     if read_only { vma.prot & !PROT_WRITE } else { vma.prot }
 }
 
@@ -503,7 +503,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             frame::release(frame);
             return Ok(());
         }
-        if !frame::in_image(frame) {
+        if !frame::is_in_image(frame) {
             paging::set_entry(e, page, frame, vma.prot);
             return Ok(());
         }
@@ -533,7 +533,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             let at = offset + page - vma.start;
             let index = at / PAGE_SIZE;
             let held = vnode.page(index);
-            let in_image = held.is_some_and(frame::in_image);
+            let in_image = held.is_some_and(frame::is_in_image);
             // A shared mapping maps the file's own pages, but a read of a page in
             // the image (which is never written) maps it read-only, as a private
             // mapping does. A write then copies the file to RAM (I1), as a read

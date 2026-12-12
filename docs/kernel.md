@@ -348,7 +348,7 @@ it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
 mapped (a known difference from Linux). An absorbed page is tolerated within one bounded
 copy, never iterated over: a syscall that copies from or to the program
-in a loop over a length the program chose checks `uaccess::absorbed` a page
+in a loop over a length the program chose checks `uaccess::has_absorbed` a page
 (or a chunk) at a time and stops at the first absorbed fault, or a huge
 buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a

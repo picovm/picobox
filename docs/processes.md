@@ -43,7 +43,7 @@ waits again under a new number, dropped at its list's next
 walk, or when a push would grow the list (the number is 32 bits, so a
 `Thread` fits 1,216 bytes: after a wrap an older entry may look live,
 which costs at most a retry of another wait, as a wake takes only a
-thread whose wait looks at its key now, `Thread::waits_on`); so a syscall that never
+thread whose wait looks at its key now, `Thread::is_waiting_on`); so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end.
 Nothing wakes every thread: each wait is woken by its own event, and
 one that names no key only by its deadline or a signal:
@@ -264,7 +264,7 @@ reports it (`end_process`). pid 1 is Picobox's init first (`picobox-init`,
 [environments.md](environments.md)), booted from `/pbox-init`: under `pbox run` it execs
 the program in its place; in a live environment it stays, ending only
 at CONTROL's end (the environment's stop, the VM exiting 0; no signal
-ends it, `signal::default_kills`), the image's command and each command its
+ends it, `signal::is_killed_by_default`), the image's command and each command its
 children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session; a group's leader
 calls it too, where Linux's is `EPERM`), and process
 groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
@@ -411,7 +411,7 @@ else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init (`signal::default_kills`; a fault
+1, which Linux spares as a namespace's init (`signal::is_killed_by_default`; a fault
 ends it too, as any process with no handler for it). Nothing stops a
 process: SIGSTOP, SIGTSTP, SIGTTIN, and SIGTTOU with no handler are
 ignored, logged as missing. A signal the process ignores

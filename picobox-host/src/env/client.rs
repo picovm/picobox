@@ -3,7 +3,7 @@
 
 use super::list::{Listing, listed, remove_with_record};
 use super::protocol::{self, Exited, MOST_STDIN, message, read_message, reply, request};
-use super::{name_of, readable};
+use super::{is_readable, name_of};
 use picobox_init::{HEAD, STDIN, head};
 use std::ffi::OsStr;
 use std::fs;
@@ -301,7 +301,7 @@ pub fn stop(socket: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
             kill(&server);
             // A pidfd reads as ready once its process has exited.
-            readable(server.as_raw_fd(), -1);
+            is_readable(server.as_raw_fd(), -1);
             // Gone already if a sweep (`list`, another start's) met the
             // dead server first; the stop fails either way.
             let _ = remove_with_record(socket);

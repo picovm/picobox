@@ -114,7 +114,7 @@ fn flock_whole(fd: u64, op: u32) -> i64 {
 }
 
 /// Whether flock(`op` | LOCK_NB) on `fd` finds another lock in its way.
-fn in_way(fd: u64, op: u32) -> bool {
+fn is_in_way(fd: u64, op: u32) -> bool {
     -flock_whole(fd, op | LOCK_NB) == EWOULDBLOCK as i64
 }
 
@@ -129,7 +129,7 @@ fn whole() {
     let read_only = || guest::open(c"data/hello.txt", O_RDONLY) as u64;
     let (f1, f2) = (read_only(), read_only());
     println!("flock: LOCK_EX {}", flock_whole(f1, LOCK_EX));
-    println!("flock: in another open's way {} {}", in_way(f2, LOCK_EX), in_way(f2, LOCK_SH));
+    println!("flock: in another open's way {} {}", is_in_way(f2, LOCK_EX), is_in_way(f2, LOCK_SH));
     let rw = open();
     println!("flock: a record lock beside it {}", lock(rw, F_SETLK, F_WRLCK, 0, 0));
     println!("flock: its own again {}", flock_whole(f1, LOCK_EX | LOCK_NB));
@@ -137,7 +137,7 @@ fn whole() {
     println!(
         "flock: shared {}, exclusive in the way {}",
         flock_whole(f2, LOCK_SH),
-        in_way(f2, LOCK_EX)
+        is_in_way(f2, LOCK_EX)
     );
     // f2's failed conversion let go of its shared lock: f1's is alone.
     println!("flock: LOCK_UN {}", flock_whole(f1, LOCK_UN));
@@ -145,20 +145,20 @@ fn whole() {
     println!("flock: LOCK_UN {}", flock_whole(f1, LOCK_UN));
     let dir = || guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;
     let (d1, d2) = (dir(), dir());
-    println!("flock: a directory's {} {}", flock_whole(d1, LOCK_EX), in_way(d2, LOCK_SH));
+    println!("flock: a directory's {} {}", flock_whole(d1, LOCK_EX), is_in_way(d2, LOCK_SH));
     guest::close(d1);
     guest::close(d2);
     println!("flock: operation 0: EINVAL {}", -flock_whole(f1, 0) == EINVAL as i64);
     flock_whole(f1, LOCK_EX);
     let copy = syscall3(__NR_dup, f1, 0, 0) as u64;
     guest::close(f1);
-    println!("flock: after a dup's sibling's close {}", in_way(f2, LOCK_EX));
+    println!("flock: after a dup's sibling's close {}", is_in_way(f2, LOCK_EX));
     if guest::fork() == 0 {
         guest::close(copy);
         guest::exit(0);
     }
     guest::wait(-1);
-    println!("flock: after a forked child's close {}", in_way(f2, LOCK_EX));
+    println!("flock: after a forked child's close {}", is_in_way(f2, LOCK_EX));
     let (taken, taken_w) = guest::pipe(0);
     let child = guest::fork();
     if child == 0 {
@@ -169,7 +169,7 @@ fn whole() {
         guest::exit(0);
     }
     guest::close(copy);
-    println!("flock: after its own last fd's close, the child's copy {}", in_way(f2, LOCK_EX));
+    println!("flock: after its own last fd's close, the child's copy {}", is_in_way(f2, LOCK_EX));
     guest::write(taken_w, b"x");
     println!("flock: LOCK_EX once the last close lets go {}", flock_whole(f2, LOCK_EX));
     guest::wait(child);
@@ -294,7 +294,7 @@ fn ranges(fd: u64) {
 }
 
 /// Whether another process's F_GETLK finds a write lock on byte 0.
-fn locked_for_others() -> bool {
+fn is_locked_for_others() -> bool {
     if guest::fork() == 0 {
         let fd = open();
         guest::exit((holder(fd, 0, 1).0 != F_UNLCK) as u64);
@@ -308,9 +308,9 @@ fn locked_for_others() -> bool {
 fn first_close() {
     let (fd, other) = (open(), open());
     lock(fd, F_SETLK, F_WRLCK, 0, 1);
-    println!("first close: locked through one fd {}", locked_for_others());
+    println!("first close: locked through one fd {}", is_locked_for_others());
     guest::close(other);
-    println!("first close: after the other fd's close {}", locked_for_others());
+    println!("first close: after the other fd's close {}", is_locked_for_others());
     guest::close(fd);
 }
 
@@ -326,13 +326,13 @@ fn not_inherited(me: i32) {
         guest::exit(0);
     }
     guest::wait(-1);
-    println!("fork: still the parent's after the child's close {}", locked_for_others());
+    println!("fork: still the parent's after the child's close {}", is_locked_for_others());
     guest::close(fd);
 }
 
 /// Whether another process's F_GETLK finds a write lock on byte `at` of
 /// `path`.
-fn locked_at(path: &core::ffi::CStr, at: i64) -> bool {
+fn is_locked_at(path: &core::ffi::CStr, at: i64) -> bool {
     if guest::fork() == 0 {
         let fd = guest::open(path, O_RDWR) as u64;
         guest::exit((holder(fd, at, 1).0 != F_UNLCK) as u64);
@@ -354,13 +354,13 @@ fn files() {
     }
     for (i, path) in paths.iter().enumerate() {
         let i = i as i64;
-        let own = locked_at(path, i) && locked_at(path, 10 + i);
+        let own = is_locked_at(path, i) && is_locked_at(path, 10 + i);
         let others =
-            (0..3).filter(|&j| j != i).any(|j| locked_at(path, j) || locked_at(path, 10 + j));
+            (0..3).filter(|&j| j != i).any(|j| is_locked_at(path, j) || is_locked_at(path, 10 + j));
         println!("files: {i}'s own locks {own}, others' {others}");
     }
     guest::close(fds[1]);
-    let held = [locked_at(paths[0], 0), locked_at(paths[1], 1), locked_at(paths[2], 12)];
+    let held = [is_locked_at(paths[0], 0), is_locked_at(paths[1], 1), is_locked_at(paths[2], 12)];
     println!("files: after 1's close {held:?}");
     guest::close(fds[0]);
     guest::close(fds[2]);

@@ -44,7 +44,7 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> usize {
     }
     // A page at a time, stopping at a fault absorbed, as `pages`.
     let chunks = bytes.chunks(PAGE_SIZE as usize);
-    for &b in chunks.take_while(|_| !uaccess::absorbed()).flatten() {
+    for &b in chunks.take_while(|_| !uaccess::has_absorbed()).flatten() {
         RANDOM.update(|s| (s ^ b as u64).wrapping_mul(GOLDEN));
     }
     // Not xorshift's fixed point, 0, which a mix can land on.
@@ -80,7 +80,7 @@ pub fn random(out: &mut [u8]) {
 /// fault, so a buffer running into a gap stops there rather than after a
 /// length the program may make huge.
 fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
-    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !uaccess::absorbed())
+    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !uaccess::has_absorbed())
 }
 
 // ## /proc
