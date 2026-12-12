@@ -246,6 +246,12 @@ fn main() -> u64 {
     st.fill(0);
     let by_fd = guest::syscall3(__NR_fstatfs, fd, st.as_mut_ptr() as u64, 0);
     println!("statfs {by_path} {path_fits}, fstatfs {by_fd} {}", fits(&st));
+    // Of a missing path, and of a closed fd: ENOENT and EBADF (Python's
+    // shutil.disk_usage of a path not there).
+    let missing = c"data/missing".as_ptr() as u64;
+    let no_path = guest::syscall3(__NR_statfs, missing, st.as_mut_ptr() as u64, 0);
+    let no_fd = guest::syscall3(__NR_fstatfs, 999, st.as_mut_ptr() as u64, 0);
+    println!("statfs of nothing {no_path}, fstatfs {no_fd}");
     guest::close(fd);
 
     // statx, and a NULL path (Rust's standard library probes so: EFAULT).

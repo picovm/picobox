@@ -196,7 +196,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
-        __NR_statfs | __NR_fstatfs => file::statfs(a1),
+        // The one answer, of a path or an fd that is there.
+        __NR_statfs => fs::found_at(CWD, mm::path(a0)?, true).and_then(|_| file::statfs(a1)),
+        __NR_fstatfs => fd::get(a0).and_then(|_| file::statfs(a1)),
         __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
         __NR_access => file::faccessat(CWD, a0, a1),
         __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),

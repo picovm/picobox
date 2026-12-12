@@ -378,7 +378,8 @@ Some answers are fixed: `flock` and open file descriptions' locks
 write lock on a file open only to read, or a read lock on
 one open only to write, is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
-describes a tmpfs, `fallocate` is unsupported (callers fall back), and
+describes a tmpfs (of a path or fd that is there: `ENOENT` or `EBADF`
+otherwise, as Linux's), `fallocate` is unsupported (callers fall back), and
 `utimensat` sets the modification time and fails on a missing file
 (busybox's `touch` creates one then); `utimes` is the same with
 timevals (bullseye's apt sets each fetched file's time so:
