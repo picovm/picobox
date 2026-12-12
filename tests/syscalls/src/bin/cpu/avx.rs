@@ -2,13 +2,8 @@
 //! syscalls and processes, and a signal frame's xsave area: read, written
 //! back, dropped, or bad (SIGSEGV where xrstor would fault, else taken).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::syscall6;
-
-guest::entry!(main);
 
 /// What `changer` saw: xmm0 and ymm0's upper half, as words; and whether
 /// the area was 64-byte aligned with both magic numbers.
@@ -78,7 +73,7 @@ extern "C" fn dropper(_: i32, _: *const u64, uc: *mut u64) {
     unsafe { *uc.add(UC_FPREGS) = 0 };
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let xcr0: u64;
     unsafe {
         core::arch::asm!("xgetbv", in("ecx") 0, out("eax") xcr0, out("edx") _);

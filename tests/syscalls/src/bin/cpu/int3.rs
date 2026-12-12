@@ -2,13 +2,8 @@
 //! after the instruction, as Linux's, its handler going on from there;
 //! with none, the process ends by SIGTRAP.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use guest::linux::*;
-
-guest::entry!(main);
 
 /// The handler's si_code, si_addr, and the rip it would return to.
 static CODE: AtomicU64 = AtomicU64::new(0);
@@ -21,7 +16,7 @@ extern "C" fn trap(_: i32, info: *const u32, uc: *const u64) {
     RIP.store(unsafe { uc.add(5 + 16).read() }, SeqCst); // mcontext's rip
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGTRAP, trap as *const () as u64, SA_SIGINFO);
     let after: u64;
     unsafe { core::arch::asm!("int3", "2: lea {}, [rip + 2b]", out(reg) after) };

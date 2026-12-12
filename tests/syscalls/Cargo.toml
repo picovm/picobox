@@ -38,18 +38,8 @@ path = "src/bin/autoreap.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "avx"
-path = "src/bin/avx.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "backlog"
 path = "src/bin/backlog.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "badptr"
-path = "src/bin/badptr.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -83,8 +73,8 @@ path = "src/bin/copyup.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "cpuid"
-path = "src/bin/cpuid.rs"
+name = "cpu"
+path = "src/bin/cpu/main.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -100,11 +90,6 @@ required-features = ["programs"]
 [[bin]]
 name = "elfbounds"
 path = "src/bin/elfbounds.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "enosys"
-path = "src/bin/enosys.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -138,11 +123,6 @@ path = "src/bin/fork.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "fpe"
-path = "src/bin/fpe.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "freedfault"
 path = "src/bin/freedfault.rs"
 required-features = ["programs"]
@@ -165,11 +145,6 @@ required-features = ["programs"]
 [[bin]]
 name = "inotify"
 path = "src/bin/inotify.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "int3"
-path = "src/bin/int3.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -323,16 +298,6 @@ path = "src/bin/ptyslot.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "rdrand"
-path = "src/bin/rdrand.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "rdtsc"
-path = "src/bin/rdtsc.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "reparented"
 path = "src/bin/reparented.rs"
 required-features = ["programs"]
@@ -425,16 +390,6 @@ required-features = ["programs"]
 [[bin]]
 name = "timeoutonce"
 path = "src/bin/timeoutonce.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "tls"
-path = "src/bin/tls.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "udf"
-path = "src/bin/udf.rs"
 required-features = ["programs"]
 
 [[bin]]

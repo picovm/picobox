@@ -2,13 +2,8 @@
 //! instruction, x87's at the next), and the handler starts with a fresh,
 //! masked FPU. Our si_code is FPE_FLTUNK, so only its kind is compared.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicI64, Ordering::SeqCst};
 use guest::linux::*;
-
-guest::entry!(main);
 
 /// The handler's si_code, whether si_addr was the faulting rip, and
 /// whether its FPU was fresh.
@@ -59,7 +54,7 @@ fn report(what: &str) {
     );
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGFPE, sse as *const () as u64, SA_SIGINFO);
     // Unmask one SSE exception, then raise it: 1.0 / 0.0, 0.0 / 0.0, and
     // the largest double squared.

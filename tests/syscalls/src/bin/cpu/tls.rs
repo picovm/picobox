@@ -2,13 +2,8 @@
 //! wasm2c sandboxes and Wine use gs: read through, inherited by a fork,
 //! and EPERM outside the program's half (a non-canonical wrmsr faults).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::{__NR_arch_prctl, __NR_clone, CLONE_SETTLS, SIGCHLD};
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 const ARCH_SET_GS: u64 = 0x1001;
 const ARCH_SET_FS: u64 = 0x1002;
@@ -24,7 +19,7 @@ fn gs0() -> u64 {
     value
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let ret = syscall3(__NR_arch_prctl, ARCH_SET_FS, &raw mut TLS as u64, 0);
     let value: u64;
     unsafe { core::arch::asm!("mov {}, fs:0", out(reg) value) };

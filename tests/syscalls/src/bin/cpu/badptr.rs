@@ -2,19 +2,14 @@
 //! what the syscall was given (a file being read) is as usable after. A
 //! signal whose frame can't go on the stack kills the process, SIGSEGV.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
-guest::entry!(main);
-
 /// An address no mapping covers.
 const BAD: u64 = 8;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let efault = |ret: i64| ret == -(EFAULT as i64);
     if guest::args().nth(1) == Some(c"in-vm") {
         // A write from a buffer whose second page isn't mapped (unlike

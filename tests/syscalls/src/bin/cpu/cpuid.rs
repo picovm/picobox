@@ -3,12 +3,7 @@
 //! same paths on every host. It reads stdin first, where a test may fork
 //! the VM.
 
-#![no_std]
-#![no_main]
-
 use core::arch::x86_64::__cpuid_count;
-
-guest::entry!(main);
 
 /// Leaves with subleaves: the caches, the structured features, and xsave.
 const INDEXED: [u32; 3] = [4, 7, 0xd];
@@ -16,7 +11,7 @@ const SUBLEAVES: u32 = 4;
 const EXT: u32 = 0x8000_0000;
 const HYPERVISOR: u32 = 0x4000_0000;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::read(0, &mut [0]);
     let max = __cpuid_count(0, 0).eax;
     let max_ext = __cpuid_count(EXT, 0).eax;

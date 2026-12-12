@@ -5,18 +5,13 @@
 //! MSG_WAITALL (with MSG_DONTWAIT, so it returns what is there on Linux
 //! too) and mmap's MAP_32BIT (where it maps is not printed).
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_INET, AF_PACKET, SO_RCVTIMEO, SO_SNDTIMEO, SOCK_DGRAM, SOCK_RAW};
 use linux_raw_sys::net::{AF_UNIX, MSG_DONTWAIT, MSG_WAITALL};
 use linux_raw_sys::net::{SO_LINGER, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET, SOL_TCP, TCP_MAXSEG};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let _ = guest::stat(c"/proc/no-such-file", 0);
     let _ = guest::stat(c"/proc/no-such-file", 0);
     let _ = guest::stat(c"/dev/no-such-device", 0);

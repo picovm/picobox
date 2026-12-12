@@ -2,12 +2,7 @@
 //! rdtsc), but read virtual time: the kernel traps and emulates them, so
 //! two runs in the VM see the same values.
 
-#![no_std]
-#![no_main]
-
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let rdtsc = || {
         let (lo, hi): (u32, u32);
         unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi) };
