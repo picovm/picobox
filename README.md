@@ -1,6 +1,4 @@
-# Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents
-
-[![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603)
+# Picobox: Deterministic, Branchable, Linux-Compatible Environments for AI Agents [![arXiv](https://img.shields.io/badge/arXiv-2612.16603-b31b1b.svg)](https://arxiv.org/abs/2612.16603)
 
 Picobox runs unmodified Linux container images by co-designing a guest kernel
 (**7.8 kLoC**) and VMM (**0.8 kLoC**) in Rust.
