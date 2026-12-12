@@ -190,11 +190,13 @@ when to run it).
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel is `ECONNRESET`,
 and WAIT answers at once that it is ready for what it awaits, an `EDGE`
-too, so the program's next call finds the error: a connect still going
-on fails with it, an EPOLLET reader that had left bytes unread hears of
-it; a datagram socket's channel is dialed again at its next send, so a
-resolver's retry gets through), and a replay never opens them (the
-journal has what their calls brought).
+too, and `POLLHUP`, so the program's next call finds the error: a
+connect still going on fails with it, an EPOLLET reader that had left
+bytes unread hears of it, once, as on Linux (the kernel marks the
+channel's last edge `GONE` and awaits no more of it); a datagram
+socket's channel is dialed again at its next send, so a resolver's retry
+gets through), and a replay never opens them (the journal has what their
+calls brought).
 
 ## Design notes (decided, not built)
 

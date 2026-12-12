@@ -18,13 +18,17 @@ use kernook_abi::{
     HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
-use linux_raw_sys::general::{POLLIN, POLLOUT};
+use linux_raw_sys::general::{POLLHUP, POLLIN, POLLOUT};
 use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM};
 
 /// The channels dialed, each with when it had its last edge (WAIT's
 /// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
 /// (or room), which no change of what it is ready for shows.
 static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
+/// A gone channel's last edge (a branch's copy's: its reset), its only one
+/// though the VMM, which doesn't know the channel, answers every WAIT's
+/// EDGE for it.
+const GONE: u64 = u64::MAX;
 
 /// The host channels the last WAIT listed (the current poll's, for
 /// `ask`), sorted, with the events it awaited, and what each is ready
@@ -272,7 +276,8 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
-    let awaited = awaited.filter(|(id, _)| CHANNELS.get().contains_key(id));
+    // A gone channel's reset, taken, was all it had (an EPOLLET entry awaits more).
+    let awaited = awaited.filter(|(id, _)| CHANNELS.get().get(id).is_some_and(|&e| e != GONE));
     let ready = wait_for(timeout.unwrap_or(FOREVER), awaited);
     (!ASKED.get().is_empty()).then_some(ready)
 }
@@ -303,7 +308,8 @@ fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
             // A thread may wait for it (an EPOLLET entry, poll.rs), which
             // the VMM won't answer again: the edge is taken.
             sched::wake(key);
-            *CHANNELS.get().get_mut(&id).unwrap() = sched::wake_count();
+            let last = if events & POLLHUP != 0 { GONE } else { sched::wake_count() };
+            *CHANNELS.get().get_mut(&id).unwrap() = last;
         }
         if events != 0 {
             ready |= key;

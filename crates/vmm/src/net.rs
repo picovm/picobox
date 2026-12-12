@@ -186,6 +186,8 @@ impl Net {
             let (gone, edge) = (edges.fd < 0, edges.revents != 0);
             let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
             let revents = if failed { socket.events } else { socket.revents };
+            // Gone says so (POLLHUP): the kernel takes its EDGE, the reset, once.
+            let revents = revents | if gone { libc::POLLHUP } else { 0 };
             if edge {
                 // Taken: the epoll is readable again at the next edge.
                 let mut event = libc::epoll_event { events: 0, u64: 0 };

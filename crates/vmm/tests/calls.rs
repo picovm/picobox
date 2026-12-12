@@ -85,7 +85,7 @@ fn a_channel_unknown_is_reset() {
     let mut call = |op, data: &[u8]| call(&mut host, &mut net, op, 4, 16, 0, data);
     assert_eq!(call(RECV, &[]).0, -libc::ECONNRESET as i64);
     let (_, _, events) = call(WAIT, &wait(4, libc::POLLIN));
-    assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
+    assert_eq!(events, ((libc::POLLIN | libc::POLLHUP) as u32).to_le_bytes());
 }
 
 /// A stream: connected (a DIAL again says so), its bytes both ways, a

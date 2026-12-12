@@ -82,8 +82,8 @@ fn fork() {
 /// with it. A datagram socket has no connection to lose: in the copy, a
 /// resolver's retry gets an answer (its first send went nowhere); a
 /// connect still going on fails in the copy, reset; and an EPOLLET reader
-/// that left bytes unread hears of the reset at once, in the copy, where
-/// the original's next wait has nothing new.
+/// that left bytes unread hears of the reset at once, and once, in the
+/// copy, where the original's next wait has nothing new.
 #[test]
 fn fork_resets_connections() {
     let _one = one_at_a_time();
@@ -112,7 +112,7 @@ e = socket.create_connection(('127.0.0.1', {}))
 ep = select.epoll(); ep.register(e, select.EPOLLIN | select.EPOLLET)
 ep.poll(5); e.recv(1)
 input()
-print(ep.poll(0.1) == [(e.fileno(), select.EPOLLIN)])
+print(ep.poll(0.1) == [(e.fileno(), select.EPOLLIN)], ep.poll(0))
 print(select.select([], [c], [], 1)[1] == [c], c.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR))
 try: s.sendall(b'x'); print(s.recv(10))
 except OSError as e: print(e.errno)
@@ -149,7 +149,7 @@ for _ in range(3):
         unsafe { libc::kill(pid, libc::SIGKILL) };
         panic!("the copy didn't answer: {e}");
     }
-    assert_eq!(String::from_utf8_lossy(&theirs), "True\nTrue 104\n104\nb'b'\n");
+    assert_eq!(String::from_utf8_lossy(&theirs), "True []\nTrue 104\n104\nb'b'\n");
     let mut status = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the copy: {status:#x}");
@@ -161,7 +161,7 @@ for _ in range(3):
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     echoing.join().unwrap();
     drop(talking.join().unwrap());
-    assert_eq!(String::from_utf8_lossy(&host.output), "False\nFalse 0\nb'x'\nb'b'\n");
+    assert_eq!(String::from_utf8_lossy(&host.output), "False []\nFalse 0\nb'x'\nb'b'\n");
 }
 
 /// A copy's vCPU is a new one, given the pinned CPUID too: the cpuid
