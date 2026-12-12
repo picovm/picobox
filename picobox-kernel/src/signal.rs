@@ -11,7 +11,7 @@
 use crate::arch::{Context, Regs};
 use crate::process::{ChildExit, find};
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::sched::{Key, Run, Wake, make_runnable, reschedule, wait_on, wait_until, wake};
+use crate::sched::{Key, Wake, end_for_signal, interrupt, reschedule, wait_on, wait_until, wake};
 use crate::{Result, time, user};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -272,23 +272,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
             signals.from[i] = from;
         }
     }
-    // The current thread, running and not blocking it, takes it before its
-    // mask can change, as Linux's prefers it. Else each that doesn't block
-    // it is queued, its wait ending (`Thread::runnable`); the first to run
-    // takes it and the rest are passed over (`next_runnable`), so one that
-    // blocks it again first (its ppoll's mask back) leaves it to another,
-    // with no retarget at a mask change as Linux's.
-    let open = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
-    let me = &list[tasks.current.get()];
-    let current_takes = open(me) && matches!(me.run, Run::Ready);
-    if !current_takes {
-        // Each thread looked at afresh, as `make_runnable` takes the table.
-        for i in 0..list.len() {
-            if open(&TASKS.get().threads[i]) {
-                make_runnable(i);
-            }
-        }
-    }
+    interrupt(|t| live(t) && t.signals.mask & bit(sig) == 0);
     wake(Key::Process(pid), Wake::Sync);
 }
 
@@ -437,7 +421,7 @@ pub fn deliver(regs: &mut Regs) {
         // Linux checks again before it gives EINTR (a child's exit both ends
         // wait4 and sends SIGCHLD); blocking again, it gets the signal then
         // (one whose deadline passed, a sleep, returns 0 first).
-        if ready == 0 || matches!(t.run, Run::Blocked { woken: true, .. }) {
+        if ready == 0 || t.retries() {
             return;
         }
         let sig = ready.trailing_zeros() + 1;
@@ -483,20 +467,9 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         return true;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
-    // unless the handler asks it restarted (SA_RESTART) and it restarts: a
-    // futex wait without a timeout does (one with would start it again), a
-    // wait for an event or a time (`wait_until`'s: a poll, a wait for a
-    // signal, a sleep) doesn't.
-    let restartable = match t.run {
-        Run::Blocked { restartable, .. } => Some(restartable),
-        Run::Parked { deadline, .. } => Some(deadline.is_none()),
-        _ => None,
-    };
-    if let Some(restartable) = restartable {
-        t.run = Run::Ready;
-        if flags & SA_RESTART as u64 == 0 || !restartable {
-            regs.finish_syscall(Err(EINTR));
-        }
+    // unless the handler asks it restarted (SA_RESTART) and it restarts.
+    if end_for_signal(t, flags & SA_RESTART as u64 != 0) {
+        regs.finish_syscall(Err(EINTR));
     }
     let old_mask = t.sigmask_to_save();
     t.context.save_fpu();

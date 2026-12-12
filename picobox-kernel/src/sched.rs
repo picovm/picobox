@@ -175,6 +175,12 @@ impl Thread {
         }
     }
 
+    /// Just switched to at a syscall that blocked, and woken: it runs
+    /// again first, before a signal (`signal::deliver`).
+    pub(crate) fn retries(&self) -> bool {
+        matches!(self.run, Run::Blocked { woken: true, .. })
+    }
+
     /// When its wait ends anyway, in virtual time.
     fn deadline(&self) -> Option<u64> {
         match self.run {
@@ -252,6 +258,42 @@ pub(crate) fn make_runnable(i: usize) {
         t.queued = true;
         SCHED.queue.get().push_back(i);
     }
+}
+
+/// A signal was sent that the threads `open` names don't block. The
+/// current thread, running and open, takes it before its mask can change,
+/// as Linux's prefers it. Else each open one is queued, its wait ending
+/// (`Thread::runnable`); the first to run takes it and the rest are passed
+/// over (`next_runnable`), so one that blocks it again first (its ppoll's
+/// mask back) leaves it to another, with no retarget at a mask change as
+/// Linux's.
+pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
+    let tasks = TASKS.get();
+    let me = &tasks.threads[tasks.current.get()];
+    if open(me) && matches!(me.run, Run::Ready) {
+        return;
+    }
+    // Each thread looked at afresh, as `make_runnable` takes the table.
+    for i in 0..TASKS.get().threads.len() {
+        if open(&TASKS.get().threads[i]) {
+            make_runnable(i);
+        }
+    }
+}
+
+/// Thread `t`'s wait, if it waits, ends for a signal's handler: true if
+/// its syscall then fails, EINTR, rather than running again, which only a
+/// `restart` (SA_RESTART) of a restartable wait does: a futex wait without
+/// a timeout (one with would start it again), not a wait for an event or
+/// a time (`wait_until`'s: a poll, a wait for a signal, a sleep).
+pub(crate) fn end_for_signal(t: &mut Thread, restart: bool) -> bool {
+    let restartable = match t.run {
+        Run::Blocked { restartable, .. } => restartable,
+        Run::Parked { deadline, .. } => deadline.is_none(),
+        Run::Ready | Run::Exited => return false,
+    };
+    t.run = Run::Ready;
+    !(restart && restartable)
 }
 
 /// Blocked thread `i` looks again, if not woken already (then queued, or
