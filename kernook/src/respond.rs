@@ -276,15 +276,8 @@ impl Net {
 
     /// `socket` on `channel`, with its edges' epoll.
     fn watch(&mut self, channel: u32, socket: OwnedFd, kind: Socket) -> Result<(), i64> {
-        // SAFETY: no memory involved.
-        let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
-        // SAFETY: a new fd, owned by nothing else.
-        let edges = unsafe { OwnedFd::from_raw_fd(epoll) };
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
-        let mut event = libc::epoll_event { events: both, u64: 0 };
-        let fd = socket.as_raw_fd();
-        // SAFETY: the kernel reads `event`.
-        os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) })?;
+        let edges = epoll_of(&[socket.as_raw_fd()], both)?;
         self.channels.insert(channel, Dialed { socket, edges, kind });
         Ok(())
     }
@@ -424,6 +417,22 @@ impl Net {
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * size_of::<u32>())
     }
+}
+
+/// A new epoll of `fds`, each awaited for `events`: a dialed socket's
+/// edges (`Net::watch`), or a live environment's idle wait (`env.rs`'s
+/// `waits`).
+pub(crate) fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
+    // SAFETY: no memory involved.
+    let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+    // SAFETY: a new fd, owned by nothing else.
+    let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
+    for &fd in fds {
+        let mut event = libc::epoll_event { events, u64: 0 };
+        // SAFETY: the kernel reads `event`.
+        os(unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) })?;
+    }
+    Ok(epoll)
 }
 
 /// A new non-blocking socket of `family`, `ty` and `protocol`.

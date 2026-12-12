@@ -29,7 +29,7 @@
 
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
-use crate::respond::{AfterBranch, Input, Live, Net, Source};
+use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
 use crate::store;
 use crate::{Frozen, Layer};
 use kernook_abi::{HUGE_PAGE_SIZE, Stream};
@@ -889,22 +889,10 @@ fn pidfd(pid: u32) -> io::Result<OwnedFd> {
 /// `stdin_fd`, takes it as it is (respond.rs unchanged). Each copy makes
 /// its own (a fork shares the epoll with its original).
 fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
-    // SAFETY: no memory involved.
-    let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
-    if epoll < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a new fd, owned by nothing else.
-    let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
     let owner = owner.map(|owner| owner.as_raw_fd());
-    for fd in [Some(listener.as_raw_fd()), owner].into_iter().flatten() {
-        let mut event = libc::epoll_event { events: libc::EPOLLIN as u32, u64: 0 };
-        // SAFETY: one event, `event`, which the kernel reads.
-        if unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(epoll)
+    let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
+    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
+    epoll_of(&fds, libc::EPOLLIN as u32).map_err(errno)
 }
 
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
