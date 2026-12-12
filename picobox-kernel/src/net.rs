@@ -627,9 +627,7 @@ fn poll_channels(timeout: u64, wake: bool) -> Waited {
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
         held.filter(|(_, c)| c.asked != 0)
     };
-    if asked().next().is_none() {
-        return Waited::NothingAwaited;
-    }
+    let Some(_) = asked().next() else { return Waited::NothingAwaited };
     let responses = hypercall::poll(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {

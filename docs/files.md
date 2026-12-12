@@ -641,7 +641,7 @@ sets on the stack, FD_SETSIZE's 1,024 bits each, with `n` cut to
 past 1,024 with an fd past it open, `EINVAL`, logged, where Linux reads
 on), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
-time) when nothing is ready: each one's handler turns its timeout (ms,
+time) when nothing is ready: the dispatch turns each one's timeout (ms,
 timespec, or timeval) into ns and passes its mask's address, and
 all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
 (`processes.md`). poll's nfds past RLIMIT_NOFILE (its soft limit,

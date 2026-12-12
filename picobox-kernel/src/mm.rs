@@ -254,8 +254,7 @@ fn covered(addr: u64, len: u64, prot: u32) -> bool {
 
 // ## The mapping syscalls
 
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn brk(addr: u64) -> Result<u64> {
+pub fn brk(addr: u64) -> u64 {
     let mm = mm();
     let old = mm.brk.next_multiple_of(PAGE);
     if let Ok(new) = page_end(0, addr)
@@ -269,7 +268,7 @@ pub fn brk(addr: u64) -> Result<u64> {
         }
         mm.brk = addr;
     }
-    Ok(mm.brk) // on failure, Linux returns the old break
+    mm.brk // on failure, Linux returns the old break
 }
 
 pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Result<u64> {

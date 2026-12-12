@@ -10,7 +10,6 @@
 //! Sections, in order: clocks; timeouts and deadlines; interval timers
 //! (each process's alarm, by pid, for which the scheduler sends SIGALRM).
 
-use crate::task::process;
 use crate::{OneCpu, Result, Unchecked, user};
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -209,11 +208,10 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
 /// is logged as missing). The CPU-time timers are EINVAL, because CPU time
 /// isn't counted.
-pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
+pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     if which != ITIMER_REAL as u64 {
         return Err(EINVAL);
     }
-    let pid = process().pid;
     // struct itimerval: the interval, then the value, as timevals.
     let left = alarm_left(pid);
     user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
@@ -228,12 +226,10 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
 }
 
 /// alarm: returns the seconds left on the previous timer, rounded up.
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn alarm(secs: u64) -> Result<u64> {
-    let pid = process().pid;
+pub fn alarm(pid: u32, secs: u64) -> u64 {
     let left = alarm_left(pid);
     set_alarm(pid, secs as u32 as u64 * SEC);
-    Ok(left.div_ceil(SEC))
+    left.div_ceil(SEC)
 }
 
 /// Set process `pid`'s alarm to `value` from now (0 means none), and find

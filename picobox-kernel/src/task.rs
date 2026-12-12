@@ -26,7 +26,6 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
 use linux_raw_sys::prctl::*;
-use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
 // ## Processes and threads
 
@@ -371,27 +370,6 @@ pub fn exit_group(code: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging checks
-/// take its failure to mean a debugger. Tracing another process isn't
-/// supported.
-pub fn ptrace(request: u64) -> Result<u64> {
-    if request != PTRACE_TRACEME as u64 {
-        return Err(missing!(EPERM, "ptrace {request}"));
-    }
-    Ok(0)
-}
-
-/// No supplementary groups are kept (getgroups gives none): root's
-/// setgroups keeps none, as apt checks only that it is in no group but its
-/// own.
-pub fn setgroups() -> Result<u64> {
-    if process().cred.euid != 0 {
-        return Err(EPERM);
-    }
-    missing!("supplementary groups (not kept)");
-    Ok(0)
-}
-
 /// A struct rusage, as wait4, waitid, and getrusage write one: no times or
 /// counts kept.
 const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
@@ -557,10 +535,9 @@ pub(crate) fn child_info(ChildExit { pid, uid, status }: ChildExit) -> [u64; 4] 
 
 // ## Ids and groups
 
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn set_tid_address(addr: u64) -> Result<u64> {
+pub fn set_tid_address(addr: u64) -> u64 {
     current().clear_child_tid = addr;
-    Ok(current().tid as u64)
+    current().tid as u64
 }
 
 /// getpgid: `pid`'s group (0 for this process's). A thread's tid, which
@@ -660,8 +637,7 @@ const ARCH_GET_GS: u32 = 0x1004;
 /// wasm2c sandboxes point it at their memory). Kept in the thread's `context`
 /// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
 /// needn't read them back.
-pub fn arch_prctl(code: u64, addr: u64) -> Result<u64> {
-    let arch = &mut current().context;
+pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
     // Wine's exception path reads gs's base back, into `addr`.
     if code as u32 == ARCH_GET_GS {
         user::write_struct(addr, &arch.gs_base)?;

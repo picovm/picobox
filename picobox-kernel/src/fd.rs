@@ -69,18 +69,8 @@ pub fn close(fd: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// close_range: Python's subprocess closes all but the child's fds this
-/// way. Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't supported. Its
-/// arguments are ints, so their registers' upper halves are ignored.
-pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
-    if flags as u32 != 0 {
-        return Err(missing!(EINVAL, "close_range's flags"));
-    }
-    close_from(first as u32, last as u32);
-    Ok(0)
-}
-
-/// Close fds `first` through `last` (a process's end closes all).
+/// Close fds `first` through `last` (close_range). Python's subprocess
+/// closes all but the child's fds this way, and a process's end closes all.
 pub fn close_from(first: u32, last: u32) {
     let end = (last as usize + 1).min(fds().len());
     // Each file drops only once it is out of its slot, as in `install_at`,
@@ -89,10 +79,6 @@ pub fn close_from(first: u32, last: u32) {
     for fd in first as usize..end {
         drop(fds()[fd].take());
     }
-}
-
-pub fn dup(fd: u64) -> Result<u64> {
-    install(hold(fd)?, 0, false)
 }
 
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
@@ -195,10 +181,9 @@ pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
 
 // ## The working directory, root, and umask
 
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn umask(mask: u64) -> Result<u64> {
+pub fn umask(mask: u64) -> u64 {
     let old = core::mem::replace(&mut files().umask, mask as u32 & 0o777);
-    Ok(old as u64)
+    old as u64
 }
 
 /// `mode`'s permission bits as a new file gets them, under the umask.

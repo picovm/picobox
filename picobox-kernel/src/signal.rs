@@ -122,21 +122,12 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
-    suspend(user::read_struct(mask)?)
-}
-
-/// pause: rt_sigsuspend with the thread's own mask.
-pub fn pause() -> Result<u64> {
-    suspend(current().signals.mask)
-}
-
 /// Wait with `mask` until a signal comes; its handler runs, and then the
 /// old mask is back (busybox sh's `wait` waits for SIGCHLD this way). The
 /// mask is the thread's while it waits, so a signal it blocks doesn't end
 /// the wait; a poll's wait that ends some other way puts the old mask back
 /// (`unmask`).
-fn suspend(mask: u64) -> Result<u64> {
+pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     let t = current();
     let mask = mask & !UNBLOCKABLE;
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
@@ -425,12 +416,11 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// state), whatever its software bytes say. An area that xrstor would
 /// fault on ends the process with SIGSEGV, as on Linux (which takes a
 /// misaligned one too).
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
+pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     let uc = regs.rsp; // the handler returned, so sp is at uc
     let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         end_process(SIGSEGV); // as for a frame that can't be written
-        return Ok(0);
+        return 0;
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..MC_REGS].try_into().unwrap());
     let t = current();
@@ -441,10 +431,10 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     };
     if !restored {
         end_process(SIGSEGV);
-        return Ok(0);
+        return 0;
     }
     t.context.restore_fpu_and_bases();
-    Ok(regs.rax) // the syscall's result becomes rax, so return the restored one
+    regs.rax // the syscall's result becomes rax, so return the restored one
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
@@ -495,11 +485,9 @@ pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
     // This kills pid 1 too; a handler whose frame can't be written also
     // kills.
-    if dies {
-        kill_current(regs, sig);
-        deliver(regs); // the next thread's signal
-    } else if act_on(regs, sig, code, addr) == Acted::LookAgain {
-        deliver(regs);
+    let acted = if dies { kill_current(regs, sig) } else { act_on(regs, sig, code, addr) };
+    if acted == Acted::LookAgain {
+        deliver(regs); // the next thread's signal, or the same thread's next
     }
 }
 
@@ -511,8 +499,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.action(sig);
     if handler == SIG_DFL && default_kills(process().pid, sig) {
-        kill_current(regs, sig);
-        return Acted::LookAgain;
+        return kill_current(regs, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (for a signal that does nothing) or SIG_IGN: the next
@@ -570,8 +557,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     let written =
         user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
-        kill_current(regs, SIGSEGV);
-        return Acted::LookAgain;
+        return kill_current(regs, SIGSEGV);
     }
     // The handler starts with a fresh FPU, every exception masked, as on
     // Linux (the program's state is in the frame). Otherwise an exception
@@ -605,10 +591,12 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
 }
 
 /// Killed by `sig`: the process ends, and the next thread runs. Its own
-/// signal, if any, is for the caller to deliver (`deliver`'s loop).
-fn kill_current(regs: &mut Regs, sig: u32) {
+/// signal, if any, is for the caller to deliver (`deliver`'s loop), which
+/// looks again.
+fn kill_current(regs: &mut Regs, sig: u32) -> Acted {
     end_process(sig);
     reschedule(regs);
+    Acted::LookAgain
 }
 
 fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {
