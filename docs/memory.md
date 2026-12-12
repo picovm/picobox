@@ -60,8 +60,9 @@ image's layers 128 GiB and its metadata 1 GiB, which the host checks
 before a boot, `picobox_host::boot`, and 4 million inodes, which an
 image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one
-(`FRAME_REFS`, through which the free lists are linked), and the
-vnode of each image inode, if made (`VNODE_OF`, ending at 226 MiB). Then
+(`FRAME_REFS`, through which the free lists are linked), and a
+pointer to the vnode of each image inode while one lives
+(`IMAGE_VNODES`, ending at 226 MiB). Then
 the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
 228 MiB, `HEAP_HUGE_PAGES`):
 the two pieces that grow are at the ends, the stack down toward page 0
@@ -164,8 +165,8 @@ subtraction, no compare, on the paths that take and free every frame
 written, `frame::refs`, a free frame's the next free one's index), and the
 host backs only what they fill; the lists take no room of their own, so
 nothing grows when a process frees GBs at once (a doubling would need a
-new buffer while the old is held). The vnode table (`fs::Fs.vnode_of`) is outside too: 8
-bytes (`VNODE_OF_BYTES`) for each of the metadata's inodes. Left as the
+new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
+bytes (`IMAGE_VNODES_BYTES`) for each of the metadata's inodes. Left as the
 host zeroed it, every slot reads empty, and only pages of slots a vnode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
@@ -288,7 +289,7 @@ once written, and a deleted one gives nothing back. When RAM is all used, a writ
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a page
 table), so one may end the run: no task has needed
-such a step. An image file's vnode (`fs::Fs.vnode_of`, by inode number, above)
+such a step. An image file's vnode (`fs::Fs.image_vnodes`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a

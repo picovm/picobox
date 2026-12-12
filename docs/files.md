@@ -153,9 +153,9 @@ number (`meta::key`), and the map compares those first, as the metadata
 compares its dirents, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name); a lookup borrows the
-name it looks up, copying nothing (`fs::Named`). The vnodes made of the
-image's image inodes are one table for the whole tree, by the image inode's place in
-the metadata, its inode number (`fs::Fs.vnode_of`, slot 0 unused; 8 bytes for each of the metadata's image inodes, off the
+name it looks up, copying nothing (`fs::Named`). Pointers to the vnodes made of the
+image's inodes are one table for the whole tree, by the image inode's place in
+the metadata, its inode number (`fs::Fs.image_vnodes`, slot 0 unused; 8 bytes for each of the metadata's image inodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one image inode, find one vnode, and a vnode made twice can't free its
 pages twice. Only the image's vnodes are found by number: a file the run
@@ -758,7 +758,7 @@ Three kinds of state, by where they live:
 |---|---|---|---|
 | **In the image** | never changed: an image inode's number and type (chmod can't change `S_IFMT`, so an image dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), an image directory's first parent | no | no |
 | **In RAM** | the run's file-system content, copied from the image or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied whole, a directory's names as a delta (a flag byte per image name removed, and a map of the names added), new vnodes and their data | yes | yes |
-| **Runtime** | running processes' state: a vnode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.vnode_of`) | no | yes |
+| **Runtime** | running processes' state: a vnode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.image_vnodes`) | no | yes |
 
 ### A vnode's place and name
 

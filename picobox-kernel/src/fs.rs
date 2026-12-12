@@ -54,7 +54,7 @@ pub struct Vnode {
     pub stat: Stat,
     /// Where its name is (`Name`).
     name: Name,
-    /// Whether its slot in `Fs.vnode_of` holds a count of it too, so that it
+    /// Whether its slot in `Fs.image_vnodes` holds a count of it too, so that it
     /// lives on: an image file's vnode once changed (`pin`), a directory's names
     /// or time too, until its last name goes. Here, not in the slot: a
     /// slot is a pointer, 8 bytes, with no room but a tag in its low bits.
@@ -121,7 +121,7 @@ const UNSEARCHED: u32 = u32::MAX - 1;
 const NO_DIRENT: u32 = u32::MAX;
 
 /// A directory: its children in the metadata (sorted by name, read in
-/// place: `Vnode::image_dirents`; their vnodes, once made, are `Fs.vnode_of`), and the
+/// place: `Vnode::image_dirents`; their vnodes, once made, are `Fs.image_vnodes`), and the
 /// program's changes, made when first needed, so that a vnode stays in a
 /// 128-byte block.
 #[derive(Default)]
@@ -298,37 +298,38 @@ struct Fs {
     /// child's parent, one of `Lookup.recent`), or changed from the image's
     /// (`pin`: a directory's names too). Any other is freed when its last
     /// holder lets go, clearing its slot (`Vnode`'s `Drop`), and made again
-    /// by the next lookup. Off the heap, at abi's VNODE_OF, which the
+    /// by the next lookup. Pointers to the vnodes, which are on the heap;
+    /// the table itself off it, at abi's IMAGE_VNODES, which the
     /// host zeroed: a slot reads `None` (zero) until written, and a page
     /// of slots never written is never backed.
-    vnode_of: &'static mut [Slot],
+    image_vnodes: &'static mut [Slot],
 }
 
 // No files until boot's.
-static FS: Unchecked<Fs> = Unchecked::new(Fs { vnode_of: &mut [], .. });
+static FS: Unchecked<Fs> = Unchecked::new(Fs { image_vnodes: &mut [], .. });
 
-/// A place in `Fs.vnode_of`: the vnode made of its image inode, while one lives.
+/// A place in `Fs.image_vnodes`: the vnode made of its image inode, while one lives.
 pub type Slot = Option<core::ptr::NonNull<RefCell<Vnode>>>;
-const _: () = assert!(size_of::<Slot>() == picobox_abi::VNODE_OF_BYTES as usize);
+const _: () = assert!(size_of::<Slot>() == picobox_abi::IMAGE_VNODES_BYTES as usize);
 
 /// The tree of `image`, its vnodes' table a slot for each of
 /// its image inodes, every slot `None`.
 pub fn init(image: Meta<'static>) {
-    let table = crate::arch::phys(picobox_abi::VNODE_OF.0).cast();
+    let table = crate::arch::phys(picobox_abi::IMAGE_VNODES.0).cast();
     // SAFETY: the table's room in abi's layout, the kernel's alone, has a
     // slot for each of the most image inodes an image has (picobox-image's
     // `write_meta` refuses more), made only here; zeros are values: a
     // `Slot` is a word, aligned as one (asserted above), and zero is `None`.
-    let vnode_of = unsafe { core::slice::from_raw_parts_mut(table, image.inodes.len()) };
+    let image_vnodes = unsafe { core::slice::from_raw_parts_mut(table, image.inodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_image`).
     let next_ino = Cell::new(image.inodes.len() as u64);
-    *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), vnode_of };
+    *FS.get() = Fs { image, next_ino, perms: image.perms.to_vec(), image_vnodes };
     // Held for good, so that its slot always has it (`tree_root`).
     core::mem::forget(from_image(picobox_image::meta::ROOT, Name::Root));
 }
 
 pub fn tree_root() -> VnodeRef {
-    let slot = FS.get().vnode_of[picobox_image::meta::ROOT as usize];
+    let slot = FS.get().image_vnodes[picobox_image::meta::ROOT as usize];
     alive(slot.expect("the root lives (`init`)"))
 }
 
@@ -405,7 +406,7 @@ impl Vnode {
     fn pin(&mut self) {
         if !self.pinned
             && self.stat.nlink > 0
-            && let Some(Some(slot)) = FS.get().vnode_of.get(self.ino as usize)
+            && let Some(Some(slot)) = FS.get().image_vnodes.get(self.ino as usize)
         {
             self.pinned = true;
             // SAFETY: a slot holds a live vnode's `Rc` pointer: `Drop`
@@ -439,7 +440,7 @@ impl Drop for Vnode {
         }
         // An image file's vnode's slot is its alone: no other is made of its
         // image inode while it lives (and none once its last name is gone).
-        if let Some(slot) = FS.get().vnode_of.get_mut(self.ino as usize) {
+        if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
             // without pinning it (`change`, `copy_to_ram`) would be lost.
             // (A closure, so that a release build reads nothing.)
@@ -467,7 +468,7 @@ impl Drop for Vnode {
 }
 
 /// A vnode made of the metadata's image inode `ino`, named `name`, put in its
-/// slot in `Fs.vnode_of`: its number is its place there (from 1, as 0 is no
+/// slot in `Fs.image_vnodes`: its number is its place there (from 1, as 0 is no
 /// inode, which glibc's readdir skips).
 fn from_image(ino: u32, name: Name) -> VnodeRef {
     let meta = FS.get().image;
@@ -480,7 +481,7 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     };
     let n = Vnode { ino: ino as u64, stat: inode.stat, name, pinned: false, body };
     let vnode = Rc::new(RefCell::new(n));
-    FS.get().vnode_of[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&vnode).cast_mut());
+    FS.get().image_vnodes[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&vnode).cast_mut());
     if is_dir(&vnode) {
         let (dirs, last) = &mut LOOKUP.get().recent;
         *last = (*last + 1) % dirs.len();
@@ -736,7 +737,7 @@ impl Found {
     fn made(self, parent: impl FnOnce() -> VnodeRef) -> VnodeRef {
         match self {
             Found::Vnode(vnode) => vnode,
-            Found::Image { ino, dirent, .. } => match FS.get().vnode_of[ino as usize] {
+            Found::Image { ino, dirent, .. } => match FS.get().image_vnodes[ino as usize] {
                 Some(p) => alive(p),
                 None => from_image(ino, Name::In { dir: parent(), dirent: Cell::new(dirent) }),
             },
@@ -888,7 +889,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
 /// The metadata's image inode `ino`, of type `ty`, found by `dirent` (or
 /// UNSEARCHED): its vnode if one lives, else itself.
 fn found_image(ino: u32, dirent: u32, ty: u32) -> Found {
-    match FS.get().vnode_of[ino as usize] {
+    match FS.get().image_vnodes[ino as usize] {
         Some(p) => Found::Vnode(alive(p)),
         None => Found::Image { ino, dirent, ty },
     }
@@ -909,7 +910,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
     let ino = vnode.borrow().ino;
     match spot {
         // Its own image name (renamed away and back): there again, its
-        // vnode still in `Fs.vnode_of`, as a vnode with no names left isn't linked.
+        // vnode still in `Fs.image_vnodes`, as a vnode with no names left isn't linked.
         Spot::Image(at) if d.image[at as usize].ino() as u64 == ino => {
             d.set_gone(at as usize, false)
         }

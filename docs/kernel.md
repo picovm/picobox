@@ -126,11 +126,11 @@ A state struct's fields carry their starting values (the unstable
 constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
-`FS` the empty tree (`Meta::EMPTY`) and an empty `vnode_of`, /proc's numbers
+`FS` the empty tree (`Meta::EMPTY`) and an empty `image_vnodes`, /proc's numbers
 0 (no inode); boot replaces each whole (their empty slices given at the
 static: rustc refuses `&mut []` as a field's default). The root is no
 field: boot makes its vnode and holds it for good, so its slot in
-`Fs.vnode_of` always has it (`tree_root`):
+`Fs.image_vnodes` always has it (`tree_root`):
 
 | State | File | Holds | Reset |
 |---|---|---|---|
@@ -141,7 +141,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Frames and the kernel heap (`FRAMES`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the frames never handed out (`unused`), RAM's size, the free frames, each frame's holders less one (`refs`); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
-| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an object's: `new_ino`), the distinct modes and owners (`perms`), the vnode of each image inode, if made (`vnode_of`, off the heap, at abi's `VNODE_OF`); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
+| The file tree (`FS`, `LOOKUP`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an object's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); `Lookup`, a cache: the last image directories made (`recent`) and the hints of those none holds (`hints`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family, type, and port; a Unix one's path name holds it), those bound to an abstract name (`ABSTRACT`), the next ephemeral port | boot; a port's entry goes with its socket (`Drop`), an abstract name's at the next bind after its socket dropped |
@@ -178,7 +178,7 @@ blocks, by what they touch:
   metadata); a free count's index, unchecked, 1 (`frame.rs`'s
   `Frames::count`, on the paths that take and free every frame); the
   heap's free lists, 2 (`heap.rs`), and the scratch page's allocation, 1
-  (`user.rs`); `Fs.vnode_of`'s raw `Rc` counts, 3 (`fs.rs`); C
+  (`user.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for OneCpu` (`Unchecked` is `Sync` through the

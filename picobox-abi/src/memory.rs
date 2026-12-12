@@ -54,10 +54,11 @@ pub const HUGE_FREE: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_
 /// frame's holds the next on its free list.
 pub const FRAME_REFS: (u64, u64) =
     table(HUGE_FREE.1, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, FRAME_REF_BYTES);
-/// A slot for each of the metadata's inodes, by its number: a pointer
-/// to the kernel's vnode made of it, if one is (picobox-kernel's
-/// `fs::Fs.vnode_of`).
-pub const VNODE_OF: (u64, u64) = table(FRAME_REFS.1, INODES_MAX, VNODE_OF_BYTES);
+/// A slot for each of the metadata's inodes, by its number: a pointer to
+/// the vnode made of it while one lives (picobox-kernel's
+/// `fs::Fs.image_vnodes`), not the vnodes themselves, which are on the
+/// heap.
+pub const IMAGE_VNODES: (u64, u64) = table(FRAME_REFS.1, INODES_MAX, IMAGE_VNODES_BYTES);
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
 /// part, 796 MiB, outside RAM, so `-m` doesn't bound it; its first
 /// `HEAP_SMALL_PAGES` bytes end on a 2 MiB boundary.
@@ -67,13 +68,14 @@ pub const HEAP: (u64, u64) = (HEAP_HUGE_PAGES - HEAP_SMALL_PAGES, RAM_START);
 /// faults in one at a time (docs/memory.md has the table that chose it).
 pub const HEAP_SMALL_PAGES: u64 = 256 << 10;
 /// Where the heap's 2 MiB host pages start.
-pub const HEAP_HUGE_PAGES: u64 = (VNODE_OF.1 + HEAP_SMALL_PAGES).next_multiple_of(HUGE_PAGE_SIZE);
+pub const HEAP_HUGE_PAGES: u64 =
+    (IMAGE_VNODES.1 + HEAP_SMALL_PAGES).next_multiple_of(HUGE_PAGE_SIZE);
 /// All the room below the kernel: the kernel recurses (a vnode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
 const KERNEL_STACK_SIZE: u64 = KERNEL_SLOT.0 - PAGE_SIZE;
 const LAYOUT: [(u64, u64); 7] =
-    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, VNODE_OF, HEAP];
+    [KERNEL_STACK, KERNEL_SLOT, HYPERCALL_AREA, HUGE_FREE, FRAME_REFS, IMAGE_VNODES, HEAP];
 const _: () = {
     let mut i = 1;
     while i < LAYOUT.len() {
@@ -121,7 +123,7 @@ pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 pub const HUGE_FREE_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;
 pub const FRAME_REF_BYTES: u64 = 4;
-pub const VNODE_OF_BYTES: u64 = 8;
+pub const IMAGE_VNODES_BYTES: u64 = 8;
 
 /// A page-table entry's bits, and the entries in a table.
 pub const PRESENT: u64 = 1 << 0;
