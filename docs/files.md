@@ -30,8 +30,8 @@ only the pages it keeps (none for a shell's `> file`), or a write fault
 in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
 129 MiB of databases `O_RDWR` and only reads them. A file's data is then
 the image's pages or its frames, never a mix, and pages mapped from the
-image before the copy stay as they were (a known difference from Linux, as overlayfs's
-do). `read` and `write` copy a page at a time,
+image before the copy stay as they were, every page of a private
+mapping made before it (a known difference from Linux, as overlayfs's do). `read` and `write` copy a page at a time,
 the inode borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
@@ -499,8 +499,9 @@ on, and one that copy-up and checkpoints rest on:
   the host's copies, and a stray write ends the run (`vmm.md`). A file's
   data is its lower extent or its upper pages, never a mix: no
   truncation floor (a truncate to 0 is an empty upper file), and a
-  `MAP_SHARED` mapping made before the copy keeps the old pages, as
-  overlayfs's does (a known difference from Linux).
+  mapping made before the copy keeps the old pages (a `MAP_SHARED`
+  one those it mapped, a private one all of them), as overlayfs's does
+  (a known difference from Linux).
 
 Three kinds of state, by where they live:
 

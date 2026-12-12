@@ -34,6 +34,10 @@ struct Vma {
     start: u64,
     end: u64,
     prot: u32,
+    /// MAP_SHARED, of a file: it maps the file's own frames (`fs::Pages`),
+    /// writable, as every shared mapping of the file does, in any process,
+    /// so they and read() and write() see one another at once.
+    shared: bool,
     file: Option<FileMap>,
 }
 
@@ -43,17 +47,24 @@ pub struct FileMap {
     pub inode: InodeRef,
     /// Where the mapping's start is in the file.
     pub offset: u64,
-    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable, as
-    /// every shared mapping of the file does, in any process, so they and
-    /// read() and write() see one another at once.
-    pub shared: bool,
+    /// A private mapping of a file unchanged when it was made: the file's
+    /// first page in the image and how many it has there, so that a fault
+    /// finds its page by arithmetic, borrowing no inode. It keeps them if
+    /// the file changes later. 0 pages: through the inode.
+    first_page: u32,
+    image_pages: u32,
 }
 
-impl Vma {
-    fn shared(&self) -> bool {
-        self.file.as_ref().is_some_and(|f| f.shared)
+impl FileMap {
+    pub fn new(inode: InodeRef, offset: u64, shared: bool) -> FileMap {
+        // A shared mapping sees the file's copy once it is changed.
+        let (first_page, image_pages) = if shared { (0, 0) } else { inode.borrow().image_extent() };
+        FileMap { inode, offset, first_page, image_pages }
     }
 }
+
+// As small as before the extent: a fork, a split, and an insert copy VMAs.
+const _: () = assert!(size_of::<Vma>() == 48);
 
 /// An address space, shared by a process's threads and by processes made
 /// with CLONE_VM (vfork, posix_spawn): each process holds a `MmRef`,
@@ -104,7 +115,7 @@ pub fn fork() -> MmRef {
         brk: cur.brk,
     };
     for v in &cur.vmas {
-        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared());
+        paging::share_pages(cur.pml4, new.pml4, v.start, v.end, v.shared);
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -113,7 +124,8 @@ pub fn fork() -> MmRef {
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
 pub fn new_space(exe: Vec<u8>, argv: Rc<Vec<Vec<u8>>>) {
-    let stack = Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, file: None };
+    let stack =
+        Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, shared: false, file: None };
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     new.activate();
@@ -124,7 +136,7 @@ pub fn exe() -> Vec<u8> {
     mm().exe.clone()
 }
 
-fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
+fn insert(start: u64, end: u64, prot: u32, shared: bool, file: Option<FileMap>) {
     let vmas = &mut mm().vmas;
     let i = vmas.partition_point(|v| v.start < start);
     // Merge with an adjacent anonymous VMA of the same protection, as Linux
@@ -139,7 +151,7 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
         (true, true) => vmas[i - 1].end = vmas.remove(i).end,
         (true, false) => vmas[i - 1].end = end,
         (false, true) => vmas[i].start = start,
-        (false, false) => vmas.insert(i, Vma { start, end, prot, file }),
+        (false, false) => vmas.insert(i, Vma { start, end, prot, shared, file }),
     }
 }
 
@@ -330,7 +342,7 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// mapped: its frame's physical address (a shared futex's key).
 pub fn shared_phys(addr: u64) -> Option<u64> {
     let mm = mm();
-    vma_at(&mm.vmas, addr).filter(|v| v.shared())?;
+    vma_at(&mm.vmas, addr).filter(|v| v.shared)?;
     paging::translate(mm.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
 }
 
@@ -353,7 +365,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !write {
             return false;
         }
-        if !v.shared() && frame::held_elsewhere(frame) {
+        if !v.shared && frame::held_elsewhere(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
@@ -366,6 +378,25 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         frame::put(frame);
     }
+    if let Some(f) = &v.file
+        && f.image_pages > 0
+    {
+        let image = |index| {
+            (index < f.image_pages as u64)
+                .then(|| frame::ram() + (f.first_page as u64 + index) * PAGE)
+        };
+        match image((f.offset + page - v.start) / PAGE) {
+            Some(_) if !write => map_around(leaf, page, v, f.offset, image),
+            src => {
+                let frame = frame::alloc();
+                if let Some(src) = src {
+                    frame::bytes(frame).copy_from_slice(frame::bytes(src));
+                }
+                paging::set_entry(e, page, frame, v.prot);
+            }
+        }
+        return true;
+    }
     if let Some(f) = &v.file {
         let mut inode = f.inode.borrow_mut();
         let at = f.offset + page - v.start;
@@ -373,7 +404,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // the image (a lower file's, never written) maps it read-only, as a
         // private one does: a write then copies the file up (I1), as a read
         // past a lower file's end does (SIGBUS on Linux).
-        if f.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
+        if v.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
             let frame = inode.page_for_write(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::get(frame);
             paging::set_entry(e, page, frame, v.prot);
@@ -389,23 +420,35 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         // lower file up (above). LMbench's lat_pagefault reads a shared
         // mapping.
         if !write {
-            let around = page & !(FAULT_AROUND - 1);
-            let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
-            let page_of = inode.pages();
-            for p in pages.step_by(PAGE as usize) {
-                let e = paging::entry_in(leaf, p);
-                if paging::mapped(*e).is_none()
-                    && let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
-                {
-                    paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
-                    frame::get(frame);
-                }
-            }
+            map_around(leaf, page, v, f.offset, inode.pages());
         }
         return true;
     }
     paging::set_entry(e, page, frame::alloc(), v.prot);
     true
+}
+
+/// A read fault's page, with those of the aligned window around it that
+/// the file has (`page_of`, by page of the file, the mapping's start at
+/// `offset` in it) and that aren't mapped yet, read-only.
+fn map_around(
+    leaf: &mut [u64; kernook_abi::TABLE_ENTRIES],
+    page: u64,
+    v: &Vma,
+    offset: u64,
+    page_of: impl Fn(u64) -> Option<u64>,
+) {
+    let around = page & !(FAULT_AROUND - 1);
+    let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
+    for p in pages.step_by(PAGE as usize) {
+        let e = paging::entry_in(leaf, p);
+        if paging::mapped(*e).is_none()
+            && let Some(frame) = page_of((offset + p - v.start) / PAGE)
+        {
+            paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
+            frame::get(frame);
+        }
+    }
 }
 
 /// What a syscall's faults at addresses no mapping allows replaced
@@ -500,7 +543,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         _ if shared => Some(crate::fs::new_inode(S_IFREG | 0o600, Kind::File(Pages::default()))),
         _ => None,
     };
-    let file = inode.map(|inode| FileMap { inode, offset: off, shared });
+    let file = inode.map(|inode| FileMap::new(inode, off, shared));
     let start = if flags & MAP_FIXED == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
@@ -508,7 +551,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         unmap(addr, end);
         addr
     };
-    insert(start, start + len, prot as u32, file);
+    insert(start, start + len, prot as u32, shared, file);
     Ok(start)
 }
 
@@ -538,7 +581,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
         return Ok(0);
     }
     let mm = mm();
-    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.shared()) {
+    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.shared) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
         paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::put(frame));
     }
@@ -561,7 +604,7 @@ pub fn maps() -> Vec<u8> {
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
             None => (0, 0, Vec::new()),
         };
-        let s = if v.shared() { 's' } else { 'p' };
+        let s = if v.shared { 's' } else { 'p' };
         let (start, end) = (v.start, v.end);
         let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
         out.extend(line.bytes().chain(path).chain(*b"\n"));
@@ -627,7 +670,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let mut v = mm.vmas.remove(i);
     paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
     (v.start, v.end) = (new, new + new_len);
-    insert(v.start, v.end, v.prot, v.file);
+    insert(v.start, v.end, v.prot, v.shared, v.file);
     Ok(new)
 }
 
@@ -647,7 +690,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
 /// read-only, so a write copies it first, unless the mapping is shared;
 /// one of the image's always (a shared mapping's write copies its file up).
 fn page_prot(v: &Vma, frame: u64) -> u32 {
-    let read_only = frame::in_image(frame) || (!v.shared() && frame::held_elsewhere(frame));
+    let read_only = frame::in_image(frame) || (!v.shared && frame::held_elsewhere(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
 }
 
@@ -660,7 +703,7 @@ fn is_free(start: u64, end: u64) -> bool {
 /// Map [start, end) from a file, or zeroed (the ELF loader).
 pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     unmap(start, end);
-    insert(start, end, prot, file);
+    insert(start, end, prot, false, file);
 }
 
 /// The brk heap starts at `end`, after the program.
@@ -678,7 +721,7 @@ pub fn brk(addr: u64) -> Result<u64> {
         && (new <= old || is_free(old, new))
     {
         if new > old {
-            insert(old, new, RW, None);
+            insert(old, new, RW, false, None);
         } else {
             unmap(new, old);
         }

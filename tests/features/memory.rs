@@ -389,6 +389,27 @@ fn image_files_are_copied_not_written() {
     assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
 }
 
+/// A private mapping of an unchanged image file finds its pages in the
+/// image from where it was when mapped (`mm::FileMap`), so after a write
+/// to the file even a page it never read before reads the image's byte
+/// (a known difference from Linux), at any offset in the file; one mapped after the
+/// write reads the copy's. libcrypto is over 4 MiB.
+#[test]
+fn a_private_mapping_keeps_the_image() {
+    let script = "import mmap, os
+fd = os.open('/usr/lib/x86_64-linux-gnu/libcrypto.so.3', os.O_RDWR)
+at = 4 << 20
+old = os.pread(fd, 1, at)
+before = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+before[:1]
+tail = mmap.mmap(fd, 4096, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ, offset=at)
+os.pwrite(fd, b'Z' if old != b'Z' else b'Y', at)
+after = mmap.mmap(fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!(out.output, "True True True\n");
+}
+
 /// An image file with two names, written, gives its copy's frames back
 /// when both go, its 4 MiB more free RAM (sysinfo's): once, though the second
 /// name is first looked up after the first is gone (a node made again for

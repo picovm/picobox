@@ -226,14 +226,20 @@ fault-around's beside it):
 - any other file page: a copy of the data (zeros past the end of the
   file).
 
+A private mapping of a file unchanged when it was mapped keeps the
+file's first page in the image and its count there (`FileMap`), so its
+faults find each page by arithmetic, without the file's inode, and
+keep finding the image's pages if the file changes later (a known difference from Linux).
+
 A fault the handler refuses is the program's SIGSEGV (`processes.md`),
 or, the kernel's in a syscall, absorbed: the syscall fails `EFAULT`
 (`kernel.md`).
 
 Truncating a file frees its frames past the end, but a mapped one stays,
 zeroed, so that its mappings see the file if it grows again; a file
-from the image, copied first, leaves the pages mapped before as they
-were (a known difference from Linux).
+from the image, copied first, leaves a shared mapping's pages mapped
+before as they were, and a private mapping made before on the image's
+pages, all of them (a known difference from Linux).
 
 `fork` shares every mapped page, read-only in both processes (but a
 shared mapping's, which stay writable), with one TLB flush, in one walk

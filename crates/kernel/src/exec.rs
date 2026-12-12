@@ -224,7 +224,7 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            let file = mm::FileMap { inode: elf.inode.clone(), offset, shared: false };
+            let file = mm::FileMap::new(elf.inode.clone(), offset, false);
             mm::map_fixed(start, file_end, prot, Some(file));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);

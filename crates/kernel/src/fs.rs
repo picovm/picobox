@@ -332,6 +332,12 @@ impl Inode {
         Some(frames[index])
     }
 
+    /// Its first page in the image and how many of its pages are there: 0
+    /// for a file changed or new.
+    pub fn image_extent(&self) -> (u32, u32) {
+        (self.dinode.off, self.data().image_pages as u32)
+    }
+
     /// Page `index`, if the file has it: in the image, or a frame.
     pub fn page(&self, index: u64) -> Option<u64> {
         self.pages()(index)
