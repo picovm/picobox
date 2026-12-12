@@ -546,7 +546,7 @@ fn a_write_to_urandom_reseeds() {
 /// and out of one of the new image gives the same trees: each path's
 /// type, mode, contents, link target, and hard links' shared inode.
 #[test]
-fn an_environment_round_trips_through_an_image() {
+fn a_run_layer_matches_the_environment() {
     let image = format!("localhost/pbox-test-roundtrip:{}", std::process::id());
     let dir = std::env::temp_dir().join(format!("pbox-roundtrip-{}", std::process::id()));
     remove(&dir);

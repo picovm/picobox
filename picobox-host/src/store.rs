@@ -564,6 +564,23 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// A bare gc removes a killed server's socket and record (its server
+    /// gone, it couldn't), however young, and says so.
+    #[test]
+    fn gc_removes_a_killed_servers_files() {
+        let data = std::env::temp_dir().join(format!("pbox-gc-killed-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        fs::create_dir_all(data.join("run")).unwrap();
+        ours(&data).unwrap();
+        let killed = [data.join("run/killed.sock"), data.join("run/killed.json")];
+        killed.iter().for_each(|path| fs::write(path, "{}").unwrap());
+        let mut gone: Vec<PathBuf> = gc(&data, &[]).unwrap().into_iter().map(|g| g.0).collect();
+        gone.sort();
+        assert_eq!(gone, [data.join("run/killed.json"), data.join("run/killed.sock")]);
+        assert!(killed.iter().all(|path| !path.exists()), "a killed server's file left");
+        fs::remove_dir_all(&data).unwrap();
+    }
+
     /// A gc of more files than this process may have open at once (old
     /// writes left by killed pulls, say) removes them all: in a process of
     /// its own, the test binary again, its fd limit 64.
@@ -679,7 +696,7 @@ mod tests {
     /// stays, converted or not, and a config's.
     #[test]
     fn gc_leaves_conversions_alone() {
-        let data = std::env::temp_dir().join(format!("pbox-gc-blobs-{}", process::id()));
+        let data = std::env::temp_dir().join(format!("pbox-gc-conversions-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data).unwrap();
         let store = |bytes: &[u8]| {

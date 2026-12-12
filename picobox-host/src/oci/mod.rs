@@ -11,8 +11,9 @@ mod layer;
 mod registry;
 
 pub use config::{Config, EARLIEST, config};
-pub use layer::changes;
-pub(crate) use layer::{Hashing, Manifest, host_files, image_files, join, name_stored, store_tar};
+pub(crate) use layer::{
+    Hashing, Manifest, changes, host_files, image_files, join, name_stored, store_tar,
+};
 pub use picobox_init::DEFAULT_PATH;
 
 use crate::store::{aside, convert, create_aside, if_there, install, layer_path};

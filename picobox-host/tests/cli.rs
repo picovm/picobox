@@ -1590,12 +1590,13 @@ fn snapshot_and_branch() {
     cli.stop().unwrap();
     // A batch of a snapshot's copies, each in its state.
     let copies = snapshot.branches(2).unwrap();
-    let names: Vec<Stopping> = copies.iter().map(|copy| Stopping(copy.name().to_owned())).collect();
+    let _copies: Vec<Stopping> =
+        copies.iter().map(|copy| Stopping(copy.name().to_owned())).collect();
     assert_eq!(copies.len(), 2);
     for copy in &copies {
         assert_eq!(run(copy, "cat /f"), "kept\n");
     }
-    drop(names);
+    drop(_copies);
 
     snapshot.stop().unwrap();
     assert!(
