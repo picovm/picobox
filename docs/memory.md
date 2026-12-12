@@ -288,8 +288,9 @@ of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way, but one about to be
-overwritten whole (`zero` false): copy-on-write's copy, and a private
-mapping's copy of an image page. So
+overwritten whole (`zero` false): copy-on-write's copy, a private
+mapping's copy of an image page, and a file's copy of its image pages;
+and the heap's, whose blocks the kernel writes before it reads them. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
 host can't take back: resident less `LazyFree`; their host gives back at

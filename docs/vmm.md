@@ -370,7 +370,7 @@ and whether to stop, and the VMM checks it and writes the head. A live host
 (`Live`, picobox-vmm's respond.rs) responds to it: a RECV on CONTROL by its
 `Source::stdin` (its `Input`: so many bytes; -EAGAIN for `NoneYet`, which only
 a source with a `stdin_fd` says; or -EAGAIN and a stop for `Pause`), read into
-a buffer of `MAX_RECV` that `Live` keeps (not one zeroed each call) and copied
+a buffer of `MAX_RECV` that `Live` keeps and copied
 into the response, with the time from `Source::now` (the host's clock unless
 the source says otherwise: tests say none); the rest from its `Net`,
 the VM's sockets, with the host's clock. A journal wrapping a live host
