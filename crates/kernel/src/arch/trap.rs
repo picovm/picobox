@@ -1,7 +1,7 @@
 //! Entering and leaving the kernel: the entry points, the program's saved
 //! state, and exceptions.
 
-use super::{MSR_FS_BASE, MSR_GS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, rdmsr, wrmsr};
+use super::{MSR_FS_BASE, MSR_GS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, wrmsr};
 use crate::proc::Fault;
 use core::arch::{asm, global_asm};
 use linux_raw_sys::general::{
@@ -112,16 +112,22 @@ unsafe extern "C" {
     pub fn exception_stubs();
 }
 
-/// Only setting the TLS pointer (fs base).
 /// arch_prctl's code for gs's base, which linux-raw-sys lacks.
 const ARCH_SET_GS: u32 = 0x1001;
 
 /// The TLS pointer: fs's base, or gs's (Wine keeps a Windows thread's TEB
-/// there).
-pub fn arch_prctl(code: u64, addr: u64) -> crate::Result<u64> {
+/// there). Kept in the thread's `fpu` too: with CR4.FSGSBASE off, only this
+/// and clone set a base, so a switch needn't read them back.
+pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
     let msr = match code as u32 {
-        ARCH_SET_FS => MSR_FS_BASE,
-        ARCH_SET_GS => MSR_GS_BASE,
+        ARCH_SET_FS => {
+            fpu.fs_base = addr;
+            MSR_FS_BASE
+        }
+        ARCH_SET_GS => {
+            fpu.gs_base = addr;
+            MSR_GS_BASE
+        }
         _ => {
             crate::host::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
             return Err(linux_raw_sys::errno::EINVAL);
@@ -252,8 +258,6 @@ impl FpuState {
     pub fn save(&mut self) {
         let p = self.xsave.as_mut_ptr();
         unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
-        self.fs_base = unsafe { rdmsr(MSR_FS_BASE) };
-        self.gs_base = unsafe { rdmsr(MSR_GS_BASE) };
     }
 
     pub fn restore(&self) {

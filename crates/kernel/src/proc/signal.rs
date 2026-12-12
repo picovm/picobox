@@ -241,9 +241,8 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
         }
     }
     let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
-    let mut fpu = FpuState::default();
-    fpu.save();
-    t.handler_fpus.push(fpu);
+    t.fpu.save();
+    t.handler_fpus.push(t.fpu.clone());
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.sigaltstack;
@@ -294,7 +293,8 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     let t = cur();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     if let Some(fpu) = t.handler_fpus.pop() {
-        fpu.restore();
+        t.fpu = fpu;
+        t.fpu.restore();
     }
     Ok(frame.rax) // the syscall's result becomes rax: keep the restored one
 }

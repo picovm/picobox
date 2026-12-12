@@ -181,7 +181,7 @@ pub fn alloc_disk() -> Option<u64> {
                     return None;
                 }
                 *end = (*end + (*end - DISK).max(DISK_GROWTH)).min(DISK + DISK_SIZE);
-                let _ = crate::host::call(worldline_abi::GROW, 0, &[&(*end - DISK).to_le_bytes()]);
+                crate::host::out(worldline_abi::GROW, 0, &(*end - DISK).to_le_bytes());
             }
             refs.push(0);
             next

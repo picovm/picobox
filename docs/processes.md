@@ -44,8 +44,9 @@ ones in use, and the last handle to go frees them (exec lets go of the
 other threads', and makes a file table shared with another process its
 own). The syscall entry saves all
 of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
-(saved by `xsave`) and the TLS pointer (`FpuState`), that is all of its CPU
-state. After each syscall, if
+(saved by `xsave`) and the TLS pointers (`FpuState`; `arch_prctl` keeps
+them there as it sets them, so a switch only writes them back), that is
+all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
 a thread in another address space loads its page tables. A thread that

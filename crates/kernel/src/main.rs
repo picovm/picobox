@@ -321,7 +321,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
             __NR_select => poll::select(a0, [a1, a2, a3], (a4 != 0).then(|| time::timeval(a4))),
             __NR_time => time::time(a0),
-            __NR_arch_prctl => arch::arch_prctl(a0, a1),
+            __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
             nr => {
                 // Programs often try one and fall back.
                 host::missing(format_args!("syscall {nr}"));

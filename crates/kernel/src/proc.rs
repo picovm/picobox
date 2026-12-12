@@ -171,6 +171,11 @@ fn cur() -> &'static mut Thread {
     &mut threads.all[threads.current]
 }
 
+/// The running thread's FPU state, with its TLS bases (`arch::arch_prctl`).
+pub fn fpu() -> &'static mut FpuState {
+    &mut cur().fpu
+}
+
 /// The current process is out of memory: it is killed (SIGKILL, which no
 /// one may catch, pid 1 included), as Linux's OOM killer would.
 pub fn out_of_memory() {
@@ -453,12 +458,12 @@ pub fn clone(
     if stack != 0 {
         child.rsp = stack;
     }
-    let mut fpu = FpuState::default();
-    fpu.save();
+    let me = cur();
+    me.fpu.save();
+    let mut fpu = me.fpu.clone();
     if has(CLONE_SETTLS) {
         fpu.fs_base = tls;
     }
-    let me = cur();
     let files = if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() };
     let (pid, ppid) = if has(CLONE_THREAD) { (me.pid, me.ppid) } else { (tid, me.pid) };
     let mut t = Thread::new(tid, pid, ppid, files, child, fpu);
@@ -509,7 +514,8 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();
     t.clear_tid = 0;
-    FpuState::default().restore();
+    t.fpu = FpuState::default();
+    t.fpu.restore();
     *frame = TrapFrame::new(entry, sp);
     release_vfork_parent();
     Ok(0)
