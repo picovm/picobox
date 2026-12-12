@@ -8,7 +8,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
+use linux_raw_sys::ioctl::{FIOASYNC, FIOCLEX, FIONBIO, FIONCLEX, FIONREAD};
 
 /// The most fds a process can have open, as Linux's default RLIMIT_NOFILE.
 const MAX_FDS: usize = 1024;
@@ -19,12 +19,13 @@ struct Fd {
     cloexec: bool,
 }
 
-/// A process's fd table, cwd, and umask (Linux's files and fs), shared by
-/// its threads (CLONE_FILES), copied by fork.
+/// A process's fd table, cwd, root, and umask (Linux's files and fs),
+/// shared by its threads (CLONE_FILES), copied by fork.
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
     cwd: NodeRef,
+    root: NodeRef,
     pub umask: u32,
 }
 
@@ -43,6 +44,11 @@ pub fn cwd() -> NodeRef {
     files().cwd.clone()
 }
 
+/// Where the running process's paths start: `/` unless it chroot'ed.
+pub fn root() -> NodeRef {
+    if crate::proc::started() { files().root.clone() } else { fs::root() }
+}
+
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or else empty
 /// (/dev/null); stdout and stderr are the VMM's, apart.
 pub fn init(stdin: bool) -> FilesRef {
@@ -57,6 +63,7 @@ pub fn init(stdin: bool) -> FilesRef {
     Rc::new(Global::new(Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
         cwd: fs::root(),
+        root: fs::root(),
         umask: 0o022,
     }))
 }
@@ -139,6 +146,16 @@ fn cd(node: NodeRef) -> Result<u64> {
     Ok(0)
 }
 
+/// Terminal-Bench's path-tracing runs its program in a chroot jail.
+pub fn chroot(path: u64) -> Result<u64> {
+    let node = lookup(AT_FDCWD as u64, user_cstr(path)?, true)?;
+    if !fs::is_dir(&node) {
+        return Err(ENOTDIR);
+    }
+    files().root = node;
+    Ok(0)
+}
+
 /// Close (or, with CLOSE_RANGE_CLOEXEC, mark close-on-exec) fds `first`
 /// through `last` (Python's subprocess closes all but the child's so).
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
@@ -176,11 +193,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             let on = u32::from_le_bytes(user_bytes(arg, 4).try_into().unwrap()) != 0;
             let f = file(fd)?;
             let mut f = f.borrow_mut();
-            if on {
-                f.flags |= O_NONBLOCK;
-            } else {
-                f.flags &= !O_NONBLOCK;
-            }
+            f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
         }
         // What a read would get now (the JDK's available() asks a pipe).
@@ -195,7 +208,9 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         }
         _ => {
             file(fd)?;
-            Err(ENOTTY) // nothing is a terminal
+            // SIGIO is never sent, but nginx's master asks for it on its
+            // channel to a worker (and F_SETOWN), and spawns none without.
+            if req as u32 == FIOASYNC { Ok(0) } else { Err(ENOTTY) } // nothing is a terminal
         }
     }
 }
@@ -223,6 +238,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             Ok(0)
         }
         F_GETFL => Ok(f.borrow().flags as u64),
+        F_SETOWN => Ok(0),
         // Record locks are always granted, as flock's: one environment, few
         // contenders, but a write lock needs the file open to write, a read
         // lock to read, as on Linux (SQLite, closing a read-only connection,

@@ -30,9 +30,7 @@ pub fn exec(
     let mut depth = 0;
     let (node, found) = loop {
         let (node, found) = find_program(&path, &envp, search)?;
-        let Some(line) = bytes(&node).strip_prefix(b"#!") else {
-            break (node, found);
-        };
+        let Some(line) = bytes(&node).strip_prefix(b"#!") else { break (node, found) };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
         }
@@ -85,9 +83,7 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
     };
     for _ in 0..40 {
         let node = file::lookup(AT_FDCWD as u64, &path, false);
-        let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else {
-            break;
-        };
+        let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
         path = if to.starts_with(b"/") {
             to
         } else {

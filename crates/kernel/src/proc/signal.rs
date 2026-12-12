@@ -141,9 +141,8 @@ pub fn deliver(frame: &mut TrapFrame) {
     // end, as when sent (`send`); the kernel's SIGKILL (out of memory) not.
     let handler = t.actions.borrow().0[sig as usize - 1].0[0];
     if t.pid == 1 && sig != SIGKILL && handler == 0 && fatal(sig) {
-        if let Some(old) = t.suspend_mask.take() {
-            t.sigmask = old; // a wait's mask goes, as in `run`
-        }
+        // A wait's mask goes, as in `run`.
+        t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
     }
     run(frame, sig);
@@ -163,9 +162,7 @@ fn run(frame: &mut TrapFrame, sig: u32) {
     }
     if handler <= 1 {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes.
-        if let Some(old) = t.suspend_mask.take() {
-            t.sigmask = old;
-        }
+        t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
     }
     // Woken from a wait, the thread's syscall ends first; else the handler's

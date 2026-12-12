@@ -265,5 +265,25 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..n.max(0) as usize]),
         stdout >= 0
     );
+    // nginx's master asks for SIGIO on its channel to a worker, and gives
+    // up on the worker if it can't have it.
+    let mut pair = [0u32; 2];
+    guest::syscall4(
+        __NR_socketpair,
+        guest::net::AF_UNIX as u64,
+        guest::net::SOCK_STREAM as u64,
+        0,
+        pair.as_mut_ptr() as u64,
+    );
+    let on = 1u32;
+    let fioasync = guest::syscall3(
+        __NR_ioctl,
+        pair[0] as u64,
+        guest::ioctl::FIOASYNC as u64,
+        &on as *const u32 as u64,
+    );
+    let pid = guest::syscall3(__NR_getpid, 0, 0, 0);
+    let setown = guest::syscall3(__NR_fcntl, pair[0] as u64, F_SETOWN as u64, pid as u64);
+    println!("FIOASYNC {fioasync}, F_SETOWN {setown}");
     0
 }

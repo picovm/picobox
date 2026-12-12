@@ -209,12 +209,8 @@ fn write_back(pml4: u64, v: &Vma) {
     if !v.shared || v.prot & PROT_WRITE == 0 {
         return;
     }
-    let Some((node, off)) = &v.file else {
-        return;
-    };
-    let Kind::File(data) = &mut node.borrow_mut().kind else {
-        return;
-    };
+    let Some((node, off)) = &v.file else { return };
+    let Kind::File(data) = &mut node.borrow_mut().kind else { return };
     let data = data.owned();
     for (addr, frame) in arch::pages(pml4, v.start, v.end) {
         let from = (off + addr - v.start) as usize;
@@ -229,9 +225,7 @@ fn write_back(pml4: u64, v: &Vma) {
 pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);
-    let Some(v) = space.vmas.get(i).filter(|v| v.start <= addr) else {
-        return false;
-    };
+    let Some(v) = space.vmas.get(i).filter(|v| v.start <= addr) else { return false };
     let page = addr & !(PAGE - 1);
     let allowed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
     if v.prot & allowed == 0 {
@@ -258,9 +252,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         let frame = match node.pages.get(&at) {
             Some(&frame) => frame,
             None => {
-                let Kind::File(data) = &node.kind else {
-                    return false;
-                };
+                let Kind::File(data) = &node.kind else { return false };
                 let frame = filled(data.bytes(), at as usize);
                 node.pages.insert(at, frame);
                 frame
@@ -312,9 +304,7 @@ fn fill(frame: u64, data: &[u8], from: usize) {
 /// The file changed in [from, to) (written or truncated): its frames for
 /// shared mappings there read it again, so that they see it.
 pub fn refresh(node: &mut crate::fs::Node, from: u64, to: u64) {
-    let Kind::File(data) = &node.kind else {
-        return;
-    };
+    let Kind::File(data) = &node.kind else { return };
     for (&at, &frame) in node.pages.range(from & !(PAGE - 1)..to) {
         fill(frame, data.bytes(), at as usize);
     }

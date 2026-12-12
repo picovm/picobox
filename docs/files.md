@@ -28,8 +28,10 @@ checks that it can).
 
 The tree is `fs.rs`; open files and their syscalls are `fs/file.rs`, and each
 process's file table (fds, at most 1024, else `EMFILE`; working
-directory; umask; shared under `CLONE_FILES` until exec, copied by
-`fork`) `fs/fd.rs`. Open files are shared by
+directory; root, `/` until `chroot`, where absolute paths start and `..`
+stops, and `getcwd`, `/proc/self/exe`, and `/proc/self/maps` name from, as Terminal-Bench's
+path-tracing jails its program; umask; shared under `CLONE_FILES` until
+exec, copied by `fork`) `fs/fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). fd 0 is `/dev/null`, or with
@@ -64,7 +66,9 @@ is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
 open, by `fcntl`, or by `ioctl(FIONBIO)`); `ioctl(FIONREAD)` says how
 much a read would get from a pipe (the JDK's `available()` asks), and
 is `ENOTTY` for anything else (glibc's resolver asks a UDP socket, and
-copes; an answer of 0 broke it). `ioctl` says nothing is a terminal. A
+copes; an answer of 0 broke it). `ioctl(FIOASYNC)` and `fcntl(F_SETOWN)`
+succeed, though no SIGIO ever comes (nginx's master spawns no worker
+without them). `ioctl` says nothing is a terminal. A
 `socketpair` (Unix, stream, or seqpacket as a stream: Rust's
 spawning sends its few bytes so) is two pipes, one each way: an end (a
 `Stream`) reads one buffer and writes the other, where a pipe's read end

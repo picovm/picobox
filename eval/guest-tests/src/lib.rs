@@ -12,6 +12,7 @@ use linux_raw_sys::general::*;
 
 pub use linux_raw_sys::errno;
 pub use linux_raw_sys::general as linux;
+pub use linux_raw_sys::ioctl;
 pub use linux_raw_sys::net;
 
 /// A syscall; the result is a value or -errno, as the kernel returns it.
