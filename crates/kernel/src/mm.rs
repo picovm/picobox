@@ -259,8 +259,8 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         0 => Some(FileMap { node: crate::file::node(fd)?, offset: off, shared }),
         _ => None,
     };
-    // Without MAP_FIXED, `addr` is a hint, taken if the range is free (Wine
-    // lays out Windows' memory so); MAP_FIXED_NOREPLACE is one too.
+    // Without MAP_FIXED, `addr` is a hint, taken if the range is free, as
+    // Linux takes it; MAP_FIXED_NOREPLACE is one too.
     let end = addr.checked_add(len).filter(|&e| e <= USER_END);
     let free = end.is_some_and(|end| space().vmas.iter().all(|v| v.end <= addr || end <= v.start));
     let start = if flags & MAP_FIXED != 0 {

@@ -150,10 +150,7 @@ pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
 const UC_STACK: usize = 2;
 const UC_MCONTEXT: usize = 5;
 const MC_SEGMENTS: usize = UC_MCONTEXT + 18;
-const MC_ERR: usize = UC_MCONTEXT + 19;
-const MC_TRAPNO: usize = UC_MCONTEXT + 20;
 const MC_OLDMASK: usize = UC_MCONTEXT + 21;
-const MC_CR2: usize = UC_MCONTEXT + 22;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT: u64 = (UC_SIGMASK as u64 + 1) * 8;
 /// The signal frame: the return address, the ucontext, a siginfo.
@@ -255,9 +252,6 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
     ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
-    ucontext[MC_ERR] = t.fault.err;
-    ucontext[MC_TRAPNO] = t.fault.trapno;
-    ucontext[MC_CR2] = t.fault.addr;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
@@ -304,7 +298,7 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// A fault in the program: its handler runs if it has one and doesn't
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
-pub fn fault(sig: u32, fault: Fault, frame: &mut TrapFrame) {
+pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
     let t = cur();
     let mut actions = t.actions.borrow_mut();
     let action = actions.get_mut(sig);
@@ -312,7 +306,7 @@ pub fn fault(sig: u32, fault: Fault, frame: &mut TrapFrame) {
         *action = Action::default();
     }
     drop(actions);
-    t.fault = fault;
+    t.fault = Fault { code, addr };
     act_on(frame, sig);
 }
 

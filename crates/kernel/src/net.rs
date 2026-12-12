@@ -306,8 +306,9 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 
 /// Connect `s` to `listener`: two pipes, one each way, and the server's
 /// end in the listener's queue for `accept`. A Unix socket's carry
-/// messages, as a socketpair's, so files pass (Wine's wineserver), and
-/// credentials once connected with SO_PASSCRED (`setsockopt`).
+/// messages, as a socketpair's, so files pass (Python's multiprocessing
+/// forkserver passes fds so), and credentials once connected with
+/// SO_PASSCRED (`setsockopt`).
 fn join(s: &mut Socket, listener: &SocketRef) {
     let pipe = || match s.family {
         AF_UNIX => Pipe::socket(false),

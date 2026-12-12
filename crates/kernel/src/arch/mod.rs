@@ -13,7 +13,6 @@ const TSS_SEL: u64 = 0x40;
 
 const MSR_EFER: u32 = 0xc000_0080;
 const MSR_FS_BASE: u32 = 0xc000_0100;
-const MSR_GS_BASE: u32 = 0xc000_0101;
 const EFER_SCE: u64 = 1 << 0;
 
 /// rflags' bit 1, always set.

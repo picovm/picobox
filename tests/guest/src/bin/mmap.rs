@@ -3,7 +3,7 @@
 //! mappings (glibc finds the main thread's stack there, GraalVM its image).
 //! Two processes mapping a file shared see each other's writes (mvnd's
 //! client and daemon meet so). An address given without MAP_FIXED is taken
-//! when free, and moved when not (Wine places Windows' memory so).
+//! when free, and moved when not, as Linux does.
 
 #![no_std]
 #![no_main]

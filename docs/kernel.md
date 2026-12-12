@@ -63,7 +63,7 @@ What a program asks for that isn't there fails as Linux would fail it
 ignored; either way it is logged once (`host::missing`), so a run's log
 says what to add next. Logged: a syscall not there (`ENOSYS`); a path
 under `/proc` or `/sys` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
-`arch_prctl` but for fs's and gs's base (`EINVAL`); `SA_NODEFER` and `SA_RESETHAND`
+`arch_prctl` but for fs's base (`EINVAL`); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `SO_PASSCRED` before
 connecting (no effect); a socket of a family (netlink's too), type, or

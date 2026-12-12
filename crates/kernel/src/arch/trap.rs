@@ -1,8 +1,7 @@
 //! Entering and leaving the kernel: the entry points, the program's saved
 //! state, and exceptions.
 
-use super::{MSR_FS_BASE, MSR_GS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, wrmsr};
-use crate::proc::Fault;
+use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, wrmsr};
 use core::arch::{asm, global_asm};
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
@@ -112,23 +111,16 @@ unsafe extern "C" {
     pub fn exception_stubs();
 }
 
-/// arch_prctl's code for gs's base, which linux-raw-sys lacks.
-const ARCH_SET_GS: u32 = 0x1001;
-
-/// The TLS pointer: fs's base, or gs's (Wine keeps a Windows thread's TEB
-/// there). Kept in the thread's `fpu` too: with CR4.FSGSBASE off, only this
-/// and clone set a base, so a switch needn't read them back.
+/// Only setting the TLS pointer (fs's base). Kept in the thread's `fpu`
+/// too: with CR4.FSGSBASE off, only this and clone set it, so a switch
+/// needn't read it back.
 pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
-    let (base, msr) = match code as u32 {
-        ARCH_SET_FS => (&mut fpu.fs_base, MSR_FS_BASE),
-        ARCH_SET_GS => (&mut fpu.gs_base, MSR_GS_BASE),
-        _ => {
-            crate::host::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
-            return Err(linux_raw_sys::errno::EINVAL);
-        }
-    };
-    *base = addr;
-    unsafe { wrmsr(msr, addr) };
+    if code != u64::from(ARCH_SET_FS) {
+        crate::host::missing(format_args!("arch_prctl {code:#x} (EINVAL)"));
+        return Err(linux_raw_sys::errno::EINVAL);
+    }
+    fpu.fs_base = addr;
+    unsafe { wrmsr(MSR_FS_BASE, addr) };
     Ok(0)
 }
 
@@ -218,14 +210,13 @@ impl TrapFrame {
 }
 
 /// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
-/// xsave saves them; see `init`), and the TLS pointers (fs's and gs's
-/// bases, which `arch_prctl` keeps). Kernel code uses neither.
+/// xsave saves them; see `init`), and the TLS pointer (fs's base, which
+/// `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub struct FpuState {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
-    gs_base: u64,
 }
 
 /// Enough for x87, SSE, AVX, and AVX-512 (2.7 KiB).
@@ -245,7 +236,7 @@ impl Default for FpuState {
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
         xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
-        FpuState { xsave, fs_base: 0, gs_base: 0 }
+        FpuState { xsave, fs_base: 0 }
     }
 }
 
@@ -259,7 +250,6 @@ impl FpuState {
         let p = self.xsave.as_ptr();
         unsafe { asm!("xrstor64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
         unsafe { wrmsr(MSR_FS_BASE, self.fs_base) };
-        unsafe { wrmsr(MSR_GS_BASE, self.gs_base) };
     }
 }
 
@@ -323,9 +313,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
         // kernel's copy into its memory goes on, and it ends after.
         if crate::frame::out_of_memory() && frame.in_user_mode() {
             crate::log!("out of memory: a process killed");
-            let fault =
-                Fault { code: SI_KERNEL, addr: cr2, trapno: frame.vector, err: frame.error };
-            return frame.as_trap(|t| crate::signal::fault(SIGKILL, fault, t));
+            return frame.as_trap(|t| crate::signal::fault(SIGKILL, SI_KERNEL, cr2, t));
         }
         return;
     }
@@ -361,8 +349,7 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
             _ => None,
         };
         if let Some((sig, code, addr)) = fault {
-            let fault = Fault { code, addr, trapno: frame.vector, err: frame.error };
-            return frame.as_trap(|t| crate::signal::fault(sig, fault, t));
+            return frame.as_trap(|t| crate::signal::fault(sig, code, addr, t));
         }
     }
     let mode = if frame.in_user_mode() { "user" } else { "kernel" };

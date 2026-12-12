@@ -74,6 +74,7 @@ fn enosys() {
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     assert!(log.contains("missing socket(17, 3, 0) (errno 97)"), "{log}");
+    assert!(log.contains("missing arch_prctl 0x9999 (EINVAL)"), "{log}");
 }
 
 #[test]

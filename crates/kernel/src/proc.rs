@@ -59,15 +59,11 @@ struct ChildExit {
     status: u32,
 }
 
-/// A fault, for its signal's siginfo and context: the signal's code, the
-/// address, and the CPU's trap number and error code (Wine's SIGSEGV
-/// handler handles only page faults, trap 14).
+/// A fault, for its signal's siginfo.
 #[derive(Clone, Copy, Default)]
-pub struct Fault {
-    pub code: u32,
-    pub addr: u64,
-    pub trapno: u64,
-    pub err: u64,
+struct Fault {
+    code: u32,
+    addr: u64,
 }
 
 #[derive(Default)]
@@ -163,7 +159,7 @@ fn cur() -> &'static mut Thread {
     &mut threads.all[threads.current]
 }
 
-/// The running thread's FPU state, with its TLS bases (`arch::arch_prctl`).
+/// The running thread's FPU state, with its TLS pointer (`arch::arch_prctl`).
 pub fn fpu() -> &'static mut FpuState {
     &mut cur().fpu
 }

@@ -5,8 +5,8 @@
 //! doesn't fit. A control message longer than its buffer is EINVAL, and
 //! MSG_NOSIGNAL spares a sender to a closed peer. Python's
 //! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
-//! so; Wine's processes pass them to wineserver on a socket bound to a
-//! path, connected.
+//! so; Python's forkserver passes them on a socket bound to a path,
+//! connected.
 
 #![no_std]
 #![no_main]

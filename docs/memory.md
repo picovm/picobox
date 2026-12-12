@@ -122,8 +122,9 @@ shared mapping's, which stay writable), with one TLB flush; a write
 fault on a shared page copies it, or just makes it writable if no one
 else maps it any more (copy-on-write). `mmap` places mappings top-down
 below an 8 MiB stack that ends at `0x7fff_ffff_f000`, at a fixed
-address, or at the address hinted if that range is free (Wine lays out
-Windows' memory so; `MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux);
+address, or at the address hinted if that range is free, as Linux
+does (added for Wine, kept when it went;
+`MAP_FIXED_NOREPLACE` is a hint too, a known difference from Linux);
 `munmap`, `mprotect`, and `brk` split VMAs, and anonymous memory mapped
 next to anonymous memory alike joins its VMA, but the stack's, as on
 Linux (malloc maps each big block: 12,000 of them took Python 1.5 s, now

@@ -44,8 +44,8 @@ ones in use, and the last handle to go frees them (exec lets go of the
 other threads', and makes a file table shared with another process its
 own). The syscall entry saves all
 of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
-(saved by `xsave`) and the TLS pointers (`FpuState`; `arch_prctl` keeps
-them there as it sets them, so a switch only writes them back), that is
+(saved by `xsave`) and the TLS pointer (`FpuState`; `arch_prctl` keeps
+it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
@@ -112,9 +112,7 @@ siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal). On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
-registers, the old mask, and for a fault the trap number, error code,
-and address, which Wine's handler reads to tell a page fault; a
-siginfo), or on the alternate stack
+registers and the old mask, a siginfo), or on the alternate stack
 (`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's do), and keeps
 the FPU state itself until `rt_sigreturn` restores it all.
 `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for
