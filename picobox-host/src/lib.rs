@@ -34,7 +34,8 @@ use std::sync::OnceLock;
 use trace::Trace;
 
 /// The commit this was built from (build.rs), "-dirty" after it for a
-/// tree with changes: `pbox --version`'s, the binding's `commit()`.
+/// tree with changes: `pbox --version`'s, and the binding's `__version__`'s
+/// local label.
 pub const COMMIT: &str = env!("PICOBOX_COMMIT");
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `pbox` always runs the kernel it was built with.

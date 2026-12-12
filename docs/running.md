@@ -195,8 +195,10 @@ environments with the client `pbox` is, no protocol of its own:
   of `image` runs, from the store's names, or None; `picobox.gc(image)
   -> int` (`pbox gc <image>`: the name forgotten and the files no name
   reaches removed, the bytes it removed; `Error` for an image not
-  there); `picobox.commit()`, the commit the module was built from, as
-  `pbox --version` says its own. `exec` with `env`
+  there); `picobox.__version__`, the package's version and the commit
+  the module was built from (`pbox --version`'s) as a PEP 440 local
+  label, `0.1.0+g1a2b3c4`, `.dirty` after it if built with uncommitted
+  changes. `exec` with `env`
   runs the command under `env K=V...`, as `pbox exec -e`; an argument
   (or `cwd`) of 128 KiB or more is `OSError` E2BIG, as `pbox exec`'s
   execve refuses it; past `timeout` seconds the environment is stopped
@@ -231,8 +233,8 @@ server when the thread that spawned it ends, not the process, so every
 start is spawned by one thread of the module's that never ends
 (asyncio's pool threads do: the signal is what ends a server busy with
 a command, which its idle wait wouldn't see); the binding waits for an
-attached server once it is stopped. Everything else but `gc` and
-`commit` (the store's, and the build's) is a request on the API socket,
+attached server once it is stopped. Everything else but `digest` and
+`gc` (the store's) is a request on the API socket,
 in the calling thread, with the GIL released.
 
 Built for Python with `uv tool run maturin build --release -m

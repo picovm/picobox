@@ -93,10 +93,20 @@ fn digest(image: &str) -> PyResult<Option<String>> {
     Ok(hex.map(|hex| format!("sha256:{hex}")))
 }
 
-/// The commit this module was built from (`pbox --version`'s for its tree).
-#[pyfunction]
-fn commit() -> &'static str {
-    picobox_host::COMMIT
+/// `__version__`: the package's version and, built from git, the commit
+/// (`pbox --version`'s) as a PEP 440 local label, `+g<short>[.dirty]`.
+fn version() -> String {
+    let package = env!("CARGO_PKG_VERSION");
+    let commit = picobox_host::COMMIT;
+    if commit == package {
+        return package.into(); // built without git
+    }
+    let (hex, dirty) = match commit.strip_suffix("-dirty") {
+        Some(hex) => (hex, ".dirty"),
+        None => (commit, ""),
+    };
+    let short = hex.get(..7).unwrap_or(hex);
+    format!("{package}+g{short}{dirty}")
 }
 
 /// Forget `image` and remove the files no image left needs (`pbox gc
@@ -553,7 +563,12 @@ fn ended(e: io::Error) -> PyErr {
 #[pymodule(name = "picobox")]
 mod python {
     #[pymodule_export]
-    use super::{
-        Env, Error, Ran, Snapshot, Timeout, commit, digest, gc, list, replay, restore, run,
-    };
+    use super::{Env, Error, Ran, Snapshot, Timeout, digest, gc, list, replay, restore, run};
+
+    use pyo3::prelude::*;
+
+    #[pymodule_init]
+    fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add("__version__", super::version())
+    }
 }

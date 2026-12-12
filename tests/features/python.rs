@@ -240,15 +240,20 @@ time.sleep(600)
     }
 }
 
-/// What a harness asks the CLI for: the commit (`pbox --version`), files
-/// copied out (`download`, as `pbox cp`), and an image built and removed
+/// What a harness asks the CLI for: the version (`pbox --version`'s
+/// commit, as a PEP 440 local label), files copied out (`download`, as
+/// `pbox cp`), and an image built and removed
 /// (`pbox gc`), in a store of the test's own so its gc takes no other's.
 #[test]
-fn commit_download_and_gc() {
+fn version_download_and_gc() {
     let script = r#"
-import os, subprocess, sys, picobox
-image, dir, commit = sys.argv[1:]
-assert picobox.commit() == commit, picobox.commit()
+import os, re, subprocess, sys, picobox
+image, dir, commit, package = sys.argv[1:]
+v = picobox.__version__
+form = re.fullmatch(r"(\d+\.\d+\.\d+)(\+g([0-9a-f]{7})(\.dirty)?)?", v)
+assert form and form[1] == package, v
+assert form[2] is None or (commit.startswith(form[3]) and commit.endswith("-dirty") == bool(form[4])), v
+assert not hasattr(picobox, "commit")
 made = f"localhost/py-gc-{os.getpid()}"
 with picobox.run(image) as env:
     env.exec(["sh", "-c", "mkdir -p /out/d && echo one > /out/a && echo two > /out/d/b"])
@@ -278,7 +283,8 @@ print("ok")
     let store = store_of(&busybox);
     let mut python = python();
     python.env("PBOX_DATA", &store).args(["-c", script]).arg(&busybox).arg(&dir);
-    let ran = python.arg(picobox_host::COMMIT).output().unwrap();
+    python.args([picobox_host::COMMIT, env!("CARGO_PKG_VERSION")]);
+    let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&store);
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
