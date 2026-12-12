@@ -275,9 +275,11 @@ no timestamps or instruction counts (rr's and QEMU's replay inject
 events into a running machine and must). The code says request and
 response; an input is what a response brings from outside.
 
-A journal is the abi's messages to the guest, in order: the header (the
-image digest, then the boot block, abi's bytes: start time, RAM's size, and
-init's first message, the entrypoint's EXEC: the command, environment, and directory), then each
+A journal is the abi's messages to the guest, in order: the header (a
+run's from boot: the image digest, then the boot block, abi's bytes: start time, RAM's size, and
+init's first message, the entrypoint's EXEC: the command, environment, and directory;
+a branch's: its parent and where in it the branch starts, its image and run
+its chain's first journal's), then each
 response from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not
 stored: replay produces it again. A replay checks that the run asks for

@@ -680,11 +680,12 @@ journal (no pipe through stdin and stdout, and no checkpoint of an
 unrecorded environment); an
 unrecorded environment's, or its snapshot's, is refused, leaving no file.
 Written in one pass. The format is
-`checkpoint.rs`'s module comment: the run's journal header (`Header`:
-the image's digest, the command, and the rest, RAM's size among them),
-pointing, as a branch's journal's does, at the environment's journal so
-far (its file name, as a branch's journal names its parent, and its
-end), its index there (the events the VM had been given, as `pbox exec
+`checkpoint.rs`'s module comment: a branch's journal header, pointing
+at the environment's journal so far (its file name, as a branch's
+journal names its parent, and its end), then the run's as a journal
+from boot holds it (`Header`: the image's digest, the command, and the
+rest, RAM's size among them), a branch's environment's too, as a
+restore reads no journal; its index in that journal (the events the VM had been given, as `pbox exec
 --index` counts them), the vCPU's state (`picobox_vmm::Cpu`, KVM's
 structs as they are), then the count of extents of guest memory, their
 table (address and page count each), and from the file's next 4 KiB

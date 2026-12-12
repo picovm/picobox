@@ -10,14 +10,17 @@ deterministic, that is enough to run it again, offline.
 A journal is the abi's messages to the guest, in order, and nothing from
 it. `pbox run --journal FILE` writes one (`record.rs`; replay is
 `replay.rs`, and the format `journal.rs`, whose module comment has the
-bytes): a header of what ran, a length and the bytes:
-the image's manifest digest, then the boot block the guest is handed
-first, in abi's encoding (`vmm.md`: the command and environment as
-resolved from its config, the directory, the wall clock at boot, and
+bytes): a header of where it starts, a length and the bytes, one of
+two kinds (`Origin`), a tag byte first. A run's from boot holds what
+ran: the image's manifest digest, then the boot block the guest is
+handed first, in abi's encoding (`vmm.md`: the command and environment
+as resolved from its config, the directory, the wall clock at boot, and
 RAM's size; the program's path and the console flag, which aren't the run's, as
 empty or 0: a replay finds the path in the image again), read back by
-abi's decoder, so the journal has no encoding of its own, then its parent (a branch's, below;
-empty and 0 for a run's; a checkpoint starts with the same record);
+abi's decoder, so the journal has no encoding of its own (a checkpoint
+holds the same record, after a branch's header pointing at its journal). A branch's holds only its parent (below):
+its image and run are its chain's first journal's, so a branch can't
+name others;
 then the events: each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Responder::respond`'s, `vmm.md`: a RECV's (on CONTROL or a dialed channel), a
@@ -125,9 +128,10 @@ Nothing is copied. A branch's journal (a live branch's, a snapshot's copy's, `--
 a restored environment's) is the file `<parent>.<name>` beside its parent's
 journal, its header naming the parent (by its file name, so a directory
 moved whole still reads) and the parent's end: the byte offset in the
-parent's journal, read whole, where the branch's starts; then only its
-own responses. A checkpoint's header points the same way, at its
-journal by its file name: a checkpoint is the file
+parent's journal, read whole, where the branch's starts, and nothing
+of the run; then only its own responses. A checkpoint starts with the
+same header, pointing at its journal by its file name, then the run's: a
+checkpoint is the file
 `<journal>.<name>.checkpoint` beside it. The parent
 may go on growing (a live environment appends after a branch), and the
 prefix up to the end never changes, since a journal only appends. A
@@ -141,7 +145,9 @@ chain that comes back to a journal being read, its own name or one
 moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
-`branches_point_at_their_parents`). `pbox replay`, `--at`, and `pbox
+`branches_point_at_their_parents`), starting with its chain's boot
+header, so what needs a branch's image or run reads it so
+(`a_branch_holds_its_parent_alone`). `pbox replay`, `--at`, and `pbox
 journal` read through it (a restore reads no journal, nor `--at` a
 checkpoint's own index: the checkpoint holds its index and the
 journal's end there). `pbox journal --flatten FILE` writes it out, a journal
