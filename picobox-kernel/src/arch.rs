@@ -22,24 +22,25 @@ use picobox_abi::*;
 
 // ## Setup
 
-/// A selector names a GDT entry (`GDT` maps them): its index times 8, with
-/// the privilege it is used at (RPL, 0 the kernel, 3 a program) in its low
-/// two bits. `sysret` doesn't read the GDT: from STAR's user base
-/// (`USER32_CS`, entry 4) it sets cs to the base plus 16 and ss to it plus
-/// 8, so the user segments must sit in that order. Programs see cs 0x33
-/// and ss 0x2b, as on Linux, in their signal frames.
+/// A selector names a GDT entry (`GDT` maps them): it is the entry's index
+/// times 8, with the privilege it is used at (RPL: 0 for the kernel, 3 for
+/// a program) in its low two bits. `sysret` doesn't read the GDT: it takes
+/// STAR's user base (`USER32_CS`, entry 4) and sets cs to the base plus 16
+/// and ss to the base plus 8, so the user segments must sit in that order.
+/// Programs see cs 0x33 and ss 0x2b in their signal frames, as on Linux.
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 
-/// The GDT, the table segment selectors index. Linux's layout: entries 2,
-/// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit); 4
-/// is the 32-bit code segment sysret would use for a 32-bit program,
-/// unused but holding its place; 8-9 the TSS, filled in by `init`; entry 0
-/// must be null. In each descriptor, base (0) and limit (0xfffff in 4 KiB
-/// units: all, split in two fields) are ignored in long mode. What matters
-/// is the byte at bit 40, access: 0x9a present, DPL 0, code, readable;
-/// 0x92 the same for data, writable; 0xfa and 0xf2 these at DPL 3. And the
-/// nibble at bit 52, flags: 0xa is G and L (64-bit code), 0xc is G and DB
+/// The GDT, the table that segment selectors index. It has Linux's layout:
+/// entries 2, 3, 5, and 6 are kernel code, kernel data, user data, and user
+/// code (64-bit); entry 4 is the 32-bit code segment sysret would use for a
+/// 32-bit program, unused but holding its place; entries 8-9 are the TSS,
+/// filled in by `init`; entry 0 must be null. In each descriptor, the base
+/// (0) and the limit (0xfffff in 4 KiB units, meaning all memory, split in
+/// two fields) are ignored in long mode. What matters is the access byte at
+/// bit 40: 0x9a is present, DPL 0, code, readable; 0x92 is the same for
+/// data, writable; 0xfa and 0xf2 are these at DPL 3. The flags nibble at
+/// bit 52 matters too: 0xa is G and L (64-bit code), 0xc is G and DB
 /// (32-bit data).
 static mut GDT: [u64; 10] = [
     0,
@@ -59,10 +60,10 @@ const TSS_SELECTOR: u64 = TSS_ENTRY as u64 * 8;
 /// The TSS descriptor's access byte: present, DPL 0, an available 64-bit
 /// TSS.
 const TSS_AVAILABLE: u64 = 0x89;
-/// The 64-bit TSS. Once a task-switching structure; now it holds only the
-/// stacks the CPU switches to: a fault or interrupt in user mode pushes
-/// its frame on rsp0, never on the program's stack (which may be bad).
-/// Only rsp0 and the I/O map base are used.
+/// The 64-bit TSS. It was once a task-switching structure; now it holds
+/// only the stacks the CPU switches to, so a fault or interrupt in user
+/// mode pushes its frame on rsp0, never on the program's stack (which may
+/// be bad). Only rsp0 and the I/O map base are used.
 #[repr(C, packed)]
 struct Tss {
     _reserved: u32,
@@ -71,9 +72,9 @@ struct Tss {
     /// rsp1, rsp2, ist1-7, and reserved words.
     _unused: [u64; 11],
     _reserved_2: u16,
-    /// Where the bitmap of ports a program may use starts: past the end,
-    /// none, so a program's `in`/`out` faults (only the kernel reaches
-    /// the VMM's port).
+    /// Where the bitmap of ports a program may use starts. It points past
+    /// the end, so there is no bitmap and a program's `in`/`out` faults
+    /// (only the kernel reaches the VMM's port).
     iomap_base: u16,
 }
 static mut TSS: Tss = Tss {
@@ -155,15 +156,16 @@ pub fn init() {
             tss = in(reg) TSS_SELECTOR,
         );
 
-        // `syscall`'s entry, the one MSR the VMM can't know (it sets EFER's
-        // SCE, STAR, and SFMASK, with CR4 and XCR0: its `create_vcpu`).
+        // `syscall`'s entry point, the one MSR the VMM can't know. (The VMM
+        // sets EFER's SCE, STAR, and SFMASK, with CR4 and XCR0, in its
+        // `create_vcpu`.)
         wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
     }
 }
 
-// wrmsr: the MSR's number in ecx, its value split in edx:eax. Unsafe: an
-// MSR the CPU lacks, or a value it refuses (a non-canonical base), faults
-// in the kernel.
+// wrmsr takes the MSR's number in ecx and its value split in edx:eax. It is
+// unsafe because an MSR the CPU lacks, or a value it refuses (a
+// non-canonical base), faults in the kernel.
 
 unsafe fn wrmsr(msr: u32, value: u64) {
     // SAFETY: the caller's (above).
@@ -184,10 +186,10 @@ macro_rules! saved {
     };
 }
 
-/// The VMM starts the vCPU here (the .boot section is placed first, at
-/// KERNEL_SLOT's start: build.rs), with no stack. The kernel's one stack is the
-/// RAM below its image (down to the first GiB's second page), so rsp starts
-/// at the image's first byte; stacks grow down.
+/// The VMM starts the vCPU here, with no stack (build.rs places the .boot
+/// section first, at KERNEL_SLOT's start). The kernel's one stack is the
+/// RAM below its image, down to the second page of the first GiB, so rsp
+/// starts at the image's first byte; stacks grow down.
 ///
 /// The naked functions here (`#[unsafe(naked)]`) are asm alone, with no
 /// prologue: each relies on the CPU's state at its entry (said above
@@ -203,16 +205,17 @@ extern "C" fn _start() -> ! {
 /// slot (Linux keeps it per CPU).
 static mut USER_RSP: u64 = 0;
 
-/// A program's `syscall` lands here (LSTAR, `init`) in kernel mode, but
-/// the CPU does little else: rcx = the program's rip, r11 = its rflags,
-/// and rsp still its stack (an exception would have switched to TSS
-/// rsp0 and pushed the frame itself). One CPU and one kernel stack, so
-/// no swapgs (Linux's way of reaching per-CPU data): switch stacks
-/// through a fixed location, USER_RSP. Save all the program's registers
-/// as a Regs, which is all of a process's state (switching processes
-/// swaps it), laid out as an exception's, so that a syscall can leave by
-/// iret as an exception does: the CPU's frame (ss, rsp, rflags, cs, rip),
-/// a vector and error code (0 here), the registers.
+/// A program's `syscall` lands here (LSTAR, set by `init`) in kernel mode,
+/// but the CPU does little else: it puts the program's rip in rcx and its
+/// rflags in r11, and leaves rsp on the program's stack (an exception would
+/// have switched to TSS rsp0 and pushed the frame itself). With one CPU and
+/// one kernel stack there is no swapgs (Linux's way of reaching per-CPU
+/// data): stacks are switched through a fixed location, USER_RSP. All the
+/// program's registers are saved as a Regs, which is all of a process's
+/// state (switching processes swaps it). A Regs is laid out as an
+/// exception's frame, so that a syscall can leave by iret as an exception
+/// does: the CPU's frame (ss, rsp, rflags, cs, rip), a vector and error
+/// code (0 here), then the registers.
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
     naked_asm!(
@@ -242,15 +245,15 @@ extern "C" fn syscall_entry() -> ! {
     )
 }
 
-/// Return to the program the Regs at rsp describes: by sysret,
-/// which is fast but loads rip from rcx and rflags from r11, so only
-/// when the frame's rcx and r11 hold them (after a plain syscall they
-/// do: the syscall instruction put them there); else (back from a
-/// signal handler, or a new program) by iret, which pops rip, cs,
-/// rflags, rsp, and ss from the stack, as from an exception. Linux
-/// decides so too. rip is always canonical, which sysret needs (else it
-/// faults in the kernel, on the program's stack): no mapping passes
-/// `TASK_SIZE_MAX` (`mm::mmap`), and `rt_sigreturn` canonicalizes rip.
+/// Return to the program that the Regs at rsp describes. This uses sysret,
+/// which is fast but loads rip from rcx and rflags from r11, so only when
+/// the frame's rcx and r11 hold them (after a plain syscall they do,
+/// because the syscall instruction put them there). Otherwise (back from a
+/// signal handler, or for a new program) it uses iret, which pops rip, cs,
+/// rflags, rsp, and ss from the stack, as from an exception. Linux decides
+/// the same way. rip is always canonical, which sysret needs (else it
+/// faults in the kernel, on the program's stack), because no mapping
+/// passes `TASK_SIZE_MAX` (`mm::mmap`) and `rt_sigreturn` canonicalizes rip.
 #[unsafe(naked)]
 extern "C" fn syscall_return() -> ! {
     naked_asm!(
@@ -330,11 +333,11 @@ pub fn enter_user(regs: &Regs) -> ! {
 
 // ## The saved registers
 
-/// The program's registers, saved by `syscall_entry` or
-/// `exception_entry`, in one layout, so a signal works on the frame a
-/// fault or a syscall saved: with the rest of
-/// `Context`, all of a thread's state. Linux syscall ABI: number in rax,
-/// arguments in rdi, rsi, rdx, r10, r8, r9, result in rax.
+/// The program's registers, saved by `syscall_entry` or `exception_entry`
+/// in one layout, so that a signal works on the frame a fault or a syscall
+/// saved. With the rest of `Context`, they are all of a thread's state.
+/// The Linux syscall ABI puts the number in rax, the arguments in rdi, rsi,
+/// rdx, r10, r8, and r9, and the result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
 pub struct Regs {
@@ -440,19 +443,19 @@ impl Regs {
     }
 }
 
-/// A rip the program set: if not canonical, 0, where the program faults
-/// (sysret and iret would fault in the kernel, sysret on the user's stack).
-/// Canonical: x86-64 uses 48 address bits, and bits 63-48 must copy bit 47
-/// (the shifts sign-extend it).
+/// A rip the program set, or 0 if it is not canonical, so that the program
+/// faults there (sysret and iret would fault in the kernel, sysret on the
+/// user's stack). An address is canonical when bits 63-48 copy bit 47,
+/// because x86-64 uses 48 address bits (the shifts sign-extend it).
 fn canonical(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
 // ## A thread's CPU state
 
-/// A thread's CPU state while it is off the CPU: its registers, the FPU,
-/// SSE, and AVX registers (as xsave saves them; picobox-abi's XCR0), the
-/// TLS pointer (fs's base), and gs's base, which `arch_prctl` keeps.
+/// A thread's CPU state while it is off the CPU: its registers; the FPU,
+/// SSE, and AVX registers (as xsave saves them; see picobox-abi's XCR0);
+/// the TLS pointer (fs's base); and gs's base, which `arch_prctl` keeps.
 /// Kernel code uses none of the last three.
 #[derive(Clone)]
 #[repr(C, align(64))]
@@ -463,10 +466,10 @@ pub struct Context {
     pub gs_base: u64,
 }
 
-/// Offsets in the xsave area: MXCSR, SSE's control and status register (its
-/// upper 16 bits reserved), in the legacy part; the header's XSTATE_BV (the
-/// register sets the area holds) and XCOMP_BV (0: the standard form), then
-/// a reserved word.
+/// Offsets in the xsave area. MXCSR, SSE's control and status register
+/// (its upper 16 bits reserved), is in the legacy part. The header holds
+/// XSTATE_BV (the register sets the area holds) and XCOMP_BV (0 for the
+/// standard form), then a reserved word.
 const MXCSR: usize = 24;
 const XSTATE_BV: usize = 512;
 const XCOMP_BV: usize = 520;
@@ -498,9 +501,10 @@ impl Context {
         &self.xsave
     }
 
-    /// The registers a signal frame gives back (none: the initial state),
-    /// if xrstor would take them; false for an area it would fault on,
-    /// which Linux's rt_sigreturn ends with SIGSEGV.
+    /// Take the registers a signal frame gives back (`None` means the
+    /// initial state) if xrstor would accept them. Returns false for an
+    /// area xrstor would fault on, which Linux's rt_sigreturn ends with
+    /// SIGSEGV.
     pub fn set_area(&mut self, area: Option<[u8; XSAVE_SIZE]>) -> bool {
         let Some(area) = area else {
             self.xsave = Context::default().xsave;

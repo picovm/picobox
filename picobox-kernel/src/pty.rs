@@ -1,19 +1,20 @@
 //! Pseudo-terminals, as little as tmux needs (Terminal-Bench's
-//! headless-terminal; its harness's Terminus drives agents through tmux):
-//! opening /dev/ptmx makes one and gives its master end, /dev/pts/N its
-//! terminal end. A pseudo-terminal is two pipes, what is typed and what is
-//! shown, the line discipline applied as a write goes in: `\r` typed is
-//! read as `\n` (ICRNL), typing is echoed (ECHO), ^C interrupts the
-//! foreground group (ISIG), and output's `\n` becomes `\r\n` (ONLCR);
-//! termios and the window size are otherwise only kept for programs to read
-//! back (no SIGWINCH at a resize). In packet mode
-//! (TIOCPKT, VTE's: xfce4-terminal) a master's read starts with a
-//! status byte. A process's controlling terminal is the one it last made
-//! so (TIOCSCTTY), inherited, cleared by setsid; /dev/tty opens it (ssh's
-//! password prompt under expect). Faked (a known difference from Linux): no canonical mode
-//! (what is typed is readable at once); no sessions: TIOCSCTTY is refused
-//! to no one and sets the foreground group; numbers are not reused; the
-//! packet status is always TIOCPKT_DATA (no flushes or flow control).
+//! headless-terminal; its harness's Terminus drives agents through tmux).
+//! Opening /dev/ptmx makes one and gives its master end; opening
+//! /dev/pts/N gives its terminal end. A pseudo-terminal is two pipes, what
+//! is typed and what is shown, with the line discipline applied as a write
+//! goes in: `\r` typed is read as `\n` (ICRNL), typing is echoed (ECHO),
+//! ^C interrupts the foreground group (ISIG), and output's `\n` becomes
+//! `\r\n` (ONLCR). Otherwise termios and the window size are only kept for
+//! programs to read back (no SIGWINCH at a resize). In packet mode (TIOCPKT,
+//! VTE's: xfce4-terminal) a master's read starts with a status byte. A
+//! process's controlling terminal is the one it last made so (TIOCSCTTY);
+//! it is inherited and cleared by setsid, and /dev/tty opens it (ssh's
+//! password prompt under expect). Faked (a known difference from Linux): there is no
+//! canonical mode (what is typed is readable at once); there are no
+//! sessions, so TIOCSCTTY is refused to no one and sets the foreground
+//! group; numbers are not reused; and the packet status is always
+//! TIOCPKT_DATA (no flushes or flow control).
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnds, PipeRef};
@@ -78,7 +79,8 @@ pub struct PtyEnd {
 pub fn open_master() -> Result<PtyEnd> {
     let n = NEXT.get();
     NEXT.set(n + 1);
-    // The node first, for its number (`Pty::ino`); its terminal once made.
+    // The node first, for its number (`Pty::ino`); it gets its terminal once
+    // that is made.
     let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new())))?;
     let pty = Rc::new(RefCell::new(Pty {
         n,
@@ -137,9 +139,10 @@ fn path(n: u32) -> Vec<u8> {
     alloc::format!("/dev/pts/{n}").into_bytes()
 }
 
-/// Walk to /dev/pts/N in the tree itself, not from the caller's root: the
-/// last end may close as its process exits, its root going.
-/// A program may have removed or replaced /dev/pts: the walk fails then.
+/// Walk to /dev/pts/N in the tree itself, not from the caller's root,
+/// because the last end may close as its process exits, when its root is
+/// going. A program may have removed or replaced /dev/pts: the walk fails
+/// then.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::WalkEnd) -> Result<T>) -> Result<T> {
     last(fs::walk_from(fs::Found::Vnode(fs::tree_root()), &path(n))?)
 }
@@ -152,8 +155,9 @@ impl PtyEnd {
         self.rdev == DEV_PTMX
     }
 
-    /// The terminal's end again, through /proc/self/fd/N, as Linux opens
-    /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
+    /// Open the terminal's end again, through /proc/self/fd/N, as Linux
+    /// opens its /dev/pts/N. For a master, Linux opens /dev/ptmx, a new
+    /// terminal, which isn't done here.
     pub fn reopen(&self) -> Result<PtyEnd> {
         if self.is_master() {
             return Err(missing!(ENXIO, "a terminal master's /proc/self/fd reopened"));
@@ -161,8 +165,9 @@ impl PtyEnd {
         Ok(open(&self.pty, self.rdev))
     }
 
-    /// Its fstat's number: the terminal's /dev/pts/N's (`Pty::ino`, as
-    /// ttyname compares them); the master's, the pipe it reads.
+    /// The number its fstat gives: for the terminal end, /dev/pts/N's
+    /// (`Pty::ino`, as ttyname compares them); for the master, that of the
+    /// pipe it reads.
     pub fn ino(&self) -> u64 {
         if self.is_master() { self.pipes.pipe().borrow().ino } else { self.pty.borrow().ino }
     }
@@ -172,9 +177,10 @@ impl PtyEnd {
         (!self.is_master()).then(|| path(self.pty.borrow().n))
     }
 
-    /// A read, as a pipe's; but the terminal closed, the master's is EIO,
-    /// as Linux's (Python's pty and pexpect take it for the end); in
-    /// packet mode (TIOCPKT) the master's data comes after a status byte.
+    /// A read, as a pipe's; but once the terminal is closed, the master's
+    /// read is EIO, as on Linux (Python's pty and pexpect take it for the
+    /// end). In packet mode (TIOCPKT) the master's data comes after a status
+    /// byte.
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let packet = self.is_master() && self.pty.borrow().packet;
         let status = if packet && !out.is_empty() { 1 } else { 0 };
@@ -188,18 +194,20 @@ impl PtyEnd {
     }
 
     /// Write `bytes` through the line discipline: typed at the master, or
-    /// shown by the terminal. What fits goes, else it waits as a pipe's
-    /// write; with the other end closed, EIO (Linux's, not EPIPE).
+    /// shown by the terminal. What fits goes in, or else it waits as a
+    /// pipe's write does; with the other end closed, it is EIO (as on Linux,
+    /// not EPIPE).
     pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
         let eio = |e| if e == EPIPE { EIO } else { e };
-        // No room, it waits as a pipe's write; no reader, the send fails,
-        // EPIPE, given as EIO.
+        // With no room, it waits as a pipe's write does; with no reader, the
+        // send fails with EPIPE, which is given as EIO.
         let room = match self.pipes.room() {
             Ok(0) | Err(_) => return self.pipes.send(bytes, Vec::new(), nonblock).map_err(eio),
             Ok(room) => room,
         };
         // A byte goes in as at most two (ONLCR's), so what is taken fits
-        // whole (or, two bytes at a room of one, waits as a pipe's would).
+        // whole (or, where two bytes meet a room of one, it waits as a pipe's
+        // would).
         let fits = (room / 2).max(1);
         let take = bytes.len().min(fits);
         let bytes = &bytes[..take];
@@ -222,7 +230,7 @@ impl PtyEnd {
             }
         }
         // Echo with no room is dropped, as Linux drops it (a master nobody
-        // reads filled the VM's memory once); none, as with ECHO off, is no
+        // read filled the VM's memory once). No echo, as with ECHO off, is no
         // write, so the master gets no edge from its own typing.
         let _ = crate::pipe::write(&p.output, &echo, Vec::new(), true);
         self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
@@ -260,8 +268,9 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         TIOCSPTLCK if end.is_master() => {} // never locked
         // VTE's (xfce4-terminal's) master reads with a status byte.
         TIOCPKT if end.is_master() => p.packet = user::read_struct::<i32>(arg)? != 0,
-        // The caller's controlling terminal, and its group the foreground
-        // one, or bash runs without job control and ^C reaches no one.
+        // Make it the caller's controlling terminal, with the caller's group
+        // as the foreground one; otherwise bash runs without job control and
+        // ^C reaches no one.
         TIOCSCTTY => {
             crate::task::process().tty = Rc::downgrade(&end.pty);
             p.pgrp = Some(crate::task::getpgid(0)? as u32);
@@ -270,8 +279,8 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.
         TIOCGPGRP => user::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
-        // A negative group is EINVAL, as Linux's (-1 once had ^C signal
-        // pid 1); 0 sets none.
+        // A negative group is EINVAL, as on Linux (-1 once made ^C signal
+        // pid 1); 0 sets no group.
         TIOCSPGRP => {
             let group: i32 = user::read_struct(arg)?;
             p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);

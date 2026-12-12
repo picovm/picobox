@@ -20,9 +20,9 @@ use picobox_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 
 // ## Devices
 
-/// A read of device `number` (`Body::Dev`'s), one of /dev's, which our
-/// layer over every image names (`import::ours`; an image's own devices
-/// aren't imported): zeros, random bytes, or the end.
+/// A read of device `number` (`Body::Dev`'s), one of /dev's devices,
+/// which our layer over every image names (`import::ours`; an image's own
+/// devices aren't imported). It gives zeros, random bytes, or the end.
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
         DEV_NULL => return 0,
@@ -33,10 +33,10 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     out.len()
 }
 
-/// A write to device `number`, the bytes it takes (all of them; a fault
-/// absorbed fails the write as it returns): /dev/random's and
-/// /dev/urandom's mixed into the generator, as Linux's (so a harness can
-/// give a copy a stream of its own), the rest dropped.
+/// A write to device `number`; returns the bytes it takes (all of them; an
+/// absorbed fault fails the write as it returns). Writes to /dev/random
+/// and /dev/urandom are mixed into the generator, as on Linux (so a
+/// harness can give a copy a stream of its own); the rest are dropped.
 pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
     if !matches!(number, DEV_RANDOM | DEV_URANDOM) {
         return bytes.len() as u64;
@@ -62,9 +62,10 @@ pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
     Ok(len)
 }
 
-/// The same bytes every run (but for writes, `dev_write`), for getrandom,
-/// /dev/urandom, and AT_RANDOM, a page at a time (`pages`): each step's
-/// eight bytes, a call's last step's leftover dropped.
+/// The same bytes every run (except after writes: `dev_write`), for
+/// getrandom, /dev/urandom, and AT_RANDOM, filled a page at a time
+/// (`pages`). Each step gives eight bytes, and the leftover of a call's
+/// last step is dropped.
 pub fn random(out: &mut [u8]) {
     for page in pages(out) {
         for bytes in page.chunks_mut(8) {
@@ -74,22 +75,22 @@ pub fn random(out: &mut [u8]) {
     }
 }
 
-/// A program's buffer a page at a time, stopping at the first fault
-/// absorbed: one running into a gap stops there, not after a length the
-/// program may make huge.
+/// A program's buffer a page at a time, stopping at the first absorbed
+/// fault, so a buffer running into a gap stops there rather than after a
+/// length the program may make huge.
 fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
     out.chunks_mut(frame::PAGE as usize).take_while(|_| !user::absorbed())
 }
 
 // ## /proc
 //
-// /proc's files, which the kernel makes rather than the image holds: our
-// layer names /proc and /proc/self, and the constant files in them
-// (`import::ours`'s), and each other name in them is made as it is looked
-// up, /proc/self's as /proc/<pid>'s of the running process.
-// So a fork or exit pays nothing and none goes stale (procps's ps, pgrep,
-// and pkill read /proc/<pid>: TUA-Bench's 034, 107, 109). Only what
-// programs read is here.
+// /proc's files, which the kernel makes rather than the image holding
+// them. Our layer names /proc and /proc/self and the constant files in
+// them (`import::ours`'s), and each other name in them is made as it is
+// looked up, /proc/self's as the running process's /proc/<pid>. So a fork
+// or exit pays nothing and nothing goes stale (procps's ps, pgrep, and
+// pkill read /proc/<pid>: TUA-Bench's 034, 107, 109). Only what programs
+// read is here.
 
 /// A node of /proc (a file or a directory) the kernel answers when used.
 #[derive(Clone, Copy)]
@@ -100,9 +101,9 @@ pub enum ProcNode {
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
     /// /dev/fd/N, a link here).
     Fd,
-    /// task: its link count, 2 and one per thread, which Chrome's sandbox
-    /// reads to check a process is single-threaded, and each live thread's
-    /// directory, empty, which it waits on to go.
+    /// task: its link count, 2 plus one per thread, which Chrome's sandbox
+    /// reads to check that a process is single-threaded, and an empty
+    /// directory for each live thread, which the sandbox waits on to go.
     Task,
     /// /proc/<pid>: its exe, cmdline, comm, stat, and status, and the
     /// running process's maps, fd, and task.
@@ -114,12 +115,12 @@ pub enum ProcNode {
 const SELF_NAMES: [&[u8]; 8] =
     [b"cmdline", b"comm", b"exe", b"fd", b"maps", b"stat", b"status", b"task"];
 
-/// The inode numbers of /proc and /proc/self, our layer's
-/// (compared, as a getdents or a missed name asks).
+/// The inode numbers of /proc and /proc/self, which are our layer's; a
+/// getdents or a name not found compares against them.
 static PROC_INOS: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
 
-/// /proc's and /proc/self's numbers, found in the image's `meta` (an
-/// inode's number is its place there): boot makes nothing for /proc.
+/// Find /proc's and /proc/self's numbers in the image's `meta` (an inode's
+/// number is its place there); boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
         let children = meta.children(&meta.inodes[dir as usize]);
@@ -135,11 +136,11 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 }
 
 /// What the listing of /proc (`which` 0) or /proc/self (1) adds to its
-/// names in the metadata: in /proc each process's directory, in /proc/self
-/// its files, each looked up to be listed (so its stat's text is made too;
-/// with RAM full, a file whose text can't be made isn't listed). A `Dir`,
-/// not a `Result`: getdents64's `?` on it cost every directory's listing
-/// (rm conda +0.20%).
+/// names in the metadata: in /proc, each process's directory; in
+/// /proc/self, its files, each looked up to be listed (so its stat's text
+/// is made too; with RAM full, a file whose text can't be made isn't
+/// listed). It returns a `Dir`, not a `Result`, because getdents64's `?`
+/// on it cost every directory's listing (rm conda +0.20%).
 fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
@@ -207,8 +208,8 @@ pub fn listing(n: &Vnode) -> Option<Dir> {
     }
 }
 
-/// A /proc file's stat, `st` its vnode's: no size, and /proc/self/task's
-/// links its threads' and two.
+/// A /proc file's stat, where `st` is its vnode's: no size, and
+/// /proc/self/task's link count is its threads plus two.
 pub fn proc_stat(file: ProcNode, st: &mut stat) {
     (st.st_size, st.st_blocks) = (0, 0);
     if let ProcNode::Task = file {
@@ -223,10 +224,10 @@ fn fd_entries() -> Dir {
     Dir::of(fds)
 }
 
-/// /proc/self/maps' text, made at the first read of its open, the vnode
-/// then a file of it: as Linux makes it as it is read, so an open never
-/// read costs nothing (chromedriver's thread that forks Chrome opens it and
-/// closes it unread).
+/// Make /proc/self/maps' text at the first read of its open, turning the
+/// vnode into a file of it. Made lazily as Linux makes it as it is read, so
+/// an open that is never read costs nothing (chromedriver's thread that
+/// forks Chrome opens it and closes it unread).
 pub fn make_maps(file: &VnodeRef) -> Result<()> {
     let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
     file.borrow_mut().body = Body::EMPTY_FILE;
@@ -312,7 +313,7 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
         // Each argument ended by a NUL.
         b"cmdline" => argv.iter().flat_map(|a| a.iter().chain(&[0])).copied().collect(),
         b"comm" => alloc::format!("{comm}\n").into_bytes(),
-        // Linux's 52 fields, those it counts here 0.
+        // Linux's 52 fields, with those it counts given as 0 here.
         b"stat" => alloc::format!(
             "{pid} ({comm}) {state} {ppid} {pgid} {pgid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} {}\n",
             ["0"; 32].join(" ")
@@ -332,7 +333,7 @@ fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<Vn
 
 /// /proc/meminfo, as Linux writes it (fs/proc/meminfo.c: each name and
 /// its colon padded to 16 columns, kB to 8): RAM as sysinfo gives it, all
-/// of the free available, the kernel heap as Slab, and 0 for what
+/// of the free RAM as available, the kernel heap as Slab, and 0 for what
 /// programs only show (libgtop warns without Shmem).
 fn meminfo() -> Result<VnodeRef> {
     let total = frame::ram() / 1024;
@@ -363,9 +364,9 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
-/// readlink, a listing), as Linux's: a link to its file's path, or to
-/// "kind:[ino]" for a nameless file (an object's number its fstat's).
-/// Followed, it is the file itself (a pipe's end the same end), not its
+/// readlink, a listing), as on Linux: a link to its file's path, or to
+/// "kind:[ino]" for a nameless file (an object's number is its fstat's).
+/// Followed, it is the file itself (a pipe's end is the same end), not its
 /// path walked.
 fn fd_link(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();

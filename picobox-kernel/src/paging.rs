@@ -10,10 +10,10 @@ use picobox_abi::*;
 
 /// A page-table entry's bit (with picobox-abi's).
 const USER: u64 = 1 << 2;
-/// Set in every entry made: the kernel never reads them, and the CPU
-/// setting them on a first access takes a microcode assist (a machine
-/// clear) per page, dearer under EPT: LMbench's lat_pagefault 61% fewer
-/// guest cycles.
+/// Set in every entry made, because the kernel never reads the bit, and
+/// the CPU setting it on a first access takes a microcode assist (a machine
+/// clear) per page, which is dearer under EPT. This gives LMbench's
+/// lat_pagefault 61% fewer guest cycles.
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 /// The frame or table an entry points to.
@@ -36,8 +36,8 @@ const FLUSH_ALL_PAST: usize = 32;
 /// when all are 0 (`walk`, `free_user_half`).
 const LINE: usize = 8;
 
-/// An entry's flags that map a frame for the kernel alone (an absorbed
-/// fault's: `user::absorb`).
+/// An entry's flags that map a frame for the kernel alone (as an absorbed
+/// fault maps one: `user::absorb`).
 pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
 
 /// The bytes an entry at `level` maps.
@@ -70,11 +70,12 @@ fn pte_flags(prot: u32) -> u64 {
 
 /// The boot page tables, at `BOOT_PAGE_TABLES` in the kernel's file
 /// (build.rs places `.boot_tables` there), so the VMM writes none and VMs
-/// share the pages the kernel never writes: a PML4 and two PDPTs of 1 GiB
-/// pages, no lower levels: the direct map of the first 512 GiB (RAM and
-/// the image, so the kernel reaches any physical address at DIRECT_MAP
-/// plus it) and the kernel's 1 GiB at KERNEL_VIRT (where it is linked).
-/// The kernel never writes them: a new space copies their upper half.
+/// share the pages the kernel never writes. They are a PML4 and two PDPTs
+/// of 1 GiB pages, with no lower levels: the direct map of the first 512
+/// GiB (RAM and the image, so the kernel reaches any physical address at
+/// DIRECT_MAP plus it) and the kernel's 1 GiB at KERNEL_VIRT (where it is
+/// linked). The kernel never writes them: a new space copies their upper
+/// half.
 #[used]
 #[unsafe(link_section = ".boot_tables")]
 static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
@@ -118,9 +119,9 @@ pub fn activate(pml4: u64) {
 /// zeroed or written whole (`frame::alloc`).
 pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
-        // Most entries are empty (0): eight of them, a cache line, are
-        // passed over with one OR of them and one branch, not one test and
-        // branch each, as `any` would (a fork 24% fewer
+        // Most entries are empty (0), so eight of them, a cache line, are
+        // passed over with one OR of them and one branch, rather than one
+        // test and branch each as `any` would do (this gave a fork 24% fewer
         // instructions). 256 and 512 entries are whole lines.
         let (lines, _) = entries.as_chunks::<LINE>();
         for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
@@ -268,9 +269,10 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
 
 /// Call `f` with the address and entry of each page mapped in [start,
 /// end) of the program's half, visiting only the entries in range. `f` is
-/// a type parameter, inlined in each caller's walk, not a call through a
-/// pointer per page (a fork 1.7% fewer instructions).
-/// `table_frame` is the table at `level` that maps from `base` up.
+/// a type parameter, so it is inlined in each caller's walk rather than
+/// called through a pointer once per page (this gave a fork 1.7% fewer
+/// instructions). `table_frame` is the table at `level` that maps from
+/// `base` up.
 fn walk(
     table_frame: u64,
     level: u32,
@@ -310,9 +312,9 @@ fn walk(
     }
 }
 
-/// `f` changing the entry of each page mapped in [start, end) of the
-/// active space, which is then flushed from the TLB: page by page, or
-/// past FLUSH_ALL_PAST pages all at once.
+/// Call `f` to change the entry of each page mapped in [start, end) of the
+/// active space, then flush those pages from the TLB: page by page, or all
+/// at once past FLUSH_ALL_PAST pages.
 fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64)) {
     let mut changed = 0;
     walk(pml4, TOP, 0, start, end, &mut |addr, e| {

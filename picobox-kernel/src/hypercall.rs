@@ -38,24 +38,27 @@ macro_rules! missing {
 
 /// The kernel's side of the hypercall: what it keeps between calls.
 pub struct Calls {
-    /// A POLL's pairs, built here and copied into the request: kept, so a
-    /// POLL takes nothing from the heap once it has room for its pairs.
+    /// A POLL's pairs, built here and then copied into the request. The
+    /// vector is kept between calls, so a POLL takes nothing from the heap
+    /// once it has room for its pairs.
     pairs: Unchecked<Vec<[u8; 8]>> = Unchecked::new(Vec::new()),
     /// Whether the kernel logs (the boot block's `console`).
     pub logging: Cell<bool> = Cell::new(false),
-    /// The hashes of what `missing` has logged: a table, not a set of
-    /// strings, so the log takes nothing from the heap and a run is the
-    /// same at any log level. Two lines with one hash mean a line that is
-    /// not logged; one not in the table once it is full is logged each
-    /// time it comes (repeats, not silence); nothing else depends on it.
+    /// The hashes of what `missing` has logged. It is a table rather than a
+    /// set of strings, so the log takes nothing from the heap and a run is
+    /// the same at any log level. Two lines with one hash mean that one of
+    /// them is not logged; a line not in the table once it is full is logged
+    /// each time it comes (repeats rather than silence). Nothing else
+    /// depends on it.
     logged: [Cell<u64>; 256] = [const { Cell::new(0) }; 256],
 }
 
 pub static CALLS: OneCpu<Calls> = OneCpu(Calls { .. });
 
-/// A call (docs/vmm.md's table): one VM exit. The result, and the response's
-/// data, in `CallArea::response` until the next call; the wall clock catches
-/// up to the host's time the response brings.
+/// Make a call (docs/vmm.md's table), which is one VM exit. Returns the
+/// result and the response's data, which stays in `CallArea::response`
+/// until the next call. The wall clock catches up to the host's time that
+/// the response brings.
 pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     // SAFETY: the call area holds a `CallArea` (picobox-abi asserts it fits),
     // in the direct map, used only here; the response returned is read
@@ -80,13 +83,15 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     (result, &shared.response[RESPONSE_HEAD..])
 }
 
-/// The boot block, as the VMM wrote it in the call area: read before
-/// the first call, which writes over it (none before the heap, nor
-/// before the log is on: no line logged meanwhile can reach it).
+/// The boot block, as the VMM wrote it in the call area. It is read before
+/// the first call, which writes over it. No call comes before the heap is
+/// set up, nor before logging is on, so no line logged meanwhile can reach
+/// it.
 pub fn boot_block() -> &'static [u8] {
     let (start, end) = HYPERCALL_AREA;
-    // SAFETY: the call area is the kernel's part of guest memory, in the direct map, which the VMM wrote
-    // and nothing else writes before the first call.
+    // SAFETY: the call area is the kernel's part of guest memory, in the
+    // direct map; the VMM wrote it, and nothing else writes it before the
+    // first call.
     unsafe { core::slice::from_raw_parts(arch::phys(start), (end - start) as usize) }
 }
 
@@ -108,8 +113,8 @@ pub fn poll(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'stati
     &words[..pairs.len()]
 }
 
-/// Bytes out on CONTROL, STDOUT, STDERR, or CONSOLE, all taken, a SEND per
-/// request area full.
+/// Send all of `bytes` on CONTROL, STDOUT, STDERR, or CONSOLE, one SEND
+/// per request area's worth.
 pub fn output(channel: Channel, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_SEND) {
         let _ = call(&Hypercall::Send { channel, to: None, bytes });
@@ -154,8 +159,8 @@ impl Write for Hash {
 }
 
 /// Something a program asked for that isn't there (a syscall, a path under
-/// /proc or /sys, a flag; see kernel.md), logged the first time only: a
-/// run's log says what to add next.
+/// /proc or /sys, a flag; see kernel.md). It is logged only the first time,
+/// so a run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
     if !CALLS.logging.get() {
         return;

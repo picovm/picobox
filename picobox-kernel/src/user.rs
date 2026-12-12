@@ -1,7 +1,7 @@
-//! The kernel's access to a program's memory (Linux's uaccess): what
-//! syscalls read and write at the addresses a program passes them, in
-//! place, and a copy's fault at a bad address absorbed into the
-//! syscall's error, EFAULT.
+//! The kernel's access to a program's memory (Linux's uaccess): syscalls
+//! read and write in place at the addresses a program passes them, and a
+//! copy's fault at a bad address is absorbed into the syscall's error,
+//! EFAULT.
 //!
 //! Sections, in order:
 //! - The program's memory, as syscalls read and write it.
@@ -17,19 +17,19 @@ use linux_raw_sys::general::*;
 // ## The program's memory
 //
 // The program's memory, as syscalls read and write it: bytes and strings
-// at the addresses it passes, and values written back, used in place with
-// no look at the mappings. An address no mapping allows for the access
-// faults, and the fault is absorbed (`absorb`): the syscall goes on, and
-// fails with EFAULT as it returns (`absorbing`). Only NULL and what is
-// past the program's half are EFAULT at once: Rust has no reference at
-// NULL, and the kernel's own memory wouldn't fault.
+// at the addresses it passes, and values written back, used in place
+// without looking at the mappings. An access to an address that no mapping
+// allows faults, and the fault is absorbed (`absorb`): the syscall goes on,
+// and fails with EFAULT as it returns (`absorbing`). Only NULL and
+// addresses past the program's half are EFAULT at once, because Rust has
+// no reference at NULL and the kernel's own memory wouldn't fault.
 //
-// What the unsafe blocks below rely on: a range `check` passed is in the
-// program's half, where an access either reaches a mapped page or faults
-// and is absorbed (`absorb`: the scratch page mapped there; outside a
-// syscall too, for `on_its_own`), never reaching the kernel's memory;
-// and the program doesn't run while a syscall holds the slice (one CPU),
-// so its bytes change only through it.
+// What the unsafe blocks below rely on: a range that `check` passed is in
+// the program's half, where an access either reaches a mapped page or
+// faults and is absorbed (`absorb` maps the scratch page there, outside a
+// syscall too for `on_its_own`), so it never reaches the kernel's memory.
+// And the program doesn't run while a syscall holds the slice (one CPU),
+// so its bytes change only through the slice.
 
 /// EFAULT unless [addr, addr + len) is in the program's half, past NULL
 /// (an empty range may come with a NULL pointer).
@@ -76,9 +76,9 @@ pub fn write_struct<T: ?Sized>(addr: u64, value: &T) -> Result<()> {
 }
 
 /// A `T` (a number, an array, a C struct) from the program's memory at
-/// `addr`, as `write_struct` writes one: EFAULT if a fault was absorbed,
-/// before the syscall acts on the zeros (a signal mask, an action, an
-/// address, clone3's arguments).
+/// `addr`, as `write_struct` writes one. It is EFAULT if a fault was
+/// absorbed, so the syscall fails before it acts on the zeros it read (a
+/// signal mask, an action, an address, clone3's arguments).
 pub fn read_struct<T>(addr: u64) -> Result<T> {
     check(addr, size_of::<T>())?;
     // SAFETY: a checked range (above); `T` is plain data, integers, for
@@ -87,9 +87,9 @@ pub fn read_struct<T>(addr: u64) -> Result<T> {
     if absorbed() { Err(EFAULT) } else { Ok(value) }
 }
 
-/// `len` bytes from the program's memory at `addr`, read through now as
-/// `read_struct` reads a struct (a sockaddr): EFAULT if a fault was
-/// absorbed, before the syscall acts on the zeros.
+/// `len` bytes from the program's memory at `addr`, read through at once
+/// as `read_struct` reads a struct (a sockaddr). It is EFAULT if a fault
+/// was absorbed, so the syscall fails before it acts on the zeros.
 pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
     let bytes = bytes(addr, len)?;
     for b in bytes {
@@ -99,9 +99,9 @@ pub fn read_bytes(addr: u64, len: usize) -> Result<&'static [u8]> {
     if absorbed() { Err(EFAULT) } else { Ok(bytes) }
 }
 
-/// Write `value` at `addr` if a mapping takes it: outside a syscall (a
-/// signal's frame, a new thread's tid), and where a syscall skips a bad
-/// address rather than failing (`CLONE_PARENT_SETTID`).
+/// Write `value` at `addr` if a mapping allows it. This is for writes
+/// outside a syscall (a signal's frame, a new thread's tid), and where a
+/// syscall skips a bad address rather than failing (`CLONE_PARENT_SETTID`).
 pub fn write_if_mapped<T: ?Sized>(addr: u64, value: &T) -> bool {
     matches!(on_its_own(|| write_struct(addr, value)), Some(Ok(())))
 }
@@ -111,9 +111,9 @@ pub fn read_if_mapped<T>(addr: u64) -> Option<T> {
     on_its_own(|| read_struct(addr))?.ok()
 }
 
-/// Each of `count` struct iovecs (a buffer's address and length) at `addr`;
-/// `too_many` past UIO_MAXIOV, before any is read, as Linux's (EINVAL for
-/// readv and writev, EMSGSIZE for a msghdr's).
+/// Each of the `count` struct iovecs (a buffer's address and length) at
+/// `addr`. Past UIO_MAXIOV it fails with `too_many` before any is read, as
+/// Linux does (EINVAL for readv and writev, EMSGSIZE for a msghdr's).
 pub fn iovecs(addr: u64, count: usize, too_many: u32) -> Result<impl Iterator<Item = iovec>> {
     if count > UIO_MAXIOV as usize {
         return Err(too_many);
@@ -130,12 +130,13 @@ pub fn path(addr: u64) -> Result<&'static [u8]> {
     cstr(addr, PATH_MAX as usize, ENAMETOOLONG)
 }
 
-/// A NUL-terminated string from the program, `too_long` past `max` bytes.
-/// Read a word at a time up to the NUL, each word aligned, so in a page
-/// the string reaches (its NUL's, or its first `max` bytes'): the page
-/// after may not be mapped, and a fault there would fail the syscall. A
-/// byte no mapping allows reads as zero (`absorb`), ending the string
-/// short: EFAULT then, before the syscall acts on it.
+/// A NUL-terminated string from the program, failing with `too_long` past
+/// `max` bytes. It is read a word at a time up to the NUL, each word
+/// aligned, so every word read is in a page the string reaches (its NUL's
+/// page, or that of its first `max` bytes). The page after may not be
+/// mapped, and a fault there would fail the syscall. A byte that no mapping
+/// allows reads as zero (`absorb`) and ends the string short, so the result
+/// is EFAULT, before the syscall acts on it.
 pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
     const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
@@ -151,8 +152,9 @@ pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
         // program's half.
         let word = unsafe { words.add(i).read() };
         let word = if i == 0 { word | below_addr } else { word };
-        // A zero byte's high bit, and maybe those of bytes above it: the
-        // lowest bit is the first NUL (little-endian, the first in memory).
+        // The high bit of each zero byte, and maybe of some bytes above one.
+        // The lowest bit set marks the first NUL (little-endian, so the first
+        // in memory).
         let zeros = word.wrapping_sub(ONES) & !word & HIGHS;
         let byte = zeros.trailing_zeros() as usize / 8;
         (zeros != 0).then(|| i * 8 + byte - skip)
@@ -177,13 +179,15 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 
 // ## Absorbed faults
 
-/// What a syscall's faults at addresses no mapping allows replaced
-/// (`absorb`), put back as it returns (`absorbing`).
+/// The page entries that `absorb` replaced for a syscall's faults at
+/// addresses no mapping allows, put back as the syscall returns
+/// (`absorbing`).
 struct Absorbed {
     /// Whether a syscall runs (or `on_its_own`): only its faults are absorbed.
     in_syscall: Cell<bool> = Cell::new(false),
-    /// The pages absorbed, each with the entry it had: 16 bytes a page, so
-    /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
+    /// The pages absorbed, each with the entry it had. That is 16 bytes a
+    /// page, so 4 MiB for a 1 GiB bad buffer, which goes back to the heap as
+    /// the pages are put back.
     saved: Unchecked<Vec<(u64, u64)>> = Unchecked::new(Vec::new()),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed whenever its pages are put back (`put_back`).
@@ -192,13 +196,13 @@ struct Absorbed {
 
 static ABSORBED: OneCpu<Absorbed> = OneCpu(Absorbed { .. });
 
-/// The kernel's fault at `addr`, in the program's half, that `page_fault`
-/// refused (no mapping allows the access, or a shared one can't give its
-/// page: SIGBUS's): during a syscall (or `on_its_own`), the scratch
-/// frame is mapped there, for the kernel alone, so that the access goes
-/// ahead and the syscall goes on (reading zeros, or what it wrote there),
-/// and it fails as it returns. Returns false outside them or past the
-/// program's half.
+/// Absorb the kernel's fault at `addr`, in the program's half, that
+/// `page_fault` refused (no mapping allows the access, or a shared one
+/// can't give its page, which would be SIGBUS). During a syscall (or
+/// `on_its_own`), the scratch frame is mapped there for the kernel alone,
+/// so that the access goes ahead and the syscall goes on (reading zeros, or
+/// what it wrote there), and the syscall fails as it returns. Returns false
+/// outside those, or past the program's half.
 pub fn absorb(addr: u64) -> bool {
     if !ABSORBED.in_syscall.get() || addr >= TASK_SIZE_MAX {
         return false;
@@ -222,9 +226,10 @@ fn scratch_frame() -> u64 {
 
 /// Put back the pages absorbed from the `from`th on, and zero the scratch
 /// frame if there were any, so the next absorb reads zeros. Every page
-/// (`from` 0) as a syscall returns, and as its process ends
-/// (`task::end_process`), before its space is let go or handed back (a
-/// vfork parent's); `on_its_own`'s at once. Returns whether there were any.
+/// (`from` 0) is put back as a syscall returns, and as its process ends
+/// (`task::end_process`), before its space is let go or handed back to a
+/// vfork parent; `on_its_own`'s pages are put back at once. Returns whether
+/// there were any.
 pub fn put_back(from: usize) -> bool {
     let saved = seen().saved.get();
     if saved.len() == from {
@@ -248,16 +253,18 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     if !absorbed() {
         return ret; // nearly every syscall: put_back not called
     }
-    // Its first page, so that a kernel bug's wild access shows; logged
-    // here, as the fault may have come in the middle of a hypercall's copy.
+    // Log its first page, so that a kernel bug's wild access shows. It is
+    // logged here because the fault may have come in the middle of a
+    // hypercall's copy.
     log!("absorbed: syscall {nr}'s fault at {:#x}", seen().saved.get()[0].0);
     put_back(0);
     Err(EFAULT)
 }
 
-/// Run `access` with its faults absorbed, in a syscall or not, what it
-/// absorbed put back at once: None if it absorbed any (a page no mapping
-/// allows, or one a shared mapping can't give, whose fault is SIGBUS).
+/// Run `access` with its faults absorbed, in a syscall or not, and put
+/// back what it absorbed at once. Returns None if it absorbed any (a page
+/// no mapping allows, or one a shared mapping can't give, whose fault is
+/// SIGBUS).
 fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.saved.get().len());
     ABSORBED.in_syscall.set(true);
@@ -270,17 +277,18 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
     Some(result)
 }
 
-/// Whether the syscall so far had a fault absorbed: one about to act for
-/// good on what it read (a path, a struct, a file's write) fails first.
+/// Whether the syscall has had a fault absorbed so far. A syscall about to
+/// act for good on what it read (a path, a struct, a file's write) checks
+/// this and fails first.
 pub fn absorbed() -> bool {
     !seen().saved.get().is_empty()
 }
 
-/// The record, read after every access before this to the program's
-/// memory: an absorbed fault changes it with no call the compiler sees,
-/// so without the barrier it may read the record before the access that
-/// faults; and called after `in_syscall` is set, so that the access isn't
-/// moved before it.
+/// The record, read only after every earlier access to the program's
+/// memory. An absorbed fault changes the record with no call the compiler
+/// sees, so without the barrier the compiler may read the record before
+/// the access that faults. It is also called after `in_syscall` is set, so
+/// that the access isn't moved before that.
 fn seen() -> &'static Absorbed {
     // SAFETY: no instructions; not `nomem`, so the compiler takes it as
     // reading and writing any memory (a compiler barrier, Linux's

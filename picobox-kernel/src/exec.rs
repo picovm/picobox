@@ -17,8 +17,8 @@ use linux_raw_sys::general::*;
 const MAX_INTERPRETERS: u32 = 4;
 
 /// Linux's limit on the arguments and environment together (each string,
-/// its NUL, and its pointer), a quarter of the stack rlimit: glibc's
-/// ARG_MAX, by which xargs sizes its batches. Past it, the new program's
+/// its NUL, and its pointer): a quarter of the stack rlimit. glibc gives it
+/// as ARG_MAX, by which xargs sizes its batches. Past it, the new program's
 /// stack would outgrow its VMA.
 const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
 
@@ -30,8 +30,8 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let mut room = ARG_ROOM;
     let argv = user_strings(argv, &mut room)?;
     let envp = user_strings(envp, &mut room)?;
-    // Where the program couldn't be placed, the process is killed by it
-    // (SIGSEGV), as Linux's.
+    // Where the program couldn't be placed, the process is killed with
+    // SIGSEGV, as on Linux.
     let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
         return task::end_process(SIGSEGV);
     };
@@ -42,8 +42,8 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
 
 /// Replace the current program with the one at `path` and return its
 /// entry point and stack pointer. Errors come before the old program is
-/// gone; None if the program can't be loaded where Linux has given the
-/// old one up (`place`): the process dies.
+/// gone. Returns None if the program can't be loaded at a point where
+/// Linux has already given the old one up (`place`), so the process dies.
 pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<(u64, u64)>> {
     let mut program = program_file(path)?;
     let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
@@ -72,10 +72,11 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     let elf = parse(program.file.clone()).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
-    // Placed before the old space goes: Linux maps past its point of no
+    // Placed before the old space goes. Linux maps past its point of no
     // return, so a segment it can't map kills the process (SIGSEGV). The
     // interpreter, a shared object, goes in the highest room under the
-    // stack, above the program and its heap (as `mm::find_gap` would find).
+    // stack, above the program and its heap (where `mm::find_gap` would
+    // find room).
     let Some((base, end)) = place(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
     let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= end);
     let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| place(ld, room)) else {
@@ -97,9 +98,10 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     Ok(Some((entry, sp)))
 }
 
-/// After execve of `vnode`: a set-user-ID program runs as the file's owner
-/// (sudo checks it is root), and the saved uid is the effective one, as
-/// POSIX's exec has it. A set-group-ID program's group isn't taken.
+/// Set the ids after execve of `vnode`. A set-user-ID program runs as the
+/// file's owner (sudo checks that it is root), and the saved uid becomes
+/// the effective one, as POSIX's exec has it. A set-group-ID program's
+/// group isn't taken.
 fn exec_ids(vnode: &Vnode) {
     let perm = vnode.perm();
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
@@ -113,8 +115,8 @@ fn exec_ids(vnode: &Vnode) {
 }
 
 /// A NULL-terminated array of strings from the program (argv, envp), or
-/// none if NULL, taking each string and its pointer from `room` (E2BIG
-/// past it).
+/// none if the array is NULL. Each string and its pointer are taken from
+/// `room`, failing with E2BIG past it.
 fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
@@ -138,7 +140,7 @@ fn program_file(path: &[u8]) -> Result<Program> {
     ok.then_some(program).ok_or(EACCES)
 }
 
-/// The file's first page, where a #! line is, read where it is.
+/// The file's first page, where a #! line would be, read in place.
 fn head(vnode: &VnodeRef) -> &'static [u8] {
     let vnode = vnode.borrow();
     let Body::File(_) = vnode.body else { return &[] };
@@ -162,9 +164,10 @@ struct Loaded {
     phnum: u64,
 }
 
-/// The headers of `vnode`, if it is an x86-64 executable that loading can't
-/// trip on: its headers in the file, a segment to load, and its program
-/// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
+/// The headers of `vnode`, if it is an x86-64 executable that loading
+/// can't trip on: its headers are in the file, it has a segment to load,
+/// and its program headers are found in memory (a broken file is ENOEXEC,
+/// not a kernel panic).
 fn parse(vnode: VnodeRef) -> Option<Elf> {
     let file = vnode.borrow();
     let Body::File(_) = file.body else { return None };
@@ -187,8 +190,8 @@ fn parse(vnode: VnodeRef) -> Option<Elf> {
     let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
         |ph: &elf64_phdr| ph.p_type == PT_PHDR || (ph.p_type == PT_LOAD && ph.p_offset == 0);
-    // An interpreter's path read whole, so at most PATH_MAX, as Linux's: a
-    // sparse file's size bounds nothing.
+    // An interpreter's path is read whole, so it must be at most PATH_MAX,
+    // as on Linux, because a sparse file's size bounds nothing.
     let interp_read = |ph: &elf64_phdr| segment_in_file(ph) && ph.p_filesz <= PATH_MAX as u64;
     let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
         && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || interp_read(ph))
@@ -214,21 +217,22 @@ fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
     unsafe { picobox_abi::read_head(&bytes) }
 }
 
-/// Where `elf` loads, if Linux would map each of its segments: what its
-/// addresses add (a shared object's put its lowest page at `dyn_at(span)`,
-/// an executable's nothing), and its end. A segment's end must not pass
-/// user space, as the file gives it (a shared object's too, as Linux's
-/// check), nor the stack's bottom as loaded (Linux maps the stack first
-/// and refuses a segment over it), its file part not be longer than it nor end past
-/// the largest file, and its offset be its address's in a page, as Linux's
+/// Where `elf` loads, if Linux would map each of its segments: the offset
+/// added to its addresses (for a shared object, what puts its lowest page
+/// at `dyn_at(span)`; for an executable, 0), and its end. A segment's
+/// end as the file gives it must not pass user space (a shared object's
+/// too, as Linux checks), and its end as loaded must not pass the stack's
+/// bottom (Linux maps the stack first and refuses a segment over it). Its
+/// file part must not be longer than the segment nor end past the largest
+/// file, and its offset within a page must equal its address's, as Linux's
 /// mapping asks.
 fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
         let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
         let end = ph.p_vaddr.saturating_add(ph.p_memsz);
-        // Its file part past the largest file (i64::MAX), as Linux's mmap
-        // refuses: a fault adds to its offset.
+        // Its file part must not pass the largest file (i64::MAX), which
+        // Linux's mmap refuses, because a fault adds to its offset.
         let file_end = ph.p_offset.checked_add(ph.p_filesz);
         let past_files = ph.p_filesz > 0 && file_end.is_none_or(|e| e > i64::MAX as u64);
         if !aligned || ph.p_filesz > ph.p_memsz || end > mm::TASK_SIZE_MAX || past_files {
@@ -269,8 +273,8 @@ fn load_elf(elf: &Elf, base: u64) -> Loaded {
             mm::map_fixed(file_end, end, prot, mm::Map::Anon);
         }
         // .bss starting mid-page: the rest of that page is zeros, not what
-        // follows in the file; in a read-only segment, as on Linux (whose
-        // zeroing faults there, the fault ignored), what follows.
+        // follows in the file. In a read-only segment it is what follows, as
+        // on Linux (whose zeroing faults there, and the fault is ignored).
         if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 && prot & PROT_WRITE != 0 {
             let tail = addr + ph.p_filesz;
             user::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
@@ -334,8 +338,9 @@ fn build_stack(
         (AT_RANDOM, random),
         // uutils' coreutils, one program, picks the utility by its name.
         (AT_EXECFN, execfn_at),
-        // The smallest signal stack (Linux gives it since 5.14): without it
-        // glibc's ld.so estimates one from CPUID 0xd.0, an exit an exec.
+        // The smallest signal stack (Linux gives it since 5.14). Without it,
+        // glibc's ld.so estimates one from CPUID 0xd.0, a VM exit on
+        // every exec.
         (AT_MINSIGSTKSZ, crate::signal::MAX_FRAME_SIZE),
         (AT_NULL, 0),
     ];

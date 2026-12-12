@@ -44,10 +44,10 @@ pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
     ty: u32,
     family: u32,
-    /// Its own address, once bound or accepted: a Unix socket's path,
-    /// which its file there holds (`fs::Body::Socket`); a port or an
-    /// abstract name, which `NAMES` holds until it drops; an accepted
-    /// socket's listener's.
+    /// Its own address, once bound or accepted: a Unix socket's path, which
+    /// its file there holds (`fs::Body::Socket`); a port or an abstract
+    /// name, which `NAMES` holds until the socket drops; or, for an accepted
+    /// socket, its listener's address.
     local: Option<Addr>,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
@@ -64,11 +64,12 @@ enum State {
     /// Connections from inside the guest waiting for `accept`, how many
     /// ever came, and listen's backlog (past it a connect waits: see
     /// `connect_inside`); and an internet socket's listener on the host's
-    /// loopback, whose connections `accept` takes once the queue is empty
-    /// (none: an environment started with `--no-publish`, the host's port
-    /// taken, or a branch of a restored or replayed snapshot lost it).
-    /// `cred`, the listening process's, is what a connection's client
-    /// reads by SO_PEERCRED.
+    /// loopback, whose connections `accept` takes once the queue is empty.
+    /// The host listener is none for an environment started with
+    /// `--no-publish`, when the host's port is taken, or when a branch of a
+    /// restored or replayed snapshot lost it. `cred`, the listening
+    /// process's credentials, is what a connection's client reads by
+    /// SO_PEERCRED.
     Listening {
         queue: VecDeque<SocketRef>,
         connections: u64,
@@ -76,21 +77,21 @@ enum State {
         host: Option<HostChannel>,
         cred: ucred,
     },
-    /// A stream connected inside the guest (below), to `peer`, whose
-    /// process's credentials as it connected or listened are `cred`
+    /// A stream connected inside the guest (below) to `peer`, where `cred`
+    /// is the peer process's credentials as it connected or listened
     /// (SO_PEERCRED); or a route netlink socket (`peer` `Addr::Netlink`),
-    /// whose answers (`route`) wait in a pipe of its own, each request's
-    /// one message.
+    /// whose answers (`route`) wait in a pipe of its own, one message for
+    /// each request.
     Connected { ends: PipeEnds, peer: Addr, cred: ucred },
-    /// A Unix datagram socket: its pipe its own queue of datagrams, which a
-    /// send puts in the one bound at its address (`unix_datagram`), or at
-    /// the `peer` it connected to; its write half only says whether it may
-    /// send.
+    /// A Unix datagram socket. Its pipe is its own queue of datagrams; a
+    /// send puts its datagram in the queue of the socket bound at the
+    /// address given (`unix_datagram`), or at the `peer` it connected to.
+    /// Its write half only says whether it may send.
     Datagram { ends: PipeEnds, peer: Option<Addr> },
-    /// A fixed VMM channel (`boot_channel`), written as output is, all
-    /// taken: CONTROL, our init's fd 0 (a run's program's stdin), also read
-    /// as a host socket is, its first message the boot's
-    /// (`net::read_control`); STDOUT or STDERR.
+    /// A fixed VMM channel (`boot_channel`), written as output is, with all
+    /// bytes taken. It is CONTROL, our init's fd 0 (a run's program's
+    /// stdin), which is also read as a host socket is, its first message
+    /// coming from the boot (`net::read_control`); or STDOUT or STDERR.
     Fixed(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
@@ -185,9 +186,9 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     fd::install_pair(sv, pair(ty), |end| install(Rc::new(RefCell::new(end)), flags))
 }
 
-/// To one of the guest's own addresses, kept here: a host socket's bind
-/// never reaches the VMM (binding to any address and port 0, as resolvers
-/// do before sending, is what the host does anyway).
+/// Bind to one of the guest's own addresses, which is kept here. A host
+/// socket's bind never reaches the VMM (binding to any address and port 0,
+/// as resolvers do before sending, is what the host does anyway).
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -214,16 +215,17 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Listening is inside the guest, and for an internet socket on the
-/// host's 127.0.0.1 too, at the same port: a host socket is
-/// closed. Listening again keeps the queue, with the new backlog.
+/// Listening is inside the guest, and for an internet socket also on the
+/// host's 127.0.0.1, at the same port; a host socket is closed. Listening
+/// again keeps the queue, with the new backlog.
 pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     if s.ty != SOCK_STREAM {
         return Err(EOPNOTSUPP);
     }
-    // At most somaxconn, as Linux's: a negative one, unsigned, too.
+    // At most somaxconn, as on Linux; a negative backlog, read as unsigned,
+    // is cut to it too.
     let backlog = (backlog as u32).min(SOMAXCONN) as usize;
     match &mut s.state {
         State::Listening { backlog: old, .. } => {
@@ -248,8 +250,9 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Flags but SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL, before the fd is
-/// looked at, as Linux's (stress-ng's sock passes ~0, and blocked a day).
+/// Flags other than SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL, before the
+/// fd is looked at, as on Linux (stress-ng's sock passes ~0, and blocked a
+/// day).
 pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     if flags & !((O_NONBLOCK | O_CLOEXEC) as u64) != 0 {
         return Err(EINVAL);
@@ -287,7 +290,8 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
         user::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
     // With no fd for it, the connection is dropped, where Linux's stays
-    // queued, readable again at once: a server's poll loop would spin.
+    // queued: left queued, the listener would be readable again at once,
+    // and a server's poll loop would spin.
     let dropped = || missing!("an accepted connection with no fd for it, dropped");
     install(conn, flags as u32).inspect_err(|_| dropped())
 }
@@ -331,8 +335,8 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let mut at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
-    // Any address (0.0.0.0, ::) is loopback to reach, as Linux's: so are
-    // the peer and the source the listener sees.
+    // Any address (0.0.0.0, ::) means loopback to reach, as on Linux, and
+    // so do the peer and the source the listener sees.
     match &mut at {
         SocketAddr::V4(v4) if v4.ip().is_unspecified() => v4.set_ip(Ipv4Addr::LOCALHOST),
         SocketAddr::V6(v6) if v6.ip().is_unspecified() => v6.set_ip(Ipv6Addr::LOCALHOST),
@@ -372,7 +376,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     match &mut socket.borrow_mut().state {
-        // Closing a direction is dropping that half of the connection: as
+        // Closing a direction drops that half of the connection, held as
         // `PipeEnds` of its own, whose drop counts that end closed.
         State::Connected { ends, .. } | State::Datagram { ends, .. } => {
             let rx = ends.rx.take_if(|_| how != SHUT_WR);
@@ -406,11 +410,11 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Options are kept, for getsockopt to read back, and change nothing (the
-/// host socket keeps its defaults) but SO_PASSCRED on a Unix socket: its
-/// reads then come with the sender's credentials (`recv`; Chrome sets it on
-/// a socketpair, and finds a zygote child's pid so). Each is logged as
-/// missing, once, but those harmless to leave.
+/// Options are kept for getsockopt to read back, and change nothing (the
+/// host socket keeps its defaults) except SO_PASSCRED on a Unix socket,
+/// whose reads then come with the sender's credentials (`recv`; Chrome
+/// sets it on a socketpair, and finds a zygote child's pid that way). Each
+/// is logged as missing, once, except those that are harmless to leave.
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let key = (level as u32, name as u32);
@@ -431,10 +435,11 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     Ok(0)
 }
 
-/// SO_TYPE is the type; SO_ERROR how a non-blocking connect went (else
-/// none); SO_SNDBUF, never set, a connection's room (Thunderbird's IPC
-/// aborts on 0); any other option reads as set, or else 0, logged as
-/// missing: Linux has its own (iperf3 reads TCP_MAXSEG's 0 as "nonsense").
+/// SO_TYPE is the type; SO_ERROR tells how a non-blocking connect went
+/// (else no error); SO_SNDBUF, never set, is a connection's room
+/// (Thunderbird's IPC aborts on 0). Any other option reads as set, or else
+/// as 0, logged as missing, because Linux has its own (iperf3 reads
+/// TCP_MAXSEG's 0 as "nonsense").
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
@@ -449,7 +454,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
             _ => 0,
         }),
         // The peer's credentials (dbus-daemon reads its client's pid and
-        // uid by them); a socket not connected inside the guest, the
+        // uid by them); for a socket not connected inside the guest, the
         // caller's own.
         (SOL_SOCKET, SO_PEERCRED) => ucred_bytes(match &s.state {
             State::Connected { cred, .. } => *cred,
@@ -457,8 +462,8 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         }),
         (SOL_SOCKET, SO_TYPE) => int(s.ty),
         (SOL_SOCKET, SO_SNDBUF) => int(set.unwrap_or(pipe::CAPACITY as u32)),
-        // None: sshd reads the connection's IP options and refuses any it
-        // finds (a source route), 8 zero bytes too.
+        // None, because sshd reads the connection's IP options and refuses
+        // any it finds (a source route), even 8 zero bytes.
         (SOL_IP, IP_OPTIONS) => Vec::new(),
         _ => int(set.unwrap_or_else(|| {
             missing!("getsockopt({level}, {name})");
@@ -562,9 +567,9 @@ pub fn send(
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
 }
 
-/// Bytes out on a VMM channel from boot, all taken: a SEND at a time, none
-/// after one that absorbed a fault (a huge buffer over a gap would go out
-/// as zeros without end).
+/// Send bytes out on a VMM channel from boot, all of them taken, a SEND at
+/// a time, with none after a SEND that absorbed a fault (a huge buffer
+/// over a gap would go out as zeros without end).
 fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
     for chunk in bytes.chunks(MAX_SEND).take_while(|_| !user::absorbed()) {
         crate::hypercall::output(channel, chunk);
@@ -572,11 +577,11 @@ fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
     Ok(bytes.len() as u64)
 }
 
-/// A receive: the bytes, who sent them, and what came with them; a peek
-/// (MSG_PEEK in `flags`) leaves the bytes for the next: wget reads a
-/// response's head so, and Chromium and chromedriver peek over loopback.
-/// A datagram's in the guest with MSG_TRUNC says its whole length
-/// (`pipe::PipeEnds::recv`).
+/// A receive: the bytes, who sent them, and what came with them. A peek
+/// (MSG_PEEK in `flags`) leaves the bytes for the next receive: wget reads
+/// a response's head that way, and Chromium and chromedriver peek over
+/// loopback. A datagram's receive in the guest with MSG_TRUNC returns its
+/// whole length (`pipe::PipeEnds::recv`).
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> Result<Received> {
     if flags & (MSG_WAITALL | MSG_OOB | MSG_ERRQUEUE) != 0 {
         missing!("recv's flags {flags:#x} (MSG_WAITALL, MSG_OOB, MSG_ERRQUEUE ignored)");
@@ -621,17 +626,18 @@ pub fn room(socket: &SocketRef) -> Result<usize> {
     }
 }
 
-/// Whether `socket` can be read (or accepted from), and written, now, and
-/// POLLHUP for a stream never connected, writable then, as Linux's (its
-/// receive is ENOTCONN, a host stream's send EPIPE), or a host socket's
-/// error or hangup. A listener whose host channel is lost lets it go.
+/// Whether `socket` can be read (or accepted from), and written, now; and
+/// POLLHUP for a stream never connected, which is then writable, as on
+/// Linux (its receive is ENOTCONN, and a host stream's send EPIPE), or a
+/// host socket's error or hangup. A listener whose host channel is lost
+/// lets the channel go.
 pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     let s = &mut *socket.borrow_mut();
     match &mut s.state {
         // Writable always, sending into others' pipes (not as Linux's,
         // which asks the connected peer's).
         State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
-        // Its peer's writing shut, it reads to the end: POLLIN and
+        // Once its peer's writing is shut, it reads to the end: POLLIN and
         // POLLRDHUP; shut both ways, POLLHUP too, as on Linux.
         State::Connected { ends, .. } => {
             let ended = ends.ended();
@@ -700,10 +706,10 @@ enum Name {
     Abstract(Vec<u8>),
 }
 
-/// A socket bound to a name lets it go as it drops: the name's entry is its
-/// own if dead now (an `Rc`'s count is 0 while its value drops, and only a
-/// dropping socket's entry can be dead), where an accepted socket's (named
-/// as its listener) is the listener's, alive.
+/// A socket bound to a name lets the name go as it drops. The name's entry
+/// is its own if it is dead now (an `Rc`'s count is 0 while its value
+/// drops, and only a dropping socket's entry can be dead), whereas an
+/// accepted socket's entry (named as its listener) is the listener's, alive.
 impl Drop for Socket {
     fn drop(&mut self) {
         // A connect waiting for room finds no listener now: refused.
@@ -730,10 +736,10 @@ const EPHEMERAL: Range<u16> = 32768..61000;
 /// Where `free_port`'s next search starts.
 static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 
-/// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
-/// name at the path, or an abstract one in `NAMES` (systemd 245's NSS
-/// module binds one as a lock in a group lookup, and glibc aborts useradd
-/// if that bind fails), holding the socket (weakly), which connects follow.
+/// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a name
+/// at the path, or an abstract one in `NAMES` (systemd 245's NSS module
+/// binds one as a lock in a group lookup, and glibc aborts useradd if that
+/// bind fails). The name holds the socket (weakly), and connects follow it.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
@@ -759,8 +765,8 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     if !is_own_addr(at) {
         return Err(EADDRNOTAVAIL);
     }
-    // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
-    // 0.0.0.0 and [::] to one port), and per type.
+    // Ports are kept per family, as Linux keeps them when IPv6 is IPv6 only
+    // (Redis binds 0.0.0.0 and [::] to one port), and per type.
     let names = NAMES.get();
     let taken = |port| names.contains_key(&Name::Port(s.family, s.ty, port));
     let port = match at.port() {
@@ -789,9 +795,10 @@ fn can_accept(socket: &SocketRef, listener: &SocketRef) -> bool {
     !Rc::ptr_eq(listener, socket) && matches!(listener.borrow().state, State::Listening { .. })
 }
 
-/// The queue of the Unix datagram socket bound at a path (None: shut for
-/// reading), as connect finds a listener: `EPROTOTYPE` if a stream's;
-/// `own`'s if it is `socket` itself, whose state the caller holds.
+/// The queue of the Unix datagram socket bound at a path (None if it is
+/// shut for reading), found as connect finds a listener: `EPROTOTYPE` if
+/// the socket there is a stream; `own`'s queue if it is `socket` itself,
+/// whose state the caller holds.
 fn unix_datagram(socket: &SocketRef, own: &PipeEnds, addr: &[u8]) -> Result<Option<PipeRef>> {
     let bound = unix_bound(addr)?.ok_or(ECONNREFUSED)?;
     if Rc::ptr_eq(&bound, socket) {
@@ -830,16 +837,16 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
 }
 
 /// Connect `socket` (whose fields are `s`) to `listener`, at `peer`: two
-/// pipes, one each way, and the server's end in the listener's queue for
+/// pipes, one each way, with the server's end in the listener's queue for
 /// `accept`. An internet socket not bound is bound at the address it
-/// connects to, as Linux picks the source, and one bound to any address
-/// of the same family is from then on bound to the one it reached (Redis
-/// lets only loopback peers in). A Unix socket's pipes carry messages, as
-/// a socketpair's, so files pass (Python's multiprocessing forkserver
-/// passes fds so), and credentials once connected with SO_PASSCRED
-/// (`setsockopt`). A queue full (`network.md`) takes no more, but a
-/// non-blocking TCP connect's: Linux's is EINPROGRESS until there is room,
-/// a state not kept here.
+/// connects to, as Linux picks the source, and one bound to any address of
+/// the same family is from then on bound to the one it reached (Redis lets
+/// only loopback peers in). A Unix socket's pipes carry messages, as a
+/// socketpair's do, so files pass (Python's multiprocessing forkserver
+/// passes fds this way), and so do credentials once connected with
+/// SO_PASSCRED (`setsockopt`). A full queue (`network.md`) takes no more,
+/// except a non-blocking TCP connect: Linux's is EINPROGRESS until there is
+/// room, a state not kept here.
 fn connect_inside(
     socket: &SocketRef,
     s: &mut Socket,
@@ -924,15 +931,15 @@ const NLMSG_PORT: Range<usize> = 12..16;
 /// NLMSG_DONE's message: a header and an error code, 0.
 const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 
-/// A route netlink socket's answer to the request sent (a struct
-/// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK), or of
-/// their IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for
-/// IPv6), or one interface by its index (`link`); any other an error,
-/// EOPNOTSUPP, logged as missing. As Linux's,
-/// nothing for a message whose length is wrong or without NLM_F_REQUEST,
-/// and each message carries the request's sequence number and the
-/// socket's own port id, 0, whatever port id the request put. glibc sends
-/// one message at a time: those after it are logged and dropped.
+/// A route netlink socket's answer to the request sent (a struct nlmsghdr,
+/// then its body): a dump of the interfaces (RTM_GETLINK), or of their
+/// IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for IPv6), or
+/// one interface by its index (`link`). Any other request gets an error,
+/// EOPNOTSUPP, logged as missing. As on Linux, a message whose length is
+/// wrong or that lacks NLM_F_REQUEST gets nothing, and each message
+/// carries the request's sequence number and the socket's own port id, 0,
+/// whatever port id the request put. glibc sends one message at a time, so
+/// those after it are logged and dropped.
 pub fn route(sent: &[u8]) -> Vec<u8> {
     let len = sent.get(NLMSG_LEN).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     if len < NLMSG_HDRLEN || len > sent.len() {
@@ -1018,12 +1025,12 @@ const GUEST_BROADCAST: u32 = GUEST_IP.to_bits() | !GUEST_MASK;
 const IFREQS: [[u8; IFREQ_SIZE]; 2] =
     [ifreq(DEVICE_NAMES[0], [127, 0, 0, 1]), ifreq(DEVICE_NAMES[1], GUEST_IP.octets())];
 
-/// A socket's device ioctl, `req` (of the socket type byte, 0x89): the
-/// list (SIOCGIFCONF), or for the interface a struct ifreq names (ENODEV
-/// if none) the answer, written at the ifreq's union and the ifreq
+/// A socket's device ioctl, `req` (with the socket type byte, 0x89): the
+/// list (SIOCGIFCONF), or the answer for the interface a struct ifreq
+/// names (ENODEV if none), written at the ifreq's union, with the ifreq
 /// written back, as Linux writes it.
 pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
-    // lo's, then eth0's: netlink's flags (but IFF_LOWER_UP, past
+    // lo's, then eth0's: netlink's flags (except IFF_LOWER_UP, which is past
     // ifr_flags' short), the index, the netmask, and the broadcast address
     // (lo's 0.0.0.0, as Linux answers).
     let answers: [&[u8]; 2] = match req {
@@ -1044,9 +1051,9 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// SIOCGIFCONF: as many of IFREQS as fit whole in the struct ifconf's
-/// buffer, and in its length the bytes written; with no buffer (NULL),
-/// the bytes all would take.
+/// SIOCGIFCONF: write as many of IFREQS as fit whole in the struct
+/// ifconf's buffer, and set its length to the bytes written; with no buffer
+/// (NULL), set it to the bytes all would take.
 fn ifconf(arg: u64) -> Result<u64> {
     // struct ifconf: an int, the buffer's length, then (at 8) its address.
     let [len, buf] = user::read_struct::<[u64; 2]>(arg)?;
@@ -1081,10 +1088,10 @@ const fn ifreq(name: &[u8], addr: [u8; 4]) -> [u8; IFREQ_SIZE] {
 // files passed (SCM_RIGHTS) and the sender's credentials
 // (SCM_CREDENTIALS).
 
-// The most of its buffers a send gathers is what one SEND to the host
-// carries, `MAX_SEND`: past what a pipe holds, so that a seqpacket message
-// too large for a pipe is still EMSGSIZE. Gathered whole, a program's
-// 64 MiB buffer was copied onto the heap at each call.
+// A send gathers at most what one SEND to the host carries, `MAX_SEND`,
+// from its buffers. That is more than a pipe holds, so that a seqpacket
+// message too large for a pipe is still EMSGSIZE. Gathered whole, a
+// program's 64 MiB buffer was copied onto the heap at each call.
 const _: () = assert!(MAX_SEND > crate::pipe::CAPACITY);
 
 /// A struct cmsghdr's length, level, and type, before its data.
@@ -1093,8 +1100,8 @@ const CMSG_HEAD: usize = size_of::<cmsghdr>();
 const FD_SIZE: usize = size_of::<i32>();
 /// The most files one send passes, over all its SCM_RIGHTS messages
 /// (Linux's SCM_MAX_FD); one more is EINVAL. Each is a reference kept on
-/// the heap: with no cap, a control buffer over a gap reads as fd 0 times
-/// any number.
+/// the heap, and with no cap, a control buffer over a gap would read as fd
+/// 0 any number of times.
 const MAX_PASSED: usize = 253;
 
 /// Control messages start at multiples of this (Linux's CMSG_ALIGN, a
@@ -1107,9 +1114,9 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
-/// sent; at most UIO_MAXIOV of them, as Linux cuts the count (an int's:
-/// its register's upper half ignored). glibc's resolver sends its two
-/// queries so.
+/// sent. There are at most UIO_MAXIOV of them, as Linux cuts the count (an
+/// int, so its register's upper half is ignored). glibc's resolver sends
+/// its two queries this way.
 pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let mut sent = 0;
@@ -1128,9 +1135,9 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u64) -> Result<u64> {
 /// A receive into a struct msghdr, spread over its iovecs, with the
 /// sender's address and, as control messages, what came with the bytes:
 /// the sender's credentials (SCM_CREDENTIALS, with SO_PASSCRED) and the
-/// files passed (SCM_RIGHTS), each given an fd; what doesn't fit in the
-/// control buffer is dropped, MSG_CTRUNC. musl's resolver receives so,
-/// Rust's spawning, and Chrome's processes from each other.
+/// files passed (SCM_RIGHTS), each given an fd. What doesn't fit in the
+/// control buffer is dropped, with MSG_CTRUNC. musl's resolver receives
+/// this way, as do Rust's spawning and Chrome's processes from each other.
 pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let m: msghdr = user::read_struct(msg)?;
@@ -1147,11 +1154,12 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let cut = len as usize > buf.len();
     let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
-    // A host stream may hold more than the buffer took: more while each
-    // part comes full, all a read would take: an edge-triggered reader
-    // (tokio) takes a short one as the socket drained, and with bytes left
-    // and no edge to come would wait for ever. A datagram is one RECV's: one of
-    // MAX_RECV or more fills the part, and more would take the next.
+    // A host stream may hold more than the buffer took, so receive more
+    // while each part comes back full, up to all a read would take: an
+    // edge-triggered reader (tokio) takes a short read as the socket
+    // drained, and with bytes left and no edge to come it would wait
+    // forever. A datagram is one RECV's: one of MAX_RECV or more fills the
+    // part, and receiving more would take the next datagram.
     let stream = socket.borrow().ty == SOCK_STREAM;
     let ino = socket.borrow().ino;
     while full && buf.len() < room && !peek && stream {
@@ -1187,8 +1195,8 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 
 /// What came with a receive's bytes as control messages in `control`: the
 /// sender's credentials, then the files `passed`, each given an fd (with
-/// `cloexec`). The length used, and MSG_CTRUNC if any was dropped (it
-/// didn't fit, or no fd was left for it), else 0.
+/// `cloexec`). Returns the length used, and MSG_CTRUNC if any was dropped
+/// (it didn't fit, or no fd was left for it), else 0.
 fn put_control(control: &mut [u8], passed: pipe::Passed, cloexec: bool) -> (usize, u32) {
     let mut used = 0;
     let mut truncated = false;
@@ -1275,9 +1283,9 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
 // address of one, an internet one's port and IP, a Unix one's path.
 
 /// A socket's own address, or its peer's, read once from the program's
-/// sockaddr: a Unix socket's path or none, or an internet one (a
-/// sockaddr_in6's flow and scope read as 0: the guest's own addresses
-/// have none, and a link-local peer's scope is lost).
+/// sockaddr: a Unix socket's path or none, or an internet address (a
+/// sockaddr_in6's flow and scope read as 0, because the guest's own
+/// addresses have none, and a link-local peer's scope is lost).
 #[derive(Clone, PartialEq)]
 enum Addr {
     /// A Unix socket's path, never empty.
@@ -1329,11 +1337,11 @@ fn any_ip(family: u32) -> SocketAddr {
     SocketAddr::new(if family == AF_INET { [0; 4].into() } else { [0; 16].into() }, 0)
 }
 
-/// The name of a socket of `family` not bound (the host's business): any
-/// address, port 0 (a Unix socket's: unnamed), in the form of its peer's,
-/// if any: an IPv6 socket connected to an IPv4 address (a sockaddr_in, or
-/// a mapped one) has an IPv4-mapped one (glibc's getaddrinfo asserts it,
-/// sorting addresses).
+/// The name of a socket of `family` that isn't bound (the host's
+/// business): any address, port 0 (for a Unix socket, unnamed), in the
+/// form of its peer's address, if any. So an IPv6 socket connected to an
+/// IPv4 address (a sockaddr_in, or a mapped one) has an IPv4-mapped name
+/// (glibc's getaddrinfo asserts it, sorting addresses).
 fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
     let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
     match family {

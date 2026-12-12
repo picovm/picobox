@@ -47,17 +47,18 @@ pub(crate) struct Vma {
 pub enum Map {
     /// Zeroed pages of its own.
     Anon,
-    /// MAP_PRIVATE of a file. `extent`: if the file was unchanged when it
-    /// was mapped, its first page in the image and how many it has there,
-    /// so that a fault finds its page by arithmetic, borrowing no vnode.
-    /// It keeps them if the file changes later. None:
-    /// through the vnode.
+    /// MAP_PRIVATE of a file. If the file was unchanged when it was mapped,
+    /// `extent` holds its first page in the image and how many pages it has
+    /// there, so that a fault finds its page by arithmetic, borrowing no
+    /// vnode. The mapping keeps these even if the file changes later
+    /// With no `extent`, a fault goes through the vnode.
     Private { vnode: VnodeRef, offset: u64, extent: Option<(u32, u32)> },
-    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable,
-    /// as every shared mapping of the file does, in any process, so they
-    /// and read() and write() see one another at once. `may_write` false
-    /// for a file open only to read: it can't be made writable, at mmap or
-    /// by mprotect (Linux: EACCES).
+    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable, as
+    /// every shared mapping of the file does in any process, so the
+    /// mappings, read(), and write() all see one another's changes at once.
+    /// `may_write` is false for a file open only to read, so the mapping
+    /// can't be made writable, at mmap or by mprotect (Linux fails with
+    /// EACCES).
     Shared { vnode: VnodeRef, offset: u64, may_write: bool },
 }
 
@@ -72,8 +73,9 @@ impl Map {
     }
 }
 
-// A fork, a split, and an insert copy VMAs, so their size has a ceiling: 56 bytes,
-// not 48, as `Map::Private`'s fields leave the enum's tag no spare value.
+// A fork, a split, and an insert copy VMAs, so their size has a ceiling. It
+// is 56 bytes, not 48, because `Map::Private`'s fields leave the enum's tag
+// no spare value.
 const _: () = assert!(size_of::<Vma>() <= 56);
 
 /// An address space, shared by a process's threads and by processes made
@@ -135,8 +137,9 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     *crate::task::mm_slot() = Some(Rc::new(Unchecked::new(new)));
 }
 
-// The VMA list's changes, on the space the syscall holds, so none takes
-// `mm()` again while its caller holds it (`Unchecked`'s rule).
+// The changes to the VMA list. They work on the space the syscall already
+// holds, so none of them takes `mm()` again while its caller holds it
+// (`Unchecked`'s rule).
 impl Mm {
     /// Map [start, end), joined to the VMAs beside it where `joins` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
@@ -157,8 +160,8 @@ impl Mm {
     /// mprotect has changed their protection.
     fn join(&mut self, range: Range<usize>) {
         let vmas = &mut self.vmas;
-        // Each pair (i - 1, i), from the top edge's down, so a removal
-        // moves none of those still to look at.
+        // Look at each pair (i - 1, i) from the top edge down, so that a
+        // removal moves none of the pairs still to look at.
         let uppers = range.start.max(1)..(range.end + 1).min(vmas.len());
         for i in uppers.rev() {
             if joins(&vmas[i - 1], &vmas[i]) {
@@ -213,10 +216,11 @@ impl Mm {
     }
 }
 
-/// Whether `upper` continues `lower` as one VMA: touching, both
-/// anonymous, of one protection, as Linux's merge, so the list (walked by
-/// find_gap on every mmap) doesn't grow with each malloc'd block. Not the
-/// stack, just above the mmap area: glibc looks for it in /proc/self/maps.
+/// Whether `upper` continues `lower` as one VMA: they touch, both are
+/// anonymous, and they have one protection, as in Linux's merge. Joining
+/// keeps the list (which find_gap walks on every mmap) from growing with
+/// each malloc'd block. The stack, just above the mmap area, is never
+/// joined, because glibc looks for it in /proc/self/maps.
 fn joins(lower: &Vma, upper: &Vma) -> bool {
     let anon = matches!((&lower.map, &upper.map), (Map::Anon, Map::Anon));
     let touching = lower.end == upper.start;
@@ -234,9 +238,9 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
     vmas.get(at).filter(|vma| vma.start <= addr)
 }
 
-/// Whether the `len` bytes from `addr` are covered by VMAs with no gap, for
-/// any of `prot`'s bits (0: any mapping): where a page fault would map the
-/// pages.
+/// Whether the `len` bytes from `addr` are covered by VMAs with no gap,
+/// each allowing any of `prot`'s bits (0 accepts any mapping). This is
+/// where a page fault would map the pages.
 fn covered(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
@@ -384,10 +388,11 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// MADV_DONTNEED (and MADV_FREE, which may act so) drops the range's
-/// pages: a private mapping's next touch reads zeros, or the file, again,
-/// as on Linux (allocators count on it), and the frames are free. A shared
-/// mapping's pages are the file's, and stay. Other advice is just that.
+/// MADV_DONTNEED (and MADV_FREE, which may act the same way) drops the
+/// range's pages, so their frames are free and a private mapping's next
+/// touch reads zeros, or the file, again, as on Linux (allocators count on
+/// it). A shared mapping's pages are the file's, so they stay. Other advice
+/// is only advice.
 pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
@@ -403,14 +408,15 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 }
 
 /// Which pages of [addr, addr + len) are in memory, a byte each in `vec`;
-/// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
+/// ENOMEM if any isn't mapped (GNU grep finds the stack's end this way).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     if !covered(addr, end - addr, 0) {
         return Err(ENOMEM);
     }
-    // The vector writable throughout before a byte is written: a fault
-    // part way would be absorbed, and the loop go on over every page.
+    // Check that the vector is writable throughout before writing a byte,
+    // because a fault part way would be absorbed, and the loop would go on
+    // over every page.
     let n = (end - addr) / PAGE;
     if !covered(vec, n, PROT_WRITE) {
         return Err(EFAULT);
@@ -418,7 +424,8 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let out = user::bytes_mut(vec, n as usize)?;
     let pages = (addr..end).step_by(PAGE as usize);
     for (b, page) in out.iter_mut().zip(pages) {
-        // The space not held across the write: a fault there takes it.
+        // The space isn't held across the write, because a fault there takes
+        // it.
         let present = paging::translate(mm().pml4, page).is_some();
         *b = present as u8;
     }
@@ -446,9 +453,10 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
     end.filter(|&e| addr.is_multiple_of(PAGE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
 }
 
-/// The protection for a mapped frame: one mapped more than once stays
-/// read-only, so a write copies it first, unless the mapping is shared;
-/// one of the image's always (a shared mapping's write copies its file to RAM).
+/// The protection for a mapped frame. A frame mapped more than once stays
+/// read-only, so that a write copies it first, unless the mapping is
+/// shared. An image frame always stays read-only (a write through a shared
+/// mapping copies its file to RAM).
 fn page_prot(vma: &Vma, frame: u64) -> u32 {
     let read_only =
         frame::in_image(frame) || (!vma.map.is_shared() && frame::has_other_holders(frame));
@@ -457,9 +465,9 @@ fn page_prot(vma: &Vma, frame: u64) -> u32 {
 
 // ## Page faults
 
-/// The page tables follow VMAs lazily: the first touch of a page faults
-/// here. The signal for an access not allowed, or SIGKILL where RAM can't
-/// hold the page (`page_frame`), else none.
+/// The page tables follow the VMAs lazily: the first touch of a page faults
+/// here. Returns the signal for an access that isn't allowed, or SIGKILL
+/// where RAM can't hold the page (`page_frame`); otherwise none.
 pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
     let Some(vma) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
@@ -473,10 +481,11 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let leaf = paging::leaf_table(mm.pml4, page).ok_or(SIGKILL)?;
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::entry_frame(*e) {
-        // Already mapped, so a write to a read-only page: copy-on-write
-        // (after fork, or from the image), or a page to make writable (a
-        // shared mapping's, or one no longer shared), but a shared
-        // mapping's page of the image, whose file is copied to RAM below.
+        // Already mapped, so this is a write to a read-only page. It is
+        // copy-on-write (after fork, or from the image), or a page to make
+        // writable (a shared mapping's, or one no longer shared), except for
+        // a shared mapping's page of the image, whose file is copied to RAM
+        // below.
         if !write {
             return Err(SIGSEGV);
         }
@@ -491,8 +500,9 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             paging::set_entry(e, page, frame, vma.prot);
             return Ok(());
         }
-        // A shared mapping's image frame, never released: unmapped, so
-        // that a copy to RAM that fails (SIGBUS) leaves no entry to the page.
+        // A shared mapping's image frame, which is never released. It is
+        // unmapped so that if the copy to RAM fails (SIGBUS), no entry to the
+        // page is left.
         paging::clear_entry(e, page);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = vma.map {
@@ -516,14 +526,14 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         let index = at / PAGE;
         let held = vnode.page(index);
         let in_image = held.is_some_and(frame::in_image);
-        // A shared mapping maps the file's own pages, but a read of one in
-        // the image (never written) maps it read-only, as a private one
-        // does: a write then copies the file to RAM (I1), as a read past
-        // such a file's end does (SIGBUS on Linux).
+        // A shared mapping maps the file's own pages, but a read of a page in
+        // the image (which is never written) maps it read-only, as a private
+        // mapping does. A write then copies the file to RAM (I1), as a read
+        // past such a file's end does (SIGBUS on Linux).
         if vma.map.is_shared() && (write || !in_image) {
             // None where RAM can't hold it (a page far past the file's end,
-            // or RAM full): the process's SIGBUS, as Linux's past the end,
-            // not the environment's end.
+            // or RAM full). The process gets SIGBUS, as on Linux past a
+            // file's end, and the environment goes on.
             let frame = vnode.page_for_write(index).ok_or(SIGBUS)?;
             frame::hold(frame);
             paging::set_entry(e, page, frame, vma.prot);
@@ -539,11 +549,11 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             paging::set_entry(e, page, frame, vma.prot);
             return Ok(());
         }
-        // A read maps the file's page in place, with those around it the
-        // file has, not mapped yet, read-only: a write faults, and copies
-        // the page or, in a shared mapping, makes it writable, or copies a
-        // file still the image's to RAM (above). LMbench's lat_pagefault
-        // reads a shared mapping.
+        // A read maps the file's page in place, read-only, with the pages
+        // around it that the file has and that aren't mapped yet. A write
+        // then faults, and copies the page or, in a shared mapping, makes it
+        // writable, or copies a file still in the image to RAM (above).
+        // LMbench's lat_pagefault reads a shared mapping.
         if !write {
             map_around(leaf, page, vma, *offset, vnode.pages());
         }
@@ -554,8 +564,8 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
 }
 
 /// A frame for a program's page, zeroed if `zero`. With RAM all used, the
-/// faulter ends, as SIGKILL ends it: no victim is looked for, so
-/// a hog asleep lives and a newcomer touching a page dies.
+/// process that faulted ends, as SIGKILL ends it. No victim is looked for,
+/// so a hog that is asleep lives on and a newcomer touching a page dies.
 fn page_frame(zero: bool) -> Result<u64> {
     frame::try_alloc(frame::Pool::Program, zero).ok_or(SIGKILL)
 }
@@ -565,9 +575,9 @@ fn page_frame(zero: bool) -> Result<u64> {
 /// no fewer guest cycles here, and more instructions).
 const FAULT_AROUND: u64 = 8 * PAGE;
 
-/// A read fault's page, with those of the aligned window around it that
-/// the file has (`page_of`, by page of the file, the mapping's start at
-/// `offset` in it) and that aren't mapped yet, read-only.
+/// Map a read fault's page read-only, with the pages of the aligned window
+/// around it that the file has and that aren't mapped yet. `page_of` finds
+/// a page by its index in the file, where the mapping starts at `offset`.
 fn map_around(
     leaf: &mut [u64; picobox_abi::TABLE_ENTRIES],
     page: u64,

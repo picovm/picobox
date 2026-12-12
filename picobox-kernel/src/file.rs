@@ -4,12 +4,13 @@
 //! are in fs.rs, beside the tree; the fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
-//! unread, room) each match once on its `Backing`, and what each does is
+//! unread, room) each match once on its `Backing`, and each kind's code is
 //! with its type: a pipe's `PipeEnds` in pipe.rs, a socket's (the VMM's
-//! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's, an
-//! epoll's, and an inotify fd's in poll.rs; a tree file's then on its vnode's `Body`: a
-//! regular file's `Vnode` methods over its `Pages` in fs.rs, a device's
-//! `dev_read` and `dev_write` in pseudo.rs.
+//! channels' too) in socket.rs, a terminal's in pty.rs, and an eventfd's,
+//! an epoll's, and an inotify fd's in poll.rs. A tree file's operations
+//! then match on its vnode's `Body`: a regular file's `Vnode` methods over
+//! its `Pages` in fs.rs, and a device's `dev_read` and `dev_write` in
+//! pseudo.rs.
 //!
 //! Sections, in order:
 //! - Open files: `OpenFile`, its `Backing`, and what each kind does.
@@ -53,8 +54,8 @@ pub struct OpenFile {
 const _: () = assert!(size_of::<OpenFile>() <= 48);
 
 /// What an open file is of: a file of the tree, or an object no path
-/// names, which has no vnode, no image inode, and no inode number. Which, a
-/// file or a directory, is fixed at the open.
+/// names, which has no vnode, no image inode, and no inode number. Whether
+/// a tree file is open as a file or as a directory is fixed at the open.
 pub enum Backing {
     /// A file of the tree that isn't a directory, at its position `pos`.
     File {
@@ -62,9 +63,9 @@ pub enum Backing {
         pos: u64,
     },
     /// A directory: its listing's position (".", "..", then its entries),
-    /// and the last name getdents64 gave, in order of name, so it goes on
-    /// after that name though names were removed meanwhile (`rm -r`
-    /// deleting as it reads); none once lseek moves it.
+    /// and the last name getdents64 gave, in name order, so that the
+    /// listing goes on after that name even if names were removed meanwhile
+    /// (`rm -r` deletes as it reads). The name is none once lseek moves it.
     Dir {
         vnode: VnodeRef,
         pos: u64,
@@ -117,13 +118,14 @@ impl OpenFile {
         }
     }
 
-    /// An object's number, stat, and device number, as its fstat says them, made from its
-    /// backing: a pipe's end its pipe's; a socket its own (the VMM's
-    /// channels' too: stdio is sockets); a terminal's end a character
-    /// device's; an eventfd, an epoll, or an inotify fd Linux's anonymous
-    /// inode, one number for them all. One name, no size, time 0. The numbers are
-    /// `fs::new_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
-    /// tree file's.
+    /// An object's number, stat, and device number, as its fstat gives
+    /// them, made from its backing. A pipe's end has its pipe's; a socket
+    /// has its own (the VMM's channels too, because stdio is sockets); a
+    /// terminal's end has a character device's; and an eventfd, an epoll, or
+    /// an inotify fd has Linux's anonymous inode, one number for them all.
+    /// Each has one name, no size, and time 0. The numbers are
+    /// `fs::new_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets
+    /// a tree file's.
     fn anon_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.backing {
@@ -154,8 +156,9 @@ impl OpenFile {
         self.flags & O_NONBLOCK != 0
     }
 
-    /// Read into `out`, a regular file from `at`, or from its position,
-    /// moved on (other kinds have no position): the bytes read.
+    /// Read into `out`: a regular file from `at`, or else from its
+    /// position, which moves on (other kinds have no position). Returns the
+    /// bytes read.
     fn read_at(&mut self, out: &mut [u8], at: Option<u64>) -> Result<u64> {
         if !self.readable() {
             return Err(EBADF);
@@ -204,9 +207,10 @@ impl OpenFile {
         Some(ends.recv(out, self.nonblock(), MSG_PEEK, false).map(|(n, _)| n as u64))
     }
 
-    /// Write `bytes` at `at`, or at its position, moved on past them (a
-    /// regular file's; its end with O_APPEND, a pwrite's too, as Linux's):
-    /// the bytes taken, and where they went.
+    /// Write `bytes` at `at`, or else at its position, which moves on past
+    /// them (a regular file's). With O_APPEND a regular file is written at
+    /// its end, by a pwrite too, as on Linux. Returns the bytes taken, and
+    /// where they went.
     fn write_at(&mut self, bytes: &[u8], at: Option<u64>) -> Result<(u64, u64)> {
         if !self.writable() {
             return Err(EBADF);
@@ -247,8 +251,10 @@ impl OpenFile {
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
-    /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, an
-    /// epoll (`Epoll::ready`), or an inotify fd (never) is always ready. A host socket's comes from its poll's `net::poll_ready`.
+    /// EPOLL*). Anything but a pipe, a socket, a terminal, an eventfd, an
+    /// epoll (`Epoll::ready`), or an inotify fd (never ready) is always
+    /// ready. A host socket's readiness comes from its poll's
+    /// `net::poll_ready`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.backing {
             Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
@@ -263,10 +269,10 @@ impl OpenFile {
         readable | writable | extra
     }
 
-    /// What a pipe's ends are ready for, and POLLERR for a write end with no
-    /// reader left, by which asyncio learns a child's stdin closed
-    /// (python-chess waits for that after its engine quits), watching it
-    /// for EPOLLIN alone.
+    /// What a pipe's ends are ready for, with POLLERR for a write end with
+    /// no reader left. That is how asyncio, watching the end for EPOLLIN
+    /// alone, learns that a child's stdin closed (python-chess waits for
+    /// that after its engine quits).
     fn ends_ready(&self, ends: &PipeEnds) -> ((bool, bool), u32) {
         let broken = self.writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
@@ -341,11 +347,11 @@ pub fn as_vnode(file: &OpenFileRef) -> VnodeRef {
     fs::anon_vnode(ino, stat, file.clone())
 }
 
-/// Whether `file`, and its socket if it is one, are free to borrow: not
-/// while a call holds one, as a socket's connect walking to its own
-/// /proc/self/fd/N does, or a read whose dropped file's `Pty::drop` walks
-/// there (`pseudo::proc_child`). No call walks holding a pipe or a
-/// terminal.
+/// Whether `file`, and its socket if it is one, are free to borrow. They
+/// are not while a call holds one: a socket's connect that walks to its
+/// own /proc/self/fd/N holds it, and so does a read whose dropped file's
+/// `Pty::drop` walks there (`pseudo::proc_child`). No call walks while
+/// holding a pipe or a terminal.
 pub fn is_borrowable(file: &OpenFileRef) -> bool {
     let Ok(f) = file.try_borrow() else { return false };
     match &f.backing {
@@ -385,10 +391,10 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
         Body::Dev(DEV_TTY) => Backing::Pty(crate::pty::open_tty()?),
         Body::Terminal(pty) => Backing::Pty(crate::pty::open_terminal(pty)?),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
-        // it again (`socket::is_reopenable`), a pipe's end a new end of its pipe as the open asks (a
-        // write end's to read too, as Linux's), a terminal's its terminal;
-        // another socket's, an eventfd's, an epoll's, or an inotify fd's
-        // doesn't, as Linux's.
+        // it again (`socket::is_reopenable`); a pipe's end opens a new end of
+        // its pipe as the open asks (a write end's to read too, as on Linux);
+        // a terminal's end opens its terminal. Another socket's, an
+        // eventfd's, an epoll's, or an inotify fd's doesn't open, as on Linux.
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Backing::Pty(end) => Backing::Pty(end.reopen()?),
@@ -414,11 +420,12 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
     })
 }
 
-/// The file at `path`, or with O_CREAT, if missing, a new empty one
-/// (EEXIST if it was there with O_EXCL; EISDIR for a directory, as
-/// Linux's), where it is a dangling symlink at its target (Django's
-/// FileSystemStorage saves through one, retrying for as long as it gets
-/// EEXIST: django-16493), but with O_EXCL, whose name is the link's.
+/// The file at `path`, or with O_CREAT, if it is missing, a new empty one
+/// (EEXIST if it was there with O_EXCL; EISDIR for a directory, as on
+/// Linux). Where `path` is a dangling symlink, the file is made at the
+/// link's target (Django's FileSystemStorage saves through one, retrying
+/// for as long as it gets EEXIST: django-16493), except with O_EXCL, for
+/// which the name is the link's.
 fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<VnodeRef> {
     if flags & O_CREAT == 0 {
         return lookup_at(dirfd, path, flags & O_NOFOLLOW == 0);
@@ -478,8 +485,9 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let size = match n.body {
         Body::File(_) => n.stat.size as i64,
         Body::Dir(_) => 0,
-        // A /proc text not made yet, which a seek doesn't make: as Linux's
-        // seq_file, no end to seek from (Python's open asks where it is).
+        // A /proc text that isn't made yet (a seek doesn't make it) has no
+        // end to seek from, as with Linux's seq_file (Python's open asks
+        // where it is).
         Body::Proc(ProcNode::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
         Body::Proc(ProcNode::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
@@ -526,10 +534,10 @@ const MAX_RW_COUNT: u64 = 0x7fff_f000;
 
 /// Copy between fds, as read + write, with no pipe needed at either end,
 /// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
-/// stands for that file's position and moves on. A file's position moves
-/// by what was written, and a pipe gives up only what was written, the
-/// rest left there, as Linux's (`splicepart.rs`); a socket's or a
-/// terminal's bytes, read, are gone if the write takes less.
+/// stands in for that file's position and moves on. A file's position
+/// moves by what was written, and a pipe gives up only what was written,
+/// leaving the rest there, as on Linux (`splicepart.rs`); but bytes read
+/// from a socket or a terminal are gone if the write takes less.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
     if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
@@ -541,8 +549,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    // No more than a pipe out has room for, and nothing if its write must
-    // fail (EPIPE, and SIGPIPE, as a write's): what was read would be lost.
+    // Read no more than a pipe out has room for, and nothing if its write
+    // must fail (EPIPE, and SIGPIPE, as for a write), because what was read
+    // would be lost.
     let room = match out.borrow().room() {
         Ok(room) => room,
         Err(e) => return crate::signal::sigpipe(Err(e)),
@@ -550,9 +559,10 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if room == 0 {
         return Err(would_block(out.borrow().nonblock()));
     }
-    // From a regular file on to the count a page a step (cp copies a file
-    // in one call), but no more than Linux's most a call, which a sparse
-    // file's huge count would pass without end; from anything else, a page.
+    // From a regular file, copy a page a step up to the count (cp copies a
+    // file in one call), but no more than Linux's most for one call, which a
+    // sparse file's huge count would otherwise pass without end. From
+    // anything else, copy one page.
     let regular =
         input.borrow().vnode().is_some_and(|vnode| matches!(vnode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE };
@@ -561,9 +571,9 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
     let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
     let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
-    // Within one file the copy ends at the input's end, and ranges that
-    // overlap so are EINVAL, as Linux's: else the copy would read what it
-    // wrote, on to the count.
+    // Within one file, the copy ends at the input's end, and ranges that
+    // overlap then are EINVAL, as on Linux, because otherwise the copy would
+    // read what it wrote, on to the count.
     if let (Some(from), Some(to)) = (input.borrow().vnode(), out.borrow().vnode())
         && Rc::ptr_eq(from, to)
     {
@@ -620,12 +630,12 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     Ok(written)
 }
 
-/// readv and writev (`io` read or write), and from `at`, moved on past
-/// each buffer, preadv and pwritev. Each buffer in turn, as Linux does: a
-/// short transfer ends the call (a socket takes what it can). An error
-/// once some bytes moved is the next call's, so that they don't move twice
-/// when a blocked call restarts; so a read that would block ends a readv
-/// that read some, as musl's stdio reads.
+/// readv and writev (`io` is read or write), and, from `at`, which moves
+/// on past each buffer, preadv and pwritev. Each buffer is done in turn,
+/// as Linux does, and a short transfer ends the call (a socket takes what
+/// it can). An error once some bytes moved is left for the next call, so
+/// that they don't move twice when a blocked call restarts; so a read that
+/// would block ends a readv that read some, as musl's stdio reads.
 pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> Result<u64> {
     let mut total = 0;
     for v in user::iovecs(iov, count as usize, EINVAL)? {
@@ -845,9 +855,9 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     st
 }
 
-/// What stat says of `vnode`: /proc's files have no size, as Linux's, and
-/// /proc/self/task's link count is 2 and one per thread; an object's is its
-/// fstat.
+/// What stat says of `vnode`. /proc's files have no size, as on Linux, and
+/// /proc/self/task's link count is 2 plus one per thread; an object's stat
+/// is its fstat.
 fn stat_of(vnode: &VnodeRef) -> stat {
     let n = vnode.borrow();
     let rdev = match n.body {

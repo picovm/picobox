@@ -38,15 +38,16 @@ pub(crate) struct Process {
     pub(crate) pgid: u32,
     pub(crate) signals: ProcessSignals,
     pub(crate) state: State,
-    /// Whom it acts as: its threads' (glibc and musl change every thread's
-    /// at once, which Linux keeps per thread).
+    /// Whom it acts as, for all its threads. Linux keeps this per thread,
+    /// but glibc and musl change every thread's at once.
     pub(crate) cred: Cred,
     /// Its controlling terminal (pty.rs); none if it doesn't upgrade.
     pub(crate) tty: Weak<RefCell<Pty>>,
 }
 
 pub(crate) enum State {
-    /// Its space (a vfork child shares its parent's; pid 1's is its exec's) and files.
+    /// Its address space and files. A vfork child shares its parent's
+    /// space; pid 1's comes with the program it execs.
     Live { mm: Option<mm::MmRef>, files: fd::Files },
     /// Its wait status, once it has exited: a zombie until waited for.
     Zombie(u32),
@@ -60,26 +61,28 @@ pub(crate) struct Thread {
     pub(crate) run: Run = Run::Ready,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_child_tid: u64 = 0,
-    /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
-    /// it runs in its own memory, a fork's copy or not.
+    /// Where to write its tid when it first runs (CLONE_CHILD_SETTID). By
+    /// then it runs in its own memory, whether a fork's copy or not.
     pub(crate) set_child_tid: u64 = 0,
     pub(crate) signals: ThreadSignals = ThreadSignals { .. },
     /// What its syscall waits on (sched.rs's).
     pub(crate) waits: Waits = Waits { .. },
-    /// Its last wait's number (`wait::enlist`; 0: none yet): its entries
-    /// in the waiters' lists with another, or once it waits no more, are
-    /// stale. 32 bits, so the thread fits 1,216 bytes (a wrap: `wake_some`).
+    /// Its last wait's number (`wait::enlist`; 0 means none yet). Its
+    /// entries in the waiters' lists that carry another number are stale,
+    /// as are all of them once it waits no more. It is 32 bits so that the
+    /// thread fits in 1,216 bytes (for a wrap, see `wake_some`).
     pub(crate) wait_id: u32 = 0,
     /// In the run queue (`sched.rs`'s `Sched.candidates`).
     pub(crate) queued: bool = false,
-    /// Its name (comm), NUL-padded: its creator's, then the basename of the
-    /// path exec was given (a script's, not its interpreter's: pgrep finds
-    /// it so), or what PR_SET_NAME set (Python's thread names).
+    /// Its name (comm), NUL-padded. It starts as its creator's, then is the
+    /// basename of the path exec was given (a script's, not its
+    /// interpreter's, because pgrep finds it that way), or what PR_SET_NAME
+    /// set (Python's thread names).
     pub(crate) comm: [u8; COMM_LEN],
     pub(crate) context: Context,
 }
 
-/// A thread's name's room: Linux's TASK_COMM_LEN, 16, less its NUL,
+/// The room for a thread's name: Linux's TASK_COMM_LEN, 16, less the NUL,
 /// which its readers (/proc, PR_GET_NAME) add as they copy it out.
 pub(crate) const COMM_LEN: usize = 15;
 
@@ -189,8 +192,9 @@ pub(crate) struct ChildExit {
 
 /// Linux's ceiling on pid_max (PID_MAX_LIMIT): every tid is below it.
 const PID_MAX: u32 = 4_194_304;
-/// Where tids start again past it: past the first processes', which
-/// live throughout (any value past them works).
+/// Where tids start again once they pass it: past the first processes'
+/// tids, because those processes live throughout (any value past them
+/// works).
 const PID_WRAP: u32 = 300;
 
 /// The next tid no one holds: no live thread, no process (a zombie too),
@@ -210,8 +214,8 @@ fn new_tid(tasks: &mut Tasks) -> u32 {
 }
 
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
-/// copy of the memory (with CLONE_VM, the same) and of the file table,
-/// sharing the open files; a thread, its process's.
+/// copy of the memory (with CLONE_VM, the same memory) and a copy of the
+/// file table, sharing the open files; a thread shares its process's.
 pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Result<u64> {
     if let Some(child) = wait::vfork_answered() {
         return Ok(child);
@@ -237,8 +241,9 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if has(not_here) {
         return Err(missing!(EINVAL, "clone flags {:#x}", flags as u32 & not_here));
     }
-    // clone3's (glibc's posix_spawn): the handlers as exec leaves them; a
-    // thread's are its process's, so Linux refuses it one.
+    // clone3's flag (glibc's posix_spawn uses it): the child's handlers are
+    // reset as exec leaves them. A thread's handlers are its process's, so
+    // Linux refuses the flag for a thread.
     let clear = flags & CLONE_CLEAR_SIGHAND != 0;
     if clear && has(CLONE_THREAD) {
         return Err(EINVAL);
@@ -251,8 +256,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if !has(CLONE_THREAD) && exit_signal != SIGCHLD {
         missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
     }
-    // Before any borrow of the task table: forking the space reaches it
-    // (`mm::mm`).
+    // Done before any borrow of the task table, because forking the space
+    // reaches the table (`mm::mm`).
     let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = new_tid(tasks);
@@ -305,8 +310,9 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         None => tasks.threads.push(t),
     }
     sched::make_runnable(slot);
-    // After the table's last borrow: a fault writing the program enters it.
-    // At a bad address, not written, the child made anyway, as on Linux.
+    // After the table's last borrow, because a fault while writing to the
+    // program's memory enters the table. At a bad address the tid isn't written,
+    // and the child is made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
         user::write_if_mapped(ptid, &tid);
     }
@@ -314,17 +320,18 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
 }
 
 /// clone3 (glibc's pthread_create and posix_spawn call it first): clone's
-/// arguments in a struct clone_args, the stack a range, and one flag
-/// more, CLONE_CLEAR_SIGHAND. A child's tid asked for (`set_tid`) and a
-/// cgroup aren't there; the exit signal goes to clone with the flags.
+/// arguments in a struct clone_args, with the stack given as a range, and
+/// one more flag, CLONE_CLEAR_SIGHAND. Asking for a child's tid
+/// (`set_tid`) or a cgroup isn't supported; the exit signal is passed to
+/// clone with the flags.
 pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     // glibc's size, the whole struct; Linux takes an older, smaller one too
     // (but none under 64 bytes).
     if size != size_of::<clone_args>() as u64 {
         return Err(missing!(EINVAL, "clone3 of {size} bytes"));
     }
-    // Before the args are read: the vfork child, in the same memory, may
-    // have changed them.
+    // Done before the args are read, because the vfork child, in the same
+    // memory, may have changed them.
     if let Some(child) = wait::vfork_answered() {
         return Ok(child);
     }
@@ -350,9 +357,9 @@ pub fn exit(code: u64) -> Result<u64> {
         // Its joiner waits on that futex; nothing else waits for it.
     }
     wait::exit(me);
-    // Its vfork parent must not wait for good once the thread clone made
-    // is gone, though its process lives on (a first thread leaving before
-    // the others) or never was its own (a CLONE_THREAD one).
+    // Its vfork parent must not wait forever once the thread that clone
+    // made is gone, even if its process lives on (a first thread leaving
+    // before the others) or was never its own (a CLONE_THREAD one).
     wake_some(Key::Vfork(me.tid), 1, Wake::Sync);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
@@ -397,7 +404,8 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
 /// its close-on-exec fds close, its handlers are reset, and the old
 /// program's thread state goes with it; its vfork parent may go on.
 pub fn begin_new_exec() {
-    // First: an fd's `Drop` takes the process, so before `t` and `p` are.
+    // First, because an fd's `Drop` takes the process, so it must come
+    // before `t` and `p` are taken.
     fd::close_on_exec();
     let t = current();
     let p = process();
@@ -431,9 +439,9 @@ pub(crate) fn code_of(status: u32) -> u32 {
     }
 }
 
-/// The current process ends, all its threads, with wait `status`: an exit
-/// code, or the signal that killed it. When pid 1 ends, the VM does
-/// (`code_of` its status).
+/// End the current process, all its threads, with wait `status`: an exit
+/// code, or the signal that killed it. When pid 1 ends, the VM ends too
+/// (with `code_of` its status).
 pub(crate) fn end_process(status: u32) -> Result<u64> {
     user::put_back(0); // what a syscall absorbed, before its space goes
     let pid = process().pid;
@@ -442,7 +450,8 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     }
     time::set_alarm(pid, 0);
     threads_of(pid).for_each(wait::exit); // their waits stale
-    // Off its page tables first: the last to let go of its space frees them.
+    // Leave its page tables first, because the last to let go of its space
+    // frees them.
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
     // Its fds close first, while it is still live: an fd's `Drop` takes
     // the process (`process()`), so `p` is taken again after.
@@ -470,9 +479,9 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     Ok(0)
 }
 
-/// A child that has ended (`pid`; any if -1; any in this process's group
-/// if 0, in group -`pid` if less), reaped unless WNOWAIT; None if WNOHANG
-/// finds none.
+/// A child that has ended: child `pid`, any child if -1, any in this
+/// process's group if 0, or any in group -`pid` if less. It is reaped
+/// unless WNOWAIT; None if WNOHANG finds none.
 pub(crate) fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
     let (me, my_group) = (process().pid, process().pgid);
     let table = &mut TASKS.get().processes;
@@ -550,9 +559,9 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// setsid: a new session, and group, led by this process, without a
-/// controlling terminal (one session is kept, so only those change); a
-/// group's leader can't, as Linux's.
+/// setsid: a new session and group, led by this process, with no
+/// controlling terminal. (Only one session is kept, so only the group and
+/// the terminal change.) A group's leader can't call it, as on Linux.
 pub fn setsid() -> Result<u64> {
     if process().pgid == process().pid {
         return Err(EPERM);
@@ -565,9 +574,9 @@ pub fn setsid() -> Result<u64> {
 // ## Limits, usage, and settings
 
 /// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 524,288
-/// files hard, the rest unlimited; only the soft limit on files (at first
-/// Docker's 1,024) can be changed, up to the hard (past it, EPERM); a
-/// change to another is dropped, logged as missing.
+/// files as the hard limit, and the rest unlimited. Only the soft limit on
+/// files (at first Docker's 1,024) can be changed, up to the hard one (past
+/// it, EPERM); a change to another limit is dropped and logged as missing.
 pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
@@ -641,8 +650,8 @@ pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
         ARCH_SET_GS => &mut arch.gs_base,
         _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
     };
-    // Past the program's half, as Linux refuses it: a non-canonical base
-    // would fault our wrmsr.
+    // Refused past the program's half, as Linux does, because a
+    // non-canonical base would fault our wrmsr.
     if addr >= mm::TASK_SIZE_MAX {
         return Err(EPERM);
     }
@@ -651,15 +660,16 @@ pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
-/// (a raw socket is missing), effective and permitted, and the bounding
-/// set (/proc/<pid>/status's CapBnd).
+/// The capabilities of a container's root: Docker's defaults except
+/// CAP_NET_RAW (raw sockets are missing). They are the effective and
+/// permitted sets, and the bounding set (/proc/<pid>/status's CapBnd).
 pub const CAPABILITIES: u32 = 0xa80405fb;
 
-/// capget: libcap's (iputils' ping asks before its ping socket), version
-/// 3's, two words a set; another version is EINVAL, the header then saying
-/// version 3 (with no data, 0: libcap asks the version so). Every process
-/// has the same.
+/// capget, in libcap's version 3 format, two words a set (iputils' ping
+/// asks before opening its ping socket). Another version is EINVAL, with
+/// the header set to version 3; with no data it is 0 instead, because
+/// libcap asks for the version this way. Every process has the same
+/// capabilities.
 pub fn capget(header: u64, data: u64) -> Result<u64> {
     let version: u32 = user::read_struct(header)?;
     if version != _LINUX_CAPABILITY_VERSION_3 {

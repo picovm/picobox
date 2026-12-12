@@ -8,25 +8,29 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::{cell::Cell, ptr};
 use picobox_abi::{HEAP as ROOM, MEMORY_MAX};
 
-/// Each allocation comes from a free list for its size class (`CLASSES`),
-/// else is a new block: one of up to a page is cut from a page of its
-/// class's own, a larger one is whole pages; both the next of the room
-/// (`top`), never given back, a freed block staying on its class's list.
+/// Each allocation comes from the free list for its size class
+/// (`CLASSES`), or else is a new block. A new block of up to a page is cut
+/// from a page of its class's own, and a larger one is whole pages; both
+/// come from the room's next unused bytes (`top`), which are never given
+/// back. A freed block stays on its class's list.
 struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
     free: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
-    /// Each class's page being cut, as needed (threading a fresh page's
-    /// blocks into the free list at once cost startup 3.3%): its next
-    /// block, page-aligned (null at first) once the page is all cut: the
-    /// page is aligned (`fresh`) and its blocks a power of two up to it.
+    /// For each small class, the next block to cut from the page it is
+    /// cutting up. Blocks are cut one at a time as they are needed;
+    /// threading a fresh page's blocks onto the free list all at once cost
+    /// startup 3.3%. A page-aligned pointer (null at first) means the page
+    /// is all cut and the next block needs a fresh page: pages are aligned
+    /// (`fresh`) and block sizes are powers of two up to a page, so the
+    /// last block ends exactly on the page's end.
     cutting: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// The room's first byte never handed out (a physical address).
     top: Cell<u64> = Cell::new(ROOM.0),
 }
 
-/// Size classes: powers of two from SMALLEST, up to all the memory the
-/// kernel maps. The first SMALL, up to a page, are cut from a page; every
-/// block is aligned to its size.
+/// Size classes: powers of two from SMALLEST up to all the memory the
+/// kernel maps. The first SMALL classes, up to a page, are cut from a page.
+/// Every block is aligned to its size.
 const SMALLEST: usize = 16;
 const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
@@ -34,8 +38,8 @@ const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as 
 #[global_allocator]
 static HEAP: OneCpu<KernelHeap> = OneCpu(KernelHeap { .. });
 
-/// The bytes of the heap's room handed out, its free blocks among them:
-/// /proc/meminfo's Slab, as the heap is outside RAM (`MemFree`).
+/// The bytes of the heap's room handed out, counting its free blocks. This
+/// is /proc/meminfo's Slab, because the heap is outside RAM (`MemFree`).
 pub fn used() -> u64 {
     HEAP.top.get() - ROOM.0
 }
@@ -45,11 +49,11 @@ pub fn left() -> u64 {
     ROOM.1 - HEAP.top.get()
 }
 
-// SAFETY: a block is at least its layout's size and aligned to it (a
-// class's size is a power of two at least both, and every block is aligned
-// to its class's size), and no block is handed out twice before it is
+// SAFETY: a block is at least its layout's size and aligned to it, because
+// a class's size is a power of two at least both, and every block is
+// aligned to its class's size. No block is handed out twice before it is
 // freed: a free list's blocks came back through `dealloc`, a fresh page's
-// are cut once each, and the room's are handed out once each.
+// blocks are cut once each, and the room's bytes are handed out once each.
 unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let class = class(layout);
@@ -89,10 +93,10 @@ fn class(layout: Layout) -> usize {
 
 impl KernelHeap {
     /// `size` bytes (a power of two) of the room never handed out, aligned
-    /// to `size`; the run ends once the room is used up. Apart from
-    /// `alloc`, which is inlined at every allocation (inlined too, it made
-    /// fork +0.12%; `alloc` itself out of line, rm conda +1.63% and
-    /// startup +1.16%).
+    /// to `size`; the run ends once the room is used up. This is kept apart
+    /// from `alloc`, which is inlined at every allocation: inlining this too
+    /// made fork +0.12%, and putting `alloc` itself out of line made rm
+    /// conda +1.63% and startup +1.16%.
     #[inline(never)]
     fn fresh(&self, size: u64) -> *mut u8 {
         let block = self.top.get().next_multiple_of(size);

@@ -1,9 +1,10 @@
-//! A tiny guest "OS": runs Linux programs from the file system image in
-//! user mode (static or dynamically linked; processes and threads), and
-//! implements their syscalls. The CPU's own code is in arch.rs (its setup;
-//! entry, traps, entering user mode; the VMM enters `_start` there), and
-//! paging.rs. The kernel boots our init, a file of our layer, as pid 1;
-//! the VMM's boot information (see picobox-abi) gives what init runs.
+//! A tiny guest "OS": it runs Linux programs from the file system image in
+//! user mode (static or dynamically linked, as processes and threads), and
+//! implements their syscalls. The CPU-specific code is in arch.rs (CPU
+//! setup, the entry points and traps, and entering user mode; the VMM
+//! enters `_start` there) and paging.rs. The kernel boots our init, a file
+//! of our layer, as pid 1; the VMM's boot information (see picobox-abi)
+//! says what init runs.
 //!
 //! Sections, in order:
 //! - What every file shares: `Unchecked`, `Result`.
@@ -25,7 +26,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
-// First: its macros, `log!` and `missing!`, are in scope only below it.
+// Declared first, because its macros, `log!` and `missing!`, are in scope
+// only below the declaration.
 #[macro_use]
 mod hypercall;
 
@@ -57,17 +59,19 @@ use picobox_abi::*;
 
 // ## What every file shares
 
-/// One of the kernel's two kinds of static, each meaning one thing: state
-/// read and written through `&` alone, `Cell`s or a struct of them, safe
-/// with no rule to keep (an `Unchecked` field in such a struct keeps
-/// `Unchecked`'s). The other kind is `Unchecked`.
-/// Transparent, so a static's address is its `T`'s: the host's trace reads
-/// `CLOCK` there (picobox-host/src/profile.rs).
+/// One of the kernel's two kinds of static, each meaning one thing. This
+/// one holds state that is read and written through `&` alone (`Cell`s, or
+/// a struct of them), so it is safe with no rule to keep; an `Unchecked`
+/// field in such a struct still keeps `Unchecked`'s rule. The other kind is
+/// `Unchecked`.
+/// It is transparent, so a static's address is its `T`'s address: the
+/// host's trace reads `CLOCK` there (picobox-host/src/profile.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 
-// SAFETY: one CPU, no preemption, no interrupts: no two threads ever
-// reach a static at once. (`Unchecked` is `Sync` through its `OneCpu`.)
+// SAFETY: there is one CPU, with no preemption and no interrupts, so no two
+// threads ever reach a static at once. (`Unchecked` is `Sync` through its
+// `OneCpu`.)
 unsafe impl<T> Sync for OneCpu<T> {}
 
 impl<T> core::ops::Deref for OneCpu<T> {
@@ -77,19 +81,20 @@ impl<T> core::ops::Deref for OneCpu<T> {
     }
 }
 
-/// The other of the kernel's two kinds of static (the first is `OneCpu`):
-/// the containers, whose `get` hands out `&mut` on the rule below; and
-/// what is shared behind an `Rc`, a process (by its threads) and its space
-/// (by vfork children). Safe to hand out as
-/// `&mut`: one CPU and no preemption, so nothing else runs while a syscall
-/// uses it, and callers don't hold it across calls that change what they
-/// use: no `&mut` from `get` is held across a call that may `get` it
-/// again. Every `Unchecked::get` relies on this. Not a `RefCell`:
-/// a page fault while a syscall writes to the program takes the space the
-/// syscall may hold (`mincore`), which a `RefCell` would refuse.
+/// The other of the kernel's two kinds of static (the first is `OneCpu`).
+/// It holds the containers, whose `get` hands out `&mut` under the rule
+/// below, and what is shared behind an `Rc`: a process (shared by its
+/// threads) and its address space (shared with vfork children). Handing
+/// out `&mut` is safe because there is one CPU and no preemption, so
+/// nothing else runs while a syscall uses it, and callers don't hold it
+/// across calls that change what they use: no `&mut` from `get` is held
+/// across a call that may `get` it again. Every `Unchecked::get` relies on
+/// this. It is not a `RefCell`, because a page fault taken while a syscall
+/// writes to the program needs the space the syscall may hold (`mincore`),
+/// which a `RefCell` would refuse.
 /// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
-/// Transparent, so a static's address is its `T`'s: the host's trace
-/// reads `TASKS` there (picobox-host/src/profile.rs).
+/// It is transparent, so a static's address is its `T`'s address: the
+/// host's trace reads `TASKS` there (picobox-host/src/profile.rs).
 #[repr(transparent)]
 pub struct Unchecked<T>(OneCpu<core::cell::UnsafeCell<T>>);
 
@@ -120,7 +125,7 @@ extern "C" fn kmain() -> ! {
     // The first hypercall writes over the boot block, so CONTROL's first
     // bytes are copied out now; the heap needs only the direct map.
     let control = control.to_vec();
-    // Set only after the copy: a log line is a hypercall.
+    // Set only after the copy, because a log line is a hypercall.
     hypercall::CALLS.logging.set(boot.console != 0);
     frame::init(boot.ram);
     // SAFETY: the image's metadata is at META, whole, and never written
@@ -132,7 +137,7 @@ extern "C" fn kmain() -> ! {
     // After fs::init: fd::init opens the root (`fs::tree_root`).
     task::init(fd::init());
 
-    // Our init, pid 1, with no arguments: what to run is CONTROL's.
+    // Our init, pid 1, takes no arguments: CONTROL says what to run.
     let argv = alloc::vec![INIT.to_vec()];
     let loaded = exec::exec(INIT, argv, Vec::new()).expect("pbox-init missing or not executable");
     let (entry, sp) = loaded.expect("pbox-init's segments don't fit the address space");
@@ -140,9 +145,9 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
-/// had a fault absorbed (`user::absorb`), `user::absorbing` undoes it as the
-/// syscall returns (done, about to wait, or its process ended), before
-/// anything else runs, and the syscall fails, EFAULT.
+/// had a fault absorbed (`user::absorb`), `user::absorbing` undoes it as
+/// the syscall returns (when it is done, about to wait, or its process has
+/// ended), before anything else runs, and the syscall fails with EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
     let ret = user::absorbing(regs.rax, || syscall(regs));
     sched::syscall_done(regs, ret);
@@ -190,14 +195,15 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getppid => Ok(task::process().ppid as u64),
         __NR_getpgid => task::getpgid(a0),
         __NR_getpgrp => task::getpgid(0),
-        // One session is kept (see setsid): its group stands in.
+        // Only one session is kept (see setsid), so the process group stands
+        // in for it.
         __NR_getsid => task::getpgid(a0),
         __NR_setpgid => task::setpgid(a0, a1),
         __NR_setsid => task::setsid(),
         __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-        // checks read its failure as a debugger. Tracing another process
-        // isn't supported.
+        // checks take its failure to mean a debugger. Tracing another
+        // process isn't supported.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
         __NR_ptrace => Err(missing!(EPERM, "ptrace {a0}")),
         __NR_rseq => Err(missing!(ENOSYS, "rseq")), // glibc copes
@@ -268,8 +274,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_pwrite64 => file::write(a0, a1, a2, Some(file::offset(a3)?)),
         __NR_preadv => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read),
         __NR_pwritev => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write),
-        // With no flags and an offset (not -1, the file's position: none
-        // needed it yet, so it is logged below), as preadv and pwritev.
+        // With no flags and an explicit offset, these work as preadv and
+        // pwritev. An offset of -1 (use the file's position) hasn't been
+        // needed yet, so it is logged below.
         __NR_preadv2 | __NR_pwritev2 if a5 == 0 && a3 as i64 >= 0 => {
             let io = if nr == __NR_preadv2 { file::read } else { file::write };
             file::vectored(a0, a1, a2, Some(a3), io)
@@ -293,11 +300,12 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_stat => file::newfstatat(CWD, a0, a1, 0),
         __NR_lstat => file::newfstatat(CWD, a0, a1, AT_SYMLINK_NOFOLLOW as u64),
         __NR_statx => file::statx(a0, a1, a2, a4),
-        // The one answer, of a path or an fd that is there.
+        // There is one answer for every file system; the path or fd only
+        // has to exist.
         __NR_statfs => fs::found_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::get(a0).and_then(|_| file::statfs(a1)),
-        // Its flags are ignored: AT_EACCESS changes nothing (no ids are
-        // checked; glibc's eaccess asks for it), the others are logged.
+        // Its flags are ignored. AT_EACCESS changes nothing, because no ids
+        // are checked (glibc's eaccess asks for it); the others are logged.
         __NR_faccessat2 if a3 & !(AT_EACCESS as u64) != 0 => {
             missing!("faccessat2's flags {a3:#x}");
             file::faccessat(a0, a1, a2)
@@ -335,8 +343,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
         | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr => Err(EOPNOTSUPP),
         __NR_close => fd::close(a0),
-        // Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there. Its arguments
-        // are ints, their registers' upper halves ignored.
+        // Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't supported. Its
+        // arguments are ints, so their registers' upper halves are ignored.
         __NR_close_range if a2 as u32 != 0 => Err(missing!(EINVAL, "close_range's flags")),
         __NR_close_range => {
             fd::close_range(a0 as u32, a1 as u32);
@@ -429,14 +437,14 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     let cr2: u64;
     // SAFETY: reads a register (the faulting address), no memory.
     unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2) };
-    // One `page_fault` refuses during a syscall (the kernel's, as no program
-    // code runs then) or `user::on_its_own`, in the program's half, is
-    // absorbed (`user::absorb`).
+    // A fault in the program's half that `page_fault` refuses is absorbed
+    // (`user::absorb`) if it came during a syscall (the fault is then the
+    // kernel's, as no program code runs during one) or `user::on_its_own`.
     let write = regs.error & PF_WRITE != 0;
     let paged = (regs.vector == PAGE_FAULT).then(|| mm::page_fault(cr2, write));
-    // RAM can't hold the page: in a syscall, which can't be abandoned half
-    // done, the run ends; else the process is killed below (pid 1's end is
-    // the run's), the log saying why.
+    // RAM can't hold the page. In a syscall, which can't be abandoned half
+    // done, the run ends; otherwise the process is killed below (and pid
+    // 1's end is the run's end), with the log saying why.
     if paged == Some(Err(SIGKILL)) {
         if !regs.in_user_mode() {
             frame::out_of_memory();

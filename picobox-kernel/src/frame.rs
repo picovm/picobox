@@ -52,18 +52,18 @@ const TOP: usize = 1;
 
 /// A 2 MiB page's frames.
 const PAGE_FRAMES: usize = (HUGE_PAGE_SIZE / PAGE) as usize;
-/// What a link names for the bottom's list's own record, the top's next
-/// (`Frames.lists`): past every page's index.
+/// The link that names the bottom end's own list record (`Frames.lists`);
+/// the next value names the top's. It is past every page's index.
 const LIST: u16 = u16::MAX - 1;
-// A page's index, and a frame's place in its page plus one, fit a u16
-// below the lists' (`HugePage`).
+// A page's index, and a frame's place in its page plus one, fit in a u16
+// below the values that name the lists (`HugePage`).
 const _: () = assert!(RAM_MAX / HUGE_PAGE_SIZE < LIST as u64);
 
 /// RAM's frames and their counts, from the boot block (`init`).
 struct Frames {
-    /// The untouched frames, by index: from the bottom's next up to the
-    /// lowest the top has allocated (those from `untouched.end` up are the
-    /// top's).
+    /// The untouched frames, by index: from the bottom end's next frame up
+    /// to the lowest frame the top end has allocated (the frames from
+    /// `untouched.end` up belong to the top).
     untouched: Range<usize> = 0..0,
     /// For each end, the head record of a circular list of the 2 MiB pages
     /// that have a freed frame. Links name these heads as `LIST + end`
@@ -84,30 +84,32 @@ struct Frames {
         HugePage { allocated: 0, head: 0, prev: LIST, next: LIST },
         HugePage { allocated: 0, head: 0, prev: LIST + 1, next: LIST + 1 },
     ],
-    /// Each 2 MiB page's record (abi's `HUGE_PAGES`): its frames allocated
-    /// (`allocated`: 0 once all are freed, or while all are untouched), its
-    /// first freed frame (they are reused last freed first),
-    /// and its place on its end's list of pages.
+    /// Each 2 MiB page's record (abi's `HUGE_PAGES`): how many of its frames
+    /// are allocated (`allocated`: 0 once all are freed, or while all are
+    /// untouched), its first freed frame (freed frames are reused last
+    /// freed first), and its place on its end's list of pages.
     pages: &'static mut [HugePage],
-    /// How many hold each of RAM's frames, less one (`refs`): a file's
-    /// frame counts the file (`fs::Pages`) and each mapping; a new one,
-    /// zero, as the host gave them. At abi's `FRAMES`, one for each of
-    /// RAM's frames: none grows. A freed frame's is its link in its page's
-    /// free list, the next freed frame's place in the page plus one: through
-    /// the counts, which a freed frame doesn't use, not the frames, which
-    /// give-back zeroes. The image's frames have none: never freed,
-    /// their counts were only ever written (`hold`).
+    /// For each of RAM's frames, how many hold it, less one (`refs`). A
+    /// file's frame counts the file (`fs::Pages`) and each mapping; a new
+    /// frame's count is zero, as the host gave it. The counts are at abi's
+    /// `FRAMES`, one for each of RAM's frames, so none grows. A freed
+    /// frame's count is its link in its page's free list instead: the next
+    /// freed frame's place in the page, plus one. The link is kept in the
+    /// counts, which a freed frame doesn't use, rather than in the frames,
+    /// which give-back zeroes. The image's frames have no count: they are
+    /// never freed, so their counts would only ever be written (`hold`).
     frames: &'static mut [u32],
 }
 
-/// RAM's frames and their counts; none until boot's, so every allocation
-/// fails as out of memory.
+/// RAM's frames and their counts. There are none until boot sets them up,
+/// so until then every allocation fails as out of memory.
 static RAM: Unchecked<Frames> = Unchecked::new(Frames { pages: &mut [], frames: &mut [], .. });
 const _: () = assert!(size_of::<u32>() == FRAME_BYTES as usize);
 
 impl Frames {
-    /// A frame freed at `end`, from its list's first page; zeroed if
-    /// `zero`: given back or not, it may hold old data.
+    /// A frame freed at `end`, taken from the first page on its list, and
+    /// zeroed if `zero`, because whether or not it was given back, it may
+    /// hold old data.
     fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
         let page = self.lists[end].next;
         if page >= LIST {
@@ -119,8 +121,8 @@ impl Frames {
         // The link out, and the ref count back to 0 (one holder) for its taker.
         let next = mem::take(&mut self.frames[index]) as u16;
         self.record(page).head = next;
-        // The page stays first: if it had none allocated, neither has any after
-        // it (but where the ends met: `lists`).
+        // The page stays first: if it had no frames allocated, no page after
+        // it has any either (except where the ends met: see `lists`).
         if next == 0 {
             self.unlink(page);
         }
@@ -131,8 +133,8 @@ impl Frames {
         Some(frame)
     }
 
-    /// `frame` freed: to its page's list, and the page to its place on its
-    /// end's as it changes class (`reclass`).
+    /// Free `frame`: put it on its page's list, and move the page to its
+    /// place on its end's list as its class changes (`reclass`).
     fn push(&mut self, frame: u64) {
         let index = ref_index(frame);
         let page = index / PAGE_FRAMES;
@@ -146,13 +148,14 @@ impl Frames {
         }
     }
 
-    /// The page of the frame at `index`, just freed, onto its end's list
-    /// (the top's from the lowest frame the top allocated up), off its
-    /// place first if it was `listed`: first if it has frames allocated, else
-    /// last. A page partly `untouched` joins one only once a frame of it is
-    /// freed. Apart from `push`, which a page's move rarely reaches (fork:
-    /// 9 of 35,000), so that it stays small where it is inlined (with the
-    /// moves in, `release` and `pop` were calls: fork +2.8% guest
+    /// Put the page of the frame at `index`, just freed, onto its end's
+    /// list (the top's list holds pages from the lowest frame the top
+    /// allocated up), first taking it off its place if it was `listed`. It
+    /// goes first if it has frames allocated, else last. A page partly
+    /// `untouched` joins a list only once one of its frames is freed. This
+    /// is kept apart from `push`, which rarely reaches a page's move (fork:
+    /// 9 of 35,000), so that `push` stays small where it is inlined (with
+    /// the moves in, `release` and `pop` were calls: fork +2.8% guest
     /// instructions).
     #[inline(never)]
     fn reclass(&mut self, index: usize, listed: bool) {
@@ -178,8 +181,8 @@ impl Frames {
         self.linked(next).prev = prev;
     }
 
-    /// The record a link names: a page's, or from `LIST` up, an end's
-    /// list's own.
+    /// The record a link names: a page's record, or, for links from `LIST`
+    /// up, an end's own list record.
     fn linked(&mut self, link: u16) -> &mut HugePage {
         match link.checked_sub(LIST) {
             Some(end) => &mut self.lists[end as usize],
@@ -187,11 +190,12 @@ impl Frames {
         }
     }
 
-    /// The record of the 2 MiB page `page`, a page of a frame allocated or
-    /// freed, or on a list. Unchecked, as it is on the paths that allocate
-    /// and free every frame (a checked index cost fork 0.63% and startup
-    /// 0.33% more guest instructions): a frame allocated or freed is RAM's (the
-    /// image's are never freed: `release`), whose pages `pages` covers.
+    /// The record of the 2 MiB page `page`: the page of a frame being
+    /// allocated or freed, or a page on a list. The index is unchecked
+    /// because this is on the paths that allocate and free every frame (a
+    /// checked index cost fork 0.63% and startup 0.33% more guest
+    /// instructions). A frame allocated or freed is RAM's (the image's are
+    /// never freed: `release`), and `pages` covers RAM's pages.
     fn record(&mut self, page: usize) -> &mut HugePage {
         debug_assert!(page < self.pages.len(), "page {page} past RAM");
         // SAFETY: a frame allocated or freed is RAM's (above), as is a page on a
@@ -208,8 +212,8 @@ pub fn init(ram: u64) {
     let huge_pages = (ram / HUGE_PAGE_SIZE) as usize;
     // Whole 2 MiB pages, as the host gives them, each with its record.
     let frame_count = huge_pages * PAGE_FRAMES;
-    // At fixed places with room for the limits; the host backs only the
-    // pages that fill.
+    // The tables are at fixed places with room for the limits; the host
+    // backs only the pages that get filled.
     // SAFETY: each table within its room in abi's layout, the kernel's
     // alone below RAM; the rooms are disjoint, aligned, each made once, at
     // boot; zeros (as the host gave them) are values.
@@ -243,9 +247,10 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
     unsafe { slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
 }
 
-/// RAM a file or program can have: untouched, and freed. Summed from the
-/// pages' records, not counted as frames come and go: only meminfo and
-/// sysinfo ask it, never a frame allocated or a file written.
+/// The RAM a file or program can still have: untouched frames and freed
+/// ones. It is summed from the pages' records rather than counted as
+/// frames come and go, because only meminfo and sysinfo ask for it, never
+/// the paths that allocate a frame or write a file.
 pub fn free_bytes() -> u64 {
     let Frames { pages, frames, .. } = RAM.get();
     let allocated: usize = pages.iter().map(|page| page.allocated as usize).sum();
@@ -263,17 +268,18 @@ pub fn alloc(pool: Pool, zero: bool) -> u64 {
 /// once RAM is all used.
 pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
     let end = if pool == Pool::Program { TOP } else { BOTTOM };
-    // Its ref count is 0 (one holder) either way: never written, or its
-    // link set back as it is allocated.
+    // Its ref count is 0 (one holder) either way: an untouched frame's was
+    // never written, and a freed frame's link is set back to 0 as it is
+    // allocated.
     let frame = RAM.get().pop(end, zero).or_else(|| fresh(end, zero))?;
     RAM.get().record(ref_index(frame) / PAGE_FRAMES).allocated += 1;
     Some(frame)
 }
 
-/// None freed at `end`: an untouched one, so still zero, as the host
-/// gave it, from `end`, else (the ends met) one freed at the other end.
-/// Apart from `try_alloc`, so that the common case stays small where it is
-/// inlined.
+/// For when no frame is freed at `end`: an untouched frame from `end`,
+/// still zero as the host gave it, or else (once the ends have met) one
+/// freed at the other end. This is kept apart from `try_alloc` so that the
+/// common case stays small where it is inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> Option<u64> {
     let frames = RAM.get();
@@ -291,35 +297,35 @@ pub fn hold(frame: u64) {
     }
 }
 
-/// Whether a write must copy `frame` first (a shared mapping's never is):
-/// an image frame always, the image holding it.
+/// Whether a write must copy `frame` first (a shared mapping's frame is
+/// never copied). An image frame always must, because the image holds it.
 pub fn has_other_holders(frame: u64) -> bool {
     in_image(frame) || *refs(frame) > 0
 }
 
-/// One holder of `frame` fewer; the last frees it (never the image's).
-/// Inlined where it is called, unmapping a page at a time: as a call,
-/// fork +0.10% guest instructions (and with `try_alloc` out of line too,
-/// fork +2.04%).
+/// Drop one holder of `frame`; the last holder frees it (never an image
+/// frame). It is inlined where it is called, which unmaps a page at a time:
+/// as a call, it made fork +0.10% guest instructions (and with `try_alloc`
+/// out of line too, fork +2.04%).
 #[inline(always)]
 pub fn release(frame: u64) {
     if in_image(frame) {
         return;
     }
     let count = refs(frame);
-    // Subtract in place, then branch on the wrap (its page's free list's
-    // link takes the count's place, set back to 0 as it is allocated): testing for
-    // 0 first, or `overflowing_sub`, compiles to a load, test, branch, and
-    // store where this is one subtract and branch (fork +0.56% guest
-    // instructions).
+    // Subtract in place, then branch on the wrap. (Once the frame is freed,
+    // the count's place holds its link in its page's free list, set back to
+    // 0 as it is allocated.) Testing for 0 first, or `overflowing_sub`,
+    // compiles to a load, test, branch, and store, where this is one
+    // subtract and branch (fork +0.56% guest instructions).
     *count = count.wrapping_sub(1);
     if *count == u32::MAX {
         RAM.get().push(frame);
     }
 }
 
-/// RAM's `frame`'s reference count, less one: by its place past RAM's
-/// start (abi's `FRAMES`).
+/// The reference count, less one, of `frame` in RAM, found by the frame's
+/// place past RAM's start (abi's `FRAMES`).
 fn refs(frame: u64) -> &'static mut u32 {
     &mut RAM.get().frames[ref_index(frame)]
 }
@@ -329,13 +335,14 @@ fn ref_index(frame: u64) -> usize {
     ((frame - RAM_START) / PAGE) as usize
 }
 
-/// RAM is all used, by the kernel (page tables made outside a fault:
-/// fork's, exec's, mremap's) or in kernel mode (a syscall's copy, which
-/// can't be abandoned half done); or the heap's room is (`heap.rs`): the
-/// run ends, killed (137, as Docker's OOM killer), not a panic. A
-/// process's own page fault, pid 1's too, ends that process instead
-/// (`mm::page_frame`). RAM's limit is the VM's: a harness that needs more
-/// raises `-m`.
+/// RAM is all used, either by the kernel (page tables made outside a
+/// fault: fork's, exec's, mremap's) or in kernel mode (a syscall's copy,
+/// which can't be abandoned half done); or the heap's room is all used
+/// (`heap.rs`).
+/// The run ends, killed (137, as by Docker's OOM killer) rather than with
+/// a panic. A process's own page fault, pid 1's too, ends that process
+/// instead (`mm::page_frame`). RAM's limit is the VM's, so a harness that
+/// needs more raises `-m`.
 pub fn out_of_memory() -> ! {
     log!("out of memory: the run ends, killed");
     crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)

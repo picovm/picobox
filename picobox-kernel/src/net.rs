@@ -31,34 +31,37 @@ use picobox_abi::{FAMILY_LEN, is_own_addr};
 
 // ## Channels
 
-/// The channels dialed, and CONTROL, by number (dense: `dial` takes the
-/// lowest free; None a free one): a POLL lists those asked
-/// about in this order, each once, however many threads (or a poll's fds)
-/// await it, so it never outgrows the request area. One POLL for all a poll's
-/// channels (or all the blocked threads'), each socket's `ready` taking
-/// its response: a POLL is a VM exit, and one per socket was most of what
-/// idle Chromes' VM did (their epoll_waits retried over ten sockets each).
+/// The channels dialed, and CONTROL, by number. They are dense: `dial`
+/// takes the lowest free number, and None marks a free one. A POLL lists
+/// the channels asked about in this order, each once however many threads
+/// (or a poll's fds) await it, so it never outgrows the request area. One
+/// POLL serves all a poll's channels (or all the blocked threads'), and
+/// each socket's `ready` takes its response, because a POLL is a VM exit,
+/// and one per socket was most of what idle Chromes' VM did (their
+/// epoll_waits retried over ten sockets each).
 static CHANNELS: Unchecked<Vec<Option<Readiness>>> = Unchecked::new(Vec::new());
 
-/// The host channels' edges so far, all of them: each edge's number. A
-/// socket's next channel (a connect after a refusal, a datagram's lost
-/// one dialed again) never repeats a number its EPOLLET entry saw, as a
-/// count per channel from 0 did, taking the new channel's edge for none.
+/// The count of all host channels' edges so far, which numbers each edge.
+/// Because the count is shared, a socket's next channel (a connect after a
+/// refusal, a datagram's lost one dialed again) never repeats a number its
+/// EPOLLET entry saw. A count per channel from 0 would repeat one, and the
+/// entry would take the new channel's edge for no edge.
 static EDGES: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
-/// A channel's readiness, as the POLLs found it: what the next one asks,
-/// what the last one that asked of it found. What each poller asked lives with it (its
-/// `Await`, its fd's events).
+/// A channel's readiness, as the POLLs found it: what the next POLL asks
+/// of it, and what the last POLL that asked of it found. What each poller
+/// asked lives with that poller (its `Await`, its fd's events).
 #[derive(Default)]
 struct Readiness {
-    /// Its last edge's number (POLL's EDGE; `EDGES`), for EPOLLET: an
-    /// edge on a channel ready already is new bytes (or room), which no
-    /// change of what it is ready for shows.
+    /// Its last edge's number (POLL's EDGE; `EDGES`), for EPOLLET. An edge
+    /// on a channel that is ready already means new bytes (or room), which
+    /// no change in what it is ready for would show.
     edge: u64,
-    /// The VMM no longer knows it (a branch's copy of one): its reset's
-    /// EDGE was its last edge. Every POLL's response after that awaits its
-    /// EDGE says EDGE for it, which leaves `edge` as it is, so an EPOLLET entry sees the
-    /// reset once; `poll_host` leaves it out.
+    /// The VMM no longer knows the channel (it is a branch's copy of one),
+    /// and the EDGE of its reset was its last edge. After that, every POLL
+    /// that awaits its EDGE gets EDGE for it, which leaves `edge` as it is,
+    /// so an EPOLLET entry sees the reset only once; `poll_host` leaves the
+    /// channel out.
     gone: bool,
     /// The events the next POLL awaits of it, every waiter's together (0:
     /// the next POLL doesn't ask of it).
@@ -75,9 +78,10 @@ pub struct HostChannel {
     error: Cell<Option<u32>>,
 }
 
-/// What came on CONTROL and isn't read yet: first its first message, the
-/// boot block's; then each RECV's, up to `MAX_RECV`, so init's reads of a
-/// message's head and then its payload are no RECV each (17 µs a RECV).
+/// What came on CONTROL and isn't read yet: first its first message, from
+/// the boot block; then what each RECV brought, up to `MAX_RECV`, so that
+/// init's reads of a message's head and then its payload don't each need
+/// a RECV (17 µs a RECV).
 static AHEAD: Unchecked<VecDeque<u8>> = Unchecked::new(VecDeque::new());
 
 /// CONTROL's channel, which its reader awaits as a socket's, its first
@@ -87,8 +91,9 @@ pub fn init(first: Vec<u8>) {
     *AHEAD.get() = first.into();
 }
 
-/// A read of CONTROL into `out`: what is ahead, else what the host gives;
-/// with nothing yet, awaited as a host socket's read (EAGAIN, or a wait).
+/// Read CONTROL into `out`: what is ahead, or else what the host gives.
+/// With nothing yet, it is awaited as a host socket's read is (EAGAIN, or
+/// a wait).
 pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
     let ahead = AHEAD.get();
     // No bytes asked: 0 at once, as Linux's, not a wait for input.
@@ -96,8 +101,8 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         return Ok(0);
     }
     if ahead.is_empty() {
-        // The last POLL's POLLIN is taken, whatever this RECV brings:
-        // readable again once bytes are ahead or a POLL says so.
+        // The last POLL's POLLIN is used up, whatever this RECV brings;
+        // CONTROL is readable again once bytes are ahead or a POLL says so.
         readiness(Channel::CONTROL).ready &= !POLLIN;
         let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
         let (n, data) = hypercall::call(&recv);
@@ -130,12 +135,12 @@ fn readiness(id: Channel) -> &'static mut Readiness {
 }
 
 impl HostChannel {
-    /// A connection the host's listener on this channel accepted, on a new
-    /// channel, and its peer; EAGAIN (awaiting one) if none waits.
-    /// With no channel free for it (`new_channel` logs it), it is dropped,
-    /// ENFILE, as one with no fd for it is (`socket::accept4`): left
-    /// queued, the listener would be readable again at once, and a
-    /// server's poll loop spin.
+    /// A connection that the host's listener on this channel accepted, on
+    /// a new channel, and its peer; EAGAIN (awaiting one) if none waits.
+    /// With no channel free for it (`new_channel` logs it), the connection
+    /// is dropped with ENFILE, as one with no fd for it is
+    /// (`socket::accept4`), because if it were left queued, the listener
+    /// would be readable again at once and a server's poll loop would spin.
     pub fn accept(&self) -> Result<(HostChannel, SocketAddr)> {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
@@ -176,17 +181,18 @@ impl Drop for HostChannel {
 }
 
 /// Dial on a new channel, the lowest free one, as `call` asks (a stream's
-/// connect goes on); an error dials nothing. No more, CONTROL's among them,
-/// than one POLL carries (`MAX_CHANNELS`): one past them could never be waited
-/// on (CONTROL's reader awaits CONTROL beside them). Refused as a connect is
-/// when Linux's local ports run out.
+/// connect goes on); an error dials nothing. There are no more channels,
+/// CONTROL's among them, than one POLL carries (`MAX_CHANNELS`), because
+/// one past them could never be waited on (CONTROL's reader awaits CONTROL
+/// beside them). Past that, the dial is refused as a connect is when
+/// Linux's local ports run out.
 fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
 
-/// The first channel past those dialed (CONTROL's is one of a POLL's
-/// places): never waited on, so an accept with none free takes its
-/// connection here only to drop it.
+/// The first channel past those dialed (CONTROL takes one of a POLL's
+/// places). It is never waited on, so an accept with no channel free takes
+/// its connection here only to drop it.
 const PAST_DIALED: u32 = FIRST_DIALED + MAX_CHANNELS as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
@@ -214,13 +220,14 @@ pub enum Dialed {
     /// A stream before its connect.
     Unconnected,
     /// A stream's connect whose outcome the program hasn't had yet (a poll
-    /// finding it `established`, connect again, or SO_ERROR tells it): not
-    /// connected, though the host's may be, its bytes coming already.
+    /// finding it `established`, connect again, or SO_ERROR tells it). It is
+    /// not connected, though the host's socket may be, with its bytes coming
+    /// already.
     Connecting(HostChannel, SocketAddr),
     Connected(HostChannel, SocketAddr),
-    /// A stream whose connect failed, and the program told: no peer, its
-    /// channel the host's socket still (a receive, send, or poll asks it)
-    /// until a connect again dials anew.
+    /// A stream whose connect failed, with the program told. It has no
+    /// peer; its channel is still the host's socket (a receive, send, or
+    /// poll asks it) until another connect dials anew.
     Failed(HostChannel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
@@ -235,11 +242,11 @@ pub enum Dialed {
     },
 }
 
-/// A guest's TCP listener on the host's loopback too, at `port`: its
-/// channel, or none if the host can't listen there (a port the host has
-/// taken, logged), the listener then the guest's alone; none, unlogged,
-/// for a VM whose listeners are its own (EACCES: `--no-publish`); EMFILE
-/// past the VMM's most listeners.
+/// Put a guest's TCP listener on the host's loopback too, at `port`.
+/// Returns its channel, or none if the host can't listen there (a port the
+/// host has taken, which is logged), and the listener is then the guest's
+/// alone. It is also none, unlogged, for a VM whose listeners are its own
+/// (EACCES: `--no-publish`); EMFILE past the VMM's most listeners.
 pub fn listen(port: u16) -> Result<Option<HostChannel>> {
     match dial(|channel| Hypercall::Listen { channel, port }) {
         Ok(listener) => Ok(Some(listener)),
@@ -285,11 +292,11 @@ impl Dialed {
     }
 
     /// A stream's connect goes on in the background: a non-blocking one's
-    /// poll says when it is done, SO_ERROR how (requests' connect
-    /// timeouts wait so); a blocking one waits for it. A datagram socket's
-    /// names the peer, for sends without an address: a UDP one's host
-    /// socket connects to it at its first send's DIAL, or now, dialed
-    /// again, if it has its channel; a ping socket's never does.
+    /// poll says when it is done, and SO_ERROR how (requests' connect
+    /// timeouts wait this way); a blocking one waits for it. A datagram
+    /// socket's connect names the peer for sends without an address: a UDP
+    /// socket's host socket connects to it at its first send's DIAL, or now,
+    /// dialed again, if it has its channel; a ping socket's never does.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
             Dialed::Datagram { channel, peer, ping } => {
@@ -320,10 +327,10 @@ impl Dialed {
     }
 
     /// How a connect that went on is going: done, going on, or failed (and
-    /// then not connected): done if a POLL found it `established`, reset
-    /// if a POLL found it gone (POLLNVAL: a branch's copy's, where a DIAL
-    /// would dial anew), else the host asks again (a DIAL on its channel),
-    /// as Linux's repeated connect answers it.
+    /// then not connected). It is done if a POLL found it `established`,
+    /// reset if a POLL found it gone (POLLNVAL: a branch's copy's, where a
+    /// DIAL would dial anew), and otherwise the host is asked again (a DIAL
+    /// on its channel), as Linux's repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
         let phase = core::mem::replace(self, Dialed::Unconnected);
         let Dialed::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
@@ -346,12 +353,12 @@ impl Dialed {
         result
     }
 
-    /// A receive (see `socket::recv`): a datagram and its sender, or a
-    /// stream's bytes, all there are, up to `out`, as Linux's:
-    /// edge-triggered readers (tokio) take a short read as drained, so the
-    /// VMM's per-call limit mustn't cut it short. `got` bytes are in `out`
-    /// already (`socket::recvmsg`'s next part): with some, what there is
-    /// now, and an error kept for the next.
+    /// A receive (see `socket::recv`): a datagram and its sender, or all of
+    /// a stream's bytes there are, up to `out`, as on Linux. Edge-triggered
+    /// readers (tokio) take a short read as drained, so the VMM's per-call
+    /// limit mustn't cut it short. `got` bytes are in `out` already
+    /// (`socket::recvmsg`'s next part); with some, it takes what there is
+    /// now, and keeps an error for the next call.
     pub fn recv(
         &mut self,
         out: &mut [u8],
@@ -411,10 +418,10 @@ impl Dialed {
         Ok(Received { len: got as u64, ..Default::default() })
     }
 
-    /// A send, to `to` if it names an address (a datagram's, the
-    /// program's sockaddr, as `datagram_to` reads it), or else to the
-    /// peer: what the host's socket takes now, of what fits in one
-    /// SEND. A datagram socket's channel is for `family`.
+    /// A send, to `to` if it names an address (a datagram's, the program's
+    /// sockaddr, as `datagram_to` reads it), or else to the peer. Returns
+    /// what the host's socket takes now, of what fits in one SEND. A
+    /// datagram socket's channel is for `family`.
     pub fn send(
         &mut self,
         family: u32,
@@ -433,9 +440,10 @@ impl Dialed {
             },
             _ => None,
         };
-        // The guest's own address is its own: a datagram to it never goes
+        // The guest's own address is its own, so a datagram to it never goes
         // to the host, whose sockets would take it to the host's loopback.
-        // Nothing inside takes one: EPERM, as a cgroup hook refusing it.
+        // Nothing inside takes one, so it fails with EPERM, as when a cgroup
+        // hook refuses it.
         if to.is_some_and(is_own_addr) {
             return Err(EPERM);
         }
@@ -443,9 +451,10 @@ impl Dialed {
         let bytes = &bytes[..bytes.len().min(room)];
         loop {
             let channel = match self {
-                // A datagram socket's channel, dialed at its first send, for its
-                // family only (a sockaddr's first field), a UDP one's connected to
-                // its peer if it has one; its sends name where to.
+                // A datagram socket's channel is dialed at its first send,
+                // for its family only (a sockaddr's first field); a UDP
+                // socket's is connected to its peer if it has one. Its sends
+                // name where to.
                 Dialed::Datagram { channel, peer, ping } => {
                     if channel.is_none() {
                         let v6 = family == AF_INET6;
@@ -495,9 +504,9 @@ impl Dialed {
             return ((false, true), 0);
         };
         let events = readiness(channel.id).ready;
-        // The program told its connect is done (`connected` asks nothing
-        // then): connected from now on, whatever a later POLL not asking
-        // POLLOUT responds.
+        // Here the program is told its connect is done (`connected` asks
+        // nothing then), so it is connected from now on, whatever a later
+        // POLL that doesn't ask for POLLOUT responds.
         if matches!(self, Dialed::Connecting(..)) && established(events) {
             let _ = self.connected();
         }
@@ -505,12 +514,12 @@ impl Dialed {
     }
 }
 
-/// Whether a stream's connect that went on is done, by a POLL's `events`
-/// for its channel: writable, as a stream is only once established, with
-/// no error or hangup (a refusal's POLLOUT has both, its errno the host's
-/// to say), and not gone (POLLNVAL: a branch's copy's, which the host's
-/// ECONNRESET fails). Reset since, it was still done, as the host's
-/// connect again would answer.
+/// Whether a stream's connect that went on is done, judged by a POLL's
+/// `events` for its channel: it is writable, as a stream is only once
+/// established, with no error or hangup (a refusal's POLLOUT has both, and
+/// its errno is the host's to say), and not gone (POLLNVAL: a branch's
+/// copy's, which the host's ECONNRESET fails). If it was reset since, it
+/// was still done, as the host's connect again would answer.
 fn established(events: u32) -> bool {
     events & (POLLOUT | POLLERR | POLLHUP | POLLNVAL) == POLLOUT
 }
@@ -551,11 +560,11 @@ pub struct Await {
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once, each with the POLL* events its fd asks for) are ready for, of
-/// what their fds ask, for their sockets' `ready`: a select for reading
-/// a writable socket is then a timeout, not an answer (network.md). An
-/// EPOLLET entry's takes its edge too. The calling thread then awaits,
-/// for each fd, what that fd asked and the channel isn't ready for: what
-/// it waits on if it blocks (`poll_host`).
+/// what their fds ask, for their sockets' `ready` to read. A select for
+/// reading on a writable socket is then a timeout, not an answer
+/// (network.md). For an EPOLLET entry, the POLL asks for its edge too. The
+/// calling thread then awaits, for each fd, what that fd asked and the
+/// channel isn't ready for: what it waits on if it blocks (`poll_host`).
 pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // Asked for neither (an error or hangup alone), the host is asked both.
     let wanted = |events| match events & (POLLIN | POLLOUT) {
@@ -570,10 +579,11 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     if poll_channels(0, false).is_none() {
         return;
     }
-    // Walked again, each fd read anew: a program changing its pollfds
-    // meanwhile changes only what it awaits. One ready for all it was
+    // Walked again, each fd read anew, so a program changing its pollfds
+    // meanwhile changes only what it awaits. A channel ready for all it was
     // asked (an fd asking for an error or hangup alone, its socket ready
-    // both ways) awaits its next edge, not nothing, which no POLL waits for.
+    // both ways) awaits its next edge rather than nothing, which no POLL
+    // waits for.
     for (id, events) in channels {
         let unready = wanted(events) & !readiness(id).ready;
         wait::await_channel(id, if unready == 0 { EDGE } else { unready });
@@ -609,10 +619,10 @@ pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> 
     if ready { Waited::Ready } else { Waited::TimedOut }
 }
 
-/// One POLL for the channels asked about, each for the events asked; their
-/// responses kept, and the ready ones' waiters woken if `wake` (those of an
-/// edge whatever it is). Whether any was ready; None if none was asked
-/// about (no POLL made).
+/// Make one POLL for the channels asked about, each for the events asked,
+/// and keep their responses; if `wake`, wake the ready ones' waiters (and
+/// an edge's waiters, whatever the edge is). Returns whether any was
+/// ready, or None if none was asked about (no POLL made).
 fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);

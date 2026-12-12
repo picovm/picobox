@@ -48,9 +48,9 @@ pub struct Files {
     pub nofile: usize,
 }
 
-/// pid 1's, our init's: the VMM's channels as sockets
-/// (`socket::boot_channel`), 0 CONTROL close-on-exec, 1 and 2 stdout and
-/// stderr.
+/// The files of pid 1, our init: the VMM's channels as sockets
+/// (`socket::boot_channel`), with fd 0 CONTROL (close-on-exec), and fds 1
+/// and 2 stdout and stderr.
 pub fn init() -> Files {
     let fd = |channel, cloexec| Some(Fd { file: crate::socket::boot_channel(channel), cloexec });
     let (control, stdout, stderr) = (Channel::CONTROL, Channel::STDOUT, Channel::STDERR);
@@ -69,12 +69,13 @@ pub fn close(fd: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Close fds `first` through `last` (close_range: Python's subprocess
-/// closes all but the child's so; a process's end, all).
+/// Close fds `first` through `last` (close_range). Python's subprocess
+/// closes all but the child's fds this way, and a process's end closes all.
 pub fn close_range(first: u32, last: u32) {
     let end = (last as usize + 1).min(fds().len());
-    // Each drops only once out of its slot, as in `install_at`, the table
-    // taken afresh for each: the drop may walk /proc/self/fd, taking it.
+    // Each file drops only once it is out of its slot, as in `install_at`,
+    // and the table is taken afresh for each, because the drop may walk
+    // /proc/self/fd, which takes the table.
     for fd in first as usize..end {
         drop(fds()[fd].take());
     }
@@ -93,9 +94,9 @@ pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     Ok(new)
 }
 
-/// dup2 onto the same fd changes nothing (its close-on-exec stays).
-/// dup2 and dup3 take fds as ints, as every call does (`slot`): their
-/// registers' upper halves are ignored, compared or not.
+/// dup2 onto the same fd changes nothing (its close-on-exec stays). dup2
+/// and dup3 take fds as ints, as every call does (`slot`), so their
+/// registers' upper halves are ignored, whether the fds are compared or not.
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     if fd == new {
@@ -126,9 +127,9 @@ pub fn install(file: OpenFileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
-/// Install both of `ends` by `install`, in turn, the two fds written as
-/// ints at `at` (pipe2's and socketpair's pair). With no fd for the
-/// second, the first is closed again: Linux's makes neither.
+/// Install both of `ends` with `install`, in turn, and write the two fds as
+/// ints at `at` (pipe2's and socketpair's pair). If there is no fd for the
+/// second, the first is closed again, because Linux makes neither.
 pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>) -> Result<u64> {
     let [first, second] = ends;
     let first = install(first)?;
@@ -171,8 +172,8 @@ fn slot(fd: u64) -> Result<&'static mut Fd> {
 pub(crate) fn install_at(fd: usize, file: OpenFileRef, cloexec: bool) {
     let fds = fds();
     fds.resize(fds.len().max(fd + 1), None);
-    // The old file drops only once out of its slot: its drop may walk
-    // /proc/self/fd/N (`Pty::drop`), which must find the new one.
+    // The old file drops only once it is out of its slot, because its drop
+    // may walk /proc/self/fd/N (`Pty::drop`), which must find the new one.
     drop(fds[fd].replace(Fd { file, cloexec }));
 }
 
@@ -291,10 +292,10 @@ fn set_cloexec(fd: u64, cloexec: bool) -> Result<u64> {
 
 // ## Record locks
 
-/// A process's record lock (fcntl's) on bytes [start, end) of a file of
-/// the tree, by its inode number, held until the process unlocks it or
-/// closes any fd of the file (`Fd`'s Drop; an exit closes them all), as
-/// Linux's: SQLite's unix VFS is written around that first close.
+/// A process's record lock (fcntl's) on bytes [start, end) of a file in the
+/// tree, named by its inode number. It is held until the process unlocks it
+/// or closes any fd of the file (`Fd`'s Drop; an exit closes them all), as
+/// on Linux; SQLite's unix VFS is written around that first close.
 #[derive(Clone, Copy)]
 struct Lock {
     ino: u64,
@@ -313,10 +314,10 @@ fn run_of(locks: &[Lock], ino: u64) -> Range<usize> {
     locks.partition_point(|l| l.ino < ino)..locks.partition_point(|l| l.ino <= ino)
 }
 
-/// A close, or an exit's, lets go of its process's record locks on the
-/// file, and the file's F_SETLKW waiters look again. Every fd is dropped
-/// in its own process (a close, exec, or the process's end), as a fork's
-/// copy is the child's.
+/// A close, or an exit's close, lets go of its process's record locks on
+/// the file, and the file's F_SETLKW waiters look again. Every fd is
+/// dropped in its own process (by a close, exec, or the process's end),
+/// because a fork's copy belongs to the child.
 impl Drop for Fd {
     fn drop(&mut self) {
         let locks = LOCKS.get();
@@ -368,8 +369,9 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         (SEEK_END, _) => f.vnode().map_or(0, |vnode| vnode.borrow().stat.size),
         _ => return Err(EINVAL),
     };
-    // A negative length is the bytes before; 0 is to the end, however far.
-    // Checked: the program's numbers may be anything.
+    // A negative length means the bytes before the start; 0 means to the
+    // end, however far. The sums are checked, because the program's numbers
+    // may be anything.
     let mut from = (base as i64).checked_add(asked.l_start);
     if asked.l_len < 0 {
         from = from.and_then(|from| from.checked_add(asked.l_len));
@@ -394,8 +396,9 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
                     l_pid: lock.pid as i32,
                 };
             }
-            // Field by field over the caller's flock, its padding left as
-            // the caller's bytes, as Linux's (a copy's padding is unspecified).
+            // Written field by field over the caller's flock, leaving its
+            // padding as the caller's bytes, as Linux does (a copy's padding
+            // is unspecified).
             let at = |offset: usize| arg + offset as u64;
             user::write_struct(at(offset_of!(flock, l_type)), &asked.l_type)?;
             user::write_struct(at(offset_of!(flock, l_whence)), &asked.l_whence)?;
@@ -411,8 +414,8 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
         (_, Some(_)) if l_type != F_UNLCK => Err(EAGAIN),
         _ => {
             let Some(ino) = ino else { return Ok(0) };
-            // What it held of the range goes, the parts outside it kept,
-            // all put back at the start of the file's run.
+            // What it held of the range goes and the parts outside the range
+            // are kept; all are put back at the start of the file's run.
             let cut: Vec<Lock> =
                 locks.extract_if(run.clone(), |l| l.pid == pid && overlaps(l)).collect();
             for lock in cut {

@@ -34,21 +34,21 @@ const PIPE_BUF: usize = 4096;
 /// this past CAPACITY.
 const WHOLE_WRITE: usize = 1 << 20;
 
-/// The counts are of open files (shared by dup and fork) on each end,
+/// The counts are of the open files (shared by dup and fork) on each end,
 /// None until one has opened. A named pipe's ends open one at a time:
-/// until a writer has, a read waits rather than ending; until a reader
-/// has, a write goes in rather than failing (Linux's open waits for the
-/// other end instead).
+/// until a writer has opened, a read waits rather than ending, and until a
+/// reader has, a write goes in rather than failing (Linux's open waits for
+/// the other end instead).
 pub struct Pipe {
     buf: VecDeque<u8>,
     readers: Option<usize>,
     writers: Option<usize>,
     shape: Shape,
     /// The writes that ever came, and the reads that made room where a
-    /// writer may have lacked it: what an EPOLLET reader, and writer,
-    /// report when moved (a writer told it is writable, then filled, is
-    /// told again once a read makes room). Two, so a reader's own reads
-    /// are no edge of its.
+    /// writer may have lacked it: an EPOLLET reader, and writer, report
+    /// again when these move (a writer told it is writable, then filled, is
+    /// told again once a read makes room). There are two counts, so that a
+    /// reader's own reads are not an edge for it.
     writes: u64,
     reads: u64,
     /// Its number, which its ends' fstat gives (`fs::new_ino`).
@@ -78,9 +78,9 @@ struct Message {
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
-/// Files of dropped pipes' messages, left for the outermost pipe's drop
-/// to drop in a loop (None while no pipe's drop is emptying it): a file
-/// passed may hold a socket whose pipe holds files passed in turn, as
+/// Files from dropped pipes' messages, left for the outermost pipe's drop
+/// to drop in a loop (None while no pipe's drop is emptying it), because a
+/// file passed may hold a socket whose pipe holds files passed in turn, as
 /// deep as a program chains them (scmchain.rs).
 static PASSED: Unchecked<Option<Vec<OpenFileRef>>> = Unchecked::new(None);
 
@@ -109,10 +109,10 @@ impl Pipe {
         Key::Object(self.ino)
     }
 
-    /// Its write side's: a read that leaves room for a write it lacked
-    /// room for, and its last reader's close, wake it, as Linux's two wait
-    /// queues (so a writable writer gets no wake, and no EPOLLET edge, from
-    /// a read).
+    /// Its write side's key. A read that leaves room for a write that
+    /// lacked it wakes it, and so does its last reader's close, as with
+    /// Linux's two wait queues (so a writer that is writable gets no wake,
+    /// and no EPOLLET edge, from a read).
     fn write_side(&self) -> Key {
         Key::PipeRoom(self.ino)
     }
@@ -150,9 +150,9 @@ impl Pipe {
         Pipe::with(Shape::Packets(VecDeque::new()))
     }
 
-    /// A Unix datagram socket's queue, which any socket may send to: one
-    /// writer more than its ends, never closed, so a read of none waits
-    /// however the socket shuts its own write half.
+    /// A Unix datagram socket's queue, which any socket may send to. It
+    /// counts one writer more than its ends, one that never closes, so a read
+    /// that finds nothing waits however the socket shuts its own write half.
     pub fn datagram() -> PipeRef {
         let pipe = Pipe::packets();
         pipe.borrow_mut().writers = Some(1);
@@ -173,22 +173,22 @@ pub struct PipeEnds {
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     let pipe = Pipe::new();
-    // Both ends opened before either is installed: should what follows the
-    // first install fail (writing `fds`, the second install), that fd reads
-    // the end, not a wait for a writer never opened.
+    // Both ends are opened before either is installed, so that if what
+    // follows the first install fails (writing `fds`, the second install),
+    // that fd reads the end rather than waiting for a writer never opened.
     let reader = (open_end(&pipe, O_RDONLY), O_RDONLY);
     let writer = (open_end(&pipe, O_WRONLY), O_WRONLY);
     let install = |(end, access)| install_backing(Backing::Pipe(end), access, flags);
     fd::install_pair(fds, [reader, writer], install)
 }
 
-/// Opening a named pipe: an end of its pipe, as an open's `flags` ask. A
-/// new pipe once both ends have opened and all have closed, as on Linux;
-/// not before, since our open doesn't wait for the other end: a writer
-/// done before the reader opens (`echo hi > p & cat p`) leaves what it
-/// wrote, and the end, for the reader, as Linux's waiting open would.
-/// Opening unblocks no one: a read waits for bytes or the last writer
-/// gone, a write for room, and a pipe made anew has no one in it.
+/// Open a named pipe: an end of its pipe, as an open's `flags` ask. A new
+/// pipe is made once both ends have opened and all have closed, as on
+/// Linux, but not before, because our open doesn't wait for the other end:
+/// a writer done before the reader opens (`echo hi > p & cat p`) leaves
+/// what it wrote, and the end, for the reader, as Linux's waiting open
+/// would. Opening unblocks no one: a read waits for bytes or for the last
+/// writer to go, a write for room, and a pipe made anew has no one in it.
 pub fn open_fifo(pipe: &mut PipeRef, flags: u32) -> PipeEnds {
     if pipe.borrow().no_reader() && pipe.borrow().no_writer() {
         *pipe = Pipe::new();
@@ -233,8 +233,8 @@ pub struct Passed {
 }
 
 /// Copy the first bytes of `buf` into all of `out` (a pipe's read,
-/// stdin's), a slice at a time: byte by byte, the cost hung on what the
-/// compiler inlined (tar | gzip took 6% more instructions).
+/// stdin's), a slice at a time. Byte by byte, the cost depended on what
+/// the compiler inlined (tar | gzip took 6% more instructions).
 pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
     let (front, back) = buf.as_slices();
     let k = front.len().min(out.len());
@@ -262,15 +262,15 @@ impl PipeEnds {
     }
 
     /// Read into `out`, with what was passed with the bytes (a plain read
-    /// drops the files, as Linux closes them): a message's files come with
+    /// drops the files, as Linux closes them); a message's files come with
     /// its first byte. A read goes up to a message with files and through
-    /// it, and stops before another sender's if `passcred` asks for
-    /// credentials, as Linux's; a packet's read takes one message. A peek
+    /// it, and stops before another sender's message if `passcred` asks for
+    /// credentials, as on Linux; a packet's read takes one message. A peek
     /// (MSG_PEEK in `flags`) copies what the read would take and leaves it
-    /// there, passing nothing. With MSG_TRUNC a packet's read says its
+    /// there, passing nothing. With MSG_TRUNC a packet's read returns its
     /// whole length, however much was copied, as Linux's datagram sockets
-    /// do (iproute2 sizes its buffer so). With nothing there yet but more
-    /// to come, it waits, or fails if `nonblock`.
+    /// do (iproute2 sizes its buffer that way). With nothing there yet but
+    /// more to come, it waits, or fails if `nonblock`.
     pub fn recv(
         &self,
         out: &mut [u8],
@@ -337,10 +337,11 @@ impl PipeEnds {
         }
         buf.drain(..taken);
         // A write going in whole (up to WHOLE_WRITE) grows the buffer past
-        // CAPACITY; one grown past 4 CAPACITY shrinks back once read under
-        // CAPACITY, or a pipe kept its largest buffer for good. Below that
-        // bar, a pipeline's writes (tar's 10 KiB, cat's 128 KiB) would grow
-        // and shrink it, copying 64 KiB, each time it fills.
+        // CAPACITY. A buffer grown past 4 CAPACITY shrinks back once it is
+        // read down under CAPACITY; otherwise a pipe would keep its largest
+        // buffer for good. Below that bar, a pipeline's writes (tar's 10 KiB,
+        // cat's 128 KiB) would grow and shrink it, copying 64 KiB, each time
+        // it fills.
         if buf.capacity() > 4 * CAPACITY && buf.len() <= CAPACITY {
             buf.shrink_to(CAPACITY);
         }
@@ -353,10 +354,10 @@ impl PipeEnds {
 
     /// A write, passing `files` too. A writer ahead of its reader waits (or
     /// fails, if `nonblock`) once the pipe holds `CAPACITY`. Writes up to
-    /// `PIPE_BUF` go in whole, a seqpacket one whatever its size; larger
-    /// ones take what fits if `nonblock` or past `WHOLE_WRITE`, so poll's
-    /// writable (`PIPE_BUF` free) means any write makes progress, and all
-    /// of it if not.
+    /// `PIPE_BUF` go in whole, as does a seqpacket write of any size. Larger
+    /// ones go in whole too, unless `nonblock` or past `WHOLE_WRITE`, when
+    /// they take what fits; so poll's writable (`PIPE_BUF` free) means any
+    /// write makes progress.
     pub fn send(&self, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool) -> Result<usize> {
         // No write half: a socket shut for writing (a pipe's read end
         // fails EBADF before here, by its mode).
@@ -369,8 +370,8 @@ impl PipeEnds {
         self.rx.as_ref().map_or(0, |p| p.borrow().buf.len())
     }
 
-    /// How much a write may put in now (none with no write half), or
-    /// EPIPE with no reader left, as the write would fail; the write side
+    /// How much a write may put in now (none with no write half), or EPIPE
+    /// with no reader left, as the write would fail. The write side is
     /// waited on whatever it finds (a poll's writable, a splice's room).
     pub fn room(&self) -> Result<usize> {
         let Some(tx) = &self.tx else { return Ok(0) };
@@ -386,10 +387,10 @@ impl PipeEnds {
         writes + self.tx.as_ref().map_or(0, |p| p.borrow().reads)
     }
 
-    /// Whether a read would find bytes, and a write would go ahead, now;
-    /// each side waited on whatever it finds, as an EPOLLET entry that
-    /// reported it waits for its next write (or for room). A read's end is
-    /// `ended`, poll's hangup, apart.
+    /// Whether a read would find bytes, and a write would go ahead, now.
+    /// Each side is waited on whatever it finds, as an EPOLLET entry that
+    /// reported it waits for its next write (or for room). The end of a
+    /// read is told apart, by `ended` (poll's hangup).
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
             wait::wait_on(p.borrow().read_side());
@@ -429,9 +430,9 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
         return Err(would_block(nonblock));
     }
     // A blocking write up to WHOLE_WRITE goes in whole once there is room,
-    // past CAPACITY if need be, where Linux's puts what fits and waits for
-    // the rest: a syscall here can't wait halfway, and Wine fails on a
-    // short write to its server's pipe ("partial write").
+    // past CAPACITY if need be, where Linux's puts in what fits and waits
+    // for the rest, because a syscall here can't wait halfway, and Wine
+    // fails on a short write to its server's pipe ("partial write").
     let all_of_it = !nonblock && bytes.len() <= WHOLE_WRITE;
     let n = if all_of_it { bytes.len() } else { bytes.len().min(room) };
     pipe.buf.extend(&bytes[..n]);

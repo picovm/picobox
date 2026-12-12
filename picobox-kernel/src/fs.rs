@@ -1,12 +1,12 @@
 //! The file system: one in-memory tree that starts as the image (the
-//! image's metadata, which merges its layers, at abi's `META`)
-//! and is filled in lazily. A directory is its names in the metadata, read
-//! in place, under the program's changes to them (`Dir`); a lookup finds
-//! one name (`lookup_one`), and a call makes the vnode only if it wants it
-//! (`Found`); a file's data is its pages, a layer's until its first
-//! change copies it into RAM's frames (`Pages`). Deleting just removes
-//! the name, so the guest writes no whiteouts, and since the tree lives
-//! in guest memory, a fork of the VM copies it too.
+//! image's metadata, which merges its layers, at abi's `META`) and is
+//! filled in lazily. A directory is its names in the metadata, read in
+//! place, under the program's changes to them (`Dir`). A lookup finds one
+//! name (`lookup_one`), and a call makes the vnode only if it wants it
+//! (`Found`). A file's data is its pages, which stay a layer's until the
+//! file's first change copies them into RAM's frames (`Pages`). Deleting
+//! just removes the name, so the guest writes no whiteouts, and since the
+//! tree lives in guest memory, a fork of the VM copies it too.
 //!
 //! Sections, in order:
 //! - The tree's types: `Vnode`, `Body`, `Dir` and its changes, `Pages`.
@@ -44,20 +44,22 @@ pub type VnodeRef = Rc<RefCell<Vnode>>;
 
 pub struct Vnode {
     pub ino: u64,
-    /// What stat says of it, an image file's vnode's copied from its image inode: its
-    /// mode and ids (by their index in `Fs.perms`), its count of names (a
-    /// directory's: its name, its ".", and each subdirectory's ".."); its
-    /// last change (written, truncated, or, for a directory, a name added
-    /// or removed; atime and ctime say the same); a file's or a symlink's
-    /// length; a directory's count of image children, as its image inode
-    /// has it (none for a new one), not read here (`Dir.image` holds them).
+    /// What stat says of it; an image file's vnode copies it from its image
+    /// inode. It holds the mode and ids (by their index in `Fs.perms`); the
+    /// count of names (for a directory: its name, its ".", and each
+    /// subdirectory's ".."); the last change (written, truncated, or, for a
+    /// directory, a name added or removed; atime and ctime say the same); a
+    /// file's or a symlink's length; and a directory's count of image
+    /// children as its image inode has it (none for a new one), which isn't
+    /// read here (`Dir.image` holds them).
     pub stat: Stat,
     /// Where its name is (`Name`).
     name: Name,
-    /// Whether its slot in `Fs.image_vnodes` holds a count of it too, so that it
-    /// lives on: an image file's vnode once changed (`pin`), a directory's names
-    /// or time too, until its last name goes. Here, not in the slot: a
-    /// slot is a pointer, 8 bytes, with no room but a tag in its low bits.
+    /// Whether its slot in `Fs.image_vnodes` holds a count of it too, so
+    /// that it lives on. It is set when an image file's vnode first changes
+    /// (`pin`), a change to a directory's names or time included, and lasts
+    /// until its last name goes. The flag is here, not in the slot, because
+    /// a slot is a pointer, 8 bytes, with no room but a tag in its low bits.
     pinned: bool,
     pub body: Body,
 }
@@ -86,10 +88,10 @@ pub enum Body {
     /// A Unix socket's name (bind's): connects find the socket through it,
     /// wherever the name goes (renamed, linked); a closed one's is dead.
     Socket(alloc::rc::Weak<RefCell<crate::socket::Socket>>),
-    /// /proc/self/fd/N followed, N's file one no path names (a
-    /// pipe, a socket, an eventfd, an epoll: `file::Backing`, Linux's anonymous
-    /// inode), which has no vnode: one made for the walk, which ends at a
-    /// vnode (`anon_vnode`).
+    /// /proc/self/fd/N followed, where N's file is one that no path names
+    /// (a pipe, a socket, an eventfd, an epoll: `file::Backing`, Linux's
+    /// anonymous inode). Such a file has no vnode, so one is made for the
+    /// walk, which must end at a vnode (`anon_vnode`).
     Anon(crate::file::OpenFileRef),
 }
 
@@ -98,17 +100,18 @@ impl Body {
     pub const EMPTY_FILE: Body = Body::File(Pages::Ram(Vec::new()));
 }
 
-/// Where a vnode's name is: the root's; or in a directory, its parent
-/// (`dir`), and the place among the parent's image names of the dirent it
-/// was first found by: UNSEARCHED for none yet (an ancestor's, a ".."'s, a name the program gave, until
-/// its first print looks among the parent's image names: `push_name`),
-/// NO_DIRENT once that found none; or none (never named: an object's,
-/// /proc's, shared anonymous memory's). A directory's parent is exact; a
+/// Where a vnode's name is. It is the root's; or in a directory, given by
+/// its parent (`dir`) and the place, among the parent's image names, of
+/// the dirent it was first found by; or none (never named: an object's,
+/// /proc's, shared anonymous memory's). The place is UNSEARCHED while none
+/// is known yet (for an ancestor, a "..", or a name the program gave, until
+/// its first print looks among the parent's image names: `push_name`), and
+/// NO_DIRENT once that search found none. A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
-/// (a known difference from Linux). Held, so that a directory freed when nothing holds it
-/// is never a parent gone. While that name is one of the parent's names
-/// and not gone, it is the vnode's name, so its path (`path_of`) needs no
-/// walk of the parent's names.
+/// (a known difference from Linux). The parent is held, so that a directory freed when
+/// nothing holds it is never a parent that is gone. While that name is one
+/// of the parent's names and not gone, it is the vnode's name, so the
+/// vnode's path (`path_of`) needs no walk of the parent's names.
 enum Name {
     Root,
     In { dir: VnodeRef, dirent: Cell<u32> },
@@ -120,10 +123,10 @@ const UNSEARCHED: u32 = u32::MAX - 1;
 /// `Name::In`'s dirent once looked for and not found: no image name's.
 const NO_DIRENT: u32 = u32::MAX;
 
-/// A directory: its children in the metadata (sorted by name, read in
-/// place: `Vnode::image_dirents`; their vnodes, once made, are `Fs.image_vnodes`), and the
-/// program's changes, made when first needed, so that a vnode stays in a
-/// 128-byte block.
+/// A directory: its children in the metadata (sorted by name and read in
+/// place: `Vnode::image_dirents`; their vnodes, once made, are in
+/// `Fs.image_vnodes`), and the program's changes, made only when first
+/// needed so that a vnode stays in a 128-byte block.
 #[derive(Default)]
 pub struct Dir {
     /// Its children in the metadata, read in place.
@@ -164,9 +167,9 @@ impl<B: AsRef<[u8]>> Named for (u64, B) {
     }
 }
 
-/// The tuple's own order, as `Borrow` requires, and the names' (the
-/// metadata's): names hold no zero byte, so two of up to eight bytes with
-/// one key are the same.
+/// The tuple's own order, as `Borrow` requires, which is also the names'
+/// order (the metadata's). Names hold no zero byte, so two names of up to
+/// eight bytes with one key are the same name.
 impl Ord for dyn Named + '_ {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         let ((a, x), (b, y)) = (self.parts(), other.parts());
@@ -211,10 +214,10 @@ impl Dir {
         Dir { changes: Some(changes), ..Dir::default() }
     }
 
-    /// Mark the image's name `at` among its image ones removed, or
-    /// there again. Inlined, its `gone` a constant in each caller: `rm -rf`
-    /// of an image's conda cache 0.9% fewer kernel instructions
-    /// (`#[inline]` left it a call).
+    /// Mark the image name at `at` as removed, or as there again. It is
+    /// inlined so that `gone` is a constant in each caller: `rm -rf` of an
+    /// image's conda cache ran 0.9% fewer kernel instructions (`#[inline]`
+    /// left it a call).
     #[inline(always)]
     fn set_gone(&mut self, at: usize, gone: bool) {
         let changes = self.changes.get_or_insert_default();
@@ -222,9 +225,9 @@ impl Dir {
         changes.gone[at] = gone;
     }
 
-    /// Its names in order, after `after` (`image` its vnode's): each one's
-    /// name, vnode, and type, mode's `S_IFMT` bits (an image name's from
-    /// its dirent, making no vnode).
+    /// Its names in order, after `after` (`image` is its vnode's image
+    /// names): each one's name, number, and type (the mode's `S_IFMT`
+    /// bits). An image name's come from its dirent, so no vnode is made.
     pub fn list<'a>(
         &'a self,
         image: &'static [Dirent],
@@ -239,8 +242,9 @@ impl Dir {
             Some(Ok(at)) => at + 1,
             Some(Err(at)) => at,
         };
-        // With no changes, the image's names alone, one slice, not each
-        // through a merge with none (maps -7.8%, rm conda -3.7%).
+        // With no changes, the image's names alone, as one slice, rather than
+        // each passing through a merge with nothing (maps -7.8%, rm conda
+        // -3.7%).
         let unchanged = if self.changes.is_none() { &image[skip..] } else { &[] };
         let after = after.map(|name| (key(name), name));
         let after =
@@ -271,20 +275,21 @@ impl Dir {
 }
 
 /// A regular file's contents, in frames, which mappings of the file map
-/// too: a file from the image is its pages there (its own, as conversion
-/// page-aligns every file), never written (I1: `docs/files.md`), until its
-/// first change copies it into frames from RAM, a new file's from the
-/// start: one or the other, never both. Its frames are freed when it is
-/// deleted (shared anonymous memory's when its last mapping goes), its
-/// image pages never. A page's bytes past the end are zeros; a page it has
-/// none of reads as zeros. Its length is its vnode's (`stat.size`): the
-/// vnode's methods below read and write it.
+/// too. A file from the image is its pages there (its own, because
+/// conversion page-aligns every file), never written (I1:
+/// `docs/files.md`), until its first change copies it into frames from
+/// RAM; a new file's frames are RAM's from the start. A file is one or the
+/// other, never both. Its frames are freed when it is deleted (shared
+/// anonymous memory's when its last mapping goes); its image pages never
+/// are. A page's bytes past the end are zeros, and a page it has none of
+/// reads as zeros. Its length is its vnode's (`stat.size`), which the
+/// vnode's methods below read and write.
 pub enum Pages {
     /// Still the image's: its pages in the image from this one, as many as
     /// its size has.
     Image(u32),
-    /// Each page's frame, if it has one (frame 0 is never a page's, below the kernel's stack,
-    /// so the option takes no room).
+    /// Each page's frame, if it has one. Frame 0 is never a page's (it is
+    /// below the kernel's stack), so the option takes no room.
     Ram(Vec<Option<NonZeroU64>>),
 }
 
@@ -299,16 +304,17 @@ struct Fs {
     /// (its metadata's perms, copied at boot), then those a program made.
     perms: Vec<Perm> = Vec::new(),
     /// The vnodes made of the image's inodes, by their index in the
-    /// metadata, their number (slot 0, no inode, unused), each there while
-    /// it lives, so that a name's lookup finds the one vnode of its file (a
-    /// hard link's names are one image inode): one held (open, mapped, a cwd, a
-    /// child's parent, one of `Lookup.recent`), or changed from the image's
-    /// (`pin`: a directory's names too). Any other is freed when its last
-    /// holder lets go, clearing its slot (`Vnode`'s `Drop`), and made again
-    /// by the next lookup. Pointers to the vnodes, which are on the heap;
-    /// the table itself off it, at abi's IMAGE_VNODES, which the
-    /// host zeroed: a slot reads `None` (zero) until written, and a page
-    /// of slots never written is never backed.
+    /// metadata, which is their number (slot 0, no inode, is unused). Each
+    /// is there while it lives, so that a name's lookup finds the one vnode
+    /// of its file (a hard link's names are one image inode). A vnode lives
+    /// while it is held (open, mapped, a cwd, a child's parent, one of
+    /// `Lookup.recent`) or changed from the image's (`pin`: a directory's
+    /// names too). Any other is freed when its last holder lets go, clearing
+    /// its slot (`Vnode`'s `Drop`), and made again by the next lookup. The
+    /// slots are pointers to the vnodes, which are on the heap; the table
+    /// itself is off the heap, at abi's IMAGE_VNODES, which the host zeroed,
+    /// so a slot reads `None` (zero) until written, and a page of slots
+    /// never written is never backed.
     image_vnodes: &'static mut [Slot],
 }
 
@@ -372,10 +378,11 @@ pub fn is_dir(vnode: &VnodeRef) -> bool {
     vnode.borrow().mode() & S_IFMT == S_IFDIR
 }
 
-/// `vnode`'s stat to change (its mode, ids, time, or count of names):
-/// an image file's vnode's pinned from now on. An object's, by its fd or walked to
-/// through /proc/self/fd/N, is never pinned: the call changes a vnode made
-/// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
+/// `vnode`'s stat, to change (its mode, ids, time, or count of names). An
+/// image file's vnode is pinned from now on. An object's vnode, by its fd
+/// or walked to through /proc/self/fd/N, is never pinned: the call changes
+/// a vnode made for it alone, and this is logged (a known difference from Linux: GNU `touch
+/// -` sets stdout's time).
 pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
     let mut n = vnode.borrow_mut();
     if let Body::Anon(_) = n.body {
@@ -406,10 +413,11 @@ impl Vnode {
         self.stat.perm_index = intern_perm(perm);
     }
 
-    /// An image file's vnode at its first change from the image's stat or data:
-    /// pinned from now on, held by a count its slot holds, as it can't be made
-    /// again (The kernel's own, past the image's, are their directory's).
-    /// Not once its last name is gone: then it lives while held.
+    /// Pin an image file's vnode at its first change from the image's stat
+    /// or data: from now on its slot holds a count of it, because it can't
+    /// be made again. (The kernel's own vnodes, numbered past the image's,
+    /// are held by their directory.) A vnode whose last name is gone isn't
+    /// pinned: it lives while held.
     fn pin(&mut self) {
         if !self.pinned
             && self.stat.nlink > 0
@@ -460,8 +468,8 @@ impl Drop for Vnode {
             *slot = None;
         }
         // Parents held only by their child (a deep tree removed from the
-        // bottom) go in a loop, not each inside its child's drop: 20,000
-        // levels overflowed the kernel's stack (deepdirs.rs).
+        // bottom) are dropped in a loop, not each inside its child's drop,
+        // because 20,000 levels overflowed the kernel's stack (deepdirs.rs).
         let mut name = core::mem::replace(&mut self.name, Name::None);
         while let Name::In { dir, .. } = name {
             let Ok(dir) = Rc::try_unwrap(dir) else { break };
@@ -471,9 +479,9 @@ impl Drop for Vnode {
     }
 }
 
-/// A vnode made of the metadata's image inode `ino`, named `name`, put in its
-/// slot in `Fs.image_vnodes`: its number is its place there (from 1, as 0 is no
-/// inode, which glibc's readdir skips).
+/// A vnode made of the metadata's image inode `ino`, named `name`, and put
+/// in its slot in `Fs.image_vnodes`. Its number is its place there (from
+/// 1, because 0 means no inode, which glibc's readdir skips).
 fn from_image(ino: u32, name: Name) -> VnodeRef {
     let meta = FS.get().image;
     let inode = image_inode(ino);
@@ -494,12 +502,12 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     vnode
 }
 
-/// A number no file or object has had: a new vnode's, a pipe's, a socket's,
-/// an epoll's or an eventfd's (its `Key::Object`'s), counted on from the
-/// image's inodes, so every one is its own (record locks wait on a tree
-/// file's as `Key::Object` too). Counted, not an address: a run's numbers,
-/// and so its journal, don't depend on the heap's layout, and no kernel
-/// address shows.
+/// A number no file or object has had, for a new vnode, a pipe, a socket,
+/// an epoll, or an eventfd (it is also its `Key::Object`). It is counted on
+/// from the image's inodes, so every one is its own (record locks wait on
+/// a tree file's number as a `Key::Object` too). It is counted rather than
+/// an address, so that a run's numbers, and so its journal, don't depend
+/// on the heap's layout, and no kernel address shows.
 pub fn new_ino() -> u64 {
     let fs = FS.get();
     let ino = fs.next_ino;
@@ -543,10 +551,10 @@ impl Vnode {
         read_pages(self.stat.size, off, out, |index| self.page(index))
     }
 
-    /// Its frames, a file still the image's first copied to RAM: its
-    /// first `len` bytes (all, if it is shorter) copied from the image whole, on its first change
-    /// (a write, a truncate, a write to a shared mapping). None, still
-    /// the image's, if RAM can't hold them.
+    /// Its frames, with a file still the image's first copied to RAM: its
+    /// first `len` bytes (all, if it is shorter) are copied from the image
+    /// whole, on its first change (a write, a truncate, a write to a shared
+    /// mapping). None, leaving it the image's, if RAM can't hold them.
     fn copy_to_ram(&mut self, len: u64) -> Option<&mut Vec<Option<NonZeroU64>>> {
         self.pin();
         if let Pages::Image(first) = *self.data() {
@@ -593,18 +601,18 @@ impl Vnode {
         Ok(())
     }
 
-    /// Page `index`, made (zeroed) if the file has none, a file still the
-    /// image's copied to RAM first; None if RAM is all used, so that a write is ENOSPC
-    /// where a program's page ends the run (no RAM is kept back for the
-    /// steps after it: no task has needed one).
+    /// Page `index`, made (zeroed) if the file has none, with a file still
+    /// the image's copied to RAM first. None if RAM is all used, so that a
+    /// write is ENOSPC where a program's page ends the run (no RAM is kept
+    /// back for the steps after it: no task has needed one).
     pub fn page_for_write(&mut self, index: u64) -> Option<u64> {
         let frames = self.copy_to_ram(self.stat.size)?;
         let index = index as usize;
-        // The map's slots up to the page are heap, whose room used up
-        // ends the run: a write far past the data (a sparse file) is ENOSPC
-        // instead, as a full tmpfs's, if growing them could take what is
-        // left (the new block's class at most four times the slots, and
-        // its alignment as much again).
+        // The map's slots up to the page are on the heap, and the heap's
+        // room used up ends the run. So a write far past the data (a sparse
+        // file) is ENOSPC instead, as on a full tmpfs, if growing the slots
+        // could take what is left (the new block's class is at most four
+        // times the slots, and its alignment as much again).
         let may_take = (index as u64 + 1) * 8 * size_of::<u64>() as u64;
         if index >= frames.capacity() && may_take > crate::heap::left() {
             missing!("a sparse file's page map past the heap's room (ENOSPC)");
@@ -641,10 +649,10 @@ impl Vnode {
     }
 }
 
-/// `Vnode::read` into the program's memory: the vnode is borrowed to find
-/// each page, not while copying it, as `out` may be a page of a mapping of
-/// this same file not touched yet, whose fault borrows it (`mm::page_fault`;
-/// in the closure, the borrow ends before the copy).
+/// `Vnode::read` into the program's memory. The vnode is borrowed to find
+/// each page but not while copying it, because `out` may be an untouched
+/// page of a mapping of this same file, whose fault borrows the vnode
+/// (`mm::page_fault`; in the closure, the borrow ends before the copy).
 pub fn read(vnode: &VnodeRef, off: u64, out: &mut [u8]) -> usize {
     let size = vnode.borrow().stat.size;
     read_pages(size, off, out, |index| vnode.borrow().page(index))
@@ -666,10 +674,10 @@ fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<
     n
 }
 
-/// Write `bytes` at `off` in `vnode`, growing it: how much went in before
-/// RAM was full (ENOSPC if nothing did). The vnode is borrowed to find (or
-/// make) each page, not while copying, as `read`'s: the bytes may be the
-/// program's, in a mapping of this same file.
+/// Write `bytes` at `off` in `vnode`, growing it; returns how much went in
+/// before RAM was full (ENOSPC if nothing did). As in `read`, the vnode is
+/// borrowed to find (or make) each page but not while copying, because
+/// the bytes may be the program's, in a mapping of this same file.
 pub fn write(vnode: &VnodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
@@ -708,12 +716,13 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 // ## Lookup
 
-/// What a name names: a vnode, or an image file none holds, by its image inode
-/// and the place of the dirent it was found by among its directory's image
-/// names, made into a vnode only for a call that
-/// needs one; stat, statx, access, and readlink read its image inode (`image_inode`),
-/// and a walk passes through a directory none holds by its image inode. Its
-/// type is its dirent's (`ty`), so a walk reads no image inode's permissions.
+/// What a name names: a vnode, or an image file that nothing holds, given
+/// by its image inode and the place, among its directory's image names, of
+/// the dirent it was found by. The latter is made into a vnode only for a
+/// call that needs one: stat, statx, access, and readlink read its image
+/// inode (`image_inode`), and a walk passes through a directory that
+/// nothing holds by its image inode. Its type is its dirent's (`ty`), so a
+/// walk reads no image inode's permissions.
 #[derive(Clone)]
 pub enum Found {
     Vnode(VnodeRef),
@@ -721,9 +730,10 @@ pub enum Found {
 }
 
 impl Found {
-    /// Whether it is the image's as the image has it: an image file's vnode never
-    /// pinned, with a name (statx's NODUMP). The kernel's own are
-    /// numbered past the image's; one with no name left isn't pinned.
+    /// Whether it is as the image has it: an image file's vnode that was
+    /// never pinned and still has a name (statx's NODUMP). The
+    /// kernel's own vnodes are numbered past the image's; one with no name
+    /// left isn't pinned.
     pub fn is_as_image(&self) -> bool {
         match self {
             Found::Vnode(vnode) => {
@@ -748,8 +758,9 @@ impl Found {
         }
     }
 
-    /// A directory's vnode: an image directory's parent is its image inode's, as
-    /// one none holds is as the image has it, never moved.
+    /// A directory's vnode. An image directory's parent is its image
+    /// inode's parent, because a directory that nothing holds is as the
+    /// image has it, never moved.
     fn into_dir(self) -> VnodeRef {
         match self {
             Found::Vnode(vnode) => vnode,
@@ -829,14 +840,15 @@ enum Spot {
 
 /// What lookups keep to go faster: a cache, which nothing else reads.
 struct Lookup {
-    /// The image directories made last, held a while, and the last's
-    /// place: fts (rm -rf, find) opens each directory it reads twice, the
-    /// first fd closed before the second, and a directory none holds is
-    /// freed (rm conda +4% made again).
+    /// The image directories made last, held a while, and the place of the
+    /// last one. fts (rm -rf, find) opens each directory it reads twice,
+    /// closing the first fd before the second, and a directory that nothing
+    /// holds is freed (making them again cost rm conda +4%).
     recent: ([Option<VnodeRef>; 16], usize) = ([const { None }; 16], 0),
-    /// The image name last looked up in a directory none holds, by its
-    /// image inode's index in the metadata (`HINTS_LEN` of them, an image inode the
-    /// one at its index modulo that): its image inode and the name's position.
+    /// The image name last looked up in a directory that nothing holds,
+    /// kept by the directory's image inode's index in the metadata: there
+    /// are `HINTS_LEN` of them, and an image inode uses the one at its index
+    /// modulo that. Each holds the image inode and the name's position.
     hints: [(u32, u32); HINTS_LEN] = [(0, 0); HINTS_LEN],
 }
 
@@ -844,13 +856,13 @@ static LOOKUP: Unchecked<Lookup> = Unchecked::new(Lookup { .. });
 const HINTS_LEN: usize = 256;
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,
-/// by binary search there (its vnode made only when a call needs one:
-/// `Found`); none if `dir` is no directory of the tree (a /proc one the
-/// kernel makes, or no directory). One borrow of `dir`, if it has a
-/// vnode; else its image inode, read in place, as the image has it.
-/// Inlined into the walk: its answer returned through memory cost a walk
-/// about 40 instructions (rm conda +1.3%). Not in a debug build, whose
-/// kernel has little room (inlined, it took 10 KB more of it).
+/// found by binary search there (its vnode is made only when a call needs
+/// one: `Found`). None if `dir` is no directory of the tree (a /proc one
+/// the kernel makes, or no directory). It borrows `dir` once, if it has a
+/// vnode; otherwise it reads its image inode in place, as the image has
+/// it. Inlined into the walk, because returning its answer through memory
+/// cost a walk about 40 instructions (rm conda +1.3%). Not in a debug
+/// build, whose kernel has little room (inlined, it took 10 KB more of it).
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     let key = key(name);
@@ -906,9 +918,9 @@ fn found_image(ino: u32, dirent: u32, ty: u32) -> Found {
     }
 }
 
-/// Give `vnode` the name `bytes` in `dir`, free at `spot`: `dir` its
-/// parent now (a file's: the directory that last named it), its count of
-/// names one more for a directory's "..", its time now.
+/// Give `vnode` the name `bytes` in `dir`, free at `spot`. `dir` is now its
+/// parent (for a file, the directory that last named it); if `vnode` is a
+/// directory, `dir` counts one more name (its ".."); and `dir`'s time is now.
 fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
     vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent: Cell::new(UNSEARCHED) };
     // A change, so an image directory's kept (`pin_mut`).
@@ -920,8 +932,9 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
     let Vnode { body: Body::Dir(d), .. } = &mut *n else { unreachable!("a directory") };
     let ino = vnode.borrow().ino;
     match spot {
-        // Its own image name (renamed away and back): there again, its
-        // vnode still in `Fs.image_vnodes`, as a vnode with no names left isn't linked.
+        // Its own image name (renamed away and back) is there again; its
+        // vnode is still in `Fs.image_vnodes`, because a vnode with no names
+        // left isn't linked.
         Spot::Image(at) if d.image[at as usize].ino() as u64 == ino => {
             d.set_gone(at as usize, false)
         }
@@ -971,9 +984,9 @@ pub struct WalkEnd<'a> {
     /// (`dir`).
     dir: Found,
     pub name: &'a [u8],
-    /// Where the name is in `dir`, or would go; for one no call may
-    /// change, the error: ".", "..", and "/" (EINVAL), a process's in
-    /// /proc (EPERM, Linux's unlink there).
+    /// Where the name is in `dir`, or would go. For a name no call may
+    /// change, the error instead: EINVAL for ".", "..", and "/", and EPERM
+    /// for a process's name in /proc (Linux's unlink there).
     spot: Result<Spot>,
     /// What it names, if anything.
     pub found: Option<Found>,
@@ -997,10 +1010,11 @@ impl WalkEnd<'_> {
 
 /// Walk `path` from `start` (the root, for an absolute path), following
 /// the symlinks on the way, and one at the end too if `follow` (`links`
-/// so far, at most `MAX_SYMLINKS` in all, as Linux), and hand where it
-/// ended to `last`: the one walk, and the only place a symlink is
-/// followed. A closure, not a value returned, so that a lookup builds
-/// nothing it doesn't use, and a name in a symlink's target needs no copy.
+/// counts those followed so far; at most `MAX_SYMLINKS` in all, as on
+/// Linux), and hand where it ended to `last`. This is the one walk, and the
+/// only place a symlink is followed. It takes a closure rather than
+/// returning a value, so that a lookup builds nothing it doesn't use, and
+/// a name in a symlink's target needs no copy.
 pub fn walk<T>(
     start: Found,
     path: &[u8],
@@ -1069,9 +1083,10 @@ pub fn walk<T>(
             }
             dir = walk(from, &target, true, links, found_of)?;
         } else if end {
-            // A lookup's trailing slash wants a directory (`lookup_at` follows
-            // then); a name to change leaves it to its call (unlink's and
-            // rename's `check_trailing_slash`; the others ignore it, unlike Linux).
+            // A lookup's trailing slash asks for a directory (`lookup_at`
+            // follows then); a name to change leaves it to its call (unlink's
+            // and rename's `check_trailing_slash`; the others ignore it,
+            // unlike Linux).
             if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
                 return Err(ENOTDIR);
             }
@@ -1130,10 +1145,11 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), found_of)
 }
 
-/// Where `path` ends, relative to `dirfd`, a symlink there not followed:
-/// for a call that changes the name, all of them but unlinkat's through one
-/// copy of the walk (`nameless`), where a closure each made 4 to 6 KB of
-/// text each. The lookups keep their own, `walk` inlined into them.
+/// Where `path` ends, relative to `dirfd`, with a symlink there not
+/// followed: for a call that changes the name. All of them but unlinkat go
+/// through one copy of the walk (`nameless`), where a closure for each made
+/// 4 to 6 KB of text each. The lookups keep their own copies, with `walk`
+/// inlined into them.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
     Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
 }
@@ -1181,9 +1197,10 @@ fn last_name(path: &[u8]) -> &[u8] {
 pub fn create(w: &WalkEnd, mode: u32, body: Body) -> Result<VnodeRef> {
     // Free first: a new vnode takes an inode number and reads the clock.
     let spot = vacant_spot(w)?;
-    // The creator's, its group the directory's if that is set-group-ID
-    // (and so is a directory made in it), as Linux's: Postfix's delivery
-    // creates a mailbox as its recipient, then checks it is theirs.
+    // Owned by the creator, with the directory's group if the directory is
+    // set-group-ID (and a directory made in it is set-group-ID too), as on
+    // Linux: Postfix's delivery creates a mailbox as its recipient, then
+    // checks it is theirs.
     let dir = w.dir();
     let (cred, of_dir) = (crate::task::ucred(), dir.borrow().perm());
     let inherit = of_dir.mode & S_ISGID != 0;
@@ -1219,9 +1236,10 @@ pub fn remove(w: &WalkEnd, want_dir: bool) -> Result<()> {
     }
     unname(&w.dir(), w.name, spot, dir);
     let mut n = vnode.borrow_mut();
-    // A directory has one name, whatever its count says: none now. Its
-    // last name gone, a pinned image file's vnode's slot lets go of it: it lives
-    // while held, and a change through an fd takes no count again (`pin`).
+    // A directory has one name, whatever its count says, so it has none
+    // now. Once its last name is gone, a pinned image file's vnode is let go
+    // by its slot: it lives while held, and a change through an fd takes no
+    // count again (`pin`).
     n.stat.nlink = if dir { 0 } else { n.stat.nlink - 1 };
     if n.stat.nlink > 0 {
         n.pin();
@@ -1274,9 +1292,10 @@ pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
     Ok(())
 }
 
-/// The spot of the walk's last name, if it names nothing, in a directory
-/// that has a name itself (ENOENT, as Linux's, in one removed: a name made
-/// there, holding it as its parent, would never be freed).
+/// The spot of the walk's last name, if it names nothing and its directory
+/// still has a name itself. In a removed directory it is ENOENT, as on
+/// Linux, because a name made there, holding it as its parent, would never
+/// be freed.
 fn vacant_spot(w: &WalkEnd) -> Result<Spot> {
     if w.found.is_some() {
         return Err(EEXIST);
@@ -1390,16 +1409,18 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     Ok(0)
 }
 
-/// Walk a path argument, read, to its last name, a symlink there not
-/// followed: what a call that changes the name takes (`walk_to`). Lent,
-/// not moved out of the `Result`: moved, the walk's end is copied whole.
+/// Read a path argument and walk it to its last name, with a symlink there
+/// not followed: what a call that changes the name takes (`walk_to`). The
+/// walk's end is lent, not moved out of the `Result`, because moving it
+/// copies it whole.
 fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&WalkEnd) -> Result<T>) -> Result<T> {
     walk_to(dirfd, path).as_ref().map_err(|&e| e).and_then(last)
 }
 
-/// ENOTDIR for a name to change that a trailing slash (`slashed`) asks a
-/// directory of but names something else (a link to one too, not
-/// followed), as Linux's: `unlink("file/")` would remove the file.
+/// ENOTDIR for a name to change that a trailing slash (`slashed`) says is
+/// a directory but that names something else (a link to one too, as it
+/// isn't followed), as on Linux; otherwise `unlink("file/")` would remove
+/// the file.
 fn check_trailing_slash(w: &WalkEnd, slashed: bool) -> Result<()> {
     // Looked at only with a slash: an unlink from rm -r has none.
     let other = slashed && w.found.as_ref().is_some_and(|f| !f.is_dir());
@@ -1496,9 +1517,9 @@ pub fn vnode_of_fd(fd: u64) -> Result<VnodeRef> {
 // ## Paths from vnodes
 
 /// Where exec found a program: its directory and its name there, for
-/// /proc/self/exe, made only when read (Linux's
-/// `d_path` of its `exe_file`): a hard-linked program reads by the name it
-/// was run by (busybox's applets), symlinks resolved.
+/// /proc/self/exe, whose path is made only when read (Linux's `d_path` of
+/// its `exe_file`). A hard-linked program reads by the name it was run by
+/// (busybox's applets), with symlinks resolved.
 pub struct ExecName {
     dir: VnodeRef,
     name: Box<[u8]>,
@@ -1548,11 +1569,12 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
     let names = d.image;
-    // Found by no dirent yet (an ancestor made by `Found::into_dir`, a
-    // "..", a name the program gave): its image name here, by one scan,
-    // kept as its dirent, or NO_DIRENT for none, so each is scanned for
-    // once, at its first print. A `Cell`: the walk below borrows
-    // the parent's vnodes, this one among them if it was renamed there.
+    // Found by no dirent yet (an ancestor made by `Found::into_dir`, a "..",
+    // a name the program gave): find its image name here by one scan, and
+    // keep it as its dirent, or NO_DIRENT for none, so each is scanned for
+    // once, at its first print. It is a `Cell` because the walk below
+    // borrows the parent's vnodes, this one among them if it was renamed
+    // there.
     let scan = || names.iter().position(|e| e.ino() as u64 == n.ino);
     if dirent.get() == UNSEARCHED {
         dirent.set(scan().map_or(NO_DIRENT, |at| at as u32));
