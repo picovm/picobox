@@ -240,7 +240,11 @@ In state machine replication's terms, the guest is a deterministic state
 machine, the image and the boot block its initial state, and the journal
 its input log; replay is a replica rebuilt from the log, a checkpoint a
 snapshot with the log's suffix after it, and a branch a replica that
-forks. One difference: the machine pulls its inputs. Each arrives as the
+forks. Restoring a checkpoint and replaying the journal's events after it
+is *rolling forward*, as a database repeats
+history from a checkpoint through its log (ARIES); but where a database's
+log must hold each change to its pages, ours holds only the inputs, and
+the machine recomputes the rest (piecewise determinism). One difference: the machine pulls its inputs. Each arrives as the
 response to the guest's own call, at a quiescent point, so the log needs
 no timestamps or instruction counts (rr's and QEMU's replay inject
 events into a running machine and must). The code says request and
