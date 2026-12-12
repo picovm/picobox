@@ -188,7 +188,7 @@ fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize
         if n < 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(libc::ENOTTY) {
-                return Err(io::Error::other("needs Linux 6.7 or newer (PAGEMAP_SCAN)"));
+                return Err(io::Error::other("needs Linux 6.8 or newer (PAGEMAP_SCAN)"));
             }
             return Err(error);
         }
