@@ -127,16 +127,16 @@ fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         let pids = process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
-        // Its text made only when looked up: ps lists /proc often.
-        let meminfo = (b"meminfo"[..].into(), new_inode(S_IFREG | 0o444, Body::EMPTY_FILE));
-        return Dir::of(pids.chain([meminfo]));
+        // Their texts made only when looked up: ps lists /proc often.
+        let unmade = |name: &[u8]| (name.into(), new_inode(S_IFREG | 0o444, Body::EMPTY_FILE));
+        return Dir::of(pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
     }
     let file = |&name: &&[u8]| Some((name.into(), lookup_proc(which, name).ok()?));
     Dir::of(SELF_NAMES.iter().filter_map(file))
 }
 
-/// A name not in the metadata: in /proc (`which` 0), meminfo or the
-/// directory of the process it numbers; in /proc/self (1), the running
+/// A name not in the metadata: in /proc (`which` 0), meminfo, uptime, or
+/// the directory of the process it numbers; in /proc/self (1), the running
 /// process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
@@ -144,6 +144,9 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     }
     if name == b"meminfo" {
         return meminfo();
+    }
+    if name == b"uptime" {
+        return uptime();
     }
     let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
     // A process's number as Linux writes it: "+1" and "01" aren't.
@@ -289,6 +292,15 @@ fn meminfo() -> Result<InodeRef> {
     let lines = shown.into_iter().chain(zeros.map(|name| (name, 0)));
     let line = |(name, kb)| alloc::format!("{name:<16}{kb:>8} kB\n");
     text_file(lines.map(line).collect::<alloc::string::String>().as_bytes())
+}
+
+/// /proc/uptime, as Linux writes it (seconds to the hundredth): the time
+/// since boot, the clock sysinfo's uptime reads; its idle time 0, as
+/// /proc/stat's (a known difference from Linux). procps' ps exits without it ("/proc must be
+/// mounted"), and takes processes' ages from it.
+fn uptime() -> Result<InodeRef> {
+    let hundredths = time::read_clock() / (time::SEC / 100);
+    text_file(alloc::format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
 }
 
 /// A /proc file of `text`, made now.

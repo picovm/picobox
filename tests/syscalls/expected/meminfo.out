@@ -10,3 +10,4 @@ SwapTotal: true
 SwapFree: true
 MemTotal is totalram: true
 MemFree near freeram: true
+/proc/uptime a line of two numbers of seconds: true

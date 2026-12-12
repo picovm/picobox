@@ -474,7 +474,7 @@ See `processes.md`.
 image: but for our layer's files (`cpuinfo`, `version`, `stat`, `filesystems`,
 `net`'s two, /proc/self's `mounts` and `mountinfo`: below), each name in
 /proc, /proc/self, and /proc/<pid> is made as it is looked up, by a
-match on the name (`pseudo::lookup_proc` for /proc's meminfo and processes,
+match on the name (`pseudo::lookup_proc` for /proc's meminfo, uptime, and processes,
 `pseudo::pid_file` for /proc/<pid>'s), /proc/self's as /proc/<pid>'s
 for the running process, and /proc/self's listing adds to our layer's
 names there the kernel's list of its own (`pseudo::SELF_NAMES`). `/proc/self/exe` is a symlink to the running program's file, by
@@ -566,7 +566,10 @@ listing names it without making it, as ps lists /proc often): Linux's lines (eac
 columns, the kB to 8) with MemTotal, MemFree, and MemAvailable sysinfo's
 total and free RAM (one function gives both, `pseudo::ram`), all of
 the free available, and Buffers, Cached, SwapCached, Shmem, Slab,
-SwapTotal, and SwapFree 0 (libgtop warns without Shmem and Slab). `/proc/self/maps`, looked
+SwapTotal, and SwapFree 0 (libgtop warns without Shmem and Slab).
+`/proc/uptime` is made the same way (`pseudo::uptime`): the virtual
+clock's time since boot to the hundredth, then an idle time of 0.00
+(procps' ps exits without it). `/proc/self/maps`, looked
 up, is a file of its own (`ProcNode::Maps`), its text made at an open's
 first read (`pseudo::make_maps`), so an open never read makes nothing
 (chromedriver's thread that forks Chrome opens it and closes it
