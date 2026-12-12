@@ -3,7 +3,7 @@
 
 use crate::fd::{cwd, file, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
-use crate::{BLOCK, Global, Result, console_write, user_bytes, user_bytes_mut, user_cstr};
+use crate::{BLOCK, CONSOLE, Global, Result, out, user_bytes, user_bytes_mut, user_cstr};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -188,7 +188,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             *count = count.checked_add(add).ok_or(EAGAIN)?;
             crate::proc::event();
         }
-        Kind::Dev(Dev::Console) => console_write(bytes),
+        Kind::Dev(Dev::Console) => out(CONSOLE, bytes),
         Kind::Inet(s) => return crate::net::send(s, bytes, &[], f.flags & O_NONBLOCK != 0),
         _ => {}
     }

@@ -199,11 +199,6 @@ impl Cpu {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn handle_syscall(frame: &mut TrapFrame) {
-    crate::syscall(frame);
-}
-
 #[repr(C)]
 struct ExceptionFrame {
     rax: u64,

@@ -4,8 +4,6 @@
 
 use core::arch::asm;
 
-pub const DIRECT_MAP: u64 = worldline_abi::DIRECT_MAP;
-
 const KERNEL_CS: u64 = 0x10;
 const KERNEL_DS: u64 = 0x18;
 /// sysret loads cs = this + 16 (0x33) and ss = this + 8 (0x2b), with RPL 3.

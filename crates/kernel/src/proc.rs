@@ -523,10 +523,6 @@ fn futex_wake(addr: u64, n: u64) -> u64 {
 
 /// Sleeping waits until its time comes; other threads run meanwhile, and
 /// if none can, time jumps there.
-pub fn nanosleep(req: u64) -> Result<u64> {
-    clock_nanosleep(CLOCK_MONOTONIC as u64, 0, req)
-}
-
 pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let absolute = flags as u32 & TIMER_ABSTIME != 0;
     let t = cur();

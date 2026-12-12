@@ -47,7 +47,7 @@ unsafe impl GlobalAlloc for KernelHeap {
                 return p.as_ptr();
             }
             let by = (layout.size() + layout.align()).next_multiple_of(HEAP_GROWTH);
-            let top = heap.top() as u64 - crate::arch::DIRECT_MAP;
+            let top = heap.top() as u64 - worldline_abi::DIRECT_MAP;
             assert!(top + by as u64 <= *NEXT.get(), "out of memory");
             unsafe { heap.extend(by) };
         }
@@ -74,7 +74,7 @@ pub fn alloc() -> u64 {
         None => {
             let next = NEXT.get();
             *next -= PAGE;
-            let top = HEAP.0.get().top() as u64 - crate::arch::DIRECT_MAP;
+            let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
             assert!(*next >= top, "out of memory");
             *next
         }

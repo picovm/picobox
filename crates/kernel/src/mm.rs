@@ -283,7 +283,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             if from + PAGE as usize <= data.len()
                 && (data.as_ptr() as usize + from).is_multiple_of(PAGE as usize) =>
         {
-            let frame = data.as_ptr() as u64 + from as u64 - arch::DIRECT_MAP;
+            let frame = data.as_ptr() as u64 + from as u64 - worldline_abi::DIRECT_MAP;
             arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
             if write {
                 unshare(space.pml4, page, frame, v.prot);

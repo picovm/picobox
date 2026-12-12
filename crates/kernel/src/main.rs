@@ -19,7 +19,7 @@ use linux_raw_sys::general::*;
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
-    (arch::DIRECT_MAP + p) as *mut u8
+    (worldline_abi::DIRECT_MAP + p) as *mut u8
 }
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
@@ -120,7 +120,8 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by the arch code for every syscall.
-fn syscall(frame: &mut TrapFrame) {
+#[unsafe(no_mangle)]
+extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     let nr = frame.syscall_nr() as u32;
     let [a0, a1, a2, a3, a4, a5] = frame.args();
     const CWD: u64 = AT_FDCWD as u64;
@@ -183,7 +184,7 @@ fn syscall(frame: &mut TrapFrame) {
             __NR_mprotect => mm::mprotect(a0, a1, a2),
             __NR_madvise => Ok(0), // only advice
             __NR_clock_gettime => time::clock_gettime(a0, a1),
-            __NR_nanosleep => proc::nanosleep(a0),
+            __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
             __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
             __NR_gettimeofday => time::gettimeofday(a0),
             __NR_uname => sys::uname(a0),
@@ -338,10 +339,6 @@ fn stdin_read(buf: &mut [u8]) -> usize {
         buf[..n].copy_from_slice(slice::from_raw_parts(IO_BUF.add(8), n));
         n
     }
-}
-
-fn console_write(bytes: &[u8]) {
-    out(CONSOLE, bytes);
 }
 
 /// After a write to EXIT the VMM stops the VM; this never runs.
