@@ -149,12 +149,7 @@ pub struct TrapFrame {
 impl TrapFrame {
     /// A new program: zeroed registers, as Linux does, and IF.
     pub fn new(entry: u64, sp: u64) -> Self {
-        TrapFrame {
-            rip: canonical(entry),
-            rsp: sp,
-            rflags: 0x202,
-            ..Default::default()
-        }
+        TrapFrame { rip: canonical(entry), rsp: sp, rflags: 0x202, ..Default::default() }
     }
 
     /// Linux syscall ABI: number in rax, arguments in rdi, rsi, rdx, r10,
@@ -264,11 +259,7 @@ impl Cpu {
 /// A rip the program set: if not canonical, 0, where the program faults
 /// (sysret and iret would fault in the kernel, sysret on the user's stack).
 fn canonical(rip: u64) -> u64 {
-    if (rip as i64) << 16 >> 16 == rip as i64 {
-        rip
-    } else {
-        0
-    }
+    if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
 
 /// The registers as a TrapFrame's first 15, then the CPU's frame.
@@ -291,10 +282,8 @@ impl ExceptionFrame {
     /// As a TrapFrame, changed by `f`, and back.
     fn as_trap(&mut self, f: impl FnOnce(&mut TrapFrame)) {
         let mut t = TrapFrame::default();
-        let (mine, theirs) = (
-            (&raw mut *self).cast::<[u64; 15]>(),
-            (&raw mut t).cast::<[u64; 15]>(),
-        );
+        let (mine, theirs) =
+            ((&raw mut *self).cast::<[u64; 15]>(), (&raw mut t).cast::<[u64; 15]>());
         unsafe { *theirs = *mine };
         (t.rip, t.rflags, t.rsp) = (self.rip, self.rflags, self.rsp);
         f(&mut t);

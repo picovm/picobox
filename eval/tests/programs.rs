@@ -75,11 +75,7 @@ fn run_natively(program: &str) -> Outcome {
 
 /// The program must behave in the VM exactly as it does natively.
 fn assert_same_as_host(program: &str) {
-    assert_eq!(
-        run_in_vm(program),
-        run_natively(program),
-        "{program}: VM vs. host"
-    );
+    assert_eq!(run_in_vm(program), run_natively(program), "{program}: VM vs. host");
 }
 
 fn assert_kernel_panics(program: &str) {
@@ -102,10 +98,7 @@ fn undefined_instruction_panics_kernel() {
 /// Only Intel's KVM can trap RDRAND (AMD has no intercept for it).
 #[test]
 fn rdrand_panics_kernel() {
-    if !fs::read_to_string("/proc/cpuinfo")
-        .unwrap()
-        .contains("GenuineIntel")
-    {
+    if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
     assert_kernel_panics(program!("rdrand"));

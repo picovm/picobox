@@ -60,9 +60,7 @@ fn docs_name_what_exists() {
         root.join(path).exists() || all.iter().any(|f| f.ends_with(path))
     };
     let defined = |name: &str| {
-        let kinds = [
-            "fn", "struct", "enum", "const", "static", "mod", "type", "trait",
-        ];
+        let kinds = ["fn", "struct", "enum", "const", "static", "mod", "type", "trait"];
         rust.iter().any(|src| {
             kinds.iter().any(|k| src.contains(&format!("{k} {name}")))
                 || src.contains(&format!("    {name}(")) // an enum variant
@@ -101,10 +99,7 @@ fn docs_name_what_exists() {
     }
     // And every source file (not a test) is some doc's business.
     let text: String = docs().into_iter().map(|(_, t)| t).collect();
-    for f in all
-        .iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-    {
+    for f in all.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
         let rel = f.strip_prefix(&root).unwrap();
         let in_src = rel.components().any(|c| c.as_os_str() == "src");
         if !rel.starts_with("crates")

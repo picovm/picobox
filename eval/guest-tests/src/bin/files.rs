@@ -23,12 +23,9 @@ fn kind(mode: u32) -> &'static str {
 fn show_stat(path: &core::ffi::CStr, flags: u32) {
     match guest::stat(path, flags) {
         Ok(st) if st.st_mode & S_IFMT == S_IFDIR => println!("{path:?}: dir"),
-        Ok(st) => println!(
-            "{path:?}: {} {:o} size {}",
-            kind(st.st_mode),
-            st.st_mode & 0o7777,
-            st.st_size
-        ),
+        Ok(st) => {
+            println!("{path:?}: {} {:o} size {}", kind(st.st_mode), st.st_mode & 0o7777, st.st_size)
+        }
         Err(e) => println!("{path:?}: error {}", -e),
     }
 }
@@ -69,19 +66,10 @@ fn main() -> u64 {
     guest::close(fd);
 
     // Errors.
-    println!(
-        "missing: {}",
-        -guest::open(c"data/missing", O_RDONLY) == ENOENT as i64
-    );
-    println!(
-        "not a dir: {}",
-        -guest::open(c"data/hello.txt/x", O_RDONLY) == ENOTDIR as i64
-    );
+    println!("missing: {}", -guest::open(c"data/missing", O_RDONLY) == ENOENT as i64);
+    println!("not a dir: {}", -guest::open(c"data/hello.txt/x", O_RDONLY) == ENOTDIR as i64);
     let fd = guest::open(c"data/sub", O_RDONLY) as u64;
-    println!(
-        "read a dir: {}",
-        -guest::read(fd, &mut buf) == EISDIR as i64
-    );
+    println!("read a dir: {}", -guest::read(fd, &mut buf) == EISDIR as i64);
     guest::close(fd);
 
     // Directory entries, sorted (the host's order is the file system's).
@@ -89,12 +77,7 @@ fn main() -> u64 {
     let mut dents = [0u8; 512];
     let mut names: [&[u8]; 16] = [b""; 16];
     let mut count = 0;
-    let n = guest::syscall3(
-        __NR_getdents64,
-        fd,
-        dents.as_mut_ptr() as u64,
-        dents.len() as u64,
-    );
+    let n = guest::syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
     let mut off = 0;
     while off < n as usize {
         let reclen = u16::from_le_bytes([dents[off + 16], dents[off + 17]]) as usize;
@@ -103,12 +86,7 @@ fn main() -> u64 {
         count += 1;
         off += reclen;
     }
-    let more = guest::syscall3(
-        __NR_getdents64,
-        fd,
-        buf.as_mut_ptr() as u64,
-        buf.len() as u64,
-    );
+    let more = guest::syscall3(__NR_getdents64, fd, buf.as_mut_ptr() as u64, buf.len() as u64);
     println!("more entries: {more}");
     guest::close(fd);
     names[..count].sort_unstable();
@@ -150,39 +128,19 @@ fn main() -> u64 {
     let mode = u16::from_le_bytes([x[28], x[29]]) as u32;
     let size = u64::from_le_bytes(x[40..48].try_into().unwrap());
     println!("statx {r}: {} {:o} size {size}", kind(mode), mode & 0o7777);
-    let null = guest::syscall6(
-        __NR_statx,
-        at,
-        0,
-        0,
-        STATX_BASIC_STATS as u64,
-        x.as_mut_ptr() as u64,
-        0,
-    );
+    let null =
+        guest::syscall6(__NR_statx, at, 0, 0, STATX_BASIC_STATS as u64, x.as_mut_ptr() as u64, 0);
     let fstatat = guest::syscall4(__NR_newfstatat, at, 0, x.as_mut_ptr() as u64, 0);
-    println!(
-        "NULL path: EFAULT {} {}",
-        -null == EFAULT as i64,
-        -fstatat == EFAULT as i64
-    );
+    println!("NULL path: EFAULT {} {}", -null == EFAULT as i64, -fstatat == EFAULT as i64);
 
     // close_range: CLOSE_RANGE_CLOEXEC marks, else closes; first > last is EINVAL.
-    let (a, b) = (
-        guest::open(c"data", O_RDONLY) as u64,
-        guest::open(c"data", O_RDONLY) as u64,
-    );
+    let (a, b) = (guest::open(c"data", O_RDONLY) as u64, guest::open(c"data", O_RDONLY) as u64);
     guest::syscall3(__NR_close_range, b, b, 1 << 2);
-    println!(
-        "cloexec: {}",
-        guest::syscall3(__NR_fcntl, b, F_GETFD as u64, 0)
-    );
+    println!("cloexec: {}", guest::syscall3(__NR_fcntl, b, F_GETFD as u64, 0));
     guest::syscall3(__NR_close_range, a, !0, 0);
     let closed = |fd| -guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) == EBADF as i64;
     println!("closed: {} {}", closed(a), closed(b));
-    println!(
-        "backwards: EINVAL {}",
-        -guest::syscall3(__NR_close_range, b, a, 0) == EINVAL as i64
-    );
+    println!("backwards: EINVAL {}", -guest::syscall3(__NR_close_range, b, a, 0) == EINVAL as i64);
     // dup2 onto itself changes nothing (close-on-exec stays); dup3 is EINVAL.
     let fd = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC) as u64;
     let same = guest::syscall3(__NR_dup2, fd, fd, 0);

@@ -44,10 +44,7 @@ struct TablePointer {
 
 impl TablePointer {
     fn new<T>(table: *const T) -> Self {
-        TablePointer {
-            limit: size_of::<T>() as u16 - 1,
-            base: table as u64,
-        }
+        TablePointer { limit: size_of::<T>() as u16 - 1, base: table as u64 }
     }
 }
 

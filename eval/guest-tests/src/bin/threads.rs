@@ -20,15 +20,7 @@ extern "C" fn child() {
 }
 
 fn futex(addr: *const u32, op: u32, val: u32, timeout: u64) -> i64 {
-    guest::syscall6(
-        __NR_futex,
-        addr as u64,
-        op as u64,
-        val as u64,
-        timeout,
-        0,
-        0,
-    )
+    guest::syscall6(__NR_futex, addr as u64, op as u64, val as u64, timeout, 0, 0)
 }
 
 fn main() -> u64 {

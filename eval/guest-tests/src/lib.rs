@@ -74,12 +74,7 @@ pub fn read(fd: u64, buf: &mut [u8]) -> i64 {
 }
 
 pub fn open(path: &CStr, flags: u32) -> i64 {
-    syscall3(
-        __NR_openat,
-        AT_FDCWD as u64,
-        path.as_ptr() as u64,
-        flags as u64,
-    )
+    syscall3(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags as u64)
 }
 
 pub fn close(fd: u64) -> i64 {
@@ -90,13 +85,7 @@ pub fn close(fd: u64) -> i64 {
 pub fn stat(path: &CStr, flags: u32) -> Result<stat, i64> {
     let mut st: stat = unsafe { core::mem::zeroed() };
     let ptr = &mut st as *mut stat as u64;
-    let ret = syscall4(
-        __NR_newfstatat,
-        AT_FDCWD as u64,
-        path.as_ptr() as u64,
-        ptr,
-        flags as u64,
-    );
+    let ret = syscall4(__NR_newfstatat, AT_FDCWD as u64, path.as_ptr() as u64, ptr, flags as u64);
     if ret < 0 { Err(ret) } else { Ok(st) }
 }
 

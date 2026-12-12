@@ -49,12 +49,7 @@ pub fn init(stdin: bool) -> FilesRef {
         false => fs::new_node(S_IFCHR | 0o666, Kind::Dev(Dev::Null)),
     };
     let stdin = open_file(stdin, O_RDONLY);
-    let fd = |file| {
-        Some(Fd {
-            file,
-            cloexec: false,
-        })
-    };
+    let fd = |file| Some(Fd { file, cloexec: false });
     Rc::new(Global::new(Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
         cwd: fs::root(),
@@ -101,9 +96,7 @@ pub fn file(fd: u64) -> Result<FileRef> {
 /// Put `file` at the lowest free fd >= `min`.
 pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
-    let fd = (min..)
-        .find(|&i| fds.get(i).is_none_or(|f| f.is_none()))
-        .unwrap();
+    let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
     if fd >= 1024 {
         return Err(EMFILE);
     }

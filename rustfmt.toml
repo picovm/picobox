@@ -1,0 +1,2 @@
+# Shorter code: a call, a struct, or a chain stays on one line when it fits.
+use_small_heuristics = "Max"

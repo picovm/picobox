@@ -155,16 +155,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
             }
             let (events, data) = read();
             let file = Rc::downgrade(&file);
-            map.insert(
-                fd,
-                Interest {
-                    file,
-                    events,
-                    data,
-                    reported: 0,
-                    seen: 0,
-                },
-            );
+            map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
         EPOLL_CTL_DEL => {
             map.remove(&fd).ok_or(ENOENT)?;
@@ -208,10 +199,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
-    let node = fs::new_node(
-        S_IFREG | 0o600,
-        Kind::EventFd(initval, flags & EFD_SEMAPHORE != 0),
-    );
+    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(initval, flags & EFD_SEMAPHORE != 0));
     let open = file::open_file(node, O_RDWR | flags & O_NONBLOCK);
     fd::install(open, 0, flags & EFD_CLOEXEC != 0)
 }

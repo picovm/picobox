@@ -111,16 +111,10 @@ pub fn vm_log(
     let run = || {
         let flags = if stdin.is_some() { BOOT_STDIN } else { 0 };
         let mut vm = Vm::new(image, cmd, env, cwd, EARLIEST, flags).unwrap();
-        let mut host = Captured {
-            stdin: stdin.unwrap_or_default(),
-            ..Captured::default()
-        };
+        let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
         let exit = vm.run(&mut host).unwrap();
         let output = String::from_utf8_lossy(&host.output).into();
-        (
-            Outcome { output, exit },
-            String::from_utf8_lossy(&host.log).into_owned(),
-        )
+        (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
     };
     let first = run();
     assert_eq!(first, run(), "{cmd:?}: two runs in the VM differ");
@@ -132,21 +126,9 @@ pub fn vm_log(
 
 /// Run `cmd` on the host with `stdin` as its input.
 pub fn native(cmd: &mut Command, stdin: &str) -> Outcome {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     let result = child.wait_with_output().unwrap();
     let code = result.status.code().expect("killed by a signal");
-    Outcome {
-        output: String::from_utf8_lossy(&result.stdout).into(),
-        exit: Exit::Code(code as u8),
-    }
+    Outcome { output: String::from_utf8_lossy(&result.stdout).into(), exit: Exit::Code(code as u8) }
 }

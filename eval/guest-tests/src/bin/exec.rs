@@ -19,11 +19,7 @@ static mut MAP: u64 = 0;
 fn main() -> u64 {
     let fd_open = |fd| syscall3(__NR_fcntl, fd, F_GETFD as u64, 0) >= 0;
     if guest::args().count() > 1 {
-        println!(
-            "after exec: fd 3 open: {}, fd 4 open: {}",
-            fd_open(3),
-            fd_open(4)
-        );
+        println!("after exec: fd 3 open: {}, fd 4 open: {}", fd_open(3), fd_open(4));
         let mut link = [0u8; 256];
         let exe = c"/proc/self/exe".as_ptr() as u64;
         let at = AT_FDCWD as u64;
@@ -37,10 +33,7 @@ fn main() -> u64 {
         let mut buf = [0u8; 4];
         let fd = guest::open(c"../shared", O_RDONLY) as u64;
         guest::read(fd, &mut buf);
-        println!(
-            "the shared mapping's write: {:?}",
-            core::str::from_utf8(&buf)
-        );
+        println!("the shared mapping's write: {:?}", core::str::from_utf8(&buf));
         return 0;
     }
     let cloexec = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC);
@@ -50,23 +43,13 @@ fn main() -> u64 {
     // kernel panic), and a script run with no argv at all works.
     let script = |path: &core::ffi::CStr, bytes: &[&[u8]]| {
         let flags = (O_WRONLY | O_CREAT | O_TRUNC) as u64;
-        let fd = guest::syscall4(
-            __NR_openat,
-            AT_FDCWD as u64,
-            path.as_ptr() as u64,
-            flags,
-            0o755,
-        );
+        let fd = guest::syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags, 0o755);
         bytes.iter().for_each(|b| _ = guest::write(fd as u64, b));
         guest::close(fd as u64);
     };
     let run = |path: &core::ffi::CStr, argv: &[*const u8]| {
         let envp = [core::ptr::null::<u8>()];
-        let (p, a, e) = (
-            path.as_ptr() as u64,
-            argv.as_ptr() as u64,
-            envp.as_ptr() as u64,
-        );
+        let (p, a, e) = (path.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
         syscall3(__NR_execve, p, a, e)
     };
     script(c"data/loop", &[b"#!data/loop\n"]);
@@ -77,10 +60,7 @@ fn main() -> u64 {
         -run(c"data/loop", &null) == ELOOP as i64,
         -run(c"data/bad", &null) == ENOEXEC as i64
     );
-    script(
-        c"data/s",
-        &[b"#!", guest::args().next().unwrap().to_bytes(), b"\n"],
-    );
+    script(c"data/s", &[b"#!", guest::args().next().unwrap().to_bytes(), b"\n"]);
     if guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) == 0 {
         run(c"data/s", &null);
         guest::exit(1);
@@ -108,12 +88,7 @@ fn main() -> u64 {
     syscall3(__NR_chdir, c"data/sub".as_ptr() as u64, 0, 0);
     // Run through a symlink: /proc/self/exe names the file ($ORIGIN in a
     // venv's python's RPATH is the real python's directory).
-    syscall3(
-        __NR_symlinkat,
-        c"b".as_ptr() as u64,
-        AT_FDCWD as u64,
-        c"l".as_ptr() as u64,
-    );
+    syscall3(__NR_symlinkat, c"b".as_ptr() as u64, AT_FDCWD as u64, c"l".as_ptr() as u64);
     let (at, path) = (AT_FDCWD as u64, c"../shared".as_ptr() as u64);
     let shared = guest::syscall4(__NR_openat, at, path, (O_RDWR | O_CREAT) as u64, 0o644) as u64;
     guest::write(shared, b"old\n");
@@ -133,12 +108,7 @@ extern "C" fn thread() {
     let me = c"./l";
     let argv = [me.as_ptr(), c"again".as_ptr(), core::ptr::null()];
     let envp = [core::ptr::null::<u8>()];
-    let ret = syscall3(
-        __NR_execve,
-        me.as_ptr() as u64,
-        argv.as_ptr() as u64,
-        envp.as_ptr() as u64,
-    );
+    let ret = syscall3(__NR_execve, me.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64);
     println!("execve failed: {ret}");
     guest::exit(1);
 }

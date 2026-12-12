@@ -49,15 +49,7 @@ extern "C" fn waker() {
         guest::exit(0);
     }
     unsafe { (&raw mut WOKEN).write_volatile(1) };
-    syscall6(
-        __NR_futex,
-        &raw const WOKEN as u64,
-        FUTEX_WAKE as u64,
-        1,
-        0,
-        0,
-        0,
-    );
+    syscall6(__NR_futex, &raw const WOKEN as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
     syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
 }
 
@@ -69,15 +61,7 @@ extern "C" fn reader() {
     let mut buf = [0u8; 8];
     let n = guest::read(unsafe { PIPE[0] } as u64, &mut buf);
     unsafe { (&raw mut DONE).write_volatile(n as u32) };
-    syscall6(
-        __NR_futex,
-        &raw const DONE as u64,
-        FUTEX_WAKE as u64,
-        1,
-        0,
-        0,
-        0,
-    );
+    syscall6(__NR_futex, &raw const DONE as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
 }
 
 static mut FAULT: [u64; 2] = [0; 2];
@@ -126,43 +110,18 @@ unsafe extern "C" {
 
 fn mask(how: u32, set: u64) -> u64 {
     let mut old = 0u64;
-    let set_ptr = if how == u32::MAX {
-        0
-    } else {
-        &raw const set as u64
-    };
+    let set_ptr = if how == u32::MAX { 0 } else { &raw const set as u64 };
     let how = if how == u32::MAX { SIG_BLOCK } else { how };
-    syscall6(
-        __NR_rt_sigprocmask,
-        how as u64,
-        set_ptr,
-        &raw mut old as u64,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigprocmask, how as u64, set_ptr, &raw mut old as u64, 8, 0, 0);
     old
 }
 
 fn main() -> u64 {
     let (handler, restorer) = (handler as *const () as u64, restorer as *const () as u64);
-    let act = [
-        handler,
-        (SA_SIGINFO | SA_ONSTACK | SA_RESTORER) as u64,
-        restorer,
-        0,
-    ];
+    let act = [handler, (SA_SIGINFO | SA_ONSTACK | SA_RESTORER) as u64, restorer, 0];
     let stack = [&raw const ALT as u64, 0, 16384]; // stack_t: sp, flags, size
     syscall6(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0, 0, 0, 0);
-    syscall6(
-        __NR_rt_sigaction,
-        SIGCHLD as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     // Blocked until we wait for it, so it can't come too early.
     let chld = 1u64 << (SIGCHLD - 1);
     mask(SIG_BLOCK, chld);
@@ -174,10 +133,7 @@ fn main() -> u64 {
     let r = syscall6(__NR_rt_sigsuspend, &raw const none as u64, 8, 0, 0, 0, 0);
     println!("sigsuspend: {}", -r == EINTR as i64);
     let [sig, from, status, on_alt] = unsafe { GOT };
-    println!(
-        "handler: signal {sig}, from the child: {}, status {status}",
-        from == pid
-    );
+    println!("handler: signal {sig}, from the child: {}, status {status}", from == pid);
     println!("mask back: {}", mask(u32::MAX, 0) == chld);
     println!("on the alternate stack: {}", on_alt == 1);
 
@@ -185,15 +141,7 @@ fn main() -> u64 {
     // (tokio's runtime): SIGCHLD comes here, and its handler must run.
     syscall6(__NR_pipe2, &raw mut PIPE as u64, 0, 0, 0, 0, 0);
     let act = [wake as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(
-        __NR_rt_sigaction,
-        SIGCHLD as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_UNBLOCK, chld);
     let flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
     let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;
@@ -203,87 +151,34 @@ fn main() -> u64 {
         guest::exit(0);
     }
     while unsafe { (&raw const DONE).read_volatile() } == 0 {
-        syscall6(
-            __NR_futex,
-            &raw const DONE as u64,
-            FUTEX_WAIT as u64,
-            0,
-            0,
-            0,
-            0,
-        );
+        syscall6(__NR_futex, &raw const DONE as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
     }
     println!("the other thread read: {}", unsafe { DONE });
 
     // Woken from a futex wait with a signal waiting: the handler's first
     // syscall, rt_sigreturn here (Go's handlers), is its own.
     let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(
-        __NR_rt_sigaction,
-        SIGCHLD as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
     let flags = flags | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, waker) };
     while unsafe { (&raw const WOKEN).read_volatile() } == 0 {
-        syscall6(
-            __NR_futex,
-            &raw const WOKEN as u64,
-            FUTEX_WAIT as u64,
-            0,
-            0,
-            0,
-            0,
-        );
+        syscall6(__NR_futex, &raw const WOKEN as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
     }
     loop {
         let t = unsafe { (&raw const TID).read_volatile() };
         if t == 0 {
             break;
         }
-        syscall6(
-            __NR_futex,
-            &raw const TID as u64,
-            FUTEX_WAIT as u64,
-            t as u64,
-            0,
-            0,
-            0,
-        );
+        syscall6(__NR_futex, &raw const TID as u64, FUTEX_WAIT as u64, t as u64, 0, 0, 0);
     }
     println!("handler ran, after the wake: {}", unsafe { CAUGHT });
 
-    let act = [
-        segv as *const () as u64,
-        (SA_SIGINFO | SA_RESTORER) as u64,
-        restorer,
-        0,
-    ];
-    syscall6(
-        __NR_rt_sigaction,
-        SIGSEGV as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    let act = [segv as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     // While a SIGCHLD waits, blocked: it keeps its own siginfo.
     let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(
-        __NR_rt_sigaction,
-        SIGCHLD as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     mask(SIG_BLOCK, chld);
     let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
     if pid == 0 {
@@ -292,42 +187,20 @@ fn main() -> u64 {
     syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
     let got = unsafe { probe() };
     let [code, addr] = unsafe { FAULT };
-    println!(
-        "SIGSEGV: code {code}, address {addr}, then {}",
-        got == 42 + 0x1234 + 0x5678
-    );
+    println!("SIGSEGV: code {code}, address {addr}, then {}", got == 42 + 0x1234 + 0x5678);
     mask(SIG_UNBLOCK, chld);
     let [sig, from, status, _] = unsafe { GOT };
-    println!(
-        "then SIGCHLD: signal {sig}, from the child: {}, status {status}",
-        from == pid
-    );
+    println!("then SIGCHLD: signal {sig}, from the child: {}, status {status}", from == pid);
 
     // kill: a sleeping child, by default, ends; one with a handler runs it.
     let act = [0, 0, 0, 0];
-    syscall6(
-        __NR_rt_sigaction,
-        SIGCHLD as u64,
-        act.as_ptr() as u64,
-        0,
-        8,
-        0,
-        0,
-    );
+    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
     let child = |handle: bool| {
         let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
         if pid == 0 {
             if handle {
                 let act = [usr1 as *const () as u64, SA_RESTORER as u64, restorer, 0];
-                syscall6(
-                    __NR_rt_sigaction,
-                    SIGUSR1 as u64,
-                    act.as_ptr() as u64,
-                    0,
-                    8,
-                    0,
-                    0,
-                );
+                syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
             }
             let ten = [10u64, 0];
             syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
@@ -376,25 +249,14 @@ fn main() -> u64 {
         status(pid as u64)
     };
     println!("killed, its first thread gone: status {:#x}", threads(true));
-    println!(
-        "killed, through its second thread: status {:#x}",
-        threads(false)
-    );
+    println!("killed, through its second thread: status {:#x}", threads(false));
 
     // A fault with no handler ends only its process, killed by the signal.
     let crash = |code: fn()| {
         let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
         if pid == 0 {
             let act = [0u64, 0, 0, 0]; // the default, as a new program has
-            syscall6(
-                __NR_rt_sigaction,
-                SIGSEGV as u64,
-                act.as_ptr() as u64,
-                0,
-                8,
-                0,
-                0,
-            );
+            syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
             code();
             guest::exit(0);
         }

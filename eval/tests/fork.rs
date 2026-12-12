@@ -61,8 +61,7 @@ fn fork() {
     let child = vm.fork().unwrap();
     let forked = start.elapsed();
     let branch = if child { "child" } else { "parent" };
-    host.input
-        .push_back(Some(format!("{branch}\n").into_bytes()));
+    host.input.push_back(Some(format!("{branch}\n").into_bytes()));
     host.output.clear();
     let exit = vm.run(&mut host).unwrap();
     if child {
@@ -94,8 +93,7 @@ fn fork_costs() {
         let mut vm = Vm::new(busybox, &shell, &["PATH=/bin"], "/", EARLIEST, BOOT_STDIN).unwrap();
         let mut host = Script::default();
         let command = |vm: &mut Vm, host: &mut Script, c: &str| {
-            host.input
-                .extend([Some(format!("{c}\n").into_bytes()), None]);
+            host.input.extend([Some(format!("{c}\n").into_bytes()), None]);
             let start = Instant::now();
             assert_eq!(vm.run(host).unwrap(), Exit::Paused);
             start.elapsed()
@@ -106,17 +104,8 @@ fn fork_costs() {
         let write = "dd if=/dev/zero of=/tmp/w bs=1M count=16 2>/dev/null; rm /tmp/w";
         let before = command(&mut vm, &mut host, write);
         let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
-        let huge = rollup
-            .lines()
-            .find(|l| l.starts_with("AnonHugePages"))
-            .unwrap();
-        let huge = huge
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-            / 1024;
+        let huge = rollup.lines().find(|l| l.starts_with("AnonHugePages")).unwrap();
+        let huge = huge.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024;
         let (mut from_child, mut to_parent) = UnixStream::pair().unwrap();
         let start = Instant::now();
         let child = vm.fork().unwrap();

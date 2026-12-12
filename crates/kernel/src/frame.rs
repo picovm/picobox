@@ -134,9 +134,7 @@ const KEEP: usize = 8192;
 pub fn give_back() {
     let free = FREE.get();
     let to = free.len().saturating_sub(KEEP).max(*RELEASED.get());
-    let bytes: Vec<u8> = (free[*RELEASED.get()..to].iter())
-        .flat_map(|f| f.to_le_bytes())
-        .collect();
+    let bytes: Vec<u8> = (free[*RELEASED.get()..to].iter()).flat_map(|f| f.to_le_bytes()).collect();
     if !bytes.is_empty() {
         crate::out(crate::RELEASE, &bytes);
     }

@@ -42,13 +42,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(kind: Kind, mode: u32) -> Self {
-        Node {
-            kind,
-            mode,
-            uid: 0,
-            gid: 0,
-            mtime: 0,
-        }
+        Node { kind, mode, uid: 0, gid: 0, mtime: 0 }
     }
 
     pub fn dir(mode: u32) -> Self {
@@ -73,10 +67,7 @@ pub struct Builder<W: Write + Seek> {
 
 /// "./usr//bin/" -> "usr/bin"
 fn normalize(path: &str) -> String {
-    let parts: Vec<&str> = path
-        .split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect();
+    let parts: Vec<&str> = path.split('/').filter(|c| !c.is_empty() && *c != ".").collect();
     parts.join("/")
 }
 
@@ -89,13 +80,7 @@ impl<W: Write + Seek> Builder<W> {
         out.write_all(&[0; HEADER as usize])?; // filled in by `finish`
         let mut nodes = BTreeMap::new();
         nodes.insert(String::new(), Node::dir(0o755));
-        Ok(Builder {
-            nodes,
-            out,
-            end: HEADER,
-            files: 0,
-            layer: BTreeSet::new(),
-        })
+        Ok(Builder { nodes, out, end: HEADER, files: 0, layer: BTreeSet::new() })
     }
 
     /// Write `data` out, for a file node.
@@ -114,11 +99,7 @@ impl<W: Write + Seek> Builder<W> {
         let len = head.len() as u64 + io::copy(&mut data, &mut self.out)?;
         self.end += len;
         self.files += 1;
-        Ok(Kind::File(Blob {
-            off,
-            len,
-            id: self.files,
-        }))
+        Ok(Kind::File(Blob { off, len, id: self.files }))
     }
 
     pub fn get(&self, path: &str) -> Option<&Node> {
@@ -177,10 +158,7 @@ impl<W: Write + Seek> Builder<W> {
         let kept = |k: &String| {
             let under = format!("{k}/");
             layer.contains(k)
-                || layer
-                    .range(under.clone()..)
-                    .next()
-                    .is_some_and(|l| l.starts_with(&under))
+                || layer.range(under.clone()..).next().is_some_and(|l| l.starts_with(&under))
         };
         for k in self.under(&path).iter().filter(|k| !kept(k)) {
             self.nodes.remove(k);
@@ -205,11 +183,7 @@ impl<W: Write + Seek> Builder<W> {
 
     /// The paths under `path` (normalized), not `path` itself.
     fn under(&self, path: &str) -> Vec<String> {
-        let prefix = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{path}/")
-        };
+        let prefix = if path.is_empty() { String::new() } else { format!("{path}/") };
         (self.nodes.range(prefix.clone()..))
             .map(|(k, _)| k)
             .take_while(|k| k.starts_with(&prefix))
@@ -220,12 +194,7 @@ impl<W: Write + Seek> Builder<W> {
 
     /// Write names and the entries, fill in the header, and return `out`.
     pub fn finish(self) -> io::Result<W> {
-        let Builder {
-            nodes,
-            mut out,
-            mut end,
-            ..
-        } = self;
+        let Builder { nodes, mut out, mut end, .. } = self;
 
         // Lay out entries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since

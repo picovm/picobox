@@ -38,10 +38,7 @@ fn freed_memory_goes_back() {
     let busybox = image(&reference("busybox"));
     let mut vm = Vm::new(busybox, &["sh"], &["PATH=/bin"], "/", EARLIEST, BOOT_STDIN).unwrap();
     let dd = "dd if=/dev/zero of=/dev/null bs=128M count=1 2>/dev/null\n";
-    assert_eq!(
-        vm.run(&mut Lines([dd].into(), vec![])).unwrap(),
-        Exit::Paused
-    );
+    assert_eq!(vm.run(&mut Lines([dd].into(), vec![])).unwrap(), Exit::Paused);
     let held = vm.resident() >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }

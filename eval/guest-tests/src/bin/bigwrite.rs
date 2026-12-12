@@ -14,11 +14,7 @@ fn main() -> u64 {
     #[allow(clippy::deref_addrof)]
     let buf = unsafe { &mut *(&raw mut BUF) };
     for (i, b) in buf.iter_mut().enumerate() {
-        *b = if i % 64 == 63 {
-            b'\n'
-        } else {
-            b'a' + (i % 26) as u8
-        };
+        *b = if i % 64 == 63 { b'\n' } else { b'a' + (i % 26) as u8 };
     }
     guest::write(1, buf);
     0

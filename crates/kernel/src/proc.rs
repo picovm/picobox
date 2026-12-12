@@ -139,12 +139,8 @@ struct Procs {
     events: u64,
 }
 
-static PROCS: Global<Procs> = Global::new(Procs {
-    list: Vec::new(),
-    current: 0,
-    next_tid: 2,
-    events: 0,
-});
+static PROCS: Global<Procs> =
+    Global::new(Procs { list: Vec::new(), current: 0, next_tid: 2, events: 0 });
 
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
@@ -264,10 +260,7 @@ pub fn setgroups(size: u64, list: u64) -> Result<u64> {
         return Err(EPERM);
     }
     let bytes = user_bytes(list, size as usize * 4);
-    ids.groups = bytes
-        .chunks(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
+    ids.groups = bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     Ok(0)
 }
 
@@ -324,11 +317,7 @@ pub fn block(frame: &mut TrapFrame) {
 /// lets a sleeper wake).
 pub fn reschedule(frame: &mut TrapFrame) {
     let procs = PROCS.get();
-    for t in procs
-        .list
-        .iter_mut()
-        .filter(|t| t.timeout.is_some_and(|w| w <= time::now()))
-    {
+    for t in procs.list.iter_mut().filter(|t| t.timeout.is_some_and(|w| w <= time::now())) {
         time_out(t);
     }
     let (n, cur, events) = (procs.list.len(), procs.current, procs.events);
@@ -588,10 +577,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
     let me = procs.list[procs.current].pid;
     let wanted =
         |t: &Thread| t.tid == t.pid && t.ppid == me && (pid as i32 <= 0 || t.pid == pid as u32);
-    let found = procs
-        .list
-        .iter()
-        .position(|t| wanted(t) && t.zombie.is_some());
+    let found = procs.list.iter().position(|t| wanted(t) && t.zombie.is_some());
     let Some(i) = found else {
         return match procs.list.iter().any(wanted) {
             false => Err(ECHILD),

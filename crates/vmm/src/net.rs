@@ -35,9 +35,7 @@ fn u32_at(data: &[u8], i: usize) -> Option<u32> {
 }
 
 fn errno() -> i64 {
-    -(io::Error::last_os_error()
-        .raw_os_error()
-        .unwrap_or(libc::EIO) as i64)
+    -(io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO) as i64)
 }
 
 /// A syscall's return value as an answer: >= 0, or -errno.
@@ -61,11 +59,7 @@ impl Net {
     /// The network; with `host`, the host's own and private addresses are
     /// reachable too.
     pub fn new(host: bool) -> Self {
-        Net {
-            on: true,
-            host,
-            ..Net::default()
-        }
+        Net { on: true, host, ..Net::default() }
     }
 
     /// Why the guest may not reach `addr` (a sockaddr), if it may not. The
@@ -89,10 +83,7 @@ impl Net {
                 let [x, y, ..] = a.octets();
                 let shared = x == 100 && y & 0xc0 == 64;
                 let own = a.is_loopback() || a.is_unspecified();
-                (
-                    own,
-                    a.is_private() || a.is_link_local() || a.is_broadcast() || shared,
-                )
+                (own, a.is_private() || a.is_link_local() || a.is_broadcast() || shared)
             }
             IpAddr::V6(a) => (
                 a.is_loopback() || a.is_unspecified(),
@@ -167,10 +158,7 @@ impl Net {
                 Some(addr) if let Some(e) = self.refuse(addr) => (e, 0),
                 Some(addr) => {
                     let len = addr.len() as libc::socklen_t;
-                    (
-                        check(unsafe { libc::connect(fd, addr.as_ptr().cast(), len) } as isize),
-                        0,
-                    )
+                    (check(unsafe { libc::connect(fd, addr.as_ptr().cast(), len) } as isize), 0)
                 }
                 None => (-libc::EAFNOSUPPORT as i64, 0),
             },
@@ -189,14 +177,7 @@ impl Net {
                 };
                 let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
                 let n = unsafe {
-                    libc::sendto(
-                        fd,
-                        bytes.as_ptr().cast(),
-                        bytes.len(),
-                        flags,
-                        to.cast(),
-                        to_len,
-                    )
+                    libc::sendto(fd, bytes.as_ptr().cast(), bytes.len(), flags, to.cast(), to_len)
                 };
                 (check(n), 0)
             }
@@ -224,10 +205,7 @@ impl Net {
     /// Wait until one of the sockets has an event it awaits, or the timeout
     /// passes; the answer is the time that passed and each one's events.
     fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
-        let Some(timeout) = data
-            .get(..8)
-            .map(|t| u64::from_le_bytes(t.try_into().unwrap()))
-        else {
+        let Some(timeout) = data.get(..8).map(|t| u64::from_le_bytes(t.try_into().unwrap())) else {
             return (EINVAL, 0);
         };
         let socket = |p: &[u8]| self.sockets.get(u32_at(p, 0).unwrap() as usize);

@@ -55,16 +55,7 @@ pub type SocketRef = Rc<RefCell<Socket>>;
 
 impl Socket {
     fn new(ty: u32, family: u32, host: Option<u32>) -> Socket {
-        Socket {
-            ty,
-            family,
-            host,
-            local: None,
-            peer: None,
-            stream: None,
-            queue: None,
-            awaited: 0,
-        }
+        Socket { ty, family, host, local: None, peer: None, stream: None, queue: None, awaited: 0 }
     }
 }
 
@@ -159,11 +150,7 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
     // 0.0.0.0 and [::] to one port).
     let ports = PORTS.get();
-    let taken = |p: u16| {
-        ports
-            .get(&(s.family, p))
-            .is_some_and(|s| s.strong_count() > 0)
-    };
+    let taken = |p: u16| ports.get(&(s.family, p)).is_some_and(|s| s.strong_count() > 0);
     let port = match port {
         0 => (32768..61000).find(|&p| !taken(p)).ok_or(EADDRINUSE)?,
         p if taken(p) => return Err(EADDRINUSE),
@@ -242,17 +229,11 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
                 bind_to(&socket, &mut s, &local)?;
             }
             let (to_server, to_client) = (Pipe::new(), Pipe::new());
-            s.stream = Some(Stream {
-                rx: Some(to_client.clone()),
-                tx: Some(to_server.clone()),
-            });
+            s.stream = Some(Stream { rx: Some(to_client.clone()), tx: Some(to_server.clone()) });
             let mut l = listener.borrow_mut();
             let mut server = Socket::new(s.ty, s.family, None);
             (server.local, server.peer) = (l.local.clone(), s.local.clone());
-            server.stream = Some(Stream {
-                rx: Some(to_server),
-                tx: Some(to_client),
-            });
+            server.stream = Some(Stream { rx: Some(to_server), tx: Some(to_client) });
             let server = Rc::new(RefCell::new(server));
             l.queue.as_mut().unwrap().push_back(server);
             crate::proc::event();
@@ -298,11 +279,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
         .pop_front()
         .ok_or(would_block(nonblock))?;
     if addr != 0 {
-        write_addr(
-            conn.borrow().peer.as_deref().unwrap_or_default(),
-            addr,
-            addr_len,
-        );
+        write_addr(conn.borrow().peer.as_deref().unwrap_or_default(), addr, addr_len);
     }
     install(conn, flags as u32)
 }
@@ -336,9 +313,7 @@ pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Resu
     if let Some(stream) = &s.stream {
         return stream.write(bytes).map(|n| n as u64);
     }
-    let host = s
-        .host
-        .ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
+    let host = s.host.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
     let room = IO_BUF_SIZE - 8 - 4 - to.len();
     let bytes = &bytes[..bytes.len().min(room)];
     let to_len = (to.len() as u32).to_le_bytes();
@@ -409,8 +384,7 @@ fn word(m: &[u8], at: usize) -> u64 {
 /// 24); its address is at 0 and the address's length at 8.
 fn iovecs(m: &[u8]) -> impl Iterator<Item = &'static mut [u8]> {
     let iovs = user_bytes(word(m, 16), word(m, 24) as usize * 16);
-    iovs.chunks(16)
-        .map(|v| user_bytes_mut(word(v, 0), word(v, 8) as usize))
+    iovs.chunks(16).map(|v| user_bytes_mut(word(v, 0), word(v, 8) as usize))
 }
 
 /// A send from a struct msghdr `m`: its iovecs, to its address; control
@@ -481,11 +455,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         return Ok(0);
     }
     let (socket, _) = socket_of(fd)?;
-    write_addr(
-        socket.borrow().peer.as_ref().ok_or(ENOTCONN)?,
-        addr,
-        addr_len,
-    );
+    write_addr(socket.borrow().peer.as_ref().ok_or(ENOTCONN)?, addr, addr_len);
     Ok(0)
 }
 
@@ -521,18 +491,10 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     if let Some(stream) = &mut s.stream {
         // Closing a direction is dropping that half of the stream.
         let (rd, wr) = (how as u32 != SHUT_WR, how as u32 != SHUT_RD);
-        drop(Stream {
-            rx: stream.rx.take_if(|_| rd),
-            tx: stream.tx.take_if(|_| wr),
-        });
+        drop(Stream { rx: stream.rx.take_if(|_| rd), tx: stream.tx.take_if(|_| wr) });
         return Ok(0);
     }
-    call(
-        NET_SHUTDOWN,
-        s.host.ok_or(ENOTCONN)?,
-        &[&(how as u32).to_le_bytes()],
-    )
-    .0?;
+    call(NET_SHUTDOWN, s.host.ok_or(ENOTCONN)?, &[&(how as u32).to_le_bytes()]).0?;
     Ok(0)
 }
 
@@ -567,11 +529,7 @@ pub fn ready(socket: &SocketRef) -> (bool, bool) {
     };
     drop(s);
     let no_wait = 0u64.to_le_bytes();
-    let want = [
-        &no_wait[..],
-        &host.to_le_bytes(),
-        &(POLLIN | POLLOUT).to_le_bytes(),
-    ];
+    let want = [&no_wait[..], &host.to_le_bytes(), &(POLLIN | POLLOUT).to_le_bytes()];
     let (_, events) = call(NET_WAIT, 0, &want);
     let events = ready_for(u32::from_le_bytes(events[..4].try_into().unwrap()));
     socket.borrow_mut().awaited = (POLLIN | POLLOUT) & !events;

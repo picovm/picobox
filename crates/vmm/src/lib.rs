@@ -102,10 +102,7 @@ impl Mmap {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Mmap {
-            ptr: ptr as *mut u8,
-            len,
-        })
+        Ok(Mmap { ptr: ptr as *mut u8, len })
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
@@ -174,13 +171,7 @@ impl<'a> Vm<'a> {
 
         let (kvm, vm) = kvm_vm(&ram, image)?;
         let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice(), KERNEL_ADDR)?;
-        Ok(Vm {
-            vcpu,
-            _vm: vm,
-            ram,
-            image,
-            paused: None,
-        })
+        Ok(Vm { vcpu, _vm: vm, ram, image, paused: None })
     }
 
     /// How much guest RAM the host holds now and can't take back, in
@@ -308,12 +299,7 @@ fn kvm_vm(ram: &Mmap, image: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
     let vm = kvm.create_vm()?;
     let regions = [
         (0, RAM_SIZE, ram.ptr, 0),
-        (
-            IMAGE,
-            image.len() as u64,
-            image.as_ptr() as *mut u8,
-            KVM_MEM_READONLY,
-        ),
+        (IMAGE, image.len() as u64, image.as_ptr() as *mut u8, KVM_MEM_READONLY),
     ];
     for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
         unsafe {

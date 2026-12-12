@@ -100,14 +100,7 @@ pub fn fork() -> SpaceRef {
     (new.brk_start, new.brk, new.exe) = (cur.brk_start, cur.brk, cur.exe.clone());
     new.vmas = cur.vmas.clone();
     for v in &cur.vmas {
-        arch::fork(
-            cur.pml4,
-            new.pml4,
-            v.start,
-            v.end,
-            v.shared,
-            &mut frame::share,
-        );
+        arch::fork(cur.pml4, new.pml4, v.start, v.end, v.shared, &mut frame::share);
     }
     cur.activate(); // flush the TLB of the pages made read-only
     Rc::new(Global::new(new))
@@ -145,13 +138,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
 fn insert(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>, shared: bool) {
     let vmas = &mut space().vmas;
     let i = vmas.partition_point(|v| v.start < start);
-    let v = Vma {
-        start,
-        end,
-        prot,
-        file,
-        shared,
-    };
+    let v = Vma { start, end, prot, file, shared };
     vmas.insert(i, v);
 }
 
@@ -160,15 +147,8 @@ fn split(addr: u64) {
     let vmas = &mut space().vmas;
     if let Some(i) = vmas.iter().position(|v| v.start < addr && addr < v.end) {
         let v = &vmas[i];
-        let file = v
-            .file
-            .clone()
-            .map(|(node, off)| (node, off + addr - v.start));
-        let tail = Vma {
-            start: addr,
-            file,
-            ..v.clone()
-        };
+        let file = v.file.clone().map(|(node, off)| (node, off + addr - v.start));
+        let tail = Vma { start: addr, file, ..v.clone() };
         vmas[i].end = addr;
         vmas.insert(i + 1, tail);
     }
@@ -225,11 +205,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         return false;
     };
     let page = addr & !(PAGE - 1);
-    let allowed = if write {
-        PROT_WRITE
-    } else {
-        PROT_READ | PROT_EXEC
-    };
+    let allowed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
     if v.prot & allowed == 0 {
         return false;
     }
@@ -263,10 +239,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         arch::map(space.pml4, page, frame, v.prot);
         return true;
     }
-    let file = v
-        .file
-        .as_ref()
-        .map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
+    let file = v.file.as_ref().map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
     let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
         // A whole, page-aligned page of the image: map it in place, read
         // only; a write copies it.
@@ -331,9 +304,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     let start = match flags & MAP_FIXED {
         0 => find_gap(len)?,
         _ => {
-            addr.checked_add(len)
-                .filter(|&e| e <= USER_END)
-                .ok_or(EINVAL)?;
+            addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
             unmap(addr, addr + len);
             addr
         }
@@ -363,21 +334,14 @@ pub fn find_gap(len: u64) -> Result<u64> {
 /// as on Linux (allocators count on it), and the frames are free. A shared
 /// mapping's pages stay, not yet written back. Other advice is just that.
 pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
-    let end = len
-        .checked_next_multiple_of(PAGE)
-        .and_then(|l| addr.checked_add(l));
+    let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
     let end = end.filter(|_| addr.is_multiple_of(PAGE)).ok_or(EINVAL)?;
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
         return Ok(0);
     }
     let space = space();
     for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared) {
-        arch::unmap(
-            space.pml4,
-            v.start.max(addr),
-            v.end.min(end),
-            &mut frame::release,
-        );
+        arch::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
     }
     Ok(0)
 }
@@ -387,11 +351,7 @@ pub fn maps() -> Vec<u8> {
     let mut out = Vec::new();
     for v in &space().vmas {
         let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
-        let (r, w, x) = (
-            bit(PROT_READ, 'r'),
-            bit(PROT_WRITE, 'w'),
-            bit(PROT_EXEC, 'x'),
-        );
+        let (r, w, x) = (bit(PROT_READ, 'r'), bit(PROT_WRITE, 'w'), bit(PROT_EXEC, 'x'));
         let (off, ino, path) = match &v.file {
             Some((node, off)) => (*off, node.borrow().ino, crate::fs::path_of(node)),
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
@@ -436,21 +396,14 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
 /// Shrink a mapping, grow it in place, or move it elsewhere if allowed;
 /// its pages move with it (glibc's realloc of large blocks).
 pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
-    let (old_len, new_len) = (
-        old_len.next_multiple_of(PAGE),
-        new_len.next_multiple_of(PAGE),
-    );
+    let (old_len, new_len) = (old_len.next_multiple_of(PAGE), new_len.next_multiple_of(PAGE));
     if !old.is_multiple_of(PAGE) || new_len == 0 {
         return Err(EINVAL);
     }
     let old_end = old + old_len;
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= old);
-    let v = space
-        .vmas
-        .get(i)
-        .filter(|v| v.start <= old && old_end <= v.end)
-        .ok_or(EFAULT)?;
+    let v = space.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
     if new_len <= old_len {
         unmap(old + new_len, old_end);
         return Ok(old);
@@ -482,11 +435,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     split(addr);
     split(end);
     let space = space();
-    for v in space
-        .vmas
-        .iter_mut()
-        .filter(|v| addr <= v.start && v.end <= end)
-    {
+    for v in space.vmas.iter_mut().filter(|v| addr <= v.start && v.end <= end) {
         // Made read-only, a shared mapping is written back now (only a
         // writable one is, at its unmap).
         if prot as u32 & PROT_WRITE == 0 {

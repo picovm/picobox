@@ -63,11 +63,7 @@ pub struct Record<H, W: Write> {
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         writeln!(out, "{}", serde_json::to_string(header)?)?;
-        Ok(Record {
-            host,
-            out,
-            sent: Sent::new(),
-        })
+        Ok(Record { host, out, sent: Sent::new() })
     }
 
     /// A record: its tag, then each of `parts` with its length.
@@ -136,10 +132,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
 
 /// Split a journal into its header and records.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
-    let end = journal
-        .iter()
-        .position(|&b| b == b'\n')
-        .ok_or("no header")?;
+    let end = journal.iter().position(|&b| b == b'\n').ok_or("no header")?;
     let header = serde_json::from_slice(&journal[..end])?;
     Ok((header, &journal[end + 1..]))
 }
@@ -158,11 +151,7 @@ fn diverged(what: &str) -> io::Error {
 
 impl<'a, H: Host> Replay<'a, H> {
     pub fn new(host: H, records: &'a [u8]) -> Self {
-        Replay {
-            host,
-            records,
-            sent: Sent::new(),
-        }
+        Replay { host, records, sent: Sent::new() }
     }
 
     fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
@@ -190,9 +179,7 @@ impl<'a, H: Host> Replay<'a, H> {
 
     /// Recorded bytes for a guest's buffer.
     fn answer(bytes: &[u8], buf: &mut [u8]) -> io::Result<usize> {
-        let to = buf
-            .get_mut(..bytes.len())
-            .ok_or_else(|| diverged("a smaller buffer"))?;
+        let to = buf.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -236,9 +223,7 @@ impl<H: Host> Host for Replay<'_, H> {
 
     fn now(&mut self) -> io::Result<u64> {
         let t = self.next(b'T', "the program read input")?;
-        Ok(u64::from_le_bytes(
-            t.try_into().map_err(|_| diverged("a bad time"))?,
-        ))
+        Ok(u64::from_le_bytes(t.try_into().map_err(|_| diverged("a bad time"))?))
     }
 
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
@@ -311,10 +296,7 @@ mod tests {
     }
 
     fn record() -> Vec<u8> {
-        let host = Fake {
-            inputs: vec![b"x\n", b"yz\n", b""],
-            ..Fake::default()
-        };
+        let host = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
         let mut journal = Vec::new();
         let mut rec = Record::new(host, &mut journal, &header()).unwrap();
         let exit = guest(&mut rec, b"> ").unwrap();
@@ -338,11 +320,7 @@ mod tests {
     #[test]
     fn other_output_is_caught() {
         let err = replay(&record(), b"< ").unwrap_err();
-        assert!(
-            err.to_string()
-                .ends_with("other output or network requests"),
-            "{err}"
-        );
+        assert!(err.to_string().ends_with("other output or network requests"), "{err}");
     }
 
     #[test]

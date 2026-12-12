@@ -4,10 +4,7 @@ use std::process::Command;
 
 fn wl(args: &[&str]) -> String {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let out = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args(args)
-        .current_dir(root)
-        .output();
+    let out = Command::new(env!("CARGO_BIN_EXE_wl")).args(args).current_dir(root).output();
     String::from_utf8(out.unwrap().stdout).unwrap()
 }
 
@@ -35,9 +32,7 @@ fn network_none() {
 fn stop_a_busy_environment() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let name = format!("busy-{}", std::process::id());
-    let id = wl(&["run", "-d", "--name", &name, &busybox()])
-        .trim()
-        .to_owned();
+    let id = wl(&["run", "-d", "--name", &name, &busybox()]).trim().to_owned();
     let mut endless = Command::new(env!("CARGO_BIN_EXE_wl"))
         .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
         .current_dir(root)
@@ -98,9 +93,5 @@ fn output_ends_with_wl() {
     unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let mut all = Vec::new();
     let read = out.read_to_end(&mut all);
-    assert_eq!(
-        (read.ok(), &all[..]),
-        (Some(3), &b"hi\n"[..]),
-        "output still open"
-    );
+    assert_eq!((read.ok(), &all[..]), (Some(3), &b"hi\n"[..]), "output still open");
 }

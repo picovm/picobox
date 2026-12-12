@@ -20,10 +20,7 @@ static mut VALUE: u64 = 1;
 fn main() -> u64 {
     // uv asks for its group by getpgid(0).
     let group = syscall3(__NR_getpgrp, 0, 0, 0);
-    println!(
-        "getpgid(0) is getpgrp: {}",
-        syscall3(__NR_getpgid, 0, 0, 0) == group
-    );
+    println!("getpgid(0) is getpgrp: {}", syscall3(__NR_getpgid, 0, 0, 0) == group);
     let mut fds = [0u32; 2];
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, 0, 0);
     let (r, w) = (fds[0] as u64, fds[1] as u64);
@@ -60,30 +57,12 @@ fn main() -> u64 {
     }
     println!("read {:?}", core::str::from_utf8(&buf[..n]).unwrap());
     println!("parent's value: {}", unsafe { VALUE });
-    println!(
-        "parent's umask kept: {}",
-        syscall3(__NR_umask, 0o022, 0, 0) == 0o022
-    );
+    println!("parent's umask kept: {}", syscall3(__NR_umask, 0o022, 0, 0) == 0o022);
     let mut status = 0u32;
-    let waited = guest::syscall6(
-        __NR_wait4,
-        u64::MAX,
-        &mut status as *mut u32 as u64,
-        0,
-        0,
-        0,
-        0,
-    );
-    println!(
-        "waited for the child: {}, status {:#x}",
-        waited == pid,
-        status
-    );
+    let waited = guest::syscall6(__NR_wait4, u64::MAX, &mut status as *mut u32 as u64, 0, 0, 0, 0);
+    println!("waited for the child: {}, status {:#x}", waited == pid, status);
     let again = guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0);
-    println!(
-        "no more children: {}",
-        -again == guest::errno::ECHILD as i64
-    );
+    println!("no more children: {}", -again == guest::errno::ECHILD as i64);
 
     let mut reaped = 0;
     for _ in 0..5000 {
@@ -106,11 +85,9 @@ fn main() -> u64 {
     }
     let mut status = 0u32;
     guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0);
-    println!(
-        "child saw its tid: {}, the parent's copy: {}",
-        status >> 8 == 1,
-        unsafe { (&raw const tid).read_volatile() }
-    );
+    println!("child saw its tid: {}, the parent's copy: {}", status >> 8 == 1, unsafe {
+        (&raw const tid).read_volatile()
+    });
 
     // The child sleeps, then writes; the parent only yields until the byte
     // arrives (the loop's bound turns a hang into a wrong answer).

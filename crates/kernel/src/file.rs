@@ -27,12 +27,7 @@ pub struct OpenFile {
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
 pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile {
-        node,
-        pos: 0,
-        flags,
-        cursor: None,
-    }))
+    Rc::new(RefCell::new(OpenFile { node, pos: 0, flags, cursor: None }))
 }
 
 /// Resolve a path argument relative to `dirfd`.
@@ -110,13 +105,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     if f.flags & O_ACCMODE == O_WRONLY {
         return Err(EBADF);
     }
-    let wait = || {
-        Err(if f.flags & O_NONBLOCK != 0 {
-            EAGAIN
-        } else {
-            BLOCK
-        })
-    };
+    let wait = || Err(if f.flags & O_NONBLOCK != 0 { EAGAIN } else { BLOCK });
     let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => {
             let data = d.bytes();
@@ -185,11 +174,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     match &mut node.kind {
         Kind::File(d) => {
             let data = d.owned();
-            let pos = if f.flags & O_APPEND != 0 {
-                data.len()
-            } else {
-                f.pos as usize
-            };
+            let pos = if f.flags & O_APPEND != 0 { data.len() } else { f.pos as usize };
             if data.len() < pos + bytes.len() {
                 data.resize(pos + bytes.len(), 0);
             }
@@ -229,10 +214,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         SEEK_END => size,
         _ => return Err(EINVAL),
     };
-    let pos = base
-        .checked_add(off as i64)
-        .filter(|&p| p >= 0)
-        .ok_or(EINVAL)?;
+    let pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)?;
     f.pos = pos as u64;
     Ok(pos as u64)
 }
@@ -302,9 +284,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
         _ => (entries.keys().nth((f.pos as usize).saturating_sub(2))).map(|n| Included(n.clone())),
     };
-    let mut rest = from
-        .into_iter()
-        .flat_map(|from| entries.range((from, Unbounded)));
+    let mut rest = from.into_iter().flat_map(|from| entries.range((from, Unbounded)));
     let out = user_bytes_mut(buf, len as usize);
     let mut used = 0;
     // Positions 0 and 1 are "." and "..", then the entries in name order.
@@ -327,11 +307,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         // d_ino, d_off, d_reclen, d_type, name, NUL, padded to 8 bytes.
         let reclen = (19 + name.len() + 1).next_multiple_of(8);
         if used + reclen > out.len() {
-            return if used == 0 {
-                Err(EINVAL)
-            } else {
-                Ok(used as u64)
-            };
+            return if used == 0 { Err(EINVAL) } else { Ok(used as u64) };
         }
         let rec = &mut out[used..used + reclen];
         rec.fill(0);
@@ -378,12 +354,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     let target = user_cstr(target)?.to_vec();
     let (dir, name) = parent_of(dirfd, path)?;
-    fs::insert(
-        &dir,
-        &name,
-        S_IFLNK | 0o777,
-        Kind::Symlink(Data::Owned(target)),
-    )?;
+    fs::insert(&dir, &name, S_IFLNK | 0o777, Kind::Symlink(Data::Owned(target)))?;
     Ok(0)
 }
 
@@ -437,11 +408,7 @@ fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let node = match path {
         0 => file(dirfd)?.borrow().node.clone(),
-        _ => lookup(
-            dirfd,
-            user_cstr(path)?,
-            flags as u32 & AT_SYMLINK_NOFOLLOW == 0,
-        )?,
+        _ => lookup(dirfd, user_cstr(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
@@ -502,10 +469,7 @@ pub fn sendfile(out: u64, input: u64, offset: u64, count: u64) -> Result<u64> {
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let pipe = fs::Pipe::new();
-    let ends = [
-        (Some(pipe.clone()), None, O_RDONLY),
-        (None, Some(pipe), O_WRONLY),
-    ];
+    let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     install_pair(S_IFIFO | 0o600, ends, flags as u32, fds)
 }
 
@@ -518,10 +482,7 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
         return Err(EOPNOTSUPP);
     }
     let (a, b) = (fs::Pipe::new(), fs::Pipe::new());
-    let ends = [
-        (Some(a.clone()), Some(b.clone()), O_RDWR),
-        (Some(b), Some(a), O_RDWR),
-    ];
+    let ends = [(Some(a.clone()), Some(b.clone()), O_RDWR), (Some(b), Some(a), O_RDWR)];
     // SOCK_CLOEXEC and SOCK_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
     install_pair(S_IFSOCK | 0o777, ends, ty, sv)
 }

@@ -68,11 +68,7 @@ pub type PipeRef = Rc<RefCell<Pipe>>;
 
 impl Pipe {
     pub fn new() -> PipeRef {
-        Rc::new(RefCell::new(Pipe {
-            buf: VecDeque::new(),
-            readers: 1,
-            writers: 1,
-        }))
+        Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: 1, writers: 1 }))
     }
 }
 
@@ -224,10 +220,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         return node;
     }
     let kind = match e.mode & S_IFMT {
-        S_IFDIR => Kind::Dir {
-            entries: BTreeMap::new(),
-            unread: Some(e.index),
-        },
+        S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: Some(e.index) },
         S_IFLNK => Kind::Symlink(Data::Image(img.data(&e))),
         _ => Kind::File(Data::Image(img.data(&e))),
     };
@@ -249,10 +242,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
 }
 
 pub fn empty_dir() -> Kind {
-    Kind::Dir {
-        entries: BTreeMap::new(),
-        unread: None,
-    }
+    Kind::Dir { entries: BTreeMap::new(), unread: None }
 }
 
 /// A node not (yet) in the tree.
@@ -307,15 +297,8 @@ pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
 }
 
 fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Result<NodeRef> {
-    let mut cur = if path.starts_with(b"/") {
-        root()
-    } else {
-        start.clone()
-    };
-    let mut parts = path
-        .split(|&b| b == b'/')
-        .filter(|c| !c.is_empty())
-        .peekable();
+    let mut cur = if path.starts_with(b"/") { root() } else { start.clone() };
+    let mut parts = path.split(|&b| b == b'/').filter(|c| !c.is_empty()).peekable();
     while let Some(name) = parts.next() {
         let last = parts.peek().is_none();
         if !is_dir(&cur) {
@@ -497,9 +480,7 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
 /// doesn't create nodes for its entries.
 fn subdirs(dir: &NodeRef) -> usize {
     match &dir.borrow().kind {
-        Kind::Dir {
-            unread: Some(i), ..
-        } => {
+        Kind::Dir { unread: Some(i), .. } => {
             let img = image();
             img.children(&img.entry(*i)).filter(Entry::is_dir).count()
         }
@@ -514,10 +495,7 @@ pub fn stat(node: &NodeRef) -> stat {
         let n = node.borrow();
         (st.st_ino, st.st_mode, st.st_uid, st.st_gid) =
             (n.ino, n.mode as _, n.uid as _, n.gid as _);
-        let (t, ns) = (
-            n.mtime.div_euclid(1_000_000_000),
-            n.mtime.rem_euclid(1_000_000_000),
-        );
+        let (t, ns) = (n.mtime.div_euclid(1_000_000_000), n.mtime.rem_euclid(1_000_000_000));
         (st.st_atime, st.st_mtime, st.st_ctime) = (t as _, t as _, t as _);
         (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (ns as _, ns as _, ns as _);
         if let Kind::File(d) | Kind::Symlink(d) = &n.kind {

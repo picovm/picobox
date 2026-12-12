@@ -33,13 +33,7 @@ fn main() -> u64 {
     println!("mkdir: {}", at(__NR_mkdirat, c"data/w", 0o755));
     println!("mkdir again: {}", at(__NR_mkdirat, c"data/w", 0o755));
     let new = |path: &core::ffi::CStr, flags: u32| {
-        syscall4(
-            __NR_openat,
-            AT_FDCWD as u64,
-            path.as_ptr() as u64,
-            flags as u64,
-            0o644,
-        ) as u64
+        syscall4(__NR_openat, AT_FDCWD as u64, path.as_ptr() as u64, flags as u64, 0o644) as u64
     };
 
     let fd = new(c"data/w/a.txt", O_CREAT | O_WRONLY | O_TRUNC);
@@ -61,10 +55,7 @@ fn main() -> u64 {
     syscall3(__NR_ftruncate, fd, 8, 0);
     guest::close(fd);
     show(c"data/w/a.txt");
-    println!(
-        "excl: {}",
-        -(new(c"data/w/a.txt", O_CREAT | O_EXCL | O_WRONLY) as i64)
-    );
+    println!("excl: {}", -(new(c"data/w/a.txt", O_CREAT | O_EXCL | O_WRONLY) as i64));
 
     // Writing a fixture file copies it; the original stays readable.
     let fd = new(c"data/hello.txt", O_WRONLY);
@@ -98,10 +89,7 @@ fn main() -> u64 {
     };
     let kept = rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_NOREPLACE);
     println!("noreplace: EEXIST {}", -kept == EEXIST as i64);
-    println!(
-        "exchange: {}",
-        rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_EXCHANGE)
-    );
+    println!("exchange: {}", rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_EXCHANGE));
     show(c"data/w/x.txt");
     show(c"data/w/b.txt");
     at(__NR_unlinkat, c"data/w/x.txt", 0);
@@ -110,11 +98,7 @@ fn main() -> u64 {
     at(__NR_mkdirat, c"data/w/d/e", 0o755);
     let under = rename2(c"data/w/d", c"data/w/d/e/f", 0);
     let swap = rename2(c"data/w/d", c"data/w/d/e", RENAME_EXCHANGE);
-    println!(
-        "under itself: EINVAL {} {}",
-        -under == EINVAL as i64,
-        -swap == EINVAL as i64
-    );
+    println!("under itself: EINVAL {} {}", -under == EINVAL as i64, -swap == EINVAL as i64);
     at(__NR_unlinkat, c"data/w/d/e", AT_REMOVEDIR as u64);
     at(__NR_unlinkat, c"data/w/d", AT_REMOVEDIR as u64);
 
@@ -131,10 +115,7 @@ fn main() -> u64 {
     let nlink = guest::stat(c"data/w/c.txt", 0).map(|st| st.st_nlink);
     println!("link: {link}, links: {nlink:?}");
     at(__NR_unlinkat, c"data/w/c.txt", 0);
-    println!(
-        "links after unlink: {:?}",
-        guest::stat(c"data/w/b.txt", 0).map(|st| st.st_nlink)
-    );
+    println!("links after unlink: {:?}", guest::stat(c"data/w/b.txt", 0).map(|st| st.st_nlink));
 
     // A write to a shared mapping reaches the file; one to a private
     // mapping does not.
@@ -149,15 +130,9 @@ fn main() -> u64 {
     show(c"data/w/b.txt");
 
     // Relative paths after chdir.
-    println!(
-        "chdir: {}",
-        syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0)
-    );
+    println!("chdir: {}", syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0));
     show(c"b.txt");
-    println!(
-        "rmdir non-empty: {}",
-        -at(__NR_unlinkat, c".", AT_REMOVEDIR as u64)
-    );
+    println!("rmdir non-empty: {}", -at(__NR_unlinkat, c".", AT_REMOVEDIR as u64));
     println!("unlink: {}", at(__NR_unlinkat, c"b.txt", 0));
     syscall3(__NR_chdir, c"..".as_ptr() as u64, 0, 0);
     println!("rmdir: {}", at(__NR_unlinkat, c"w", AT_REMOVEDIR as u64));

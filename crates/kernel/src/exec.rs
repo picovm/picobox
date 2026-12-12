@@ -49,9 +49,8 @@ pub fn exec(
     if !valid(elf) {
         return Err(ENOEXEC);
     }
-    let interp = elf_interp(elf)
-        .map(|path| file::lookup(AT_FDCWD as u64, path, true))
-        .transpose()?;
+    let interp =
+        elf_interp(elf).map(|path| file::lookup(AT_FDCWD as u64, path, true)).transpose()?;
     if interp.as_ref().is_some_and(|ld| !valid(bytes(ld))) {
         return Err(ENOEXEC);
     }
@@ -121,10 +120,7 @@ fn find_program(cmd: &[u8], envp: &[&[u8]], search: bool) -> Result<(NodeRef, Ve
     if !search || cmd.contains(&b'/') {
         return is_program(cmd);
     }
-    let path = envp
-        .iter()
-        .find_map(|e| e.strip_prefix(b"PATH="))
-        .unwrap_or(b"");
+    let path = envp.iter().find_map(|e| e.strip_prefix(b"PATH=")).unwrap_or(b"");
     path.split(|&b| b == b':')
         .find_map(|dir| is_program(&[dir, b"/", cmd].concat()).ok())
         .ok_or(ENOENT)
@@ -200,10 +196,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let loads = || headers(elf).filter(|&ph| at(elf, ph, 4) == 1); // PT_LOAD
     let page_range = |ph: usize| {
         let start = u64_at(ph + 16);
-        (
-            start & !(frame::PAGE - 1),
-            (start + u64_at(ph + 40)).next_multiple_of(frame::PAGE),
-        )
+        (start & !(frame::PAGE - 1), (start + u64_at(ph + 40)).next_multiple_of(frame::PAGE))
     };
     let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
     let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
@@ -246,9 +239,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let phdr = match headers(elf).find(|&ph| at(elf, ph, 4) == 6) {
         Some(ph) => u64_at(ph + 16),
         None => {
-            let first = loads()
-                .find(|&ph| u64_at(ph + 8) == 0)
-                .expect("headers not loaded");
+            let first = loads().find(|&ph| u64_at(ph + 8) == 0).expect("headers not loaded");
             u64_at(first + 16) + u64_at(32)
         }
     };
@@ -269,20 +260,13 @@ fn valid(elf: &[u8]) -> bool {
         return false;
     }
     let (phoff, size, n) = (at(elf, 32, 8), at(elf, 54, 2), at(elf, 56, 2));
-    if size < 56
-        || phoff
-            .checked_add(size * n)
-            .is_none_or(|end| end > elf.len() as u64)
-    {
+    if size < 56 || phoff.checked_add(size * n).is_none_or(|end| end > elf.len() as u64) {
         return false;
     }
     let ty = |ph| at(elf, ph, 4);
     let off = |ph| at(elf, ph + 8, 8);
-    let inside = |ph| {
-        off(ph)
-            .checked_add(at(elf, ph + 32, 8))
-            .is_some_and(|e| e <= elf.len() as u64)
-    };
+    let inside =
+        |ph| off(ph).checked_add(at(elf, ph + 32, 8)).is_some_and(|e| e <= elf.len() as u64);
     headers(elf).any(|ph| ty(ph) == 1) // PT_LOAD
         && headers(elf).all(|ph| ty(ph) != 3 || inside(ph)) // PT_INTERP
         && headers(elf).any(|ph| ty(ph) == 6 || ty(ph) == 1 && off(ph) == 0) // PT_PHDR

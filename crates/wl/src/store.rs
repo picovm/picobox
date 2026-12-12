@@ -106,22 +106,14 @@ impl Config {
 /// out: PATH, HOME, and `/`.
 pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let blob = |hex: &str| -> Result<Value, Box<dyn Error>> {
-        Ok(serde_json::from_slice(&fs::read(
-            data.join("oci/blobs/sha256").join(hex),
-        )?)?)
+        Ok(serde_json::from_slice(&fs::read(data.join("oci/blobs/sha256").join(hex))?)?)
     };
     let manifest = blob(hex)?;
-    let digest = manifest["config"]["digest"]
-        .as_str()
-        .ok_or("manifest without a config")?;
+    let digest = manifest["config"]["digest"].as_str().ok_or("manifest without a config")?;
     let blob = blob(digest.trim_start_matches("sha256:"))?;
     let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| Some(s.as_str()?.to_owned()))
-            .collect()
+        v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_owned())).collect()
     };
     let mut env = strings(&config["Env"]);
     for (name, default) in [("PATH", DEFAULT_PATH), ("HOME", "/root")] {
@@ -129,10 +121,7 @@ pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
             env.push(format!("{name}={default}"));
         }
     }
-    let cwd = config["WorkingDir"]
-        .as_str()
-        .filter(|d| !d.is_empty())
-        .unwrap_or("/");
+    let cwd = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     Ok(Config {
         entrypoint: strings(&config["Entrypoint"]),
         cmd: strings(&config["Cmd"]),
@@ -198,10 +187,7 @@ mod tests {
         assert_eq!(unix_ns("2026-01-01T00:00:00Z"), Some(EARLIEST));
         let t = unix_ns("2026-08-15T06:00:59.266462882Z").unwrap();
         assert_eq!(t, 1_786_773_659_266_462_882);
-        assert_eq!(
-            unix_ns("2024-02-29T12:00:00.5Z"),
-            Some(1_709_208_000_500_000_000)
-        );
+        assert_eq!(unix_ns("2024-02-29T12:00:00.5Z"), Some(1_709_208_000_500_000_000));
         assert_eq!(unix_ns("2026-08-15T06:00:59+02:00"), None);
     }
 }

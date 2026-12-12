@@ -9,12 +9,7 @@ guest::entry!(main);
 static mut TLS: u64 = 0x1234_5678;
 
 fn main() -> u64 {
-    let ret = guest::syscall3(
-        guest::linux::__NR_arch_prctl,
-        0x1002,
-        &raw mut TLS as u64,
-        0,
-    );
+    let ret = guest::syscall3(guest::linux::__NR_arch_prctl, 0x1002, &raw mut TLS as u64, 0);
     let value: u64;
     unsafe { core::arch::asm!("mov {}, fs:0", out(reg) value) };
     guest::println!("arch_prctl {ret}, fs:0 = {value:#x}");

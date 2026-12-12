@@ -25,9 +25,7 @@ pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W,
             return Err(format!("unsupported layer type {media_type}").into());
         }
         let digest = layer["digest"].as_str().unwrap_or("");
-        let hex = digest
-            .strip_prefix("sha256:")
-            .ok_or("not a sha256 digest")?;
+        let hex = digest.strip_prefix("sha256:").ok_or("not a sha256 digest")?;
         tree.new_layer();
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
@@ -55,17 +53,10 @@ fn apply_layer<W: Write + Seek>(
         }
 
         let header = entry.header();
-        let (mode, uid, gid, mtime) = (
-            header.mode()?,
-            header.uid()?,
-            header.gid()?,
-            header.mtime()?,
-        );
+        let (mode, uid, gid, mtime) =
+            (header.mode()?, header.uid()?, header.gid()?, header.mtime()?);
         let ty = header.entry_type();
-        let link = entry
-            .link_name_bytes()
-            .map(|t| t.into_owned())
-            .unwrap_or_default();
+        let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
         let kind = match ty {
             tar::EntryType::Regular | tar::EntryType::Continuous => tree.file(&mut entry)?,
             tar::EntryType::Directory => Kind::Dir,
@@ -74,9 +65,7 @@ fn apply_layer<W: Write + Seek>(
                 // A hard link: a copy of the target, which an earlier entry
                 // (possibly in this layer) created.
                 let target = String::from_utf8(link)?;
-                let node = tree
-                    .get(&target)
-                    .ok_or(format!("hard link to missing {target}"))?;
+                let node = tree.get(&target).ok_or(format!("hard link to missing {target}"))?;
                 tree.insert(&path, node.clone());
                 continue;
             }
@@ -164,17 +153,11 @@ mod tests {
     fn layout(dir: &Path, media_type: &str, layers: &[Vec<u8>]) -> String {
         let _ = fs::remove_dir_all(dir);
         fs::create_dir_all(dir.join("oci/blobs/sha256")).unwrap();
-        let layers: Vec<String> = (layers.iter())
-            .map(|l| descriptor(media_type, &blob(dir, l)))
-            .collect();
-        let config = descriptor(
-            "application/vnd.oci.image.config.v1+json",
-            &blob(dir, b"{}"),
-        );
-        let manifest = format!(
-            r#"{{"schemaVersion":2,"config":{config},"layers":[{}]}}"#,
-            layers.join(",")
-        );
+        let layers: Vec<String> =
+            (layers.iter()).map(|l| descriptor(media_type, &blob(dir, l))).collect();
+        let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(dir, b"{}"));
+        let manifest =
+            format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{}]}}"#, layers.join(","));
         blob(dir, manifest.as_bytes())
     }
 
@@ -192,9 +175,7 @@ mod tests {
         for c in path {
             dir = img.child(&dir, c.as_bytes()).unwrap();
         }
-        img.children(&dir)
-            .map(|e| String::from_utf8(img.name(&e).to_vec()).unwrap())
-            .collect()
+        img.children(&dir).map(|e| String::from_utf8(img.name(&e).to_vec()).unwrap()).collect()
     }
 
     #[test]
@@ -217,12 +198,8 @@ mod tests {
         });
         let manifest = layout(&dir, GZIP, &[lower, upper]);
 
-        let bytes = import(&dir, &manifest, Cursor::new(Vec::new()))
-            .unwrap()
-            .into_inner();
-        let again = import(&dir, &manifest, Cursor::new(Vec::new()))
-            .unwrap()
-            .into_inner();
+        let bytes = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
+        let again = import(&dir, &manifest, Cursor::new(Vec::new())).unwrap().into_inner();
         assert!(bytes == again, "importing twice gives different images");
         let img = Image::new(&bytes).unwrap();
         assert_eq!(names(&img, &[]), ["bin", "etc", "opaque"]);
@@ -238,18 +215,12 @@ mod tests {
         let bin = img.child(&img.root(), b"bin").unwrap();
         assert_eq!(img.data(&img.child(&bin, b"sh").unwrap()), b"bb");
         // A hard link is the same inode, with two names.
-        let (bb, sh) = (
-            img.child(&bin, b"busybox").unwrap(),
-            img.child(&bin, b"sh").unwrap(),
-        );
+        let (bb, sh) = (img.child(&bin, b"busybox").unwrap(), img.child(&bin, b"sh").unwrap());
         assert_eq!((bb.ino, bb.nlink), (sh.ino, 2));
         // A file of a page or more starts on a page boundary.
         let big = img.data(&img.child(&bin, b"big").unwrap());
         assert_eq!(
-            (
-                big.len(),
-                (big.as_ptr() as usize - bytes.as_ptr() as usize) % 4096
-            ),
+            (big.len(), (big.as_ptr() as usize - bytes.as_ptr() as usize) % 4096),
             (5000, 0)
         );
         let ls = img.child(&bin, b"ls").unwrap();

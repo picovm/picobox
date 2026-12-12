@@ -27,13 +27,7 @@ fn add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
     let mut event = [0u8; 12];
     event[..4].copy_from_slice(&events.to_le_bytes());
     event[4..].copy_from_slice(&data.to_le_bytes());
-    sys(
-        __NR_epoll_ctl,
-        ep,
-        EPOLL_CTL_ADD as u64,
-        fd,
-        event.as_ptr() as u64,
-    )
+    sys(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
 }
 
 fn main() -> u64 {
@@ -63,10 +57,7 @@ fn main() -> u64 {
     println!("edge, not again: {:?}", poll(ep2));
 
     let efd = syscall3(__NR_eventfd2, 0, EFD_NONBLOCK as u64, 0) as u64;
-    println!(
-        "eventfd empty: {}",
-        -guest::read(efd, &mut buf) == EAGAIN as i64
-    );
+    println!("eventfd empty: {}", -guest::read(efd, &mut buf) == EAGAIN as i64);
     guest::write(efd, &3u64.to_le_bytes());
     guest::write(efd, &4u64.to_le_bytes());
     guest::read(efd, &mut buf);
@@ -84,21 +75,12 @@ fn main() -> u64 {
 
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
-    let pair = sys(
-        __NR_socketpair,
-        AF_UNIX as u64,
-        ty,
-        0,
-        fds.as_mut_ptr() as u64,
-    );
+    let pair = sys(__NR_socketpair, AF_UNIX as u64, ty, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     guest::write(a, b"ab");
     guest::write(b, b"ba");
     let n = guest::read(b, &mut buf);
-    println!(
-        "socketpair {pair}: b got {:?}",
-        core::str::from_utf8(&buf[..n as usize])
-    );
+    println!("socketpair {pair}: b got {:?}", core::str::from_utf8(&buf[..n as usize]));
     let n = guest::read(a, &mut buf);
     println!("a got {:?}", core::str::from_utf8(&buf[..n as usize]));
     println!("a empty: {}", -guest::read(a, &mut buf) == EAGAIN as i64);
@@ -130,13 +112,7 @@ fn main() -> u64 {
     // A seqpacket pair (Rust's spawning uses one), through sendmsg and
     // recvmsg (struct msghdr: name, its length, iovecs, how many, control,
     // its length, flags); MSG_DONTWAIT on a blocking end fails at once.
-    sys(
-        __NR_socketpair,
-        AF_UNIX as u64,
-        SOCK_SEQPACKET as u64,
-        0,
-        fds.as_mut_ptr() as u64,
-    );
+    sys(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     let (h, i) = (*b"h", *b"i");
     let iov = [h.as_ptr() as u64, 1, i.as_ptr() as u64, 1];
@@ -146,17 +122,8 @@ fn main() -> u64 {
     let iov = [got.as_mut_ptr() as u64, got.len() as u64];
     let msg = [0, 0, iov.as_ptr() as u64, 1, 0, 0, 0];
     let n = sys(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0) as usize;
-    println!(
-        "seqpacket: sent {sent}, got {:?}",
-        core::str::from_utf8(&got[..n])
-    );
-    let empty = sys(
-        __NR_recvfrom,
-        b,
-        got.as_mut_ptr() as u64,
-        8,
-        MSG_DONTWAIT as u64,
-    );
+    println!("seqpacket: sent {sent}, got {:?}", core::str::from_utf8(&got[..n]));
+    let empty = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
     println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
 
     // A timeout counts from the start of the wait, even while unrelated
@@ -166,12 +133,7 @@ fn main() -> u64 {
     let (stop_r, stop_w) = (fds[0] as u64, fds[1] as u64);
     let mut ts = [0u64; 2];
     let mut now = || {
-        syscall3(
-            __NR_clock_gettime,
-            CLOCK_MONOTONIC as u64,
-            ts.as_mut_ptr() as u64,
-            0,
-        );
+        syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
         ts[0] * 1_000_000_000 + ts[1]
     };
     if sys(__NR_clone, SIGCHLD as u64, 0, 0, 0) == 0 {
@@ -191,18 +153,8 @@ fn main() -> u64 {
     pollfd[..4].copy_from_slice(&(efd as i32).to_le_bytes());
     pollfd[4..6].copy_from_slice(&(POLLIN as u16).to_le_bytes());
     let timeout = [0u64, 10_000_000];
-    let n = sys(
-        __NR_ppoll,
-        pollfd.as_ptr() as u64,
-        1,
-        timeout.as_ptr() as u64,
-        0,
-    );
-    println!(
-        "timed out: {}, in time: {}",
-        n == 0,
-        now() - start < 500_000_000
-    );
+    let n = sys(__NR_ppoll, pollfd.as_ptr() as u64, 1, timeout.as_ptr() as u64, 0);
+    println!("timed out: {}, in time: {}", n == 0, now() - start < 500_000_000);
     guest::close(stop_w);
     sys(__NR_wait4, u64::MAX, 0, 0, 0);
 

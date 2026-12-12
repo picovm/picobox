@@ -35,10 +35,7 @@ fn main() -> u64 {
         sum += unsafe { p.read() } + unsafe { p.add(1).read() }; // the rest reads as zero
     }
     guest::println!("sum {sum}");
-    guest::println!(
-        "munmap {}",
-        guest::syscall3(__NR_munmap, base as u64, SIZE, 0)
-    );
+    guest::println!("munmap {}", guest::syscall3(__NR_munmap, base as u64, SIZE, 0));
     let again = mmap(4096) as *mut u64;
     guest::println!("fresh page reads {}", unsafe { again.read() });
 
@@ -71,50 +68,30 @@ fn main() -> u64 {
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
     let _blocker = mmap(4096); // likely right after, so it must move
-    let grown = guest::syscall6(
-        __NR_mremap,
-        again as u64,
-        4096,
-        4 * 4096,
-        MREMAP_MAYMOVE as u64,
-        0,
-        0,
-    ) as *mut u64;
+    let grown =
+        guest::syscall6(__NR_mremap, again as u64, 4096, 4 * 4096, MREMAP_MAYMOVE as u64, 0, 0)
+            as *mut u64;
     let last = unsafe { grown.byte_add(3 * 4096) };
     unsafe { last.write(7) };
-    guest::println!("grown: {} {}", unsafe { grown.read() }, unsafe {
-        last.read()
-    });
+    guest::println!("grown: {} {}", unsafe { grown.read() }, unsafe { last.read() });
     let shrunk = guest::syscall6(__NR_mremap, grown as u64, 4 * 4096, 4096, 0, 0, 0);
-    guest::println!(
-        "shrunk in place: {}, still {}",
-        shrunk == grown as i64,
-        unsafe { grown.read() }
-    );
+    guest::println!("shrunk in place: {}, still {}", shrunk == grown as i64, unsafe {
+        grown.read()
+    });
 
     // A mapped file whose name is gone is listed too.
     let fd = guest::open(c"data/m", O_RDWR | O_CREAT) as u64;
     guest::write(fd, &[1; 4096]);
     let at = AT_FDCWD as u64;
-    let file = guest::syscall6(
-        __NR_mmap,
-        0,
-        4096,
-        PROT_READ as u64,
-        MAP_PRIVATE as u64,
-        fd,
-        0,
-    );
+    let file = guest::syscall6(__NR_mmap, 0, 4096, PROT_READ as u64, MAP_PRIVATE as u64, fd, 0);
     guest::syscall3(__NR_unlinkat, at, c"data/m".as_ptr() as u64, 0);
     let mut maps = [0u8; 8192];
     let fd = guest::open(c"/proc/self/maps", O_RDONLY);
     let n = guest::read(fd as u64, &mut maps).max(0) as usize;
     let perms = |addr: u64| {
         let lines = maps[..n].split(|&b| b == b'\n');
-        let hex = |s: &[u8]| {
-            s.iter()
-                .fold(0, |a, &c| a * 16 + (c as char).to_digit(16).unwrap() as u64)
-        };
+        let hex =
+            |s: &[u8]| s.iter().fold(0, |a, &c| a * 16 + (c as char).to_digit(16).unwrap() as u64);
         lines.filter(|l| l.len() > 30).find_map(|l| {
             let dash = l.iter().position(|&b| b == b'-').unwrap();
             let space = l.iter().position(|&b| b == b' ').unwrap();
@@ -147,11 +124,7 @@ fn main() -> u64 {
     }
     guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
     let word = |i| unsafe { mine.add(i).read_volatile() };
-    guest::println!(
-        "shared mapping, the child's writes: {} {}",
-        word(1),
-        word(2)
-    );
+    guest::println!("shared mapping, the child's writes: {} {}", word(1), word(2));
     // A write() shows in the mapping; unmapped, the mapping's in the file.
     guest::syscall4(__NR_pwrite64, fd, [9u8; 8].as_ptr() as u64, 8, 24);
     guest::println!("after pwrite: {}", word(3) == u64::from_ne_bytes([9; 8]));

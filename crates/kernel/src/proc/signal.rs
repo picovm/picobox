@@ -33,9 +33,7 @@ pub(super) fn after_exec(actions: &Actions) -> Actions {
 
 /// Little-endian words.
 fn u64s(bytes: &[u8]) -> Vec<u64> {
-    (bytes.as_chunks::<8>().0.iter())
-        .map(|w| u64::from_le_bytes(*w))
-        .collect()
+    (bytes.as_chunks::<8>().0.iter()).map(|w| u64::from_le_bytes(*w)).collect()
 }
 
 pub(super) fn bit(sig: u32) -> u64 {
@@ -213,10 +211,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
 /// Whether a signal's default action ends the process (the rest's ignore
 /// it, or would stop it, which nothing here does).
 fn fatal(sig: u32) -> bool {
-    !matches!(
-        sig,
-        SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH
-    )
+    !matches!(sig, SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH)
 }
 
 /// `sig` for process `pid` (to thread `tid` if given, else to the current
@@ -267,10 +262,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let procs = PROCS.get();
-    let there = procs
-        .list
-        .iter()
-        .any(|t| t.tid == t.pid && t.pid as i32 == pid);
+    let there = procs.list.iter().any(|t| t.tid == t.pid && t.pid as i32 == pid);
     if pid <= 0 || !there {
         return Err(ESRCH);
     }
@@ -286,11 +278,7 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
     if sig > 64 {
         return Err(EINVAL);
     }
-    let t = PROCS
-        .get()
-        .list
-        .iter()
-        .find(|t| t.tid == tid as u32 && !t.exited);
+    let t = PROCS.get().list.iter().find(|t| t.tid == tid as u32 && !t.exited);
     let pid = t.ok_or(ESRCH)?.pid;
     if sig != 0 {
         send(pid, sig, Some(tid as u32));
