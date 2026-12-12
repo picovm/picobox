@@ -74,6 +74,24 @@ fn main() -> u64 {
     }
     println!("reaped {reaped}");
 
+    // CLONE_CHILD_SETTID writes the child's tid into the child's memory
+    // only: the parent's copy keeps its value.
+    let mut tid = 0u32;
+    let flags = (CLONE_CHILD_SETTID | SIGCHLD) as u64;
+    let ptr = &raw mut tid as u64;
+    let pid = unsafe { guest::syscall6(__NR_clone, flags, 0, 0, ptr, 0, 0) };
+    if pid == 0 {
+        let me = syscall3(__NR_getpid, 0, 0, 0) as u32;
+        guest::exit((unsafe { (&raw const tid).read_volatile() } == me) as u64);
+    }
+    let mut status = 0u32;
+    unsafe { guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0) };
+    println!(
+        "child saw its tid: {}, the parent's copy: {}",
+        status >> 8 == 1,
+        unsafe { (&raw const tid).read_volatile() }
+    );
+
     // The child sleeps, then writes; the parent only yields until the byte
     // arrives (the loop's bound turns a hang into a wrong answer).
     syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);

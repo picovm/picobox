@@ -169,21 +169,6 @@ pub fn exit() {
     }
 }
 
-/// Write a u32 to a parked space (clone's CLONE_CHILD_SETTID).
-pub fn poke(id: u32, addr: u64, value: u32) {
-    let space = &PARKED.get()[&id];
-    let page = addr & !(PAGE - 1);
-    let v = space.vmas.iter().find(|v| v.start <= addr && addr < v.end);
-    if let (Some(v), Some(frame)) = (v, arch::frame(space.pml4, page)) {
-        let frame = unshare(space.pml4, page, frame, v.prot);
-        unsafe {
-            phys(frame + addr % PAGE)
-                .cast::<u32>()
-                .write_unaligned(value)
-        };
-    }
-}
-
 /// The page at `page`, writable and this space's alone: copied if shared.
 fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
     if !frame::shared(frame) {

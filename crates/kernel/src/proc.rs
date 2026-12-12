@@ -45,6 +45,9 @@ struct Thread {
     yielded: bool,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_tid: u64,
+    /// Where to write its tid when it first runs (CLONE_CHILD_SETTID): then
+    /// it runs in its own memory, a fork's copy or not.
+    set_tid: u64,
     /// Its alternate signal stack (stack_t), kept for when signals come.
     sigaltstack: [u8; 24],
     /// A vfork parent waits until this child execs or exits.
@@ -71,6 +74,7 @@ impl Thread {
             woken: None,
             yielded: false,
             clear_tid: 0,
+            set_tid: 0,
             sigaltstack: SS_NONE,
             vfork_child: None,
             exe: Vec::new(),
@@ -278,6 +282,10 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         }
         let t = &mut procs.list[next];
         mm::switch_to(t.mm);
+        if t.set_tid != 0 {
+            user_bytes_mut(core::mem::take(&mut t.set_tid), 4)
+                .copy_from_slice(&t.tid.to_le_bytes());
+        }
         t.cpu.restore();
         *frame = t.frame.clone();
     }
@@ -332,10 +340,7 @@ pub fn clone(
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
     if flags & CLONE_CHILD_SETTID != 0 {
-        match share_vm {
-            true => user_bytes_mut(ctid, 4).copy_from_slice(&tid.to_le_bytes()),
-            false => mm::poke(mm, ctid, tid),
-        }
+        t.set_tid = ctid;
     }
     if !thread {
         procs.files.insert(tid, fd::fork());
