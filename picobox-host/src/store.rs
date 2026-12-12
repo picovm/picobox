@@ -544,6 +544,11 @@ mod tests {
         let mut goes = [blob(&data, &gone), meta_path(&data, &gone), blob(&data, &own)].to_vec();
         goes.extend([changeset(&own_blocks), own_blocks]);
         goes.sort();
+        // Another build's kernel is no image's: only a bare gc sweeps it.
+        let stale_kernel = data.join("kernel/0123456789abcdef");
+        fs::create_dir_all(data.join("kernel")).unwrap();
+        fs::write(&stale_kernel, b"kernel").unwrap();
+        aged(&stale_kernel);
         let swept = |dry_run| {
             let gone = gc(&data, &[&pinned(&gone)], dry_run, false).unwrap();
             let mut gone: Vec<PathBuf> = gone.into_iter().map(|g| g.0).collect();
@@ -558,6 +563,7 @@ mod tests {
         assert!(meta_path(&data, &kept).exists() && converted(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
+        assert!(stale_kernel.exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A name not there (now `gone`) fails the gc, the names before it kept.
         assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)], false, false).is_err());
@@ -673,6 +679,7 @@ mod tests {
         goes.sort();
         assert!(gc(&data, &[], false, false).unwrap().is_empty(), "a young file went");
         goes.iter().for_each(|path| aged(path));
+        aged(&ours_kernel); // kept however old
         let mut gone: Vec<PathBuf> =
             gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
         gone.sort();
