@@ -100,8 +100,10 @@ pub fn qualified(reference: &str) -> String {
 /// digest. Before `podman_run`, and not inside anything timed (half a
 /// second, even when podman has it). Podman's storage refuses a pull while
 /// it is busy ("database is locked": other runs and pulls, the benchmarks'
-/// workers' and other users' of this host), so a pull tries again.
-pub fn podman_pull(reference: &str) {
+/// workers' and other users' of this host), so a pull tries again. Podman's
+/// error if it can't (rootless podman can't unpack some images: too few
+/// ids in its user namespace).
+pub fn podman_pull(reference: &str) -> Result<(), String> {
     let data = host::store::data_dir();
     let hex = match host::store::resolve(&data, reference).unwrap() {
         Some(hex) => hex,
@@ -118,12 +120,14 @@ pub fn podman_pull(reference: &str) {
         let out = Command::new("podman").args(["pull", "-q", &source]).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
-            return;
+            return Ok(());
         }
-        assert!(err.contains("database is locked"), "{source}: {err}");
+        if !err.contains("database is locked") {
+            return Err(format!("{source}: {err}"));
+        }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    panic!("{source}: podman's storage stayed locked");
+    Err(format!("{source}: podman's storage stayed locked"))
 }
 
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
@@ -147,7 +151,7 @@ pub fn podman_export(reference: &str) -> Vec<u8> {
         assert!(out.status.success(), "podman {args:?}");
         out.stdout
     };
-    podman_pull(reference);
+    podman_pull(reference).unwrap();
     let id = String::from_utf8(podman(&["create", &qualified(reference)])).unwrap();
     let tar = podman(&["export", id.trim()]);
     podman(&["rm", id.trim()]);
