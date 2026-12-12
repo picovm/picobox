@@ -13,7 +13,7 @@
 mod dockerfile;
 
 use crate::env;
-use crate::journal::{self, Header};
+use crate::journal;
 use crate::oci::{self, Manifest, join};
 use crate::store;
 use dockerfile::{Instruction, command, instructions, words};
@@ -464,17 +464,18 @@ impl Building<'_> {
         vars: &[String],
         journal: &Path,
     ) -> Result<RunMade, Box<dyn Error>> {
-        let (hex, layers) = self.stored()?;
-        // Its own command: none needed, the RUN is an exec.
-        let mut run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
-        if let Some(memory) = self.memory {
-            // Whole 2 MiB pages, as `env::plan`'s.
-            run.ram = memory.next_multiple_of(crate::HUGE_PAGE_SIZE);
-        }
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
-        let opts = env::Options { journal: Some(journal), ..Default::default() };
+        // Its own command: none needed, the RUN is an exec.
+        let entrypoint = Some("true");
+        let memory = self.memory;
+        let opts =
+            env::Options { journal: Some(journal), entrypoint, memory, ..Default::default() };
+        let stored = self.stored()?;
+        let Some((layers, header)) = env::plan(self.data, stored, &[], &opts)? else {
+            unreachable!("an entrypoint is a command")
+        };
+        let hex = header.image.clone();
         one_thread()?;
-        let header = Header { image: hex.clone(), run };
         let env = env::start(self.data, &format!("sha256:{hex}"), &layers, header, &opts)?;
         let out = &mut io::stderr(); // stdout is the image's digest
         let err = &mut io::stderr();
