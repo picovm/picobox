@@ -70,7 +70,7 @@ writes its length to the port: one VM exit, and when the write completes,
 its response is in the response area, which only the VMM writes. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
 whose instruction it decodes and emulates first, so a call costs about a
-sixth less (measured 2026-11-19 on a Xeon Silver 4314: 2.91 µs a call
+sixth less (measured on a Xeon Silver 4314: 2.91 µs a call
 against 3.46, 16%; a fifth on the Haswell it was first measured on). Not
 `vmcall` either: KVM handles that in the host kernel, and a port write
 reaches the userspace VMM with no decoding at all.
@@ -408,7 +408,7 @@ listed in leaf 4 and by descriptor in leaf 2 too, L3 24 MiB and 24
 ways in both (descriptor 0xec, the nearest to a Haswell's 25 MiB and
 20; glibc's twelve cache queries then find every cache in leaf 2 and walk leaf 4
 for none: 22 CPUID exits a glibc exec, against 55 with leaf 2 as 0xff
-alone (measured 2026-11-25, Ubuntu 24.04's `/bin/true`),
+alone (measured with Ubuntu 24.04's `/bin/true`),
 and the highest leaf below 0x14 and `AT_MINSIGSTKSZ` one fewer each); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
@@ -513,11 +513,11 @@ grace period, below).
 A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
 with KVMGT (Intel GPU virtualization), which keeps two bytes for each
 page of every slot, so a start pays for the slots' size. On Linux 7.0 too a slot's cost grows with its size, less: about 20 µs
-a small one and 52-55 µs at 128 GiB (measured 2026-11-25 on a Xeon
+a small one and 52-55 µs at 128 GiB (measured on a Xeon
 Silver 4314, cores 32-47, the performance governor: the slot ioctls'
 time a start by `strace -T`, medians of 30-40 rounds, 40-43 µs for two
 slots, 78 for four with the two extra 1 GiB each, 83 at 8 GiB, 144 at
-128 GiB; picobox cbe96afa on a branch), much of it an SRCU grace
+128 GiB, on a build with dummy slots), much of it an SRCU grace
 period KVM waits out, asleep, with the callback on CPU 0.
 The MSR filter goes in before the slots: `KVM_X86_SET_MSR_FILTER` waits out
 a grace period too, which SRCU expedites on a VM that has had none (about
