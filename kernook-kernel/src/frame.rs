@@ -58,7 +58,7 @@ struct Frames {
     /// freed) until a mapping shares it, needs no count written: the host
     /// gave them all zero. At FRAME_LISTS, not on the heap, which counts
     /// the frames it takes.
-    shares: &'static mut [u32],
+    extra_refs: &'static mut [u32],
 }
 
 static FRAMES: Late<Frames> = Late::new();
@@ -127,7 +127,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     // allocator never hands out; the three ranges are disjoint, aligned,
     // each made once, at boot; zeros (as the host gave them) are values
     // (a `Slot` is a word, aligned as one: fs.rs asserts it; zero, `None`).
-    let shares = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
+    let extra_refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_LISTS).cast(), frames) };
     // The free lists after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages_end counts on), off the heap too: it takes
     // freed frames. A slot for every frame, in memory the allocator never
@@ -138,7 +138,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> &'static mut [crate::fs:
     let table = list + (frames * size_of::<u64>()) as u64;
     let start = (table + inodes as u64 * INODE_SLOT_BYTES).next_multiple_of(PAGE);
     let free = FreeLists { slots, len: [0; 2], released: 0 };
-    FRAMES.set(Frames { unused: start..ram, ram, end, free, shares });
+    FRAMES.set(Frames { unused: start..ram, ram, end, free, extra_refs });
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(kernook_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
@@ -193,9 +193,8 @@ fn take(pool: Pool, zero: bool) -> u64 {
     FRAMES.get().free.pop(end, zero).unwrap_or_else(|| fresh(end, zero))
 }
 
-/// None freed at `end`: one never handed out, else (the ends met) one
-/// freed at the other end. Apart from `take`, so that the common case
-/// stays small where it is inlined.
+/// None freed at `end`: apart from `take`, so that the common case stays
+/// small where it is inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> u64 {
     let other = || FRAMES.get().free.pop(1 - end, zero);
@@ -243,8 +242,8 @@ pub fn put(frame: u64) {
 }
 
 fn extra_refs(frame: u64) -> &'static mut u32 {
-    let Frames { end, shares, .. } = FRAMES.get();
-    &mut shares[((*end - frame) / PAGE - 1) as usize]
+    let Frames { end, extra_refs, .. } = FRAMES.get();
+    &mut extra_refs[((*end - frame) / PAGE - 1) as usize]
 }
 
 /// RAM is all used, by programs or the kernel: the run ends, killed (137,
@@ -275,7 +274,7 @@ struct KernelHeap {
     /// Each class's page being cut, as needed (threading a fresh page's
     /// blocks into the free list at once cost startup 3.3%): its next
     /// block and its end.
-    fresh: Global<[(*mut u8, *mut u8); CLASSES]> =
+    cutting: Global<[(*mut u8, *mut u8); CLASSES]> =
         Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
     /// Where the next large block goes: past it, nothing is mapped.
     top: Global<u64> = Global::new(HEAP_VIRT),
@@ -317,7 +316,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         if class >= SMALL {
             return self.large(size);
         }
-        let (next, end) = &mut self.fresh.get()[class];
+        let (next, end) = &mut self.cutting.get()[class];
         if *next == *end {
             *next = phys(heap_frame());
             *end = next.wrapping_add(PAGE as usize);

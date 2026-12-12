@@ -127,8 +127,7 @@ pub fn fork() -> MmRef {
 /// A fresh space for exec, of the program file `exe`. The old one is
 /// freed, unless another process still uses it (a vfork parent).
 pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
-    let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
-    let stack = Vma { start, end, prot: RW, map: Map::Anon };
+    let stack = Vma { start: MMAP_TOP, end: STACK_TOP, prot: RW, map: Map::Anon };
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     paging::activate(new.pml4);
@@ -142,8 +141,9 @@ fn insert(start: u64, end: u64, prot: u32, map: Map) {
     // does, so the list (walked by find_gap on every mmap) doesn't grow with
     // each malloc'd block. Not the stack, just above the mmap area: glibc
     // looks for it in /proc/self/maps.
-    let anon = |map: &Map| matches!(map, Map::Anon);
-    let alike = |v: &Vma| anon(&map) && anon(&v.map) && v.prot == prot && v.end != STACK_TOP;
+    let anon = matches!(map, Map::Anon);
+    let alike =
+        |v: &Vma| anon && matches!(v.map, Map::Anon) && v.prot == prot && v.end != STACK_TOP;
     let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
     let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
     match (below, above) {
@@ -191,15 +191,10 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
     vmas.get(i).filter(|v| v.start <= addr)
 }
 
-/// The protection that permits an access: any of these bits (a read of an
-/// execute-only page goes ahead, as on x86).
-fn prot_needed(write: bool) -> u32 {
-    if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
-}
-
-/// Whether the `len` bytes from `addr` are mapped with no gap, for any of
-/// `prot`'s bits (0: any mapping): where a page fault would map the pages.
-fn mapped(addr: u64, len: u64, prot: u32) -> bool {
+/// Whether the `len` bytes from `addr` are covered by VMAs with no gap, for
+/// any of `prot`'s bits (0: any mapping): where a page fault would map the
+/// pages.
+fn covered(addr: u64, len: u64, prot: u32) -> bool {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
@@ -237,25 +232,30 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         return Err(EINVAL);
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
+    let anonymous = flags & MAP_ANONYMOUS != 0;
     let shared = flags & MAP_SHARED != 0;
-    // Anonymous memory has no offset (Linux ignores it); a file's mapping
-    // must end by the largest file's end (Linux's MAX_LFS_FILESIZE).
-    let off = if flags & MAP_ANONYMOUS != 0 { 0 } else { off };
+    // A file's mapping must end by the largest file's end (Linux's
+    // MAX_LFS_FILESIZE).
     let past_files = off.checked_add(len).is_none_or(|end| end > i64::MAX as u64);
-    let file = match flags & MAP_ANONYMOUS {
-        0 if past_files => return Err(EOVERFLOW),
-        0 => Some(crate::file::mappable(fd)?),
+    // Anonymous memory's offset is ignored, as on Linux.
+    let map = match (anonymous, shared) {
+        (true, false) => Map::Anon,
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => Some((new_inode(S_IFREG | 0o600, Body::File(Pages::Upper(vec![]))), true)),
-        _ => None,
-    };
-    let map = match file {
-        Some((_, false)) if shared && prot as u32 & PROT_WRITE != 0 => return Err(EACCES),
-        Some((inode, may_write)) if shared => Map::Shared { inode, offset: off, may_write },
-        Some((inode, _)) => Map::private(inode, off),
-        None => Map::Anon,
+        (true, true) => {
+            let inode = new_inode(S_IFREG | 0o600, Body::File(Pages::Upper(vec![])));
+            Map::Shared { inode, offset: 0, may_write: true }
+        }
+        (false, _) if past_files => return Err(EOVERFLOW),
+        (false, false) => {
+            let (inode, _) = crate::file::mappable(fd)?;
+            Map::private(inode, off)
+        }
+        (false, true) => match crate::file::mappable(fd)? {
+            (_, false) if prot as u32 & PROT_WRITE != 0 => return Err(EACCES),
+            (inode, may_write) => Map::Shared { inode, offset: off, may_write },
+        },
     };
     let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
@@ -341,7 +341,8 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
         return Ok(0);
     }
     let mm = mm();
-    for v in mm.vmas[overlapping(&mm.vmas, addr, end)].iter().filter(|v| !v.map.is_shared()) {
+    let range = overlapping(&mm.vmas, addr, end);
+    for v in mm.vmas[range].iter().filter(|v| !v.map.is_shared()) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
         paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::put(frame));
     }
@@ -352,18 +353,18 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
-    let pages = || (addr..end).step_by(PAGE as usize);
-    if !mapped(addr, end - addr, 0) {
+    if !covered(addr, end - addr, 0) {
         return Err(ENOMEM);
     }
     // The vector writable throughout before a byte is written: a fault
     // part way would be absorbed, and the loop go on over every page.
     let n = (end - addr) / PAGE;
-    if !mapped(vec, n, PROT_WRITE) {
+    if !covered(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
     let out = user::bytes_mut(vec, n as usize)?;
-    for (b, page) in out.iter_mut().zip(pages()) {
+    let pages = (addr..end).step_by(PAGE as usize);
+    for (b, page) in out.iter_mut().zip(pages) {
         // The space not held across the write: a fault there takes it.
         let present = paging::translate(mm().pml4, page).is_some();
         *b = present as u8;
@@ -455,7 +456,10 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
     let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
     let page = addr & !(PAGE - 1);
-    if v.prot & prot_needed(write) == 0 {
+    // Any of these bits permits the access (a read of an execute-only page
+    // goes ahead, as on x86).
+    let needed = if write { PROT_WRITE } else { PROT_READ | PROT_EXEC };
+    if v.prot & needed == 0 {
         return Err(SIGSEGV);
     }
     let leaf = paging::leaf_table(mm.pml4, page);
