@@ -93,7 +93,7 @@ docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests
 ## Limits
 
 - x86-64 Linux hosts with KVM only.
-- Linux 6.7 or later on the host: it places a large anonymous mapping on
+- Linux 6.8 or later on the host: it places a large anonymous mapping on
   a 2 MiB boundary, so guest RAM gets whole 2 MiB pages, and a checkpoint
   finds its pages with `PAGEMAP_SCAN`.
 - One vCPU per environment. Threads switch at system calls; a thread that
