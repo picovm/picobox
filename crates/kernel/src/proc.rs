@@ -8,11 +8,13 @@
 
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
+use crate::pty::Pty;
 use crate::sched::{self, ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
@@ -35,6 +37,8 @@ pub(crate) struct Process {
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
     pub(crate) cred: Cred,
+    /// Its controlling terminal (pty.rs); none if it doesn't upgrade.
+    pub(crate) tty: Weak<RefCell<Pty>>,
 }
 
 pub(crate) enum State {
@@ -138,8 +142,17 @@ pub(crate) static TASKS: Global<Tasks> =
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
     let (actions, cred) = (SigActions::default(), Cred::default());
-    let first =
-        Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, child_exit: (0, 0), state, cred };
+    let first = Process {
+        pid: 1,
+        ppid: 0,
+        pgid: 1,
+        actions,
+        alarm: None,
+        child_exit: (0, 0),
+        state,
+        cred,
+        tty: Weak::new(),
+    };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -255,6 +268,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             child_exit: (0, 0),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
+            tty: p.tty.clone(),
         };
         let child = Rc::new(Global::new(child));
         tasks.processes.push(child.clone());
@@ -493,10 +507,11 @@ pub fn getpgid(pid: u64) -> Result<u64> {
     Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
 }
 
-/// setsid: a new session, and group, led by this process (one session is
-/// kept, so only the group changes).
+/// setsid: a new session, and group, led by this process, without a
+/// controlling terminal (one session is kept, so only those change).
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
+    process().tty = Weak::new();
     getpid()
 }
 

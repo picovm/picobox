@@ -72,6 +72,7 @@ pub const DEV_NULL: u32 = 0x103;
 pub const DEV_ZERO: u32 = 0x105;
 pub const DEV_RANDOM: u32 = 0x108;
 pub const DEV_URANDOM: u32 = 0x109;
+pub const DEV_TTY: u32 = 0x500;
 pub const DEV_PTMX: u32 = 0x502;
 
 /// A layer's directory's mode bits above a mode's: it hides lower layers'

@@ -24,8 +24,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use kernook_abi::STDIN;
-use kernook_image::DEV_PTMX;
 use kernook_image::meta::Dinode;
+use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -238,13 +238,14 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
-    // terminal (pty.rs).
+    // terminal, /dev/tty as the caller's controlling one (pty.rs).
     let off = inode.borrow().dinode.off;
     let inode = match &mut inode.borrow_mut().kind {
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
         Kind::Dev if off == DEV_PTMX => crate::pty::open_master()?,
+        Kind::Dev if off == DEV_TTY => crate::pty::open_tty()?,
         Kind::Terminal(pty) => crate::pty::open_terminal(pty)?,
         // An eventfd's /proc/self/fd/N, as Linux's anonymous inode.
         Kind::Object => return Err(EACCES),

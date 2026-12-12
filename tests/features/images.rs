@@ -237,7 +237,7 @@ fn boot_files() {
         stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
         readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";
     let out = vm(&layers, &["sh", "-c", script]);
-    let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\nurandom\nzero\n\n\
+    let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\ntty\nurandom\nzero\n\n\
         /proc:\n1\n2\ncpuinfo\nself\nversion\n\n/proc/self:\ncmdline\nexe\nfd\nmaps\nstat\nstatus\ntask\n\
         character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
         4 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\

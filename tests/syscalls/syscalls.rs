@@ -109,7 +109,7 @@ fn enosys() {
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // Each line says only what isn't there: the error is the code's.
     for line in [
-        "missing /dev/tty",
+        "missing /dev/no-such-device",
         "missing socket(17, 3, 0)",
         "missing socketpair(2, 1)",
         "missing a datagram socket's bind (datagrams to it are lost)",

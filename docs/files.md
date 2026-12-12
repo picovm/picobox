@@ -128,8 +128,8 @@ listed if it sorts after that one. A directory's link count is kept on
 its inode (the metadata's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
-`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/ptmx`
-and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
+`/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/ptmx`,
+`/dev/tty`, and an empty `/dev/pts` (pseudo-terminals, below), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
 /proc's two constant files, `cpuinfo` and `version` (below), and the
@@ -222,8 +222,9 @@ foreground group (TIOCSPGRP; TIOCSCTTY sets it to the caller's), and
 shown `\n` as `\r\n`. Termios and the window size are kept for programs
 to read back. The terminal closed, the master reads `EIO`; the master
 closed, the terminal reads the end and writes `EIO`. What is faked is
-in the known differences from Linux. There is no /dev/tty (an open of a missing /dev path is
-logged, as /proc's and /sys's are).
+in the known differences from Linux. TIOCSCTTY makes the terminal the caller's controlling
+one, inherited at fork and cleared by setsid; /dev/tty (5:0) opens it,
+`ENXIO` with none.
 
 A pipe (`pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with

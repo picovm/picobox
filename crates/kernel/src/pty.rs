@@ -5,10 +5,12 @@
 //! shown, the line discipline applied as a write goes in: `\r` typed is
 //! read as `\n` (ICRNL), typing is echoed (ECHO), ^C interrupts the
 //! foreground group (ISIG), and output's `\n` becomes `\r\n` (ONLCR);
-//! termios is otherwise only kept for programs to read back. Faked
-//! (a known difference from Linux): no canonical mode (what is typed is readable at once);
-//! no sessions or controlling terminal: TIOCSCTTY only sets the foreground
-//! group; numbers are not reused.
+//! termios is otherwise only kept for programs to read back. A process's
+//! controlling terminal is the one it last made so (TIOCSCTTY), inherited,
+//! cleared by setsid; /dev/tty opens it (ssh's password prompt under
+//! expect). Faked (a known difference from Linux): no canonical mode (what is typed is
+//! readable at once); no sessions: TIOCSCTTY is refused to no one and
+//! sets the foreground group; numbers are not reused.
 
 use crate::fs::{self, InodeRef, Kind};
 use crate::pipe::{Ends, Pipe, PipeRef};
@@ -16,7 +18,7 @@ use crate::{Global, Result, mm};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use kernook_image::DEV_PTMX;
+use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
@@ -94,6 +96,13 @@ pub fn open_master() -> Result<InodeRef> {
 pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<InodeRef> {
     let pty = pty.upgrade().ok_or(EIO)?;
     Ok(open(&pty, false, TERMINAL_RDEV | pty.borrow().n))
+}
+
+/// /dev/tty opened: the caller's controlling terminal's terminal end;
+/// with none, ENXIO, as Linux's.
+pub fn open_tty() -> Result<InodeRef> {
+    let tty = crate::proc::process().tty.upgrade().ok_or(ENXIO)?;
+    Ok(open(&tty, false, DEV_TTY))
 }
 
 /// An end of `pty`, a node of its own, as a pipe's ends are.
@@ -196,10 +205,12 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
         TIOCSWINSZ => p.winsize = mm::read_struct(arg)?,
         TIOCGPTN if end.master => mm::write_struct(arg, &p.n)?,
         TIOCSPTLCK if end.master => {} // never locked
-        // No controlling terminals; but the caller's group becomes the
-        // foreground one, as on Linux, or bash runs without job control
-        // and ^C reaches no one.
-        TIOCSCTTY => p.pgrp = crate::proc::getpgid(0)? as u32,
+        // The caller's controlling terminal, and its group the foreground
+        // one, or bash runs without job control and ^C reaches no one.
+        TIOCSCTTY => {
+            crate::proc::process().tty = Rc::downgrade(&end.pty);
+            p.pgrp = crate::proc::getpgid(0)? as u32;
+        }
         // None set: not its controlling terminal, as Linux says (bash then
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.

@@ -3,8 +3,9 @@
 //! reaches the terminal, `\r` read as `\n` and echoed back as `\r\n`; the
 //! terminal's `\n` comes out as `\r\n`; without ECHO nothing is echoed. A
 //! child that starts a session with the terminal as its controlling one
-//! (TIOCSCTTY) is killed by ^C; the window size set on one end reads back
-//! on the other; readlink of the terminal's fd is its path (ttyname); with
+//! (TIOCSCTTY) is killed by ^C, and its child writes to it through
+//! /dev/tty (a 5:0 device; ENXIO before TIOCSCTTY and after the child's
+//! own setsid); the window size set on one end reads back on the other; readlink of the terminal's fd is its path (ttyname); with
 //! the terminal closed the master reads EIO, and with the master closed
 //! the terminal reads end-of-file and writes EIO; what isn't a terminal is
 //! ENOTTY. A master polls readable once there is something to read, and
@@ -14,7 +15,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EIO, ENOTTY};
+use guest::errno::{EIO, ENOTTY, ENXIO};
 use guest::ioctl::{TCGETS, TCSETS, TIOCGPTN, TIOCGWINSZ, TIOCSCTTY, TIOCSPTLCK, TIOCSWINSZ};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
@@ -87,8 +88,24 @@ fn main() -> u64 {
         // A shell's background job (test.sh's) inherits SIGINT ignored.
         guest::sigaction(SIGINT, 0, 0); // SIG_DFL
         syscall3(__NR_setsid, 0, 0, 0);
+        let before = guest::open(c"/dev/tty", O_RDWR);
         ioctl(term, TIOCSCTTY, 0);
-        guest::write(term, b"r");
+        // ssh's password prompt: a child of the session opens /dev/tty.
+        if guest::fork() == 0 {
+            let tty = guest::open(c"/dev/tty", O_RDWR);
+            let mut st: stat = unsafe { core::mem::zeroed() };
+            syscall3(__NR_fstat, tty as u64, &raw mut st as u64, 0);
+            syscall3(__NR_setsid, 0, 0, 0);
+            let after = guest::open(c"/dev/tty", O_RDWR);
+            let enxio = |r: i64| -r == ENXIO as i64;
+            let ok = enxio(before) && enxio(after) && st.st_rdev == 5 << 8;
+            // Through the terminal itself if /dev/tty didn't open, so a
+            // failure reads as one, not as a hang.
+            let fd = if tty < 0 { term } else { tty as u64 };
+            guest::write(fd, if ok { b"r" } else { b"x" });
+            guest::exit(0);
+        }
+        guest::wait(-1);
         let none = 0u64;
         loop {
             syscall6(__NR_rt_sigsuspend, &raw const none as u64, 8, 0, 0, 0, 0);
