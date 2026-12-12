@@ -151,6 +151,44 @@ extern "C" fn faults() {
     unsafe { core::ptr::read_volatile(core::ptr::null::<u64>()) };
 }
 
+/// Return once the parent sleeps in the call it went on to (its /proc
+/// stat's state `S`), so what the child does next interrupts that call:
+/// a nap alone loses the race on a busy host. In the VM the nap is the
+/// order (the parent runs until it blocks), and the state is always `S`.
+fn parent_waits() {
+    let ten_ms = [0u64, 10_000_000];
+    syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    // "/proc/<ppid>/stat", its digits written from the last.
+    let mut digits = [0u8; 10];
+    let mut at = digits.len();
+    let mut ppid = syscall6(__NR_getppid, 0, 0, 0, 0, 0, 0) as u64;
+    while ppid > 0 {
+        at -= 1;
+        digits[at] = b'0' + (ppid % 10) as u8;
+        ppid /= 10;
+    }
+    let mut path = [0u8; 32];
+    let parts: [&[u8]; 3] = [b"/proc/", &digits[at..], b"/stat\0"];
+    let mut len = 0;
+    for part in parts {
+        path[len..][..part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    let path = core::ffi::CStr::from_bytes_until_nul(&path).unwrap();
+    loop {
+        let mut stat = [0u8; 512];
+        let fd = guest::open(path, O_RDONLY) as u64;
+        let n = guest::read(fd, &mut stat) as usize;
+        guest::close(fd);
+        // "pid (comm) S ...": the state follows the name's last ')'.
+        let end = stat[..n].iter().rposition(|&b| b == b')').unwrap();
+        if stat[end + 2] == b'S' {
+            return;
+        }
+        syscall6(__NR_sched_yield, 0, 0, 0, 0, 0, 0);
+    }
+}
+
 fn mask(how: u32, set: u64) -> u64 {
     let mut old = 0u64;
     let set_ptr = if how == u32::MAX { 0 } else { &raw const set as u64 };
@@ -409,7 +447,7 @@ fn main() -> u64 {
         let (r, w) = guest::pipe(0);
         let pid = guest::fork();
         if pid == 0 {
-            nap(); // the parent blocked first
+            parent_waits();
             if write {
                 guest::write(w, b"x");
             }
@@ -426,7 +464,7 @@ fn main() -> u64 {
     let ready = interrupted(true);
     let pid = guest::fork();
     if pid == 0 {
-        nap();
+        parent_waits();
         guest::exit(0);
     }
     let one = [1u64, 0];
@@ -448,7 +486,7 @@ fn main() -> u64 {
         let (r, w) = guest::pipe(0);
         let pid = guest::fork();
         if pid == 0 {
-            nap();
+            parent_waits();
             syscall6(__NR_kill, me, SIGUSR1 as u64, 0, 0, 0, 0);
             nap();
             guest::write(w, b"x");
