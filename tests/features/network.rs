@@ -1215,8 +1215,9 @@ print(a.recv(6).decode())"
 
 /// Closing a guest's listener closes the host's: once the guest closed
 /// it (an accepted connection still open), the host binds its port,
-/// within a second: a child another test forks meanwhile (curl's) holds
-/// a copy of the host's listener until its exec closes it.
+/// within a second: it failed now and then beside the file's other cases
+/// (the holder of the port never caught; the VMM's sockets are
+/// close-on-exec and no case here forks the test process).
 #[test]
 fn closing_a_guest_listener_releases_the_host_port() {
     let port = free_port();
