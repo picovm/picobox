@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::hash::BuildHasherDefault;
 use core::ops::Range;
-use kernook_abi::{STDERR, STDOUT, WRITE};
+use kernook_abi::{STDERR, STDOUT};
 use kernook_image::{Entry, Image};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -231,8 +231,8 @@ impl Dev {
     /// dropped; all of it is taken.
     pub fn write(self, bytes: &[u8]) -> usize {
         match self {
-            Dev::Stdout => crate::vmm::out(WRITE, STDOUT, bytes),
-            Dev::Stderr => crate::vmm::out(WRITE, STDERR, bytes),
+            Dev::Stdout => crate::vmm::out(STDOUT, bytes),
+            Dev::Stderr => crate::vmm::out(STDERR, bytes),
             Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
         }
         bytes.len()

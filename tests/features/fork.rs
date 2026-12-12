@@ -68,19 +68,45 @@ fn fork() {
 
 /// A copy's host connections stay the original's: in the copy the
 /// guest's socket is reset (ECONNRESET, 104), and the original goes on
-/// with it.
+/// with it. A datagram socket has no connection to lose: in the copy, a
+/// resolver's retry gets an answer (its first send went nowhere); and a
+/// connect still going on fails in the copy, reset.
 #[test]
 fn fork_resets_connections() {
     let _one = one_at_a_time();
     let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // A listener whose backlog a held connection fills: a connect to it
+    // goes on for good (the host drops its SYNs).
+    let full = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&full), 0) }, 0);
+    let _held = std::net::TcpStream::connect(full.local_addr().unwrap()).unwrap();
     let script = format!(
-        "import socket
+        "import select, socket
 s = socket.create_connection(('127.0.0.1', {}))
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(1)
+to = ('127.0.0.1', {})
+u.sendto(b'a', to); u.recv(10)
+c = socket.socket(); c.setblocking(False); c.connect_ex(('127.0.0.1', {}))
 input()
+print(select.select([], [c], [], 1)[1] == [c], c.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR))
 try: s.sendall(b'x'); print(s.recv(10))
-except OSError as e: print(e.errno)",
-        echo.local_addr().unwrap().port()
+except OSError as e: print(e.errno)
+for _ in range(3):
+    u.sendto(b'b', to)
+    try: print(u.recv(10)); break
+    except TimeoutError: pass",
+        echo.local_addr().unwrap().port(),
+        udp.local_addr().unwrap().port(),
+        full.local_addr().unwrap().port()
     );
+    // Echoes datagrams, the copy's too, for as long as the test runs.
+    std::thread::spawn(move || {
+        let mut buf = [0; 16];
+        while let Ok((n, from)) = udp.recv_from(&mut buf) {
+            udp.send_to(&buf[..n], from).unwrap();
+        }
+    });
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
     let run = Run { stdin: true, ..config(&python).run(cmd) };
@@ -107,7 +133,7 @@ except OSError as e: print(e.errno)",
         unsafe { libc::kill(pid, libc::SIGKILL) };
         panic!("the copy didn't answer: {e}");
     }
-    assert_eq!(String::from_utf8_lossy(&theirs), "104\n");
+    assert_eq!(String::from_utf8_lossy(&theirs), "True 104\n104\nb'b'\n");
     let echoing = std::thread::spawn(move || {
         let mut buf = [0; 1];
         conn.read_exact(&mut buf).unwrap();
@@ -115,7 +141,7 @@ except OSError as e: print(e.errno)",
     });
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     echoing.join().unwrap();
-    assert_eq!(String::from_utf8_lossy(&host.output), "b'x'\n");
+    assert_eq!(String::from_utf8_lossy(&host.output), "False 0\nb'x'\nb'b'\n");
 }
 
 /// A copy's vCPU is a new one, given the pinned CPUID too: the cpuid

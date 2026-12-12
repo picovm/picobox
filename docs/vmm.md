@@ -1,19 +1,19 @@
 # The VMM: the boundary
 
 `crates/vmm` turns KVM into the smallest machine our kernel needs: one
-vCPU, guest RAM, a disk that starts as the image, and one register through
-which the guest asks the host for anything. It is the security boundary:
-whatever the guest does, it reaches the host only through that
-register. Only `crates/host` uses it, re-exporting what `nook`, the tests,
+vCPU, guest RAM, a disk that starts as the image, and one hypercall
+through which the guest asks the host for anything. It is the security
+boundary: whatever the guest does, it reaches the host only through that
+hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
-boundary's interface is the one `host` sees. About 600 lines of code:
+boundary's interface is the one `host` sees. About 750 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (a RECV by `Host::recv`, whose default reads stdin or asks `Net`), and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets (reset in a branch's copy) |
-| `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback, the VMM's sockets, and traces) |
+| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, a stream's send queue, and RECV's wait on them (reset in a branch's copy) |
+| `crates/abi` | what both sides share: the memory map, the boot block, the calls' and messages' byte layout (`Messages`, which writes a RECV's answer, and `messages`, which reads it), `Addr`, the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback, the VMM's sockets, and traces) |
 
 ## The boundary
 
@@ -36,56 +36,91 @@ At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
 
-That is the VMM's whole interface: one register, the I/O port `CALL`
-(`crates/abi`). The guest puts a request in `IO_BUF` (64 KiB of guest
-RAM) and writes its length to `CALL` (`out`): one VM exit, and when the
-write completes, the answer is in `IO_BUF`. A port, not an MMIO address:
-KVM hands a port write to the VMM from the exit's own information, where
-an MMIO write is a fault whose instruction it decodes and emulates first,
-so a call costs about 2.3 µs (a fifth) less on a Haswell host
-(the measurements). Every call is synchronous, so
-what comes from outside arrives only when the guest asked for it, at a
-point a replay repeats. A request is an op, a handle, and the op's data;
-an answer is a result (or -errno), the host's time (only input carries
-it), and the op's data (the bytes of each are in `crates/abi`'s module
-doc, their one home):
+That is the VMM's whole interface: one hypercall, an `out` to the I/O
+port `HYPERCALL` (`crates/abi`). The guest puts a request in
+`HYPERCALL_BUF` (64 KiB of guest RAM) and writes its length to the port:
+one VM exit, and when the write completes, any answer is in
+`HYPERCALL_BUF`. A port, not an MMIO address: KVM hands a port write to
+the VMM from the exit's own information, where an MMIO write is a fault
+whose instruction it decodes and emulates first, so a call costs about
+2.3 µs (a fifth) less on a Haswell host (the measurements). Not
+`vmcall` either: KVM handles that in the host kernel, and a port write
+reaches the userspace VMM with no decoding at all.
 
-| Op | Meaning |
-|---|---|
-| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `nook run` keeps them apart, as `docker run` does), or `LOG`, the kernel's log, sent only if the boot block's `log` asks (`nook run --log` shows it on stderr, so a program's output is its own, as under docker) |
-| `READ` | read stdin, at most the size given: the count (0 at the end), the host's time when it came (or 0), and the bytes |
-| `NET_*` | a network request (socket, connect, send, receive, shut down, close, wait), answered with the host's time (`network.md`) |
-| `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
-| `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `nook` then exits 255) |
+## The calls: byte channels
 
-Any other exit (another port, MMIO, a read) ends the VM with an
-error. The kernel is ours, built with the VMM, so its requests aren't
-checked: it sends no other op, and a malformed request would panic the
-VMM (bounds checks keep it safe); what its programs choose (a socket's
-family, an address) is, as `network.md` says.
+The guest and the host exchange bytes on numbered channels, by five
+calls, each synchronous (the guest stops while the host acts, so a
+branch never has a call in flight; one call may carry many messages, as
+RECV's answer does). Bytes go out by SEND on any channel; everything
+comes in by RECV, the one call that answers, and so the one whose answer
+depends on the outside world: a journal records exactly RECV's answers
+and nothing else. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
+`STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
+the kernel's log, sent only if the boot block's `log` asks (`nook run
+--log` shows it on stderr, so a program's output is its own, as under
+docker). The guest numbers the connections it dials, the lowest number
+from 4 (`FIRST_DIALED`) it isn't using, so DIAL needs no answer, and a
+replay, which dials nothing, numbers them the same. The bytes of each
+call are in `crates/abi`'s module doc, their one home:
+
+| Call | Request | What it does |
+|---|---|---|
+| `DIAL` | channel; `STREAM` or `DATAGRAM`; an `Addr` | a TCP connection, going on in the background (`CONNECTED` or `REFUSED` comes by RECV); or a UDP socket (only the `Addr`'s family counts: its sends name their destination) |
+| `SEND` | channel; the bytes (a datagram channel's: its destination's `Addr` first) | out: to stdout, stderr, the log, or a connection. The host takes all of a stream's bytes, queueing what its socket doesn't take yet; the guest sends no more than `SEND_WINDOW` (1 MiB) beyond what `SENT` gave back, which bounds the queue |
+| `RECV` | a timeout (ns: 0 to look, `FOREVER`), then credits (a channel, and how many bytes it can take), then freed frames | gives the frames back (`memory.md`), then waits until a channel listed has a message, or the timeout passes; the answer is how long that took, the host's time, and the messages |
+| `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, or `SHUT_RDWR` | shuts down a direction or both; with both, the channel is gone. Its queued bytes go first, in the background (a thread of the VMM's, which shuts writing once they are sent), so a peer that stopped reading never stops the VM |
+| `EXIT` | the exit code (or `EXIT_PANIC`) | the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |
+
+RECV's messages, each a channel, a kind, and its bytes: `DATA` (no more
+than the credit the guest gave the channel; a datagram channel's, the
+sender's `Addr` first; channel 0's, stdin's), `CONNECTED`, `REFUSED`
+(an errno: the connect failed, or the family isn't an internet one;
+again at each RECV listing the channel, until HANGUP),
+`RESET` (an errno: the connection broke; a channel the host doesn't
+know, a branch's copy's or a replay's, is `ECONNRESET`), `CLOSED` (the
+peer's end; on channel 0, stdin's), and `SENT` (how many of a stream's
+bytes reached the host's socket: room for as many more). None: the
+timeout passed. A RECV listing stdin lists it alone, with no timeout:
+the kernel makes one when a read of stdin finds nothing it read ahead,
+whatever else could run, so the whole VM waits for input (a background
+job or a timer too), and a live environment pauses there; poll says
+stdin is always readable. One listing
+nothing only gives frames back, at once, the host not asked. There is
+no listen or accept: no inbound connections, by decision (`design.md`);
+loopback stays in the guest.
+
+Any other exit (another port, MMIO, a read) ends the VM with an error.
+The kernel is ours, built with the VMM, so its requests aren't checked:
+it sends no other op, and a malformed request would panic the VMM
+(bounds checks keep it safe); what its programs choose is: a DIAL's
+family not an internet one is `REFUSED`, as `network.md` says.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
-the KVM VM, guest RAM, the disk, and the guest's host sockets (`Net`).
-Everything else (the file tree, processes, time, even `IO_BUF`) is in
-guest RAM. `Vm::run` turns the exits into calls on a `Host` (stdout,
-stderr, log, read, now, net): the terminal for `nook run`, a live
-environment's server, a buffer in tests, a journal wrapping any of them.
-It answers `WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s
-methods, a read's time from `Host::now` (the host's clock unless the
-`Host` says otherwise: tests say none); a `NET_*` request goes whole to
-`Host::net` with the VM's `Net`, which serves it unless the `Host`
-answers it itself: a journal wrapping the `Host` records the answer, and
-a replay gives the recorded one, the `Net` never serving it (it only
-numbers the sockets a replay made, gone, `Net::answered`, so that a
-branch of a recording finds them reset). So only the
-journals know of journals, and no `Host` holds sockets. A
-`Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
-resumes it with the read. A branch or snapshot copies a paused VM:
+the KVM VM, guest RAM, the disk, and the guest's dialed channels
+(`Net`). Everything else (the file tree, processes, time, even
+`HYPERCALL_BUF`, and what came in on each channel and isn't read yet) is
+in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
+`STDOUT`, `STDERR`, or `LOG` goes to its `stdout`, `stderr`, or `log`
+(the terminal for `nook run`, a live environment's server, a buffer in
+tests, a journal wrapping any of them); DIAL, a SEND on a dialed
+channel, and HANGUP go to `Host::net` with the VM's `Net`, which serves
+them unless the `Host` doesn't (a replay: the world outside isn't
+there); and RECV goes whole to `Host::recv`, whose default answers it
+unless the `Host` answers it itself: from the `Net`, or, when it lists
+stdin, from `Host::read`, with the time from
+`Host::now` (the host's clock unless the `Host` says otherwise: tests
+say none; a network RECV carries the host's clock). A journal wrapping the `Host` records RECV's answer, and a
+replay gives the recorded one, the `Net` never serving it; so only the
+journals know of journals, and no `Host` holds sockets. A `Host` can
+pause the VM at a RECV that waits for stdin (`Exit::Paused`); `run`
+resumes it with that RECV. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
-state, and the sockets, reset: their connections stay the original's), which `Snapshot::resume` makes a VM again in the process that
-calls it: a branch's child at once, a snapshot's for each copy.
+state, and the channels, reset: their connections stay the original's),
+which `Snapshot::resume` makes a VM again in the process that calls it:
+a branch's child at once, a snapshot's for each copy.
 
 CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the
 same on every host: glibc picks its string functions and copy

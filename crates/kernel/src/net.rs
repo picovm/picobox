@@ -25,7 +25,7 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use core::net::SocketAddr;
 use host::HostSocket;
-use kernook_abi::{IO_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
+use kernook_abi::{HYPERCALL_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -49,14 +49,15 @@ pub struct Socket {
 
 enum State {
     /// Inside the guest, neither listening nor connected: where a Unix
-    /// socket starts, and an internet one whose family the host refuses.
+    /// socket starts.
     Unconnected,
     /// Connections waiting for `accept`.
     Listening(VecDeque<SocketRef>),
     /// Connected inside the guest (`local.rs`), to `peer`.
     Connected { stream: Stream, peer: Vec<u8> },
-    /// The VMM's socket: where an internet socket starts. It is closed
-    /// once the socket listens or connects inside the guest instead.
+    /// The VMM's: where an internet socket starts, its connection a
+    /// channel the VMM dials. It is hung up once the socket listens or
+    /// connects inside the guest instead.
     Host(HostSocket),
 }
 
@@ -88,11 +89,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
-        // If the host refuses the family, the socket reaches only the
-        // guest's own loopback.
-        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => {
-            HostSocket::open(family, ty)?.map_or(State::Unconnected, State::Host)
-        }
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(HostSocket::new(family, ty)),
         // Unix datagrams, raw IP, netlink, other families.
         _ => {
             let e = match family {
@@ -108,11 +105,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             return Err(e);
         }
     };
-    let socket = Rc::new(RefCell::new(Socket::new(ty, family, state)));
-    if let State::Host(_) = socket.borrow().state {
-        host::track(&socket);
-    }
-    install(socket, flags)
+    install(Rc::new(RefCell::new(Socket::new(ty, family, state))), flags)
 }
 
 /// Two connected Unix sockets: SOCK_STREAM (node uses them for its
@@ -210,19 +203,16 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     let at = parse_addr(addr)?;
-    let own = is_own_addr(at);
     // Only a stream has a listener to reach (a datagram goes to the host).
-    if own
+    if is_own_addr(at)
         && s.ty == SOCK_STREAM
         && let Some(listener) = local::port_listener(&socket, at)
     {
         local::connect(&socket, &mut s, &listener, addr)?;
         return Ok(0);
     }
-    match &mut s.state {
-        State::Host(host) => host.connect(addr, nonblock),
-        _ => Err(if own { ECONNREFUSED } else { ENETUNREACH }),
-    }
+    let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
+    host.connect(addr, nonblock)
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -370,6 +360,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
 
 /// A receive's bytes (`len`, in the buffer given), who sent them, and
 /// what was passed with them.
+#[derive(Default)]
 pub struct Received {
     pub len: u64,
     from: Vec<u8>,
@@ -493,7 +484,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let m: msghdr = user::read_struct(msg)?;
     let room = msg_buffers(&m)?.iter().map(|b| b.len()).sum::<usize>();
-    let mut buf = alloc::vec![0; room.min(IO_BUF_SIZE)];
+    let mut buf = alloc::vec![0; room.min(HYPERCALL_BUF_SIZE)];
     let peek = flags as u32 & MSG_PEEK != 0;
     let Received { len: n, from, passed } = recv(&socket, &mut buf, nonblock, peek)?;
     let mut rest = &buf[..n as usize];

@@ -182,7 +182,100 @@ except OSError as e: print(errno.errorcode[e.errno])",
         let (mut conn, _) = hello.accept().unwrap();
         conn.write_all(b"hello").unwrap();
     });
+    // A peer that doesn't read: sends stop at the window (what the host
+    // queues is bounded), and go on once it reads, as SENT gives room back.
+    let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+    let window = format!(
+        "import socket
+s = socket.create_connection(('127.0.0.1', {}))
+s.setblocking(False)
+sent = 0
+try:
+    while sent < 64 << 20: sent += s.send(b'w' * 65536)
+except BlockingIOError: print('full')
+s.setblocking(True)
+s.sendall(b'w' * (2 << 20)); sent += 2 << 20
+s.shutdown(socket.SHUT_WR)
+print(int(s.recv(20)) == sent)",
+        slow.local_addr().unwrap().port()
+    );
+    let slowing = thread::spawn(move || {
+        let (mut conn, _) = slow.accept().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let mut got = Vec::new();
+        conn.read_to_end(&mut got).unwrap();
+        assert!(got.iter().all(|&b| b == b'w'));
+        write!(conn, "{}", got.len()).unwrap();
+    });
+    // A refused non-blocking connect: poll says it is done, SO_ERROR says
+    // how, once, and then it is not connected; a blocking one is refused.
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let refused = format!(
+        "import socket, select, errno
+s = socket.socket(); s.setblocking(False)
+print(errno.errorcode[s.connect_ex(('127.0.0.1', {closed}))])
+print(select.select([], [s], [], 5)[1] == [s])
+print(errno.errorcode[s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)])
+print(s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR))
+try: socket.create_connection(('127.0.0.1', {closed}))
+except ConnectionRefusedError: print('refused')"
+    );
+    // A connection reset after bytes: the error once, then the end, and
+    // sends EPIPE, as Linux gives them.
+    let rude = TcpListener::bind("127.0.0.1:0").unwrap();
+    let reset = format!(
+        "import socket, select
+s = socket.create_connection(('127.0.0.1', {}))
+try:
+    while select.select([s], [], [], 5)[0] and s.recv(10): pass
+except ConnectionResetError: print('reset')
+print(s.recv(10))
+try: s.send(b'x')
+except BrokenPipeError: print('EPIPE')",
+        rude.local_addr().unwrap().port()
+    );
+    let resetting = thread::spawn(move || {
+        let (mut conn, _) = rude.accept().unwrap();
+        conn.write_all(b"hi").unwrap();
+        thread::sleep(Duration::from_millis(100));
+        // A zero linger time makes the close an RST.
+        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+        let len = size_of::<libc::linger>() as libc::socklen_t;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&conn);
+        let set = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
+        assert_eq!(unsafe { libc::setsockopt(fd, set.0, set.1, set.2, len) }, 0);
+    });
+    // A close with bytes queued for a peer that stopped reading returns at
+    // once, as Linux's: the VMM sends them on in the background, and the
+    // VM goes on (the next connect brings the host's time).
+    let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
+    let close = format!(
+        "import socket, time
+s = socket.create_connection(('127.0.0.1', {}))
+s.setblocking(False)
+try:
+    while True: s.send(b'z' * 65536)
+except BlockingIOError: pass
+before = time.time()
+s.close()
+socket.create_connection(('127.0.0.1', {})).close()
+print(time.time() - before < 5)",
+        deaf.local_addr().unwrap().port(),
+        silent.local_addr().unwrap().port()
+    );
+    let deafening = thread::spawn(move || {
+        let (_conn, _) = deaf.accept().unwrap();
+        thread::sleep(Duration::from_secs(8));
+    });
     let runs = [
+        ("python", vec!["python3", "-c", &close], "True\n"),
+        ("python", vec!["python3", "-c", &window], "full\nTrue\n"),
+        (
+            "python",
+            vec!["python3", "-c", &refused],
+            "EINPROGRESS\nTrue\nECONNREFUSED\n0\nrefused\n",
+        ),
+        ("python", vec!["python3", "-c", &reset], "reset\nb''\nEPIPE\n"),
         ("busybox", vec!["wget", "-qO-", &url], "hello\n"),
         ("python", vec!["python3", "-c", &edge], "True b'a'\nTrue b'b'\n"),
         ("python", vec!["python3", "-c", &peek], "b'hello' b'hello'\nEISCONN\n"),
@@ -246,6 +339,9 @@ except OSError as e: print(errno.errorcode[e.errno])",
     blasting.join().unwrap();
     echoing.join().unwrap();
     greeting.join().unwrap();
+    slowing.join().unwrap();
+    deafening.join().unwrap();
+    resetting.join().unwrap();
     thread::scope(|s| {
         for (journal, want) in &journals {
             s.spawn(move || {

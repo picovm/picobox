@@ -58,6 +58,13 @@ fn commands() {
     let printf = ["printf", "%s|", "a\\b", "two\nlines"];
     assert_eq!(run(env, "", &printf), out("a\\b|two\nlines|", 0));
     assert_eq!(run(env, "", &["nosuch"]).1, 127);
+    // Programs left running, on a timer (a daemon's heartbeat) or busy,
+    // don't keep the next command waiting: the VM waits for it.
+    let heartbeat = ["sh", "-c", "(while :; do sleep 1; done) >/dev/null 2>&1 &"];
+    assert_eq!(run(env, "", &heartbeat), out("", 0));
+    let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
+    assert_eq!(run(env, "", &busy), out("", 0));
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();
 }
 

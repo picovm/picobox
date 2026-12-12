@@ -213,11 +213,8 @@ fn idle(yielded: bool) -> Option<usize> {
     // A yielding thread may wait on no socket: look, but don't wait.
     let wait = if yielded { Some(0) } else { left };
     let before_wait = tasks.events;
-    if let Some(passed) = net::host::wait(wait) {
-        time::jump_to(time::monotonic() + passed);
-        if tasks.events != before_wait {
-            return None; // a socket is ready
-        }
+    if net::host::wait(wait) && tasks.events != before_wait {
+        return None; // a socket is ready
     }
     // A timer first: time jumps to it, and its signal may wake someone.
     if let Some(when) = timer.filter(|&t| earliest.is_none_or(|(w, _)| t <= w)) {

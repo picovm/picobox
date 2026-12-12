@@ -63,17 +63,19 @@ has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
 leaves garbage there).
 
-fd 0 is `/dev/null`, or with `nook run -i` and in a live environment a
-pipe whose reads ask the VMM (`READ`; `FIONREAD` on it is `ENOTTY`); the
-whole VM waits for the answer, so nothing runs meanwhile and the run
-doesn't depend on when input comes (poll says it is always readable).
-The kernel asks for as much as an answer holds and keeps what the read
-didn't take for the next (`vmm::stdin_read`): a shell's `read` takes a
-byte at a time, and a call each cost a live environment's command 17 us
-a byte. What was asked and answered is all a journal needs, the guest
-asking the same in replay. 1
-and 2 write to the VMM's `STDOUT` and `STDERR`, kept apart as `docker
-run` keeps them, each like a pipe, as without `-t`.
+fd 0 is `/dev/null`, or with `nook run -i` and in a live environment
+the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`): a read that
+finds nothing ahead is a RECV listing stdin alone, and the whole VM
+waits for its answer, so nothing runs meanwhile (a background job or a
+daemon's timer would otherwise keep a live environment's next command
+out) and the run doesn't depend on when input comes (poll says it is
+always readable). A RECV brings as much as there is, up to 64 KiB, and
+the kernel keeps what the read didn't take for the next
+(`vmm::stdin_read`): a shell's `read` takes a byte at a time, and a call
+each cost a live environment's command 17 us a byte. What came is all a
+journal needs, the guest asking the same in replay. 1 and 2 are SENDs on the VMM's
+`STDOUT` and `STDERR`, kept apart as `docker run` keeps them, each like
+a pipe, as without `-t`.
 
 `sendfile`, `splice`, and `copy_file_range` (cp tries it first) copy
 between fds as a read and a write (GNU grep drains its input into

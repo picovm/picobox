@@ -88,7 +88,7 @@ impl Pool {
         let frames = &self.free[self.released..to];
         let bytes =
             unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-        crate::vmm::out(kernook_abi::RELEASE, 0, bytes);
+        crate::vmm::give_back(bytes);
         self.released = to;
     }
 }

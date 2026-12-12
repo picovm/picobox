@@ -9,7 +9,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | File | Job | Document |
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
-| `vmm.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
+| `vmm.rs` | the VMM as the kernel reaches it: the five calls, output, stdin, the end, the log | here, `vmm.md` |
 | `proc.rs` | threads and processes: clone, exit, wait, ids of process and group; limits, usage, and `prctl` (fixed answers) | `processes.md` |
 | `proc/sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU's affinity | `processes.md` |
 | `proc/exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
@@ -98,8 +98,11 @@ stack has no room for (`proc/signal.rs`), or a `rt_sigreturn` from one
 that can't be read, kills the process with SIGSEGV, as on Linux; the
 tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
 are skipped, as Linux skips them. It reaches the
-VMM through `vmm.rs`: `vmm::call`, one request per VM exit, and over it
-output, stdin, the run's end, and the kernel's log.
+VMM through `vmm.rs`: one call per VM exit (DIAL, SEND, RECV, HANGUP,
+EXIT), and over them output, the run's end, the kernel's log, and frames
+given back, and stdin, which `vmm::stdin_read` keeps ahead of the
+reads; what the network brings by RECV goes to its channel in
+`net/host.rs` (`network.md`).
 
 ## Programs (`proc/exec.rs`)
 

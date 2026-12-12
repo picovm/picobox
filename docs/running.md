@@ -67,8 +67,8 @@ main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
 python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
-the next one, the whole VM waits (a read of stdin is a call to the
-host), so nothing in the background runs between commands and the
+the next one, the whole VM waits (a read of stdin is a RECV listing
+stdin alone), so nothing in the background runs between commands and the
 monotonic clock doesn't move, but the wall clock catches up to the
 host's time when the next command arrives (`time.md`); a command a
 client gave up on (a harness's timeout) runs to its end, its output
@@ -97,7 +97,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which completes the read's port write first.
+`immediate_exit`, which completes the paused RECV's `out` first.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's

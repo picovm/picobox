@@ -1,13 +1,13 @@
 //! Minimal KVM VMM (x86-64). Maps guest RAM and a disk (the file system
 //! image, mapped private) into the guest, copies the kernel it is given
 //! and the command into guest RAM, and starts the kernel, which does everything else. The memory map and
-//! the one register's requests are defined in `kernook-abi`; arch.rs
+//! the hypercall's calls are defined in `kernook-abi`; arch.rs
 //! sets up the vCPU.
 
 use kernook_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HUGE_PAGE_SIZE,
-    IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE,
-    REQUEST_HEAD, Request, STDERR, STDOUT, WRITE, read_head, write_head,
+    BOOT, Boot, CLOSED, Credit, DATA, DIAL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HANGUP,
+    HUGE_PAGE_SIZE, HYPERCALL, HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, Messages,
+    PAGE_SIZE, RECV, REQUEST_HEAD, Request, SEND, STDERR, STDIN, STDOUT, read_head,
 };
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -24,9 +24,9 @@ mod net;
 pub use arch::State;
 pub use net::Net;
 
-/// The host's time, in ns since 1970: what the network's answers carry,
-/// and what a live environment's or a run's clock catches up to when input
-/// comes (see the kernel's time.rs).
+/// The host's time, in ns since 1970: what RECV's answers carry, and what
+/// a live environment's or a run's clock catches up to when input comes
+/// (see the kernel's time.rs).
 fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
@@ -52,29 +52,57 @@ pub struct Run {
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// answers in its place.)
 pub trait Host {
-    /// The program's output (fd 1).
+    /// The program's output (channel STDOUT, fd 1).
     fn stdout(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// The program's errors (fd 2): with its output, unless kept apart.
+    /// The program's errors (STDERR, fd 2): with its output, unless kept
+    /// apart.
     fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stdout(bytes)
     }
-    /// Kernel messages.
+    /// Kernel messages (LOG).
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin (asked only if the VM has it): 0 at its end. An
-    /// `Interrupted` error pauses the VM there (`Exit::Paused`).
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// Read stdin, for a RECV that waits for it (asked only if the VM has
+    /// it): 0 at its end. An `Interrupted` error pauses the VM there
+    /// (`Exit::Paused`).
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
     /// When the input just read came, in ns since 1970, or 0 for no real
     /// time: the guest's wall clock catches up to it (a live environment's
     /// clock moves on between commands, as real time does).
     fn now(&mut self) -> io::Result<u64> {
         Ok(host_time())
     }
-    /// A network request, which the VM's host sockets, `net`, serve unless
-    /// the host answers it itself (a replay, from its journal): the answer
-    /// goes in `answer`; returns its length.
-    fn net(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        Ok(net.call(request, answer))
+    /// A DIAL, a SEND on a dialed channel, or a HANGUP, which the VM's host
+    /// sockets, `net`, serve unless the host doesn't (a replay: the
+    /// outside world isn't there).
+    fn net(&mut self, net: &mut Net, request: &[u8]) -> io::Result<()> {
+        net.call(request);
+        Ok(())
     }
+    /// A RECV, all that comes in, unless the host answers it itself (a
+    /// replay, from its journal): stdin from `read`, which blocks, and may
+    /// pause the VM there, if it lists stdin (alone); or else what `net`
+    /// brings. The answer goes in `answer`; returns its length.
+    fn recv(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let (timeout, credits, _) = recv_request(request);
+        let [Credit { channel: STDIN, bytes }] = credits[..] else {
+            return Ok(net.recv(timeout, &credits, Messages::new(answer)));
+        };
+        let mut messages = Messages::new(answer);
+        let n = self.read(&mut messages.bytes()[..bytes as usize])?;
+        messages.add(STDIN, if n == 0 { CLOSED } else { DATA }, n);
+        Ok(messages.finish(0, self.now()?))
+    }
+}
+
+/// A RECV's request: its timeout, its credits, and the frames given back.
+fn recv_request(request: &[u8]) -> (u64, Vec<Credit>, &[u8]) {
+    let data = &request[REQUEST_HEAD..];
+    let timeout: u64 = read_head(data);
+    let count = read_head::<u32>(&data[8..]) as usize;
+    let (credits, frames) = data[12..].split_at(count * size_of::<Credit>());
+    (timeout, credits.as_chunks::<8>().0.iter().map(|c| read_head(c)).collect(), frames)
 }
 
 /// How the guest ended.
@@ -83,8 +111,9 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
-    /// The host paused the VM at a read of stdin: `run` resumes it, with
-    /// the read, and `save` reads it for a branch or snapshot.
+    /// The host paused the VM at a RECV that waits for stdin (and for
+    /// good): `run` resumes it, with the RECV, and `save` reads it for a
+    /// branch or snapshot.
     Paused,
 }
 
@@ -198,8 +227,8 @@ pub struct Vm {
     ram: Mmap,
     disk: Mmap,
     net: Net,
-    /// Paused at a read of stdin of at most this many bytes.
-    paused: Option<usize>,
+    /// Paused at this RECV, which waits for stdin and for good.
+    paused: Option<Vec<u8>>,
 }
 
 impl Vm {
@@ -238,7 +267,7 @@ impl Vm {
             boot.extend(s.as_bytes());
             boot.push(0);
         }
-        if boot.len() > (IO_BUF - BOOT) as usize {
+        if boot.len() > (HYPERCALL_BUF - BOOT) as usize {
             return Err("the command and its environment are too long".into());
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
@@ -275,69 +304,59 @@ impl Vm {
     /// Run until the program exits, the kernel panics, or `host` pauses
     /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
-        if let Some(len) = self.paused.take()
-            && !self.read(host, len)?
+        if let Some(request) = self.paused.take()
+            && !self.recv(host, request)?
         {
             return Ok(Exit::Paused);
         }
         loop {
             match self.vcpu.run()? {
-                VcpuExit::IoOut(CALL, data) => {
+                VcpuExit::IoOut(HYPERCALL, data) => {
                     let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
-                    let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-                    let Request { op, handle } = read_head(buf);
+                    let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..]
+                        [..HYPERCALL_BUF_SIZE];
+                    let Request { op, channel, .. } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];
-                    match (op, handle) {
-                        (WRITE, STDOUT) => host.stdout(data)?,
-                        (WRITE, STDERR) => host.stderr(data)?,
-                        (WRITE, LOG) => host.log(data)?,
-                        (READ, _) => {
-                            let max: u32 = read_head(data);
-                            if !self.read(host, max as usize)? {
+                    match (op, channel) {
+                        (SEND, STDOUT) => host.stdout(data)?,
+                        (SEND, STDERR) => host.stderr(data)?,
+                        (SEND, LOG) => host.log(data)?,
+                        (DIAL | SEND | HANGUP, _) => host.net(&mut self.net, &buf[..len])?,
+                        (RECV, _) => {
+                            let request = buf[..len].to_vec();
+                            if !self.recv(host, request)? {
                                 return Ok(Exit::Paused);
                             }
-                            continue;
-                        }
-                        (RELEASE, _) => {
-                            let frames = data.as_chunks::<8>().0.iter();
-                            let frames = frames.map(|f| u64::from_le_bytes(*f)).collect();
-                            release(frames, &self.ram, &self.disk);
                         }
                         (EXIT, EXIT_PANIC) => return Ok(Exit::KernelPanic),
                         (EXIT, code) => return Ok(Exit::Code(code as u8)),
-                        (NET_SOCKET..=NET_WAIT, _) => {
-                            let request = buf[..len].to_vec(); // the answer goes in buf
-                            host.net(&mut self.net, &request, buf)?;
-                            self.net.answered(&request, buf);
-                            continue;
-                        }
                         _ => unreachable!("request op {op}"),
                     }
-                    // Nothing to answer: a result of 0, and no time, or the
-                    // kernel would take the request's bytes for the host's.
-                    write_head(
-                        &mut self.ram.as_mut_slice()[IO_BUF as usize..],
-                        Answer { result: 0, time: 0 },
-                    );
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
         }
     }
 
-    /// Answer the guest's read of at most `len` bytes of stdin; false if
-    /// `host` paused the VM instead.
-    fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
-        let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-        match host.read(&mut buf[ANSWER_HEAD..][..len]) {
-            Ok(n) => write_head(buf, Answer { result: n as i64, time: host.now()? }),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                self.paused = Some(len);
-                return Ok(false);
-            }
-            Err(e) => return Err(e.into()),
+    /// Answer the guest's RECV, `request`, giving back the frames it frees;
+    /// false if `host` paused the VM instead. One listing no channel only
+    /// gives frames back: nothing comes, so the host isn't asked.
+    fn recv(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
+        let (_, credits, frames) = recv_request(&request);
+        release(frames, &self.ram, &self.disk);
+        let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        if credits.is_empty() {
+            Messages::new(buf).finish(0, 0);
+            return Ok(true);
         }
-        Ok(true)
+        match host.recv(&mut self.net, &request, buf) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                self.paused = Some(request);
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -349,7 +368,7 @@ pub struct Snapshot {
     disk: Mmap,
     net: Net,
     state: State,
-    paused: Option<usize>,
+    paused: Option<Vec<u8>>,
 }
 
 impl Snapshot {
@@ -368,7 +387,8 @@ impl Snapshot {
 /// lazily: the host takes them when it is short of memory, and until then
 /// the guest's next use costs no fault-in. What they read after is the old
 /// data or zeros, so the guest zeroes a frame it reuses.
-fn release(mut frames: Vec<u64>, ram: &Mmap, disk: &Mmap) {
+fn release(frames: &[u8], ram: &Mmap, disk: &Mmap) {
+    let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
     frames.sort_unstable();
     for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE) {
         let (memory, at) = if run[0] < DISK { (ram, run[0]) } else { (disk, run[0] - DISK) };

@@ -1,15 +1,15 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
-//! what ran and when (see `Header`), then a record per read of
-//! stdin (`I`, then `T`: when it came) and per network answer (`N`), and
-//! in a live environment's a `C`, with no fields, where each wait for a
+//! what ran and when (see `Header`), then a record per RECV's answer
+//! (`R`: all that comes in, stdin and the network, and the host's time),
+//! and in a live environment's a `C`, with no fields, where each wait for a
 //! command begins (a step: `Record::mark`, where a replay can stop); at
 //! the end come `E`, the exit (u16: the code, or `PANICKED` for a
 //! kernel panic), and a hash (u64) of all the run sent out: its output,
-//! errors, and network requests. The guest is deterministic, so the same image,
-//! command, and inputs give the same output and requests: replay answers
-//! from the journal and checks the hash. Output isn't kept: the replay
-//! makes it again.
+//! errors, and network calls (DIAL, SEND, HANGUP). The guest is
+//! deterministic, so the same image, command, and inputs give the same
+//! output and calls: replay answers from the journal and checks the hash.
+//! Output isn't kept: the replay makes it again.
 
 use kernook_vmm::{Exit, Host, Net, Run};
 use std::error::Error;
@@ -138,22 +138,14 @@ impl<H: Host, W: Write> Host for Record<H, W> {
         self.host.log(bytes)
     }
 
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.host.read(buf)?;
-        self.record(b'I', &[&buf[..n]])?;
-        Ok(n)
-    }
-
-    fn now(&mut self) -> io::Result<u64> {
-        let t = self.host.now()?;
-        self.record(b'T', &[&t.to_le_bytes()])?;
-        Ok(t)
-    }
-
-    fn net(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    fn net(&mut self, net: &mut Net, request: &[u8]) -> io::Result<()> {
         self.sent.add(b'N', request);
-        let n = self.host.net(net, request, answer)?;
-        self.record(b'N', &[&answer[..n]])?;
+        self.host.net(net, request)
+    }
+
+    fn recv(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        let n = self.host.recv(net, request, answer)?;
+        self.record(b'R', &[&answer[..n]])?;
         Ok(n)
     }
 }
@@ -288,7 +280,15 @@ impl<H: Host> Host for Replay<'_, H> {
         self.host.log(bytes)
     }
 
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    /// Not made: the outside world isn't there.
+    fn net(&mut self, _: &mut Net, request: &[u8]) -> io::Result<()> {
+        self.sent.add(b'N', request);
+        Ok(())
+    }
+
+    /// From the journal: the VM's sockets are never used. A step's mark
+    /// comes before the RECV that waits for its command.
+    fn recv(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
             self.take(1)?;
             self.steps += 1;
@@ -296,19 +296,7 @@ impl<H: Host> Host for Replay<'_, H> {
                 return Err(io::ErrorKind::Interrupted.into()); // pause here
             }
         }
-        let bytes = self.next(b'I', "the program read input")?;
-        Self::answer(bytes, buf)
-    }
-
-    fn now(&mut self) -> io::Result<u64> {
-        let t = self.next(b'T', "the program read input")?;
-        Ok(u64::from_le_bytes(t.try_into().unwrap()))
-    }
-
-    /// From the journal: the VM's sockets are never used.
-    fn net(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        self.sent.add(b'N', request);
-        let bytes = self.next(b'N', "the program used the network")?;
+        let bytes = self.next(b'R', "the program waited for input past its end")?;
         Self::answer(bytes, answer)
     }
 }
@@ -317,7 +305,7 @@ impl<H: Host> Host for Replay<'_, H> {
 mod tests {
     use super::*;
 
-    /// Stands in for a VM's host: input from a list, output kept.
+    /// Stands in for a VM's host: what comes in from a list, output kept.
     #[derive(Default)]
     struct Fake {
         inputs: Vec<&'static [u8]>,
@@ -332,35 +320,30 @@ mod tests {
         fn log(&mut self, _: &[u8]) -> io::Result<()> {
             Ok(())
         }
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let input = self.inputs.remove(0);
-            buf[..input.len()].copy_from_slice(input);
-            Ok(input.len())
+        fn net(&mut self, _: &mut Net, _: &[u8]) -> io::Result<()> {
+            Ok(())
         }
-        /// Answers with the request reversed.
-        fn net(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-            for (a, r) in answer.iter_mut().zip(request.iter().rev()) {
-                *a = *r;
-            }
-            Ok(request.len())
+        fn recv(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+            let input = self.inputs.remove(0);
+            answer[..input.len()].copy_from_slice(input);
+            Ok(input.len())
         }
     }
 
-    /// A guest that echoes each line it reads, prefixed, and what the
-    /// network answers to it, until EOF; `say` changes what it prints, as a
-    /// guest that diverged would.
+    /// A guest that echoes, prefixed, each answer it receives, and sends it
+    /// on, reversed, until an empty one; `say` changes what it prints, as
+    /// a guest that diverged would.
     fn guest(host: &mut dyn Host, say: &[u8]) -> io::Result<Exit> {
         let mut buf = [0u8; 16];
-        let mut answer = [0u8; 16];
         loop {
-            let n = host.read(&mut buf)?;
+            let n = host.recv(&mut Net::default(), &[], &mut buf)?;
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
             host.stdout(say)?;
             host.stdout(&buf[..n])?;
-            let m = host.net(&mut Net::default(), &buf[..n], &mut answer)?;
-            host.stdout(&answer[..m])?;
+            buf[..n].reverse();
+            host.net(&mut Net::default(), &buf[..n])?;
         }
     }
 
@@ -407,7 +390,7 @@ mod tests {
 
     #[test]
     fn replays_the_input() {
-        assert_eq!(replay(&record(), b"> ").unwrap(), b"> x\n\nx> yz\n\nzy");
+        assert_eq!(replay(&record(), b"> ").unwrap(), b"> x\n> yz\n");
     }
 
     #[test]

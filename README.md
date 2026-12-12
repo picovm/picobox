@@ -10,8 +10,8 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
   run: time, randomness, and scheduling are the kernel's.
 - **Recordable.** A run's inputs go in a journal that replays offline.
 - **Branchable.** A live environment copies itself in milliseconds.
-- **Fast and small.** Starts in milliseconds. The kernel is ~5,300 lines, the VMM
-  ~600, and their whole interface is one register.
+- **Fast and small.** Starts in milliseconds. The kernel is ~5,400 lines, the VMM
+  ~750, and their whole interface is one hypercall.
 
 ## Quick start
 
@@ -69,7 +69,7 @@ nook run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: w
 
 ### Record and replay
 
-`--record` keeps a journal of the run: its inputs (stdin, network answers)
+`--record` keeps a journal of the run: its inputs (all that came in: stdin, the network)
 and a hash of what it sent out, a few hundred bytes for a run that takes
 nothing in. `nook replay` runs it again from the journal alone and checks
 that it sends out the same.
@@ -159,7 +159,7 @@ numbers, in the measurements.
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
-| `nook replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |
+| `nook replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, the network's calls and what came back, decoded) as JSON lines. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
@@ -178,8 +178,9 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
 
 Our own small kernel, not Linux, runs in a KVM VM behind a VMM that is the
 security boundary; everything that crosses to the host (output, stdin,
-the network at the socket level) crosses one register (an I/O port), and that is
-what a journal records. An image is mapped in place as each VM's disk,
+the network at the socket level) crosses one hypercall (an `out` to an
+I/O port), bytes on numbered channels, and what comes in, all by one of
+its calls (RECV), is what a journal records. An image is mapped in place as each VM's disk,
 so all state is guest RAM and a branch is the host's copy-on-write `fork`.
 Threads switch only at syscalls and time is virtual. `docs/design.md`
 has the ideas, how they compare, and a document per part; related work
@@ -189,9 +190,9 @@ the related work.
 
 | Part | What | Lines of code |
 |---|---|---|
-| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,300 |
-| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
-| `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
+| `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,400 |
+| `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~750 |
+| `crates/abi` | the memory map, the hypercall's five calls and their messages, and how an internet address reads, shared by VMM and kernel | ~200 |
 | `crates/image` | our layer format, and an image's index, its layers merged: written on the host, mapped privately one after another into each VM's disk | ~450 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `nook` command over them | ~1,800 |
 | `tests/` | testing it, by tier (`./test.sh <tier>`): syscalls (test programs, `tests/syscalls/programs`, in the VM against the host), commands of base images and applications (`tests/commands`, `tests/apps`: each case with its expected output), nook's features (images' files and layers, live environments, branches, memory, the network), and the docs' and the core's size checks | ~3,700 |

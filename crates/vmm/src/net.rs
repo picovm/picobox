@@ -1,236 +1,396 @@
-//! The network, at the socket level: the guest's internet sockets are host
-//! sockets here, which we use on its behalf (requests: see kernook-abi).
+//! The network, at the socket level: the guest's dialed channels are host
+//! sockets here, which we use on its behalf (the calls: see kernook-abi).
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
-//! as programs see it. The kernel is ours and makes its requests right;
-//! what its programs choose (a socket's family, an address) is checked;
-//! where they go is the host network's to say, as for a container.
+//! as programs see it. The kernel is ours and makes its calls right; the
+//! addresses its programs choose are checked (an `Addr`'s family, at
+//! DIAL); where they go is the host network's to say, as for a container.
 
 use kernook_abi::{
-    ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
-    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, socket_addr, write_head,
+    ADDR_SIZE, Addr, CLOSED, CONNECTED, Credit, DATA, DIAL, HANGUP, Messages, REFUSED,
+    REQUEST_HEAD, RESET, Request, SEND, SENT, STREAM, read_head, sockaddr,
 };
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::time::Instant;
 
-/// A guest's host sockets, by the number the guest knows them by. They
-/// reach wherever the host's do.
+/// A guest's host sockets, by the channel the guest dialed. They reach
+/// wherever the host's do.
 #[derive(Default)]
 pub struct Net {
-    sockets: Vec<Socket>,
+    channels: BTreeMap<u32, Channel>,
 }
 
-enum Socket {
-    Open(OwnedFd),
-    /// Closed, or the parent's connection in a forked copy (it stays the
-    /// parent's).
-    Gone,
+enum Channel {
+    Stream(Stream),
+    Datagram(UdpSocket),
+    /// The dial failed (its errno), for RECV to say.
+    Refused(i32),
 }
 
-fn errno() -> i64 {
-    -(io::Error::last_os_error().raw_os_error().unwrap() as i64)
+struct Stream {
+    socket: TcpStream,
+    /// Not yet CONNECTED.
+    connecting: bool,
+    /// What the guest sent that the socket hasn't taken yet: no more than
+    /// SEND_WINDOW.
+    queued: VecDeque<u8>,
+    /// Bytes the socket took since the last SENT.
+    sent: usize,
 }
 
-/// A syscall's return value as an answer: >= 0, or -errno.
-fn check(ret: isize) -> i64 {
-    if ret < 0 { errno() } else { ret as i64 }
+fn errno(e: &io::Error) -> i32 {
+    e.raw_os_error().unwrap_or(libc::EIO)
+}
+
+impl Stream {
+    /// Give the socket what it takes now of what is queued. A failed
+    /// connection's bytes count as sent: RECV says how it failed.
+    fn flush(&mut self) {
+        while !self.queued.is_empty() {
+            match self.socket.write(self.queued.as_slices().0) {
+                Ok(n) => {
+                    self.queued.drain(..n);
+                    self.sent += n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.sent += self.queued.len();
+                    self.queued.clear();
+                }
+            }
+        }
+    }
+
+    /// Shut `how`'s directions (SHUT_*). The bytes queued go first, from a
+    /// thread of their own if the socket can't take them now: a peer that
+    /// stopped reading mustn't stop the VM, as Linux's close returns at
+    /// once. The thread shuts writing once they are sent (or the peer is
+    /// gone); its copy of the socket keeps the connection until then.
+    fn hangup(&mut self, how: i32) {
+        self.flush();
+        let drain = how != libc::SHUT_RD && !self.queued.is_empty();
+        if drain && let Ok(socket) = self.socket.try_clone() {
+            let queued = std::mem::take(&mut self.queued);
+            std::thread::spawn(move || drain_then_shut(socket, Vec::from(queued)));
+        }
+        let (read, write) = (how != libc::SHUT_WR, how != libc::SHUT_RD && !drain);
+        let shut = match (read, write) {
+            (true, true) => Shutdown::Both,
+            (true, false) => Shutdown::Read,
+            (false, true) => Shutdown::Write,
+            (false, false) => return,
+        };
+        let _ = self.socket.shutdown(shut);
+    }
+
+    /// A connected stream's messages: SENT for what the socket took, and
+    /// then, with credit, the bytes that came, its end, or how it failed.
+    fn take(&mut self, channel: u32, credit: usize, revents: i16, out: &mut Messages) {
+        if revents & libc::POLLOUT != 0 {
+            self.flush();
+        }
+        if self.sent > 0 && out.put(channel, SENT, &(self.sent as u32).to_le_bytes()) {
+            self.sent = 0;
+        }
+        let max = out.room().min(credit);
+        if revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 || max == 0 {
+            return;
+        }
+        match self.socket.read(&mut out.bytes()[..max]) {
+            Ok(0) => out.add(channel, CLOSED, 0),
+            Ok(n) => out.add(channel, DATA, n),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => {
+                out.put(channel, RESET, &errno_bytes(errno(&e)));
+            }
+        }
+    }
+}
+
+/// Write all of `bytes` to a non-blocking `socket`, waiting for room,
+/// then shut writing.
+fn drain_then_shut(socket: TcpStream, bytes: Vec<u8>) {
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        let mut fd = libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        unsafe { libc::poll(&mut fd, 1, -1) };
+        match (&socket).write(rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => return,
+        }
+    }
+    let _ = socket.shutdown(Shutdown::Write);
+}
+
+/// A TCP connection to `at`, going on in the background.
+fn dial(at: SocketAddr) -> Channel {
+    let family = if at.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 };
+    let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    let fd = unsafe { libc::socket(family, ty, 0) };
+    if fd < 0 {
+        return Channel::Refused(errno(&io::Error::last_os_error()));
+    }
+    let socket = unsafe { TcpStream::from_raw_fd(fd) };
+    let (sa, len) = sockaddr(at);
+    if unsafe { libc::connect(fd, sa.as_ptr().cast(), len as libc::socklen_t) } < 0 {
+        let e = errno(&io::Error::last_os_error());
+        if e != libc::EINPROGRESS {
+            return Channel::Refused(e);
+        }
+    }
+    Channel::Stream(Stream { socket, connecting: true, queued: VecDeque::new(), sent: 0 })
+}
+
+/// A UDP socket of `at`'s family, on any port: its sends name where to.
+fn bind(at: SocketAddr) -> Channel {
+    let any: SocketAddr = if at.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse().unwrap();
+    match UdpSocket::bind(any).and_then(|s| s.set_nonblocking(true).map(|_| s)) {
+        Ok(socket) => Channel::Datagram(socket),
+        Err(e) => Channel::Refused(errno(&e)),
+    }
 }
 
 impl Net {
     /// In a forked copy of the VM: the parent's connections stay the
-    /// parent's, so here they are reset.
+    /// parent's, so here they are gone, and RECV says they were reset.
     pub(crate) fn reset(&mut self) {
-        for socket in &mut self.sockets {
-            *socket = Socket::Gone;
-        }
+        self.channels.clear();
     }
 
-    /// After the host answered `request`: a socket made without us (a
-    /// replay answers from its journal) is numbered here too, and gone, so
-    /// that when the run goes on live (a branch of a recording) its new
-    /// sockets don't take the replayed ones' numbers, which answer as
-    /// reset.
-    pub(crate) fn answered(&mut self, request: &[u8], answer: &[u8]) {
-        let made = read_head::<Answer>(answer).result;
-        if read_head::<Request>(request).op == NET_SOCKET && made >= self.sockets.len() as i64 {
-            self.sockets.resize_with(made as usize + 1, || Socket::Gone);
-        }
-    }
-
-    /// Serve `request`, putting the answer in `answer`; returns its length.
-    pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let now = crate::host_time();
-        let out = &mut answer[ANSWER_HEAD..];
-        let Request { op, handle: sock } = read_head(request);
+    /// Serve a DIAL, a SEND, or a HANGUP. A SEND or HANGUP on a channel
+    /// gone (reset) does nothing: RECV says it is gone.
+    pub(crate) fn call(&mut self, request: &[u8]) {
+        let Request { op, channel, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
-        let (result, extra) = match op {
-            NET_SOCKET => (self.socket(sock, read_head(data)), 0),
-            NET_WAIT => self.wait(data, out),
-            NET_CLOSE => {
-                self.sockets[sock as usize] = Socket::Gone;
-                (0, 0)
-            }
-            _ => match &self.sockets[sock as usize] {
-                Socket::Gone => (-libc::ECONNRESET as i64, 0),
-                Socket::Open(fd) => self.use_socket(fd.as_raw_fd(), op, data, out),
-            },
-        };
-        write_head(answer, Answer { result, time: now });
-        ANSWER_HEAD + extra
-    }
-
-    /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6 (the
-    /// VMM is the boundary: whatever the kernel asks, no other kind).
-    fn socket(&mut self, ty: u32, family: u32) -> i64 {
-        let (ty, family) = (ty as i32, family as i32);
-        let ok = matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
-            && matches!(family, libc::AF_INET | libc::AF_INET6);
-        if !ok {
-            return -libc::EAFNOSUPPORT as i64;
-        }
-        let fd = unsafe { libc::socket(family, ty | libc::SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return errno();
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        self.sockets.push(Socket::Open(fd));
-        self.sockets.len() as i64 - 1
-    }
-
-    /// Connecting blocks (the whole VM waits) but for a non-blocking
-    /// socket's; sending and receiving don't.
-    fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
-            NET_CONNECT => {
-                let sa = &data[4..];
-                if socket_addr(sa).is_none() {
-                    return (-libc::EAFNOSUPPORT as i64, 0);
+            DIAL => {
+                // The VMM is the boundary: whatever the guest asks, it
+                // dials only internet addresses.
+                let dialed = match read_head::<Addr>(data).get() {
+                    Some(at) if flags == STREAM => dial(at),
+                    Some(at) => bind(at),
+                    None => Channel::Refused(libc::EAFNOSUPPORT),
+                };
+                self.channels.insert(channel, dialed);
+            }
+            SEND => match self.channels.get_mut(&channel) {
+                Some(Channel::Stream(stream)) => {
+                    stream.queued.extend(data);
+                    stream.flush();
                 }
-                // A non-blocking socket's: in progress, until its wait.
-                let wait = if read_head::<u32>(data) != 0 { libc::O_NONBLOCK } else { 0 };
-                unsafe { libc::fcntl(fd, libc::F_SETFL, wait) };
-                let len = sa.len() as libc::socklen_t;
-                (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
+                // A datagram that can't go now is lost, as on a network.
+                Some(Channel::Datagram(socket)) => {
+                    if let Some(to) = read_head::<Addr>(data).get() {
+                        let _ = socket.send_to(&data[ADDR_SIZE..], to);
+                    }
+                }
+                _ => {}
+            },
+            HANGUP => {
+                if let Some(Channel::Stream(stream)) = self.channels.get_mut(&channel) {
+                    stream.hangup(flags as i32);
+                }
+                if flags as i32 == libc::SHUT_RDWR {
+                    self.channels.remove(&channel);
+                }
             }
-            NET_SEND => {
-                let addr_len: u32 = read_head(data);
-                let (addr, bytes) = data[4..].split_at(addr_len as usize);
-                let (to, to_len) = match (addr.len(), socket_addr(addr)) {
-                    (0, _) => (std::ptr::null(), 0),
-                    (_, Some(_)) => (addr.as_ptr(), addr.len() as libc::socklen_t),
-                    (_, None) => return (-libc::EAFNOSUPPORT as i64, 0),
-                };
-                let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
-                let n = unsafe {
-                    libc::sendto(fd, bytes.as_ptr().cast(), bytes.len(), flags, to.cast(), to_len)
-                };
-                (check(n), 0)
-            }
-            NET_RECV => {
-                let (from, bytes) = out.split_at_mut(NET_RECV_HEAD);
-                let [max, flags]: [u32; 2] = read_head(data);
-                // Only MSG_PEEK passes: other flags a program chose
-                // (MSG_WAITALL) would block the VMM.
-                let flags = libc::MSG_DONTWAIT | (flags as i32 & libc::MSG_PEEK);
-                let bytes = &mut bytes[..max as usize];
-                let mut addr = [0u8; NET_ADDR_SIZE];
-                let mut addr_len = NET_ADDR_SIZE as libc::socklen_t;
-                let n = unsafe {
-                    let (buf, from) = (bytes.as_mut_ptr().cast(), addr.as_mut_ptr().cast());
-                    libc::recvfrom(fd, buf, bytes.len(), flags, from, &mut addr_len)
-                };
-                from[..4].copy_from_slice(&addr_len.to_le_bytes());
-                from[4..].copy_from_slice(&addr);
-                (check(n), NET_RECV_HEAD + n.max(0) as usize)
-            }
-            NET_SHUTDOWN => {
-                let how: u32 = read_head(data);
-                (check(unsafe { libc::shutdown(fd, how as i32) } as isize), 0)
-            }
-            _ => unreachable!("NET op {op}"),
+            _ => unreachable!("network op {op}"),
         }
     }
 
-    /// Wait until one of the sockets has an event it awaits, or the timeout
-    /// passes; the answer is the time that passed and each one's events.
-    fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
-        let timeout: u64 = read_head(data);
-        let (awaited, _) = data[8..].as_chunks::<8>();
-        let mut fds: Vec<libc::pollfd> = awaited
-            .iter()
-            .map(|p| {
-                let [sock, events] = read_head::<[u32; 2]>(p);
-                // A gone socket is -1, which poll skips: answered below.
-                let fd = match &self.sockets[sock as usize] {
-                    Socket::Open(fd) => fd.as_raw_fd(),
-                    Socket::Gone => -1,
-                };
-                libc::pollfd { fd, events: events as i16, revents: 0 }
-            })
-            .collect();
-        let any_gone = fds.iter().any(|pollfd| pollfd.fd < 0);
-        let ms = if any_gone {
-            0
-        } else if timeout == u64::MAX {
-            -1
-        } else {
-            timeout.div_ceil(1_000_000).min(i32::MAX as u64) as i32
-        };
+    /// Wait until a channel `credits` lists has a message, or `timeout` ns
+    /// pass: the messages, how long that took, and the host's time.
+    pub(crate) fn recv(&mut self, timeout: u64, credits: &[Credit], mut out: Messages) -> usize {
         let start = Instant::now();
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
-        if n < 0 {
-            return (errno(), 0);
+        loop {
+            let mut fds: Vec<libc::pollfd> = credits.iter().map(|c| self.awaits(c)).collect();
+            // A message already there (a channel gone, refused, or with
+            // bytes sent) answers at once.
+            let at_once = credits.iter().any(|c| self.has_message(c.channel));
+            let left = timeout.saturating_sub(start.elapsed().as_nanos() as u64);
+            let ms = match timeout {
+                _ if at_once => 0,
+                kernook_abi::FOREVER => -1,
+                _ => left.div_ceil(1_000_000).min(i32::MAX as u64) as i32,
+            };
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            for (credit, pollfd) in credits.iter().zip(&fds) {
+                self.take(credit, pollfd.revents, &mut out);
+            }
+            if out.count() > 0 || start.elapsed().as_nanos() as u64 >= timeout {
+                break;
+            }
         }
-        // Timed out: exactly the timeout passed, as far as the guest knows.
-        let passed = if n == 0 && !any_gone {
-            timeout
-        } else {
-            (start.elapsed().as_nanos() as u64).min(timeout)
-        };
-        for (o, pollfd) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
-            // A gone socket is ready for its reader or writer to find.
-            let gone = pollfd.fd < 0;
-            let revents = if gone { libc::POLLERR | libc::POLLHUP } else { pollfd.revents };
-            o.copy_from_slice(&(revents as u16 as u32).to_le_bytes());
-        }
-        (passed.min(i64::MAX as u64) as i64, fds.len() * 4)
+        // Nothing came: exactly the timeout passed, as far as the guest
+        // knows.
+        let waited = (start.elapsed().as_nanos() as u64).min(timeout);
+        out.finish(waited, crate::host_time())
     }
+
+    fn has_message(&self, channel: u32) -> bool {
+        match self.channels.get(&channel) {
+            Some(Channel::Stream(stream)) => stream.sent > 0,
+            Some(Channel::Datagram(_)) => false,
+            None | Some(Channel::Refused(_)) => true,
+        }
+    }
+
+    /// What to poll a channel for: to be connected, to send what is
+    /// queued, and, with credit, to receive. Nothing (fd -1, which poll
+    /// skips) if none of these: a hung-up socket's POLLHUP would otherwise
+    /// end every wait.
+    fn awaits(&self, credit: &Credit) -> libc::pollfd {
+        let (fd, events) = match self.channels.get(&credit.channel) {
+            Some(Channel::Stream(s)) if s.connecting => (s.socket.as_raw_fd(), libc::POLLOUT),
+            Some(Channel::Stream(s)) => {
+                let send = if s.queued.is_empty() { 0 } else { libc::POLLOUT };
+                let receive = if credit.bytes > 0 { libc::POLLIN } else { 0 };
+                (s.socket.as_raw_fd(), send | receive)
+            }
+            Some(Channel::Datagram(s)) if credit.bytes > 0 => (s.as_raw_fd(), libc::POLLIN),
+            _ => (-1, 0),
+        };
+        let fd = if events == 0 { -1 } else { fd };
+        libc::pollfd { fd, events, revents: 0 }
+    }
+
+    /// The messages a channel has, `revents` being what poll found.
+    fn take(&mut self, credit: &Credit, revents: i16, out: &mut Messages) {
+        let Credit { channel, bytes } = *credit;
+        let Some(entry) = self.channels.get_mut(&channel) else {
+            out.put(channel, RESET, &errno_bytes(libc::ECONNRESET));
+            return;
+        };
+        match &mut *entry {
+            Channel::Refused(e) => {
+                out.put(channel, REFUSED, &errno_bytes(*e));
+            }
+            Channel::Datagram(socket) => {
+                let room = out.room().min(ADDR_SIZE + bytes as usize);
+                if revents != 0 && room > ADDR_SIZE {
+                    let (from, buf) = out.bytes().split_at_mut(ADDR_SIZE);
+                    if let Ok((n, addr)) = socket.recv_from(&mut buf[..room - ADDR_SIZE]) {
+                        from.copy_from_slice(Addr::new(addr).bytes());
+                        out.add(channel, DATA, ADDR_SIZE + n);
+                    }
+                }
+            }
+            Channel::Stream(stream) if stream.connecting => {
+                if revents == 0 {
+                    return;
+                }
+                match stream.socket.take_error() {
+                    Ok(None) => {
+                        if out.put(channel, CONNECTED, &[]) {
+                            stream.connecting = false;
+                        }
+                    }
+                    Ok(Some(e)) | Err(e) => {
+                        let e = errno(&e);
+                        if out.put(channel, REFUSED, &errno_bytes(e)) {
+                            *entry = Channel::Refused(e);
+                        }
+                    }
+                }
+            }
+            Channel::Stream(stream) => stream.take(channel, bytes as usize, revents, out),
+        }
+    }
+}
+
+fn errno_bytes(e: i32) -> [u8; 4] {
+    (e as u32).to_le_bytes()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernook_abi::{DATAGRAM, write_head};
 
-    fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
-        let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let mut answer = [0u8; 64];
-        net.call(&request, &mut answer);
-        (read_head::<Answer>(&answer).result, answer)
+    fn request(op: u32, channel: u32, flags: u32, data: &[u8]) -> Vec<u8> {
+        let mut request = [&[0; REQUEST_HEAD][..], data].concat();
+        write_head(&mut request, Request { op, channel, flags });
+        request
     }
 
-    /// In a forked copy, the parent's sockets answer as reset, and a wait
-    /// for them returns at once, so the program finds out; a socket a
-    /// replay made answers so once the run goes on live.
+    /// RECV for `credits`, without waiting: the messages' channels and kinds.
+    fn look(net: &mut Net, credits: &[Credit]) -> Vec<(u32, u16)> {
+        let mut answer = [0u8; 256];
+        net.recv(0, credits, Messages::new(&mut answer));
+        kernook_abi::messages(&answer).map(|(channel, kind, _)| (channel, kind)).collect()
+    }
+
+    /// In a forked copy, the parent's channels are reset, and a RECV for
+    /// them answers at once, so the program finds out; so does a channel
+    /// a replay dialed (the host never did), once the run goes on live.
     #[test]
     fn reset() {
         let mut net = Net::default();
-        let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
-        let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
+        let any = Addr::new("127.0.0.1:0".parse().unwrap());
+        net.call(&request(DIAL, 4, DATAGRAM, any.bytes()));
+        let credits = [Credit { channel: 4, bytes: 16 }, Credit { channel: 5, bytes: 16 }];
+        assert_eq!(look(&mut net, &credits[..1]), []);
         net.reset();
-        let recv = call(&mut net, &[NET_RECV, sock, 16, 0]).0;
-        assert_eq!(recv, -libc::ECONNRESET as i64);
-        // A wait with no timeout (u64::MAX, as two words) for the socket.
-        let events = libc::POLLIN as u32;
-        let wait = [NET_WAIT, 0, u32::MAX, u32::MAX, sock, events];
-        let (_, answer) = call(&mut net, &wait);
-        let revents = u32::from_le_bytes(answer[ANSWER_HEAD..][..4].try_into().unwrap());
-        assert_eq!(revents as i16, libc::POLLERR | libc::POLLHUP);
-        // So does one a replay made (`answered`, its number from the
-        // journal), and the next made here takes the number after it.
-        let mut made = [0u8; ANSWER_HEAD];
-        write_head(&mut made, Answer { result: 1, time: 0 });
-        net.answered(&[NET_SOCKET.to_le_bytes(), [0; 4]].concat(), &made);
-        assert_eq!(call(&mut net, &[NET_RECV, 1, 16, 0]).0, -libc::ECONNRESET as i64);
-        assert_eq!(call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0, 2);
+        assert_eq!(look(&mut net, &credits), [(4, RESET), (5, RESET)]);
+    }
+
+    /// A refused connection says so, and a stream's bytes come back as
+    /// DATA, then the peer's end as CLOSED; what was sent is SENT.
+    #[test]
+    fn a_stream() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = Addr::new(listener.local_addr().unwrap());
+        let mut net = Net::default();
+        net.call(&request(DIAL, 4, STREAM, at.bytes()));
+        let credit = [Credit { channel: 4, bytes: 16 }];
+        let mut answer = [0u8; 256];
+        net.recv(kernook_abi::FOREVER, &credit, Messages::new(&mut answer));
+        assert_eq!(kernook_abi::messages(&answer).next().unwrap().1, CONNECTED);
+        let (mut peer, _) = listener.accept().unwrap();
+        net.call(&request(SEND, 4, 0, b"hi"));
+        peer.write_all(b"yo").unwrap();
+        let mut hi = [0; 2];
+        peer.read_exact(&mut hi).unwrap(); // or the close would reset it
+        drop(peer);
+        let mut kinds = Vec::new();
+        while kinds.len() < 3 {
+            kinds.extend(look(&mut net, &credit).into_iter().map(|(_, kind)| kind));
+        }
+        assert_eq!(kinds, [SENT, DATA, CLOSED]);
+        drop(listener);
+        net.call(&request(DIAL, 5, STREAM, at.bytes()));
+        let credit = [Credit { channel: 5, bytes: 16 }];
+        let mut answer = [0u8; 256];
+        net.recv(kernook_abi::FOREVER, &credit, Messages::new(&mut answer));
+        let (_, kind, errno) = kernook_abi::messages(&answer).next().unwrap();
+        assert_eq!((kind, read_head::<u32>(errno)), (REFUSED, libc::ECONNREFUSED as u32));
+    }
+
+    /// A full answer takes no more messages, not even one with no bytes
+    /// (a CONNECTED): its head wouldn't fit.
+    #[test]
+    fn a_full_answer_takes_no_more() {
+        let mut answer = [0u8; 64];
+        let mut m = Messages::new(&mut answer);
+        let full = 64 - kernook_abi::RECEIVED_HEAD - kernook_abi::MESSAGE_HEAD;
+        assert!(m.put(4, DATA, &[1; 64][..full]));
+        assert!(!m.put(5, CONNECTED, &[]));
+        assert_eq!(m.finish(0, 0), 64);
+        assert_eq!(kernook_abi::messages(&answer).count(), 1);
+    }
+
+    /// The VMM is the boundary: a DIAL of anything but an internet
+    /// address, whatever the guest asks, is refused (EAFNOSUPPORT).
+    #[test]
+    fn only_internet_addresses() {
+        let mut net = Net::default();
+        net.call(&request(DIAL, 4, STREAM, &[0; ADDR_SIZE]));
+        let mut answer = [0u8; 64];
+        net.recv(0, &[Credit { channel: 4, bytes: 16 }], Messages::new(&mut answer));
+        let (_, kind, errno) = kernook_abi::messages(&answer).next().unwrap();
+        assert_eq!((kind, read_head::<u32>(errno)), (REFUSED, libc::EAFNOSUPPORT as u32));
     }
 }
