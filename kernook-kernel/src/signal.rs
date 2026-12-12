@@ -1,6 +1,12 @@
 //! Signals: their actions and masks, sending them (kill, a child's exit,
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
+//!
+//! Sections, in order:
+//! - Actions and masks: `rt_sigaction`, `rt_sigprocmask`, and waiting for
+//!   a signal.
+//! - Sending: `kill`, `tkill`, a child's exit, a broken pipe.
+//! - Running a handler: its frame on the program's stack, and the return.
 
 use crate::arch::{Context, Regs};
 use crate::process::threads_of;
@@ -12,28 +18,7 @@ use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// A thread's stack for handlers (sigaltstack's stack_t, a word per
-/// field, as the program wrote them): none at first (SS_DISABLE).
-#[derive(Clone)]
-#[repr(C)]
-pub(crate) struct AltStack {
-    sp: u64,
-    flags: u64,
-    size: u64,
-}
-
-impl AltStack {
-    /// Whether `sp` is on it, as Linux's on_sig_stack.
-    fn holds(&self, sp: u64) -> bool {
-        sp.wrapping_sub(self.sp) < self.size
-    }
-}
-
-impl Default for AltStack {
-    fn default() -> Self {
-        AltStack { sp: 0, flags: SS_DISABLE as u64, size: 0 }
-    }
-}
+// ## Actions and masks
 
 /// The handlers that aren't functions.
 const SIG_DFL: u64 = 0;
@@ -66,21 +51,6 @@ impl SigActions {
     fn get(&mut self, sig: u32) -> &mut Action {
         &mut self.0[sig as usize - 1]
     }
-}
-
-/// A process's handlers after exec: the default, but for ignored signals.
-pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
-    let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
-    SigActions(actions.0.map(reset))
-}
-
-fn bit(sig: u32) -> u64 {
-    1 << (sig - 1)
-}
-
-/// The signals of `set`, a bit each.
-pub(crate) fn signals(set: u64) -> impl Iterator<Item = u32> {
-    (1..=64).filter(move |&sig| set & bit(sig) != 0)
 }
 
 /// Signals no mask may block.
@@ -138,10 +108,42 @@ pub fn rt_sigsuspend(mask: Option<u64>) -> Result<u64> {
     Err(EINTR)
 }
 
+/// rt_sigtimedwait: take a pending signal in `set` and return its number,
+/// or wait for one until the timeout (EAGAIN).
+pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
+    let set = mm::read_struct::<u64>(set)? & !UNBLOCKABLE;
+    // On any thread of the process: one blocking it may have it (OCaml's
+    // waits on a thread of its own, the others blocking it too).
+    if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
+        let sig = (t.pending & set).trailing_zeros() + 1;
+        t.take(sig);
+        mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
+        return Ok(sig as u64);
+    }
+    wait_on(Key::Process(process().pid)); // a signal sent it wakes it
+    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
+    Err(EAGAIN)
+}
+
 /// The thread's own mask back after a wait with a mask (`rt_sigsuspend`).
 pub fn unmask() {
     let t = current();
     t.sigmask = t.sigmask_to_save();
+}
+
+/// A process's handlers after exec: the default, but for ignored signals.
+pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
+    let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action::default() };
+    SigActions(actions.0.map(reset))
+}
+
+fn bit(sig: u32) -> u64 {
+    1 << (sig - 1)
+}
+
+/// The signals of `set`, a bit each.
+pub(crate) fn signals(set: u64) -> impl Iterator<Item = u32> {
+    (1..=64).filter(move |&sig| set & bit(sig) != 0)
 }
 
 impl Thread {
@@ -150,6 +152,149 @@ impl Thread {
     /// thread's own.
     fn sigmask_to_save(&mut self) -> u64 {
         self.saved_sigmask.take().unwrap_or(self.sigmask)
+    }
+}
+
+// ## Sending
+
+/// kill: a signal for a process (pid > 0), the caller's group (0), or group
+/// -pid; every process (-1) is logged as missing. Signal 0 only
+/// checks the target is there (a zombie still is, as a process); one past
+/// 64 is EINVAL once a target is found (a known difference from Linux).
+pub fn kill(pid: u64, sig: u64) -> Result<u64> {
+    let pid = pid as i32;
+    let pids: Vec<u32> = match pid {
+        1.. => crate::process::find(pid as u32).map(|p| p.pid).into_iter().collect(),
+        -1 => {
+            crate::missing!("kill(-1)");
+            Vec::new()
+        }
+        _ => {
+            let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
+            let live =
+                processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
+            live.map(|p| p.pid).collect()
+        }
+    };
+    if pids.is_empty() {
+        return Err(ESRCH);
+    }
+    for pid in pids {
+        signal_to(pid, sig, None)?;
+    }
+    Ok(0)
+}
+
+/// tgkill and tkill: a signal for one thread (glibc's raise and abort).
+pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
+    let t = TASKS.get().threads.iter().find(|t| t.tid == tid as u32 && t.live());
+    signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
+}
+
+/// Send `sig` to process `pid`: to `tid` if given, else the current thread
+/// if it is in `pid` and doesn't block it, else any thread that doesn't,
+/// else the first; dropped if unblocked and ignored (explicitly or by
+/// default) or, for pid 1, fatal by default (`kills`).
+pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
+    let tasks = TASKS.get();
+    let list = &mut tasks.threads;
+    let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
+    let Some(first) = list.iter().position(live) else { return };
+    // rt_sigaction leaves SIGKILL's action the default. An ignored signal
+    // is dropped, but a blocked one waits: its handler may change before it
+    // is unblocked (sigtimedwait takes it so).
+    let handler = list[first].process.get().actions.get(sig).handler;
+    let blocked = list[first].sigmask & bit(sig) != 0;
+    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
+        return;
+    }
+    let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
+    let i = if open(&list[tasks.current]) {
+        tasks.current
+    } else {
+        list.iter().position(open).unwrap_or(first)
+    };
+    // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
+    // EINTR or restarts (`act_on`).
+    match tid {
+        Some(_) => list[i].pending |= bit(sig),
+        None => {
+            list[i].pending |= bit(sig);
+            list[i].shared |= bit(sig);
+        }
+    }
+    enqueue(i);
+    wake(Key::Process(pid));
+}
+
+/// SIGCHLD for `parent`, if it handles it: by default it is ignored.
+/// Whether the child is to be reaped now, as Linux does when the parent
+/// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
+pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
+    let p = crate::process::find(parent).unwrap();
+    p.child_exit = crate::process::ChildExit { pid: child, status };
+    let action = *p.actions.get(SIGCHLD);
+    send(parent, SIGCHLD, None);
+    action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
+}
+
+/// A write's result: EPIPE (no reader left) also sends SIGPIPE to the
+/// writing thread, as Linux does, which by default ends it (`... | head`).
+pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
+    if ret == Err(EPIPE) {
+        send(process().pid, SIGPIPE, Some(current().tid));
+    }
+    ret
+}
+
+/// Signal 0 only checks the target is there; one past 64 is EINVAL.
+fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
+    if sig > 64 {
+        return Err(EINVAL);
+    }
+    if sig != 0 {
+        send(pid, sig as u32, tid);
+    }
+    Ok(0)
+}
+
+/// Whether a signal's default action ends process `pid`: not for the
+/// signals whose default ignores them, nor those whose default stops it
+/// (nothing here stops a process: logged), nor for pid 1, which Linux
+/// spares as a namespace's init.
+fn kills(pid: u32, sig: u32) -> bool {
+    if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
+        return false;
+    }
+    if matches!(sig, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) {
+        crate::missing!("signal {sig}'s stop (ignored)");
+        return false;
+    }
+    true
+}
+
+// ## Running a handler
+
+/// A thread's stack for handlers (sigaltstack's stack_t, a word per
+/// field, as the program wrote them): none at first (SS_DISABLE).
+#[derive(Clone)]
+#[repr(C)]
+pub(crate) struct AltStack {
+    sp: u64,
+    flags: u64,
+    size: u64,
+}
+
+impl AltStack {
+    /// Whether `sp` is on it, as Linux's on_sig_stack.
+    fn holds(&self, sp: u64) -> bool {
+        sp.wrapping_sub(self.sp) < self.size
+    }
+}
+
+impl Default for AltStack {
+    fn default() -> Self {
+        AltStack { sp: 0, flags: SS_DISABLE as u64, size: 0 }
     }
 }
 
@@ -175,17 +320,37 @@ const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {
-    let mut area = [0; FPSTATE_SIZE];
-    area[..XSAVE_SIZE].copy_from_slice(arch.area());
-    let sw = &mut area[SW_BYTES..XSAVE_HEADER];
-    sw.fill(0); // xsave leaves these bytes; the program may have written them
-    sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
-    sw[4..8].copy_from_slice(&(FPSTATE_SIZE as u32).to_le_bytes());
-    sw[8..16].copy_from_slice(&XCR0.to_le_bytes());
-    sw[16..20].copy_from_slice(&(XSAVE_SIZE as u32).to_le_bytes());
-    area[XSAVE_SIZE..].copy_from_slice(&FP_XSTATE_MAGIC2.to_le_bytes());
-    area
+/// Back from a handler: the program's registers and mask as the frame
+/// holds them (a handler may change them), the FPU state too: xsave's area
+/// at the sigcontext's fpstate (none: the initial state), whatever its
+/// software bytes say; one xrstor would fault on ends the process,
+/// SIGSEGV, as on Linux (which takes a misaligned one too).
+pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
+    let uc = regs.rsp; // the handler returned: sp is at uc
+    let Some(ucontext) = mm::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
+        return end_process(SIGSEGV); // as for a frame that can't be written
+    };
+    regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
+    let t = current();
+    t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
+    let restored = match ucontext[MC_FPSTATE] {
+        0 => t.arch.set_area(None),
+        fp => mm::read_if_mapped(fp).is_some_and(|area| t.arch.set_area(Some(area))),
+    };
+    if !restored {
+        return end_process(SIGSEGV);
+    }
+    t.arch.restore();
+    Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
+}
+
+pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
+    let t = current();
+    mm::write_unless_null(old, &t.sigaltstack)?;
+    if new != 0 {
+        t.sigaltstack = mm::read_struct(new)?;
+    }
+    Ok(0)
 }
 
 /// On the way back to the program: if a signal waits that it doesn't
@@ -205,6 +370,17 @@ pub fn deliver(regs: &mut Regs) {
     let sig = ready.trailing_zeros() + 1;
     t.take(sig);
     act_on(regs, sig, SI_USER, 0);
+}
+
+/// A fault in the program: its handler runs if it has one and doesn't
+/// block the signal; otherwise the process ends, killed by it (Linux
+/// forces the default action so).
+pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
+    let handler = process().actions.get(sig).handler;
+    if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
+        return killed(regs, sig); // pid 1 too
+    }
+    act_on(regs, sig, code, addr);
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
@@ -297,179 +473,15 @@ fn killed(regs: &mut Regs, sig: u32) {
     deliver(regs);
 }
 
-/// Back from a handler: the program's registers and mask as the frame
-/// holds them (a handler may change them), the FPU state too: xsave's area
-/// at the sigcontext's fpstate (none: the initial state), whatever its
-/// software bytes say; one xrstor would fault on ends the process,
-/// SIGSEGV, as on Linux (which takes a misaligned one too).
-pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
-    let uc = regs.rsp; // the handler returned: sp is at uc
-    let Some(ucontext) = mm::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
-        return end_process(SIGSEGV); // as for a frame that can't be written
-    };
-    regs.set_sigcontext(ucontext[UC_MCONTEXT..][..18].try_into().unwrap());
-    let t = current();
-    t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
-    let restored = match ucontext[MC_FPSTATE] {
-        0 => t.arch.set_area(None),
-        fp => mm::read_if_mapped(fp).is_some_and(|area| t.arch.set_area(Some(area))),
-    };
-    if !restored {
-        return end_process(SIGSEGV);
-    }
-    t.arch.restore();
-    Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
-}
-
-pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
-    let t = current();
-    mm::write_unless_null(old, &t.sigaltstack)?;
-    if new != 0 {
-        t.sigaltstack = mm::read_struct(new)?;
-    }
-    Ok(0)
-}
-
-/// A fault in the program: its handler runs if it has one and doesn't
-/// block the signal; otherwise the process ends, killed by it (Linux
-/// forces the default action so).
-pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
-    let handler = process().actions.get(sig).handler;
-    if handler == SIG_DFL || handler == SIG_IGN || current().sigmask & bit(sig) != 0 {
-        return killed(regs, sig); // pid 1 too
-    }
-    act_on(regs, sig, code, addr);
-}
-
-/// Whether a signal's default action ends process `pid`: not for the
-/// signals whose default ignores them, nor those whose default stops it
-/// (nothing here stops a process: logged), nor for pid 1, which Linux
-/// spares as a namespace's init.
-fn kills(pid: u32, sig: u32) -> bool {
-    if pid == 1 || matches!(sig, SIGCHLD | SIGCONT | SIGURG | SIGWINCH) {
-        return false;
-    }
-    if matches!(sig, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) {
-        crate::missing!("signal {sig}'s stop (ignored)");
-        return false;
-    }
-    true
-}
-
-/// Send `sig` to process `pid`: to `tid` if given, else the current thread
-/// if it is in `pid` and doesn't block it, else any thread that doesn't,
-/// else the first; dropped if unblocked and ignored (explicitly or by
-/// default) or, for pid 1, fatal by default (`kills`).
-pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
-    let tasks = TASKS.get();
-    let list = &mut tasks.threads;
-    let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
-    let Some(first) = list.iter().position(live) else { return };
-    // rt_sigaction leaves SIGKILL's action the default. An ignored signal
-    // is dropped, but a blocked one waits: its handler may change before it
-    // is unblocked (sigtimedwait takes it so).
-    let handler = list[first].process.get().actions.get(sig).handler;
-    let blocked = list[first].sigmask & bit(sig) != 0;
-    if !blocked && (handler == SIG_IGN || (handler == SIG_DFL && !kills(pid, sig))) {
-        return;
-    }
-    let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
-    let i = if open(&list[tasks.current]) {
-        tasks.current
-    } else {
-        list.iter().position(open).unwrap_or(first)
-    };
-    // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
-    // EINTR or restarts (`act_on`).
-    match tid {
-        Some(_) => list[i].pending |= bit(sig),
-        None => {
-            list[i].pending |= bit(sig);
-            list[i].shared |= bit(sig);
-        }
-    }
-    enqueue(i);
-    wake(Key::Process(pid));
-}
-
-/// SIGCHLD for `parent`, if it handles it: by default it is ignored.
-/// Whether the child is to be reaped now, as Linux does when the parent
-/// ignores SIGCHLD (SIG_IGN) or set SA_NOCLDWAIT: no wait4 will.
-pub(crate) fn sigchld(parent: u32, child: u32, status: u32) -> bool {
-    let p = crate::process::find(parent).unwrap();
-    p.child_exit = crate::process::ChildExit { pid: child, status };
-    let action = *p.actions.get(SIGCHLD);
-    send(parent, SIGCHLD, None);
-    action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
-}
-
-/// A write's result: EPIPE (no reader left) also sends SIGPIPE to the
-/// writing thread, as Linux does, which by default ends it (`... | head`).
-pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
-    if ret == Err(EPIPE) {
-        send(process().pid, SIGPIPE, Some(current().tid));
-    }
-    ret
-}
-
-/// rt_sigtimedwait: take a pending signal in `set` and return its number,
-/// or wait for one until the timeout (EAGAIN).
-pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = mm::read_struct::<u64>(set)? & !UNBLOCKABLE;
-    // On any thread of the process: one blocking it may have it (OCaml's
-    // waits on a thread of its own, the others blocking it too).
-    if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
-        let sig = (t.pending & set).trailing_zeros() + 1;
-        t.take(sig);
-        mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
-        return Ok(sig as u64);
-    }
-    wait_on(Key::Process(process().pid)); // a signal sent it wakes it
-    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
-    Err(EAGAIN)
-}
-
-/// kill: a signal for a process (pid > 0), the caller's group (0), or group
-/// -pid; every process (-1) is logged as missing. Signal 0 only
-/// checks the target is there (a zombie still is, as a process); one past
-/// 64 is EINVAL once a target is found (a known difference from Linux).
-pub fn kill(pid: u64, sig: u64) -> Result<u64> {
-    let pid = pid as i32;
-    let pids: Vec<u32> = match pid {
-        1.. => crate::process::find(pid as u32).map(|p| p.pid).into_iter().collect(),
-        -1 => {
-            crate::missing!("kill(-1)");
-            Vec::new()
-        }
-        _ => {
-            let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
-            let live =
-                processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
-            live.map(|p| p.pid).collect()
-        }
-    };
-    if pids.is_empty() {
-        return Err(ESRCH);
-    }
-    for pid in pids {
-        signal_to(pid, sig, None)?;
-    }
-    Ok(0)
-}
-
-/// tgkill and tkill: a signal for one thread (glibc's raise and abort).
-pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
-    let t = TASKS.get().threads.iter().find(|t| t.tid == tid as u32 && t.live());
-    signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
-}
-
-/// Signal 0 only checks the target is there; one past 64 is EINVAL.
-fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
-    if sig > 64 {
-        return Err(EINVAL);
-    }
-    if sig != 0 {
-        send(pid, sig as u32, tid);
-    }
-    Ok(0)
+fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {
+    let mut area = [0; FPSTATE_SIZE];
+    area[..XSAVE_SIZE].copy_from_slice(arch.area());
+    let sw = &mut area[SW_BYTES..XSAVE_HEADER];
+    sw.fill(0); // xsave leaves these bytes; the program may have written them
+    sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
+    sw[4..8].copy_from_slice(&(FPSTATE_SIZE as u32).to_le_bytes());
+    sw[8..16].copy_from_slice(&XCR0.to_le_bytes());
+    sw[16..20].copy_from_slice(&(XSAVE_SIZE as u32).to_le_bytes());
+    area[XSAVE_SIZE..].copy_from_slice(&FP_XSTATE_MAGIC2.to_le_bytes());
+    area
 }

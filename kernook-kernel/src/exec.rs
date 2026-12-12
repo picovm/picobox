@@ -12,8 +12,25 @@ use linux_raw_sys::elf_uapi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+// ## execve
+
 /// How many #! lines exec follows (Linux's BINPRM_MAX_RECURSION).
 const MAX_INTERPRETERS: u32 = 4;
+
+pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
+    // Linux's limit on the arguments and environment together, a quarter
+    // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
+    // batches. Past it, the new program's stack would outgrow its VMA.
+    let mut room = mm::STACK_SIZE as usize / 4;
+    let argv = user_strings(argv, &mut room)?;
+    let envp = user_strings(envp, &mut room)?;
+    let Some((entry, sp)) = exec(mm::path(path)?, argv, envp, false)? else {
+        return process::end_process(SIGSEGV); // killed by it, as Linux's
+    };
+    process::begin_new_exec();
+    *regs = Regs::new(entry, sp);
+    Ok(0)
+}
 
 /// Replace the current program with `path` (searched on PATH if asked
 /// and it has no slash) and return its entry point and stack pointer.
@@ -78,12 +95,23 @@ pub fn exec(
     Ok(Some((entry, sp)))
 }
 
-/// The file's first page, where a #! line is, read where it is.
-fn head(inode: &InodeRef) -> &'static [u8] {
-    let inode = inode.borrow();
-    let Body::File(_) = inode.body else { return &[] };
-    let len = inode.dinode.size.min(frame::PAGE) as usize;
-    inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
+/// A NULL-terminated array of strings from the program (argv, envp), or
+/// none if NULL, taking each string and its pointer from `room` (E2BIG
+/// past it).
+fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
+    let mut strings = Vec::new();
+    while ptr != 0 {
+        let s = mm::read_struct::<u64>(ptr)?;
+        if s == 0 {
+            break;
+        }
+        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
+        let s = mm::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
+        *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
+        strings.push(s.to_vec());
+        ptr += 8;
+    }
+    Ok(strings)
 }
 
 /// The program file and its path, searching PATH if asked and the command
@@ -113,74 +141,22 @@ fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(Program, 
         .ok_or(ENOENT)
 }
 
-/// Linux starts a program with sp at argc, then argv, envp, and auxv, each
-/// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
-/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top.
-fn build_stack(
-    argv: &[Vec<u8>],
-    envp: &[Vec<u8>],
-    execfn: &[u8],
-    elf: &Loaded,
-    interp_base: u64,
-) -> u64 {
-    let top = mm::STACK_TOP;
-    let random = top - 16;
-    crate::time::random(mm::bytes_mut(random, 16).unwrap());
-    // A string, NUL-terminated, at `at` on the stack just mapped (writable).
-    let put = |at: u64, s: &[u8]| {
-        let mem = mm::bytes_mut(at, s.len() + 1).unwrap();
-        mem[..s.len()].copy_from_slice(s);
-        mem[s.len()] = 0;
-    };
-    let execfn_at = random - execfn.len() as u64 - 1;
-    put(execfn_at, execfn);
-    let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
-    let mut str_at = execfn_at - strings as u64;
-    // The ids as exec's set-user-ID step left them.
-    let cred = process::process().cred;
-    let auxv = [
-        (AT_PHDR, elf.phdr),
-        (AT_PHENT, size_of::<elf64_phdr>() as u64),
-        (AT_PHNUM, elf.phnum),
-        (AT_PAGESZ, frame::PAGE),
-        (AT_BASE, interp_base),
-        (AT_ENTRY, elf.entry),
-        (AT_UID, cred.ruid as u64),
-        (AT_EUID, cred.euid as u64),
-        (AT_GID, cred.rgid as u64),
-        (AT_EGID, cred.egid as u64),
-        // glibc's secure mode, for a set-user-ID program (sudo): ld.so
-        // ignores LD_PRELOAD and the like.
-        (AT_SECURE, (cred.ruid != cred.euid || cred.rgid != cred.egid) as u64),
-        (AT_CLKTCK, 100),
-        (AT_RANDOM, random),
-        // uutils' coreutils, one program, picks the utility by its name.
-        (AT_EXECFN, execfn_at),
-        (AT_NULL, 0),
-    ];
-    let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
-    let sp = (str_at - slots as u64 * 8) & !15;
-    // The stack just mapped: writable.
-    let words = mm::bytes_mut(sp, slots * 8).unwrap();
-    let mut slot = 0;
-    let mut push = |v: u64| {
-        words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
-        slot += 1;
-    };
-    push(argv.len() as u64);
-    for list in [argv, envp] {
-        for s in list {
-            put(str_at, s);
-            push(str_at);
-            str_at += s.len() as u64 + 1;
-        }
-        push(0);
-    }
-    for (key, value) in auxv {
-        push(key as u64);
-        push(value);
-    }
-    sp
+/// The file's first page, where a #! line is, read where it is.
+fn head(inode: &InodeRef) -> &'static [u8] {
+    let inode = inode.borrow();
+    let Body::File(_) = inode.body else { return &[] };
+    let len = inode.dinode.size.min(frame::PAGE) as usize;
+    inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
+}
+
+// ## ELF files
+
+/// An ELF file, its headers, and the path in its PT_INTERP, if any.
+struct Elf {
+    inode: InodeRef,
+    header: elf64_hdr,
+    phdrs: Vec<elf64_phdr>,
+    interp: Option<Vec<u8>>,
 }
 
 struct Loaded {
@@ -189,6 +165,52 @@ struct Loaded {
     phdr: u64,
     phnum: u64,
     end: u64,
+}
+
+/// The headers of `inode`, if it is a 64-bit executable that loading can't
+/// trip on: its headers in the file, a segment to load, and its program
+/// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
+fn parse(inode: InodeRef) -> Option<Elf> {
+    let file = inode.borrow();
+    let Body::File(_) = file.body else { return None };
+    let h: elf64_hdr = read(&file, 0);
+    if file.dinode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
+        return None;
+    }
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.dinode.size);
+    let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
+    if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
+        || size < size_of::<elf64_phdr>() as u64
+        || !in_file(h.e_phoff.checked_add(size * n))
+    {
+        return None;
+    }
+    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(&file, h.e_phoff + i * size)).collect();
+    let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
+    let headers_mapped =
+        |ph: &elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
+    let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
+        && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
+        && phdrs.iter().any(headers_mapped);
+    if !ok {
+        return None;
+    }
+    let interp = phdrs.iter().find(|ph| ph.p_type == PT_INTERP).map(|ph| {
+        let mut path = vec![0; ph.p_filesz as usize];
+        file.read(ph.p_offset, &mut path);
+        path.pop_if(|b| *b == 0);
+        path
+    });
+    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
+}
+
+/// The struct at `offset` in an ELF file: a header, all integers.
+fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
+    let mut value = unsafe { core::mem::zeroed::<T>() };
+    let bytes =
+        unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
+    file.read(offset, bytes);
+    value
 }
 
 /// Where `elf` loads, if Linux would map each of its segments: what its
@@ -260,92 +282,74 @@ fn load_elf(elf: &Elf, (base, end): (u64, u64)) -> Loaded {
     }
 }
 
-/// An ELF file, its headers, and the path in its PT_INTERP, if any.
-struct Elf {
-    inode: InodeRef,
-    header: elf64_hdr,
-    phdrs: Vec<elf64_phdr>,
-    interp: Option<Vec<u8>>,
-}
+// ## The first stack
 
-/// The headers of `inode`, if it is a 64-bit executable that loading can't
-/// trip on: its headers in the file, a segment to load, and its program
-/// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
-fn parse(inode: InodeRef) -> Option<Elf> {
-    let file = inode.borrow();
-    let Body::File(_) = file.body else { return None };
-    let h: elf64_hdr = read(&file, 0);
-    if file.dinode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
-        return None;
-    }
-    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.dinode.size);
-    let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
-    if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
-        || size < size_of::<elf64_phdr>() as u64
-        || !in_file(h.e_phoff.checked_add(size * n))
-    {
-        return None;
-    }
-    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(&file, h.e_phoff + i * size)).collect();
-    let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
-    let headers_mapped =
-        |ph: &elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
-    let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
-        && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
-        && phdrs.iter().any(headers_mapped);
-    if !ok {
-        return None;
-    }
-    let interp = phdrs.iter().find(|ph| ph.p_type == PT_INTERP).map(|ph| {
-        let mut path = vec![0; ph.p_filesz as usize];
-        file.read(ph.p_offset, &mut path);
-        path.pop_if(|b| *b == 0);
-        path
-    });
-    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
-}
-
-/// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
-    let mut value = unsafe { core::mem::zeroed::<T>() };
-    let bytes =
-        unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
-    file.read(offset, bytes);
-    value
-}
-
-// execve: the syscall, which replaces the calling process's program.
-
-pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
-    // Linux's limit on the arguments and environment together, a quarter
-    // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
-    // batches. Past it, the new program's stack would outgrow its VMA.
-    let mut room = mm::STACK_SIZE as usize / 4;
-    let argv = user_strings(argv, &mut room)?;
-    let envp = user_strings(envp, &mut room)?;
-    let Some((entry, sp)) = exec(mm::path(path)?, argv, envp, false)? else {
-        return process::end_process(SIGSEGV); // killed by it, as Linux's
+/// Linux starts a program with sp at argc, then argv, envp, and auxv, each
+/// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
+/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top.
+fn build_stack(
+    argv: &[Vec<u8>],
+    envp: &[Vec<u8>],
+    execfn: &[u8],
+    elf: &Loaded,
+    interp_base: u64,
+) -> u64 {
+    let top = mm::STACK_TOP;
+    let random = top - 16;
+    crate::time::random(mm::bytes_mut(random, 16).unwrap());
+    // A string, NUL-terminated, at `at` on the stack just mapped (writable).
+    let put = |at: u64, s: &[u8]| {
+        let mem = mm::bytes_mut(at, s.len() + 1).unwrap();
+        mem[..s.len()].copy_from_slice(s);
+        mem[s.len()] = 0;
     };
-    process::begin_new_exec();
-    *regs = Regs::new(entry, sp);
-    Ok(0)
-}
-
-/// A NULL-terminated array of strings from the program (argv, envp), or
-/// none if NULL, taking each string and its pointer from `room` (E2BIG
-/// past it).
-fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
-    let mut strings = Vec::new();
-    while ptr != 0 {
-        let s = mm::read_struct::<u64>(ptr)?;
-        if s == 0 {
-            break;
+    let execfn_at = random - execfn.len() as u64 - 1;
+    put(execfn_at, execfn);
+    let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
+    let mut str_at = execfn_at - strings as u64;
+    // The ids as exec's set-user-ID step left them.
+    let cred = process::process().cred;
+    let auxv = [
+        (AT_PHDR, elf.phdr),
+        (AT_PHENT, size_of::<elf64_phdr>() as u64),
+        (AT_PHNUM, elf.phnum),
+        (AT_PAGESZ, frame::PAGE),
+        (AT_BASE, interp_base),
+        (AT_ENTRY, elf.entry),
+        (AT_UID, cred.ruid as u64),
+        (AT_EUID, cred.euid as u64),
+        (AT_GID, cred.rgid as u64),
+        (AT_EGID, cred.egid as u64),
+        // glibc's secure mode, for a set-user-ID program (sudo): ld.so
+        // ignores LD_PRELOAD and the like.
+        (AT_SECURE, (cred.ruid != cred.euid || cred.rgid != cred.egid) as u64),
+        (AT_CLKTCK, 100),
+        (AT_RANDOM, random),
+        // uutils' coreutils, one program, picks the utility by its name.
+        (AT_EXECFN, execfn_at),
+        (AT_NULL, 0),
+    ];
+    let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
+    let sp = (str_at - slots as u64 * 8) & !15;
+    // The stack just mapped: writable.
+    let words = mm::bytes_mut(sp, slots * 8).unwrap();
+    let mut slot = 0;
+    let mut push = |v: u64| {
+        words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());
+        slot += 1;
+    };
+    push(argv.len() as u64);
+    for list in [argv, envp] {
+        for s in list {
+            put(str_at, s);
+            push(str_at);
+            str_at += s.len() as u64 + 1;
         }
-        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
-        let s = mm::cstr(s, 32 * frame::PAGE as usize, E2BIG)?;
-        *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
-        strings.push(s.to_vec());
-        ptr += 8;
+        push(0);
     }
-    Ok(strings)
+    for (key, value) in auxv {
+        push(key as u64);
+        push(value);
+    }
+    sp
 }
