@@ -6,7 +6,7 @@ the protocol.
 Loopback stays inside the guest. The guest reaches wherever the host
 does, as a container does.
 
-## How it works (`socket.rs`, `outbound.rs`; the VMM's `crates/vmm/src/net.rs`)
+## How it works (`socket.rs`, `net.rs`; the VMM's `crates/vmm/src/net.rs`)
 
 A socket is in one of four states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -16,7 +16,7 @@ call matches on it:
 - `Listening`: its queue of connections for `accept`.
 - `Connected`: connected inside the guest (loopback,
   Unix, a socketpair), its `Ends` and the peer's address.
-- `Host`: the VMM's (`outbound.rs`'s `Outbound`), where an internet socket starts:
+- `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket starts:
   a channel once it connects (a datagram socket's, once it sends or
   connects), or none yet.
 

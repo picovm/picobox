@@ -23,7 +23,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
 | `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `socket.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; connections inside the guest (loopback, Unix sockets, socketpairs); `sendmsg` and `recvmsg` with control messages; socket addresses read and written back | `network.md` |
-| `outbound.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
+| `net.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Outbound`), and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -82,7 +82,7 @@ as the run goes:
 | The file tree | `fs.rs` | the image's index, the root, its inodes looked up, the next inode | boot; an inode goes with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Sockets inside the guest | `socket.rs` | bound ports, the next ephemeral port, Unix sockets by inode | boot; a port or path is free once its socket is gone |
-| Host channels | `outbound.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
+| Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
 | The VMM's side | `vmm.rs` | stdin read ahead, the log level, what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
@@ -183,7 +183,7 @@ VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`vmm::wait`), and stdin, which
 `vmm::stdin_read` keeps ahead of the reads (a RECV of it, which the
-VM waits on); the network's calls are `outbound.rs`'s (`network.md`).
+VM waits on); the network's calls are `net.rs`'s (`network.md`).
 
 ## Programs (`exec.rs`)
 

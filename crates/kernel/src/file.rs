@@ -101,7 +101,7 @@ impl OpenFile {
 
     /// What the file is ready for, as POLL* bits (the same values as
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
-    /// ready. A host socket's comes from its poll's `outbound::ask`.
+    /// ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.inode.borrow().kind {
             Kind::Pipe(ends) => {
@@ -117,7 +117,7 @@ impl OpenFile {
         readable | writable | extra
     }
 
-    /// The host channel a poll of the file asks about (`outbound::ask`),
+    /// The host channel a poll of the file asks about (`net::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
         match &self.inode.borrow().kind {

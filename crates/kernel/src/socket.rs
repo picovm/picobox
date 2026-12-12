@@ -1,6 +1,6 @@
 //! Sockets. The guest has no network stack: an internet socket is a host
 //! socket the VMM holds, and the host's TCP/IP does the protocol
-//! (`outbound.rs`). A stream's connection to a listener at the guest's own
+//! (`net.rs`). A stream's connection to a listener at the guest's own
 //! address stays inside it, as a container's localhost does, and so do
 //! Unix sockets and socketpairs (below): each such connection is a pair
 //! of pipes.
@@ -13,7 +13,7 @@
 
 use crate::file::FileRef;
 use crate::fs::{self, Kind};
-use crate::outbound::Outbound;
+use crate::net::Outbound;
 use crate::pipe::{Ends, Pipe};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -400,7 +400,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
     }
 }
 
-/// The host channel a poll of `socket` asks about (`outbound::ask`), if any.
+/// The host channel a poll of `socket` asks about (`net::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
     match &socket.borrow().state {
         State::Host(host) => host.channel,

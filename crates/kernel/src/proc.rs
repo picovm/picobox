@@ -63,7 +63,7 @@ pub(crate) struct Thread {
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     pub(crate) saved_sigmask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
-    /// while it is blocked, what it waits on (`outbound::wait`). Cleared
+    /// while it is blocked, what it waits on (`net::wait`). Cleared
     /// as each try of a syscall starts, so it keeps its room.
     pub(crate) awaits: Vec<(u32, u32)>,
     /// The bits of the objects its syscall found not ready (`sched::wake_bit`),

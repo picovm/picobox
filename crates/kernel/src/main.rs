@@ -29,7 +29,7 @@ mod file;
 mod frame;
 mod fs;
 mod mm;
-mod outbound;
+mod net;
 mod paging;
 mod pipe;
 mod poll;

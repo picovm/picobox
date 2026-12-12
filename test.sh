@@ -22,7 +22,7 @@
 # host (the network's DNS asks the host's systemd-resolved stub, which it
 # must run); the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, outbound.rs, or the VMM's net.rs.
+# touches socket.rs, net.rs, or the VMM's net.rs.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so
