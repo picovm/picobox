@@ -206,6 +206,7 @@ A live environment's operations (the benchmarks):
 |---|---|---|
 | Start one | **5.5** | 488 |
 | Run a command in one (`true`; `python3 -c 'print(1)'`) | **1.6**; **16.7** | 442; 407 |
+| The same by the client (a request on its socket, not a `wl exec` process) | 0.5; 15.3 | — |
 | Fork one (podman: `commit` and `run`, files only) | **3.1** | 1,069 |
 | Stop one | **20** | 812 |
 | A SWE-bench task's tests (astropy-12907) | 94,600 | **92,200** (gVisor: 116,500) |

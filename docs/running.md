@@ -48,8 +48,8 @@ are it, from the command line. `exec` sends a command and gets its output
 in chunks, then its exit code (`wl exec`'s own); `wl exec -e` runs the
 command under `env`. `python/worldline.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
-runs `wl stop`, for its fallback below), and a step costs 0.31 ms (`true` in busybox) where a
-`wl exec` process costs 1.65. So a command is the VM's stdin
+runs `wl stop`, for its fallback below), and a step costs 0.5 ms (`true`;
+the benchmarks, load ~20) where a `wl exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `wl replay` replays it with no server at all.
 

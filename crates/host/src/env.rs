@@ -54,6 +54,16 @@ pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
     head.into_iter().chain(cmd.iter().cloned()).collect()
 }
 
+/// `cmd` under `env` setting `vars` (`K=V`), as `wl exec -e` runs it.
+pub fn argv(vars: &[&str], cmd: &[&str]) -> Vec<String> {
+    let env = (!vars.is_empty()).then_some("env");
+    env.into_iter()
+        .chain(vars.iter().copied())
+        .chain(cmd.iter().copied())
+        .map(String::from)
+        .collect()
+}
+
 /// A command's lines for the server.
 fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
     let escape = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n");
