@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use wl::store::EARLIEST;
-use worldline_vmm::{BOOT_STDIN, Exit, Host, Mmap, Net, Vm};
+use worldline_vmm::{Exit, Host, Mmap, Net, Vm};
 
 /// containers.json: for each image, its pinned reference and the cases.
 pub fn spec() -> Value {
@@ -120,9 +120,9 @@ pub fn vm_log(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let run = || {
-        let flags = if stdin.is_some() { BOOT_STDIN } else { 0 };
         let mut vm =
-            Vm::new(image, cmd, env, cwd, EARLIEST, flags, worldline_vmm::RAM_SIZE).unwrap();
+            Vm::new(image, cmd, env, cwd, EARLIEST, stdin.is_some(), worldline_vmm::RAM_SIZE)
+                .unwrap();
         let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
         let exit = vm.run(&mut host).unwrap();
         let output = String::from_utf8_lossy(&host.output).into();

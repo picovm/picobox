@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 use wl::store::EARLIEST;
 use worldline_eval::{Script, image, spec};
-use worldline_vmm::{BOOT_STDIN, Exit, Vm};
+use worldline_vmm::{Exit, Vm};
 
 /// A shell writes a line to a file, and the VM forks while it waits for
 /// the next: each copy then appends its own and sees only its own, so
@@ -18,7 +18,7 @@ fn fork() {
     let script = "read a; echo $a > /tmp/f; read b; echo $b >> /tmp/f; cat /tmp/f";
     let cmd = ["sh", "-c", script];
     let mut vm =
-        Vm::new(busybox, &cmd, &["PATH=/bin"], "/", EARLIEST, BOOT_STDIN, worldline_vmm::RAM_SIZE)
+        Vm::new(busybox, &cmd, &["PATH=/bin"], "/", EARLIEST, true, worldline_vmm::RAM_SIZE)
             .unwrap();
     let mut host = Script::default();
     host.input.extend([Some(b"before\n".to_vec()), None]);
@@ -58,16 +58,9 @@ fn fork_costs() {
         "MB used | huge | fork (orig) | copy ready | write before | after (orig) | (copy) | copy owns"
     );
     for mb in [0, 64, 256] {
-        let mut vm = Vm::new(
-            busybox,
-            &shell,
-            &["PATH=/bin"],
-            "/",
-            EARLIEST,
-            BOOT_STDIN,
-            worldline_vmm::RAM_SIZE,
-        )
-        .unwrap();
+        let mut vm =
+            Vm::new(busybox, &shell, &["PATH=/bin"], "/", EARLIEST, true, worldline_vmm::RAM_SIZE)
+                .unwrap();
         let mut host = Script::default();
         let command = |vm: &mut Vm, host: &mut Script, c: &str| {
             host.input.extend([Some(format!("{c}\n").into_bytes()), None]);

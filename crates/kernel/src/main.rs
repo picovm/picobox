@@ -82,7 +82,7 @@ extern "C" fn kmain() -> ! {
     time::init(boot.wall_ns);
     frame::init(boot.memory);
     fs::init();
-    proc::init(fd::init(boot.flags & worldline_abi::BOOT_STDIN != 0));
+    proc::init(fd::init(boot.stdin));
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);

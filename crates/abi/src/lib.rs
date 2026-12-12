@@ -74,9 +74,6 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
-/// Boot flag: fd 0 reads stdin (READ); otherwise it is /dev/null.
-pub const BOOT_STDIN: u32 = 1;
-
 /// The boot information's fixed part, at BOOT, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
@@ -85,8 +82,8 @@ pub struct Boot {
     pub wall_ns: u64,
     pub argc: u32,
     pub envc: u32,
-    /// `BOOT_*`.
-    pub flags: u32,
+    /// Whether fd 0 reads stdin (READ); otherwise it is /dev/null.
+    pub stdin: bool,
     /// RAM, in bytes.
     pub memory: u64,
 }

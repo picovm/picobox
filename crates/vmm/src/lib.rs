@@ -12,11 +12,11 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
+pub use worldline_abi::RAM_SIZE;
 use worldline_abi::{
     ANSWER_HEAD, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
     NET_SOCKET, NET_WAIT, READ, RELEASE, REQUEST_HEAD, STDERR, STDOUT, WRITE,
 };
-pub use worldline_abi::{BOOT_STDIN, RAM_SIZE};
 
 mod arch;
 mod net;
@@ -145,15 +145,15 @@ impl<'a> Vm<'a> {
     /// with environment `env` in directory `cwd` (created if missing), on
     /// the file system `image` (worldline-image format), with the wall clock
     /// at `time` (ns since 1970), and `memory` bytes of RAM (64 MiB at
-    /// least; `RAM_SIZE` is the usual). `flags` are `BOOT_*`: whether the
-    /// program has stdin.
+    /// least; `RAM_SIZE` is the usual). With `stdin`, fd 0 reads the
+    /// host's; without, it is /dev/null.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
         env: &[&str],
         cwd: &str,
         time: u64,
-        flags: u32,
+        stdin: bool,
         memory: u64,
     ) -> Result<Self, Box<dyn Error>> {
         if !(64 << 20..=CALL).contains(&memory) {
@@ -167,7 +167,7 @@ impl<'a> Vm<'a> {
             wall_ns: time,
             argc: cmd.len() as u32,
             envc: env.len() as u32,
-            flags,
+            stdin,
             memory: mem.len() as u64,
         };
         let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
