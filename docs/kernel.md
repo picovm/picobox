@@ -132,7 +132,7 @@ or else:
   `sched_getparam` priority 0, `sched_getaffinity` one CPU, `getcpu` CPU
   0, node 0 (without it the JVM calls the vsyscall page, which isn't
   mapped), `statfs` a tmpfs's;
-- a no-op: `fsync`, `msync`, `fadvise64`, `capset` (Chromium's);
+- a no-op: `fsync`, `sync`, `syncfs`, `msync`, `fadvise64`, `capset` (Chromium's);
 - the error Linux would give in our situation, when programs cope with
   it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls but
   `removexattr` (which `shutil.copy2` never calls), as on a file system

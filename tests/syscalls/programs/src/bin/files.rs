@@ -96,7 +96,12 @@ fn main() -> u64 {
     guest::syscall3(__NR_lseek, fd, 6, SEEK_SET as u64);
     let n = guest::read(fd, &mut buf[..5]) as usize;
     println!("after seek: {:?}", core::str::from_utf8(&buf[..n]).unwrap());
+    // Nothing to write back, but a closed fd's syncfs is EBADF (stress-ng's io).
+    let sync = guest::syscall3(__NR_sync, 0, 0, 0);
+    let syncfs = guest::syscall3(__NR_syncfs, fd, 0, 0);
     guest::close(fd);
+    let closed = guest::syscall3(__NR_syncfs, fd, 0, 0);
+    println!("sync {sync}, syncfs {syncfs}, of a closed fd {closed}");
 
     // Metadata, following symlinks or not.
     show_stat(c"data/hello.txt", 0);

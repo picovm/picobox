@@ -187,7 +187,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
         // flock is always granted (one environment, few contenders), there
         // is nothing to persist, and advice is only advice.
-        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_fadvise64 => Ok(0),
+        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
+        __NR_syncfs => fd::get(a0).map(|_| 0),
 
         // Names and metadata: file.rs too
         __NR_fstat => file::fstat(a0, a1),
