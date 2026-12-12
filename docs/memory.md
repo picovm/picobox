@@ -95,6 +95,40 @@ they need the host's swap or zswap. To measure: a Python pass over an
 image file twice `-m`, and writing more than the host's free memory
 under zswap.
 
+RAM's size costs nothing measurable until it is used (2026-11-12, Linux
+7.0, origin/main c8e1202c; busybox, pinned on node 1, core 31, nine
+alternated pairs of each size against 2 GiB after nine of 2 GiB against
+itself, host load 18-25):
+
+| `-m` | `run true` | `run -d` | idle resident | snapshot | branch | branch of the snapshot | RAM's slot (strace) |
+|---|---|---|---|---|---|---|---|
+| 2g (A/A) | 3.65 ms, +0.02 (-1.08..+0.39) | 2.49, -0.15 (-1.79..+1.55) | 1,308 kB, ±4 | 1.70, +0.01 | 2.10, +0.00 | 2.02, -0.07 | 38 µs |
+| 4g | 3.22, +0.11 (-0.75..+0.41) | 3.83, +0.25 (-1.58..+1.39) | 1,308, ±4 | 1.64, -0.07 | 2.03, -0.06 | 2.01, +0.09 | 48 |
+| 8g | 3.58, -0.05 (-0.56..+0.51) | 3.58, +0.09 (-2.25..+1.48) | 1,312, ±4 | 1.76, +0.08 | 2.12, +0.01 | 2.00, -0.01 | 44 |
+| 16g | 3.48, +0.21 (-0.77..+3.24) | 3.88, +0.03 (-2.53..+1.60) | 1,308, ±4 | 1.69, -0.00 | 2.20, +0.12 | 2.06, +0.05 | 48 |
+
+Each cell is the size's median, then the median of the pairs'
+differences against 2 GiB (their range for the starts); resident is
+anonymous less `LazyFree` of the serving process after its first `exec`
+(its `VmPTE` 84-88 kB at every size); the slot is the median of ten
+`KVM_SET_USER_MEMORY_REGION` calls for RAM under strace. At this load
+wall time can't resolve 0.1 ms (the A/A pairs differ by up to 1.8 ms),
+so the host's own work decides it: a start's guest instructions are
+350,573 at every size, its host kernel instructions 5.34-5.45 million at
+each (perf stat, 15 runs, alternated: the 2 GiB runs' spread covers the
+16 GiB's), and RAM's slot takes about 10 µs more at 4 GiB and up, not
+growing past it (KVMGT, 6.8's cost of 0.19 ms a GiB, isn't loaded:
+`vmm.md`). An idle environment's checkpoint is 1,005,440 bytes at both 2
+and 16 GiB, and a branch of it 2.2-2.4 ms at both, with the same host
+kernel instructions. KVM's own memory with 20 idle environments moved
+`VmallocUsed` by -590 to +860 kB at 2 GiB and +480 to +990 at 16 GiB,
+the host's noise: under 50 kB an environment. What grows with `-m` is
+virtual only: the frame lists (12 bytes a frame, 48 MiB at 16 GiB,
+backed as filled) and so `small_pages_end` (52 MiB at 16 GiB, 10 at 2).
+What a larger `-m` does cost is the limit: past the host's memory over
+the environments running at once (62 GB here, four 16 GiB ones), the
+host's OOM killer, not the guest's, ends a run that grows.
+
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count,
 since fork shares them (its holders less one: "The image's frames"
