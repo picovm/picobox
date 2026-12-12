@@ -220,7 +220,8 @@ session (`pam_limits`) fails without the three. Every thread is
 `SCHED_NORMAL` at priority 0, and `sched_setscheduler` changes nothing
 (ZeroMQ's threads read their policy and set it back). `ptrace(PTRACE_TRACEME)`
 succeeds, there being no tracer (an anti-debugging check asks so);
-tracing another process is `EPERM`.
+tracing another process is `EPERM`, logged as missing (Wine's server
+reads and writes a child's memory so; a known gap).
 
 Whom a process acts as (`proc.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per

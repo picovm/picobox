@@ -321,7 +321,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-        __NR_ptrace => Err(EPERM),
+        __NR_ptrace => Err(unsupported!(EPERM, "ptrace {a0}")),
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).

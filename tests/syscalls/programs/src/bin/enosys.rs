@@ -77,6 +77,10 @@ fn main() -> u64 {
     let _ = guest::syscall3(__NR_eventfd, 0, 0, 0);
     let _ = guest::syscall3(__NR_capget, 0, 0, 0);
     let _ = guest::syscall3(__NR_setgroups, 0, 0, 0);
+    // Tracing another process (Wine's server reads and writes a child's
+    // memory so): of a pid not there, so the host traces nothing.
+    const PTRACE_PEEKDATA: u64 = 2;
+    let _ = guest::syscall4(__NR_ptrace, PTRACE_PEEKDATA, 999_999, 0, 0);
     let shared = (CLONE_FILES | CLONE_SIGHAND) as u64;
     if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
         return 1;
