@@ -14,7 +14,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "A sandbox for AI agents: unmodified container images in a deviceless VM with its own kernel"
-repository = "https://github.com/picobox-vm/picobox"
+repository = "https://github.com/picovm/picobox"
 readme = "README.md"
 publish = false
 
