@@ -261,7 +261,8 @@ An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
 type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
-device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0 to 2's,
+device's `dev_read` in `pseudo.rs`, a VMM channel's (fd 0's
+`Target::Stdin`, through `serve::stdin_read`; fd 1's and 2's
 `Target::Stdio`) in `hypercall.rs`, a pipe's `PipeEnd` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write

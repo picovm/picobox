@@ -13,7 +13,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
+| `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fd 0: `file::Target::Stdin`; 1 and 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |

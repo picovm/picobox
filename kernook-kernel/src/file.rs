@@ -69,7 +69,13 @@ pub enum Target {
         pos: u64,
         last_name: Option<Box<[u8]>>,
     },
-    /// A VMM channel's end (STDIN, STDOUT, or STDERR): fd 0's to 2's (`fd::init`).
+    /// The VMM's stdin (fd 0 at boot, `fd::init`) as request `request`
+    /// gives it: 0, all of it (a run's, or pid 1's); a served command's,
+    /// its request's (`serve.rs`).
+    Stdin {
+        request: u32,
+    },
+    /// A VMM output channel's end (STDOUT or STDERR): fd 1's and 2's.
     Stdio(u32),
     /// A pipe's end (pipe2's, or a named pipe's opened).
     Pipe(PipeEnd),
@@ -136,6 +142,7 @@ impl OpenFile {
     fn object_stat(&self) -> (u64, Stat, u32) {
         // A device's number is a terminal's alone.
         let (ino, mode, rdev) = match &self.target {
+            Target::Stdin { .. } => (u64::MAX - 1 - STDIN as u64, S_IFIFO | 0o600, 0),
             Target::Stdio(channel) => (u64::MAX - 1 - *channel as u64, S_IFIFO | 0o600, 0),
             // Its pipe's, which both its ends have, as Linux's.
             Target::Pipe(ends) => (ends.pipe().borrow().ino, S_IFIFO | 0o600, 0),
@@ -175,8 +182,8 @@ impl OpenFile {
             Target::Dir { .. } => return Err(EISDIR),
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input (nor, for stdin, a READ on STDIN journaled).
-            Target::Stdio(STDIN) | Target::Pipe(_) if out.is_empty() => return Ok(0),
-            Target::Stdio(STDIN) => return Ok(crate::serve::stdin_read(out)? as u64),
+            Target::Stdin { .. } | Target::Pipe(_) if out.is_empty() => return Ok(0),
+            Target::Stdin { request } => return Ok(crate::serve::stdin_read(*request, out)? as u64),
             Target::Stdio(_) => return Ok(0), // stdout's or stderr's, reopened to read
             Target::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
@@ -214,7 +221,7 @@ impl OpenFile {
         let (file, pos) = match &mut self.target {
             Target::File { inode, pos } => (&*inode, pos),
             // Dropped: stdin's reopened to write (/proc/self/fd/0).
-            Target::Stdio(STDIN) => return Ok((bytes.len() as u64, 0)),
+            Target::Stdin { .. } => return Ok((bytes.len() as u64, 0)),
             Target::Stdio(channel) => {
                 let stream = if *channel == STDOUT { Stream::Stdout } else { Stream::Stderr };
                 // A WRITE at a time, none after one that absorbed a fault:
@@ -370,6 +377,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         // write end's to read too, as Linux's), a terminal's its terminal;
         // a socket's, an eventfd's, or an epoll's doesn't, as Linux's.
         Body::Object(file) => Some(match &file.borrow().target {
+            Target::Stdin { request } => Target::Stdin { request: *request },
             Target::Stdio(c) => Target::Stdio(*c),
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),

@@ -146,6 +146,22 @@ fn orphans_are_reaped() {
     served.stop();
 }
 
+/// A job a command left holding its stdin reads none of a later
+/// command's: its reads end (each command's stdin is its request's). Its
+/// stdin goes to the job as fd 3: sh gives a background job /dev/null.
+#[test]
+fn a_left_job_reads_no_later_stdin() {
+    let served = Served::start("leftstdin");
+    let env = &served.env;
+    let wait = "(while [ ! -e /tmp/go ]; do sleep 0.05; done; cat <&3 > /tmp/x) &";
+    let leave = ["sh", "-c", &format!("exec 3<&0; head -c 5 > /dev/null; {wait}")];
+    assert_eq!(run_with(env, "", &leave, b"first"), 0);
+    let second = ["sh", "-c", "touch /tmp/go; sleep 0.5; cat"];
+    assert_eq!(streams(env, "", &second, b"second"), ("second".into(), String::new(), 0));
+    assert_eq!(run(env, "", &["cat", "/tmp/x"]), out("", 0));
+    served.stop();
+}
+
 /// The guest runs between commands: a job left in the background ticks
 /// in real time while no command runs (its sleeps waiting beside the wait
 /// for the next command), busy ones beside it (a loop, a pipeline) keep

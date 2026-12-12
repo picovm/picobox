@@ -87,7 +87,8 @@ pid 1 forks the image's command first, and no other command waits for
 it. The child finds its program down PATH as a shell does (a
 file with no `#!` that isn't a program runs under /bin/sh), its stdin
 the request's bytes read straight from the VM's stdin and ending where
-they do (none: /dev/null), in the directory asked for, with the
+they do (none: /dev/null; its fd 0 names its request, `Target::Stdin`,
+so a job an earlier command left holding its stdin reads only its end), in the directory asked for, with the
 environment the boot's and PWD (OLDPWD too after a directory), as the
 sh command server before it gave them (busybox's SHLVL aside). One
 that can't start ends as that shell's did, a line of ours on stderr: 2

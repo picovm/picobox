@@ -278,7 +278,7 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
         }
         // A terminal's is its /dev/pts/N (ttyname reads it).
         Target::Pty(end) if let Some(path) = end.path() => path,
-        Target::Stdio(_) | Target::Pipe(_) => nameless("pipe"),
+        Target::Stdin { .. } | Target::Stdio(_) | Target::Pipe(_) => nameless("pipe"),
         Target::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };
