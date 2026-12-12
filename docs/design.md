@@ -122,7 +122,9 @@ reaches it (a retried wait keeps its first deadline). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none it is a deadlock and the
-kernel panics.
+kernel panics. A thread that yields (`sched_yield`) while no other can run
+counts as waiting too: time jumps to the earliest timeout, so a thread
+spinning on `sched_yield` until a sleeper wakes doesn't spin forever.
 
 A process is a group of threads (its pid is its first thread's tid)
 sharing an address space and fd table. An address space has an id and a

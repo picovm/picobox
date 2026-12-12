@@ -2,6 +2,8 @@
 //! code; the parent reads until EOF (the child's end closes when it exits)
 //! and collects the code; a variable both write stays separate. Then many
 //! short-lived children: their memory must be freed, or the VM runs out.
+//! Last, a parent spinning on sched_yield must not keep a sleeping child
+//! from waking.
 
 #![no_std]
 #![no_main]
@@ -71,5 +73,22 @@ fn main() -> u64 {
         reaped += (unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) } > 0) as u32;
     }
     println!("reaped {reaped}");
+
+    // The child sleeps, then writes; the parent only yields until the byte
+    // arrives (the loop's bound turns a hang into a wrong answer).
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
+    let (r, w) = (fds[0] as u64, fds[1] as u64);
+    if unsafe { guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0) } == 0 {
+        let ten_ms = [0u64, 10_000_000];
+        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::write(w, b"x");
+        guest::exit(0);
+    }
+    let woke = (0..1_000_000).any(|_| {
+        syscall3(__NR_sched_yield, 0, 0, 0);
+        guest::read(r, &mut buf) == 1
+    });
+    println!("a yielding parent let the sleeper wake: {woke}");
+    unsafe { guest::syscall6(__NR_wait4, u64::MAX, 0, 0, 0, 0, 0) };
     0
 }
