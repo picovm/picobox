@@ -89,9 +89,42 @@ syscall trace is two or three of them (`running.md`). The guest numbers the conn
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 
-What each call's request and response hold is stated once, in `kernook-abi`'s
-module doc, beside the heads and constants both sides compile against:
-a table here was a second copy, which drifted. Why these calls: the
+### Every operation
+
+Each operation the guest can ask, one row each, is below: the one
+reference for the boundary (`kernook-abi` has the numbers and heads both
+sides compile against; `parse` decides which row a request is, and any
+request no row has, or with a field outside what its row allows, ends
+the VM with an error). A `-` is a field the operation doesn't read (the
+kernel sends 0). A response is a `Response` head, then the data given;
+its time is the host's only on a response that brings something from
+outside (a WAIT's, a RECV's that isn't -errno), 0 on the rest. A call on
+a channel the host doesn't know (a branch's copy's, one a replay dialed)
+is -ECONNRESET, but a HANGUP_CLOSE's 0. errnos are Linux's, and so are
+sockaddrs (sockaddr_in and sockaddr_in6, passed between the guest and
+the host's calls as they are). The VMM responds to output and RELEASE
+itself, and EXIT has no response; a `Host` responds to the rest.
+
+| op | Mode | channel | arg | flags | data | Response |
+|---|---|---|---|---|---|---|
+| DIAL (1) | stream | a free one, from `FIRST_DIALED`, the guest's choice | - | `DIAL_STREAM` (and any value no other DIAL row has) | the peer, a sockaddr_in or sockaddr_in6 | 0, the connect going on in the background (a DIAL again asks how it goes), or -errno, no channel then |
+| DIAL | datagram | a free one | - | `DIAL_DATAGRAM` | the family alone, a u16 | 0 (a UDP socket, each send naming where to), or -errno |
+| DIAL | ping | a free one | - | `DIAL_PING` | the family alone, a u16 | 0 (the family's ICMP datagram socket, Linux's ping socket), or -errno |
+| DIAL | again | a stream dialed | - | `DIAL_AGAIN` | the peer again | as Linux's repeated connect answers it: -EALREADY going on, 0 or -EISCONN done, or its error |
+| DIAL | listen | a free one | - | `DIAL_LISTEN` | a sockaddr_in at 127.0.0.1 | 0, the host listening at its port on the environment's `--addr`; -EACCES with no `--addr`, -EMFILE past `MAX_LISTENERS`, or bind's error (-EADDRINUSE: taken) |
+| SEND (2) | output | `STDOUT`, `STDERR`, or `LOG` | - | - | the bytes | their count, all taken (`Host::output`) |
+| SEND | dialed | a dialed one | the destination sockaddr's length (a datagram channel's; 0 for none), within the data | - | that sockaddr, then the bytes | how many the socket took, or -errno (-EAGAIN: none fit) |
+| RECV (3) | stdin | `STDIN` | the most to take, at most `MAX_RECV` | - | - | how many came (0: the end), then the bytes, with the time of `Source::now`; or -EAGAIN, none yet (a live environment's, for a WAIT on STDIN; `nook run -i` reads blocking); the host may stop the VM after it |
+| RECV | dialed | a stream or datagram one | the most to take, at most `MAX_RECV` | Linux's MSG_PEEK or 0 | - | how many came (0: the end), then the bytes, on a datagram channel after the sender in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet); never waits |
+| RECV | accept | a listening one | a free channel for the connection, at most `MAX_RECV` | - | - | that channel, then the peer in `SOCKADDR_IN6_SIZE` bytes; or -errno (-EAGAIN: none yet) |
+| WAIT (4) | - | - | the frames freed since the last give-back, less those taken again since | - | a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, STDIN), each once, one at least; events: POLL* and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown, has all it awaits at once with POLLERR and POLLHUP, and an unknown one `EDGE` and POLLNVAL too; none ready by the timeout, which the host may cut short (`Live::give_back`): the host wants memory back (RELEASE) |
+| HANGUP (5) | shutdown | a dialed one | - | Linux's SHUT_RD, SHUT_WR, or SHUT_RDWR | - | shutdown's 0 or -errno |
+| HANGUP | close | any | - | `HANGUP_CLOSE` | - | 0; the channel is gone |
+| RELEASE (6) | - | - | - | - | the addresses (u64s) of free whole 2 MiB pages (`HUGE_PAGE_SIZE`) | the data's length, all taken; the pages read as their old data or zero after, and those not whole pages of RAM are skipped |
+| EXIT (7) | code | - | - | the program's exit code (its low byte) | - | none: the VM is done |
+| EXIT | panic | - | - | `EXIT_PANIC`, the kernel having logged why | - | none: the VM is done, and `nook` exits 255 |
+
+Why these calls: the
 network is at the socket level (`design.md`), so DIAL, SEND, RECV, WAIT,
 and HANGUP are a host socket's connect, send, receive, poll, and
 shutdown or close, the kernel's sockets each one call from the host's;
@@ -107,9 +140,7 @@ guest gives memory back is the host's call (`Live::give_back`,
 and the host may cut it short, for the kernel, finding nothing ready
 before its timeout, to RELEASE.
 
-A call on a channel the host doesn't know (a branch's copy's, or one a
-replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
-0), and WAIT says it is ready, at once. The responses of all but output, RELEASE,
+The responses of all but output, RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
 records, one record each, whatever the call. A RECV of stdin is made
 when a read of stdin finds nothing the kernel read ahead; with nothing

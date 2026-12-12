@@ -5,7 +5,7 @@
 //! by path (kernook-vmm/fuzz).
 //!
 //! The network, at the socket level: the guest's dialed channels are host
-//! sockets here, which we use on its behalf (the calls: see kernook-abi).
+//! sockets here, which we use on its behalf (the calls: docs/vmm.md's table).
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
 //! programs see it. The kernel is ours and makes its calls right; the

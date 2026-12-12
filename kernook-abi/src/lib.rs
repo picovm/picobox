@@ -9,79 +9,9 @@
 //! the host's time, a u64) then the op's data. WAIT waits, for time to
 //! pass or for a channel (STDIN's input too), and so does a RECV of STDIN
 //! from a host that reads it blocking (`nook run -i`). All little-endian
-//! (`read_head` and `write_head` read and write the heads). Each call's
-//! layout, after the heads (`-` for none, unused fields 0):
-//!
-//! ```text
-//! DIAL     request  channel: a free one, >= FIRST_DIALED, the guest's
-//!                   choice; flags: DIAL_STREAM (TCP), DIAL_DATAGRAM
-//!                   (UDP), or DIAL_PING (ICMP or ICMPv6 datagrams,
-//!                   Linux's ping socket); data: a sockaddr, the peer (a
-//!                   datagram channel's: its family alone, a u16)
-//!          response result: 0 (a stream's connect goes on in the
-//!                   background), or -errno (no channel then); data: -
-//!          again    flags DIAL_AGAIN, on a stream dialed; data: the
-//!                   peer again; result: how its connect goes, as
-//!                   Linux's repeated connect answers it (-EALREADY going
-//!                   on, 0 or -EISCONN done, or its error)
-//!          listen   flags DIAL_LISTEN; data: a sockaddr on the host's
-//!                   loopback, which the host binds and listens on;
-//!                   result: 0, or -errno (-EADDRINUSE: taken)
-//! SEND     request  channel: STDOUT, STDERR, LOG, or a dialed one; arg:
-//!                   the destination sockaddr's length (a datagram
-//!                   channel's; 0 for none); data: that sockaddr, then
-//!                   the bytes
-//!          response result: how many the host took, or -errno (-EAGAIN:
-//!                   none fit); data: -
-//! RECV     request  channel: a dialed one, or STDIN; arg: the most to
-//!                   take; flags: Linux's MSG_PEEK or 0; data: -
-//!          response result: how many came (0: the end), or -errno
-//!                   (-EAGAIN: none yet); data: the bytes, and on a
-//!                   datagram channel, before them, the sender: a
-//!                   sockaddr_in or sockaddr_in6 in SOCKADDR_IN6_SIZE
-//!                   bytes (past a sockaddr_in's 16, left unwritten)
-//!                   A listening channel's accepts: arg the channel, a
-//!                   free one, for the connection; result: it, or -errno
-//!                   (-EAGAIN: none yet); data: the peer, a sockaddr in
-//!                   SOCKADDR_IN6_SIZE bytes
-//!                   A dialed channel's never waits; STDIN's is the guest
-//!                   asking for its next input, responded to at once by a
-//!                   live environment (-EAGAIN: none yet, for a WAIT to
-//!                   await) and read blocking by `nook run -i`; a host
-//!                   may stop the VM after it (a branch, a snapshot)
-//! WAIT     request  arg: the frames freed since the last give-back,
-//!                   less those taken again since; channel, flags: -;
-//!                   data: a timeout (u64 ns, FOREVER for none), then a
-//!                   (channel, events) pair of u32s for each dialed
-//!                   channel or STDIN awaited, each once, one at least
-//!                   (events: POLL*, and EDGE)
-//!          response result: the ns that passed; data: the ready list, a
-//!                   u32 of events for each pair asked, in its order (0:
-//!                   none yet); one with an error or hung up, or that the
-//!                   host doesn't know (a branch's copy's, a replay's),
-//!                   has all it awaits at once, with POLLERR and POLLHUP,
-//!                   and EDGE and POLLNVAL for one unknown: for its
-//!                   reader or writer to find; none ready before the
-//!                   timeout: the host wants memory back (RELEASE)
-//! HANGUP   request  channel; flags: Linux's SHUT_RD, SHUT_WR, or
-//!                   SHUT_RDWR, or HANGUP_CLOSE, after which the channel
-//!                   is gone; data: -
-//!          response result: 0 or -errno; data: -
-//! RELEASE  request  data: the addresses (u64s) of free whole 2 MiB pages
-//!                   (`HUGE_PAGE_SIZE`), which the host may take back
-//!                   (they read as their old data or zero after)
-//!          response result: the bytes taken; data: -
-//! EXIT     request  flags: the program's exit code, or EXIT_PANIC if
-//!                   the kernel panicked (after logging why); data: -
-//!          response none: the VM is done
-//! ```
-//!
-//! A call on a channel the host doesn't know is -ECONNRESET (but a
-//! HANGUP_CLOSE, 0). Output's and RELEASE's responses are how many bytes they took. Only responses
-//! that bring something from outside carry the host's time: a WAIT's, and
-//! a RECV's that isn't -errno; the rest, 0. errnos are
-//! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which go
-//! between the guest and the host's calls as they are).
+//! (`read_head` and `write_head` read and write the heads). What each
+//! call's fields and data mean, and its response, is docs/vmm.md's table
+//! of the calls, the one reference for them.
 //!
 //! Guest physical memory map:
 //!

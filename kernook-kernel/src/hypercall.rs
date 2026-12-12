@@ -54,7 +54,7 @@ fn end(how: u32) -> ! {
     }
 }
 
-/// A call (see kernook-abi): one VM exit. The result, and the response's
+/// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in HYPERCALL_BUF_ADDR until the next call; the wall clock catches up
 /// to the host's time the response brings.
 pub fn call(
