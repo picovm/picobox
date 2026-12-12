@@ -40,18 +40,6 @@ it.
 | `inet.rs` | sockets whose peer is outside, reached by connecting out through the VMM (`Inet`), and waiting for them | [network.md](network.md) |
 | `netdev.rs` | the guest's network devices as programs ask about them: the route-netlink socket's canned answers (`route`, the dumps in `data/`), and the device ioctls (`device_ioctl`) | [network.md](network.md) |
 
-The files are flat; a call into another file names it (`wait::wake`).
-Imports, across the kernel, the VMM, the abi, the image, and the CLI:
-a type is imported by name (`use crate::fs::Vnode`); a function
-is called through its module (`fs::lookup`), except a few small helpers
-(`would_block`, `copy_front`, `xorshift`), a crate root's own
-functions (abi's `read_head`), and the state
-accessors (`process()`, `current()`, `files()`, `mm()`), which come in
-by name; a glob brings a crate's constants, and its types with them
-(`use picobox_abi::*`); and an inline path (`crate::fs::Vnode` written
-in the code) only breaks a clash of two names. The code doesn't follow
-it everywhere.
-
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Errno`, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`).
@@ -152,59 +140,27 @@ field: boot makes its vnode and holds it for good, so its slot in
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`wait::Waits`: `channels`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the thread's tid (the pid), the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.candidates`), an `Unchecked` of its own, and as `Cell`s the soonest deadline, a thread's giving way, and the virtual time the slice began | boot; the slice's start at each look at the host channels (`poll_blocked`, which at a reschedule once 10 ms of virtual time passed since the last asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) and after each idle |
-| The waits (`WAIT`) | `wait.rs` | the waiters' lists, each an `Unchecked` of its own (a walk of them queues those it wakes, `sched::enqueue`), and as `Cell`s the wakes' count and the last wait's number | boot |
-| Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
-| Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
-| Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
-| flock's locks (`WHOLE_LOCKS`) | `fd.rs` | each lock's file (by inode number), open file (by its address), and kind | boot; a lock goes at its unlock, a conversion, or its open file's last close (`OpenFile`'s `Drop`) |
-| Absorbed faults (`ABSORBED`) | `uaccess.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
-| Frames and the kernel heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the untouched frames (`untouched`), RAM's size, the freed frames, each 2 MiB page's frames allocated and its freed frames' list (`huge_pages`, abi's `HUGE_PAGES`), each end's list of those pages (`lists`), each RAM frame's holders less one (`frames`, abi's `FRAMES`; the image's frames have none); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
-| The file tree (`FS`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an anon file's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); a cache, the last image directories made (`recent`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
-| `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
-| Pseudo-terminals | `pty.rs` | the next one's number | boot |
-| Sockets inside the guest | `socket.rs` | the sockets bound to a name (`NAMES`: a port, by family, type, and port, or an abstract name; a Unix one's path name holds it), the next ephemeral port | boot; a name's entry goes with its socket (`Drop`) |
-| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
-| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot (first, `repr(C)`: the trace's time column, which `picobox-host/src/trace.rs` reads at the symbol build.rs finds), the boot time, rdtsc's noise's generator; each process's alarm by pid (`Clock.alarms`, an `Unchecked`) and the earliest | boot; the clocks only move on; an alarm at its process's exit |
-| The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
-| The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
+| Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals, and waits; each process's ids, handlers, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, what exec resets; at exit, a zombie until waited for |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue, the soonest deadline, the slice's start | boot; the slice's start at each look at the host channels and after each idle |
+| The waits (`WAIT`) | `wait.rs` | the waiters' lists, the wakes' count | boot |
+| Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by its last holder |
+| Fd tables (`Files`) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
+| Record and flock locks (`LOCKS`, `WHOLE_LOCKS`) | `fd.rs` | each lock's file, owner, range, and kind | boot; a lock at its unlock or its owner's close |
+| Absorbed faults (`ABSORBED`) | `uaccess.rs` | the pages a syscall absorbed, the scratch frame | as each syscall returns, and as a process ends |
+| Frames and the kernel heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | the frames and their counts ([memory.md](memory.md)); the heap's free lists | boot |
+| The file tree (`FS`) | `fs.rs` | the image's metadata, the next inode number, the live image vnodes (`image_vnodes`) | boot; a vnode with its last holder unless it changed |
+| `/proc` and pseudo-terminals | `pseudo.rs`, `pty.rs` | /proc's inode numbers and names; the next pty's number | boot |
+| Sockets inside the guest | `socket.rs` | the bound names (`NAMES`), the next ephemeral port | boot; a name with its socket |
+| Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | each channel's readiness, the edges so far, stdin read ahead | a channel at its hangup |
+| Clocks (`CLOCK`) | `time.rs` | time since boot (first, `repr(C)`, which `picobox-host/src/trace.rs` reads), the boot time, each process's alarm | boot; an alarm at its process's exit |
+| The random generator (`RANDOM`) | `pseudo.rs` | its state | boot |
+| The hypercall's side (`CALLS`) | `hypercall.rs` | a POLL's pairs, whether it logs, what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 39
-blocks, by what they touch:
-
-- System registers and instructions, 11: `arch.rs` 7 (the boot setup of
-  GDT, TSS, IDT, and LSTAR in one; `wrmsr` and its two calls for FS and
-  GS, xsave, xrstor, `enter_user`'s jump), `main.rs`'s cr2 in
-  `handle_exception`, `paging.rs` 2 (cr3, invlpg in `flush`), and
-  `uaccess.rs`'s compiler barrier `fenced_record`.
-- The program's memory, 7: `uaccess.rs` 5 (slices, a struct's or an
-  iovec's read, a C string's words, the touch that faults a page in, all
-  in a range `check` passed: in the program's half, where a bad access is
-  absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
-- The hypercall port, 2 (`hypercall.rs`: the call area as `CallArea`, and the
-  port's `out`; the response's head is read by abi's safe `Response::read`).
-- The statics, 1: `Unchecked::get`.
-- Raw pointers and plain data, 18: guest memory through the direct map, 7
-  (`frame.rs`'s pages' records and frames' counts and `fs.rs`'s vnode table,
-  each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
-  page table; `hypercall.rs`'s boot block and `main.rs`'s image
-  metadata); a 2 MiB page's record's index, unchecked, 1 (`frame.rs`'s
-  `Frames::record`, on the paths that allocate and free every frame); the
-  heap's free lists, 2 (`heap.rs`), and the scratch page's allocation, 1
-  (`uaccess.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
-  structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `uaccess.rs`'s `write_struct`).
-
-Besides: `unsafe impl Sync for OneCpu` (`Unchecked` is `Sync` through the
-`OneCpu` it holds) and `GlobalAlloc for OneCpu<KernelHeap>`
-(its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
-faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
-(asm alone, typed as functions) and `_start`'s `no_mangle` and
-`link_section`.
+fails the lints. A comment is a claim, not a proof: nothing checks it.
 
 What nothing checks, stated plainly:
 
@@ -255,8 +211,7 @@ with a positive size), but those no program in use calls (`eventfd`:
 glibc and musl call `eventfd2`; `setrlimit`: they call `prlimit64`), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
-- a fixed answer, each beside its subject's calls (a list of known differences from Linux lists
-  them; among them the dispatch's one-liners, `getpriority`,
+- a fixed answer (among them the dispatch's one-liners, `getpriority`,
   `sched_getscheduler`): `uname`, `prlimit64` (and `getrlimit`),
   `sysinfo` with the RAM and what is free, `getrusage` with nothing
   counted, `prctl`'s settings accepted (EINVAL for an option not there),
@@ -271,7 +226,7 @@ or else:
   `removexattr` (which `shutil.copy2` never calls), as on a file system
   without extended attributes.
 
-A bad pointer is `EFAULT` (below; when it fails differs from Linux): Rust's standard library
+A bad pointer is `EFAULT` (below): Rust's standard library
 probes `statx` and `fstatat` with a NULL path, Chromium checks its
 protected memory is read-only by asking `prlimit64` for a limit into it,
 and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
@@ -285,30 +240,9 @@ What a program asks for that isn't there fails as Linux would fail it
 ignored; either way it is logged once (`hypercall::missing`), so a run's console
 says what to add next. The line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
-it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
-(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`), and `rseq` and `set_robust_list`, which glibc does without (`ENOSYS`); a path
-under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
-`arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); `preadv2` and `pwritev2` with flags or at the file's position, offset -1 (`ENOSYS`); a `prctl` option, `fcntl`
-command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); an
-`ioctl` request of none of fd.rs's on an fd not a terminal or socket
-(`ENOTTY`: isatty's `TCGETS` of a pipe too, which Linux refuses
-alike); a
-`futex` op but for wait and wake (`ENOSYS`); `mknod` but of a FIFO
-(`EPERM`); a thread (`CLONE_THREAD`)
-without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`
-for a new process, a namespace's `CLONE_NEW*`, and `CLONE_PIDFD`
-(`EINVAL`); a child's exit signal but SIGCHLD (SIGCHLD sent); `clone3`'s `set_tid`, a flag past 32 bits
-but `CLONE_CLEAR_SIGHAND` (`CLONE_INTO_CGROUP`), and a struct of any
-size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
-(ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
-counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
-(`EINVAL`); `mremap`'s flags but `MREMAP_MAYMOVE` (`EINVAL`); a socket's
-`SO_RCVTIMEO` and `SO_SNDTIMEO` (kept, no timeout taken), and its other options
-but those harmless to leave (kept, not taken: [network.md](network.md)); a socket of a
-family, type, or
-protocol not there (`EAFNOSUPPORT`; netlink's other protocols and types
-`EPROTONOSUPPORT`: [network.md](network.md)). What is approximated on
-purpose, without a log, is a known difference from Linux. The kernel writes its console only
+it (`missing!(EINVAL, ...)` logs and gives the errno), and each `missing!`
+in the code is one case; where nothing fails, a note says how the
+behavior differs (`(ignored)`, `(shares them)`). The kernel writes its console only
 when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
 for `pbox run --console` and the tests; otherwise
 `log!` and `missing` do nothing, not even format their message. The console
@@ -319,7 +253,7 @@ with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
 reads the line from guest memory (`picobox-host/src/trace.rs`, [vmm.md](vmm.md)), so the
-kernel runs and allocates the same traced or not ([debugging.md](debugging.md)).
+kernel runs and allocates the same traced or not ([running.md](running.md)).
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
@@ -346,7 +280,7 @@ and the frame is zeroed (`uaccess::put_back`); as it returns, the syscall
 fails, `EFAULT`, however many pages
 it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
-mapped (a known difference from Linux). An absorbed page is tolerated within one bounded
+mapped. An absorbed page is tolerated within one bounded
 copy, never iterated over: a syscall that copies from or to the program
 in a loop over a length the program chose checks `uaccess::has_absorbed` a page
 (or a chunk) at a time and stops at the first absorbed fault, or a huge
@@ -360,8 +294,8 @@ A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
 absorbed (a signal mask, an action, an address, clone3's arguments, a
 sockaddr, exec's argv, a path cut short), and a file's write, its page
-holding zeros from the first bad byte, stops there; the rest may have acted before it fails
-(a known difference from Linux). A fault in the kernel outside a syscall, or at a kernel
+holding zeros from the first bad byte, stops there; the rest may have acted before it fails,
+where Linux's fails first. A fault in the kernel outside a syscall, or at a kernel
 address, is a kernel bug, and panics, but for the accesses below that
 absorb their own. A signal frame the program's stack
 has no room for (`signal.rs`), or a `rt_sigreturn` from one that can't

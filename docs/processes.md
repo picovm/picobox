@@ -8,45 +8,24 @@ threads of its own, and only one stack.
 
 ## Processes and threads (`task.rs`, `wait.rs`, `sched.rs`, `arch.rs`)
 
-One vCPU and cooperative scheduling: a thread runs until a syscall blocks
-or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
-with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
-it rewinds the program's instruction pointer to its `syscall` instruction
-and marks the thread waiting; when the thread runs again, it simply
+A thread runs until a syscall blocks or it exits. A blocking syscall (a
+read of an empty pipe, `wait4`, `poll` with nothing ready, a futex wait,
+a sleep) rewinds the program's instruction pointer to its `syscall`
+instruction and marks the thread waiting; when the thread runs again, it
 retries (a futex wait that a wake ends, and a vfork parent, take the
-wake as their answer, 0 or the tid clone made, without looking again; a
-wait past its deadline retries once more without waiting: a futex wait
-returns ETIMEDOUT before it reads its word, a poll reports what is ready
-by then, and select empties its sets). So there are no kernel threads and one kernel stack
-serves all. Which waiting threads are worth retrying comes from what
-they wait on: a syscall's try names the keys (`wait::Key`) of what it
-looks at (`wait::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
-eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
-key from the channel awaited, `wait::await_channel` onto
-`Thread.waits.channels`, one record of it) (a
-file's readiness names its keys whatever it finds: [kernel.md](kernel.md),
-[files.md](files.md)). An anon file's key is its number (`fs::new_ino`), not
-its address: a waiter on an anon file another thread closed (its wait still
-live) would otherwise be woken by a new anon file the heap put in its place
-(`reused` in the syscalls tier), and which anon files share a place depends
-on the heap's layout. If it blocks, `after_syscall` puts the thread in each key's
-list of 256, by a hash of the key (`Waiters.waiters`), under a number for
-this wait (`Thread.wait_id`). A change of the anon file wakes its key
-(`wait::wake`: a pipe or an eventfd written, a pipe read where a
-writer may lack room, a pipe's end closed, a socket ready, an epoll's
-set changed), which walks the one list and wakes the waiters on that
-key, each then out of the list. Nothing is removed otherwise: as the
-thread goes back to the program, its waits are forgotten
-(`Thread::reset_waits`, with the awaited host channels), and an entry
-is stale once its thread waits no more (its `Run` not `Waiting`) or
-waits again under a new number, dropped at its list's next
-walk, or when a push would grow the list (the number is 32 bits, so a
-`Thread` fits 1,216 bytes: after a wrap an older entry may look live,
-which costs at most a retry of another wait, as a wake takes only a
-thread whose wait looks at its key now, `Thread::is_waiting_on`); so a syscall that never
-waits (a stat, a getdents) pays nothing for the lists at its end.
-Nothing wakes every thread: each wait is woken by its own event, and
-one that names no key only by its deadline or a signal:
+wake as their answer without looking again; a wait past its deadline
+retries once more without waiting). A syscall's try names the keys
+(`wait::Key`) of what it looks at (`wait::wait_on`): a pipe's side, an
+eventfd, the epoll an `epoll_wait` waits in, a host channel
+(`wait::await_channel`). A file's readiness names its keys whatever it
+finds ([kernel.md](kernel.md)). If it blocks, the thread goes on each
+key's list, and a change wakes its key (`wait::wake`), which wakes that
+key's waiters alone. As the thread goes back to the program its waits
+are forgotten, so a syscall that never waits pays nothing for the
+lists. An anon file's key is its number (`fs::new_ino`), not its
+address, which the heap may reuse for another. Nothing wakes every
+thread: each wait is woken by its own event, and one that names no key
+only by its deadline or a signal:
 
 | Wait | What ends it |
 |---|---|
@@ -89,19 +68,7 @@ lets a little time pass and goes on: 1 ms (`sched::YIELD_WAIT`, or less,
 to the earliest timeout or alarm), so a thread spinning on `sched_yield`
 until a sleeper wakes reaches its time; if a thread waits on the network,
 the yielder waits for its sockets that long, as a spinner on Linux lets
-the network's answers come in real time. Jumping to the earliest timeout
-instead made stress-ng's link stressor, which yields in its loop, one
-bogo-op under its one-day alarm (`yields.rs`: about 2,000 yields under a
-2 s alarm). Looking without
-waiting and then jumping timed out reads whose bytes were real
-milliseconds away (a resolver's 5 s poll beside uv's spinning threads,
-filter-js-from-html's lookup); waiting out the whole timeout would stall
-a yielder that has work. Its cost: a thread yielding often as the only
-one runnable, beside another waiting on a slow host socket, pays up to
-1 ms of real time a yield (about 1,000 yields a second at most); if a
-task shows it, the bound drops, or a
-yield waits only when its last look found nothing. (A thread woken by a ready socket runs: it is
-not yielding, though no other thread can run.)
+the network's answers come in real time.
 
 A process (`Process`) is what its threads share, as Linux's
 signal_struct and sighand are with the mm and files its tasks point to:
@@ -200,85 +167,56 @@ A thread that computes without syscalls keeps the CPU, the others
 waiting until it makes one (a Python thread spinning while its GIL's
 waiter sleeps on a timed futex: pytest's capture test): nothing stops a
 program between its calls (`spinner.rs`), so a timer in the guest never
-fires around such a loop either (a known difference from Linux).
+fires around such a loop either.
 
 `fork` creates a process with a copy of the memory; `vfork` and
-`posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
-writes (glibc's report of a failed exec) reach the parent, which waits
-(`CLONE_VFORK`) until the thread clone made execs or exits (the
-child's first thread, even while its other threads live on, or with
-`CLONE_THREAD` the new thread), or the child's process ends, from any
-of its threads: it never waits for good; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
-`clone3` is `clone` with its arguments in a struct (glibc's
-`pthread_create` and `posix_spawn` call it first), its stack a range,
-and one flag more: `CLONE_CLEAR_SIGHAND`, posix_spawn's, gives the child
-the handlers exec would leave (`signal::for_new_process`); its `set_tid`,
-`CLONE_INTO_CGROUP`, and a struct but of glibc's size (88 bytes: Linux
-takes an older one too) are `EINVAL`, logged as missing, and so are a
-namespace (`CLONE_NEW*`) and a pidfd (`CLONE_PIDFD`); `CLONE_CLEAR_SIGHAND`
-for a thread is ignored, where Linux's is `EINVAL`. A child's exit sends SIGCHLD
-whatever exit signal it asked for (clone's low byte, clone3's
-`exit_signal`; another is logged as missing); clone's flags are 32 bits,
-as Linux's. A tid is the next of a count from 2 that wraps at 4,194,304
-(Linux's PID_MAX_LIMIT, what /proc/sys/kernel/pid_max says) back to 300,
-past each number a live thread, a process (a zombie too), or a group
-holds (`process::new_tid`).
-`CLONE_SETTLS` (a base past the program's half `EPERM`, as for
-`arch_prctl`), `CLONE_PARENT_SETTID`, and `CLONE_PARENT` (the child
-its caller's sibling; `EINVAL` for pid 1, which has no parent) are as
-Linux's;
-`CLONE_CHILD_SETTID`'s tid is written when the child first runs, so it
-lands in the child's memory. A futex is its address in its process,
-unless it is in a shared mapping and not `FUTEX_PRIVATE_FLAG`: then its
-physical address (`mm::shared_phys`), so a wake in one process reaches a
-waiter in another, as Linux keys it by its page (glibc's process-shared
-semaphores, which Python's multiprocessing locks are, in `/dev/shm`);
-its word is read first, faulting its page in, as Linux's key finds it,
-so a waker that never touched the page still has its frame
-(`futexshared.rs`). A
-`FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET` bitset is taken as
-match-any, which glibc passes; any other is logged as missing.
-`FUTEX_WAKE_OP` (VLC's GUI) is Linux's: it wakes on the first word,
-applies its op to the second, and wakes there too if the second's old
-value passes its test (a misaligned word is taken: a known difference from Linux). A
-thread's exit zeroes and wakes its `CLONE_CHILD_CLEARTID` word
-(pthread_join), and the last thread's exit ends the process;
-`exit_group` ends them all. `execve` replaces the program after checking
-it can (errors leave the old one; `exec.rs`), then ends the other
-threads (a thread other than the first that execs takes the pid as its
-tid), closes fds marked close-on-exec, and starts with the initial FPU
-state and no TLS pointer (the process's part, `task::begin_new_exec`). An
-exited process stays a zombie for `wait4` (a pid, any child for -1, a
-child in the caller's group for 0 or in group g for -g, and `WNOHANG`) or `waitid` (`P_PID` or `P_ALL`, and
-`WNOWAIT`, which leaves it there: asyncio's child watcher waits so before
-it reaps), but when its parent ignores SIGCHLD (`SIG_IGN`, or
-`SA_NOCLDWAIT`): then it is reaped at exit, as Linux does, so a daemon
-that forks per request and never waits keeps no zombies, and a `wait4`
-waits for the children left, then gives `ECHILD`. Its children go to
-pid 1, and pid 1 is sent SIGCHLD for each that has ended already (reaped
-then if pid 1 ignores SIGCHLD), as on Linux:
-dumb-init reaps only on the SIGCHLD it waits for. When
-pid 1 exits, the VM does, as a container does with its main process:
-with its exit code, or 128 + the signal that killed it, as a shell
-reports it (`end_process`). pid 1 is Picobox's init first (`picobox-init`,
-[environments.md](environments.md)), booted from `/pbox-init`: under `pbox run` it execs
-the program in its place; in a live environment it stays, ending only
-at CONTROL's end (the environment's stop, the VM exiting 0; no signal
-ends it, `signal::is_killed_by_default`), the image's command and each command its
-children, and it reaps whatever ends (orphans too) on each SIGCHLD. `setsid` returns the pid (there is one session; a group's leader
-calls it too, where Linux's is `EPERM`), and process
-groups are kept per process (`setpgid`, `getpgid`, `getpgrp`; `getpgid`
-of a thread's tid is missing, `ESRCH`, as no traced program asks it; a fork's
-child is in its parent's; `setsid` makes a process its own group), which
-`kill` sends to (0: the caller's; -g: group g; -1, every process, is
-logged as missing); `getsid` gives the group. Every process has nice 0
-(`getpriority` 20), and `setpriority` changes nothing: sudo's PAM
-session (`pam_limits`) fails without the three. Every thread is
-`SCHED_NORMAL` at priority 0, and `sched_setscheduler` changes nothing
-(ZeroMQ's threads read their policy and set it back). `ptrace(PTRACE_TRACEME)`
-succeeds, there being no tracer (an anti-debugging check asks so);
-tracing another process is `EPERM`, logged as missing (Wine's server
-reads and writes a child's memory so).
+`posix_spawn` (`CLONE_VM`) one sharing it, so the child's writes
+(glibc's report of a failed exec) reach the parent, which waits
+(`CLONE_VFORK`) until the thread clone made execs or exits, or the
+child's process ends; `clone` with `CLONE_VM | CLONE_THREAD` creates a
+thread. `clone3` is `clone` with its arguments in a struct (glibc calls
+it first), and one flag more, `CLONE_CLEAR_SIGHAND` (posix_spawn's,
+ignored for a thread, where Linux's is `EINVAL`). A namespace, a pidfd,
+`set_tid`, `CLONE_INTO_CGROUP`, and a struct of other than glibc's 88
+bytes are `EINVAL`, logged as missing. A child's exit sends SIGCHLD
+whatever exit signal it asked for. A tid is the next of a count from 2
+that wraps at 4,194,304 (/proc/sys/kernel/pid_max) back to 300, past
+each number in use (`task::new_tid`). `CLONE_CHILD_SETTID`'s tid is
+written when the child first runs, so it lands in the child's memory.
+
+A futex is its address in its process, unless it is in a shared mapping
+and not `FUTEX_PRIVATE_FLAG`: then its physical address
+(`mm::shared_phys`), so a wake in one process reaches a waiter in
+another (glibc's process-shared semaphores, which Python's
+multiprocessing locks are). A bitset is taken as match-any, which glibc
+passes; `FUTEX_WAKE_OP` is Linux's (a misaligned word is taken, where
+Linux's is `EINVAL`). A thread's exit zeroes and wakes its
+`CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
+ends the process; `exit_group` ends them all. `execve` replaces the
+program after checking it can (errors leave the old one; `exec.rs`),
+then ends the other threads (one other than the first that execs takes
+the pid as its tid), closes fds marked close-on-exec, and starts with
+the initial FPU state and no TLS pointer (`task::begin_new_exec`).
+
+An exited process stays a zombie for `wait4` or `waitid` (`P_PID` or
+`P_ALL`, and `WNOWAIT`), but when its parent ignores SIGCHLD (`SIG_IGN`,
+or `SA_NOCLDWAIT`): then it is reaped at exit. Its children go to pid 1,
+which is sent SIGCHLD for each that has ended already (dumb-init reaps
+only on the SIGCHLD it waits for). When pid 1 exits, the VM does, as a
+container does with its main process: with its exit code, or 128 + the
+signal that killed it. pid 1 is Picobox's init first (`picobox-init`,
+[environments.md](environments.md)): under `pbox run` it execs the
+program in its place; in a live environment it stays until CONTROL's
+end (no signal ends it, `signal::is_killed_by_default`), and reaps
+whatever ends on each SIGCHLD. There is one session: `setsid` returns
+the pid (a group's leader may call it too, where Linux's is `EPERM`).
+Process groups are kept per process (`setpgid`, `getpgid`, `getpgrp`),
+which `kill` sends to (-1, every process, is logged as missing). Every
+process has nice 0 and every thread `SCHED_NORMAL` at priority 0;
+`setpriority` and `sched_setscheduler` change nothing (sudo's PAM
+session and ZeroMQ's threads set them). `ptrace(PTRACE_TRACEME)`
+succeeds, there being no tracer; tracing another process is `EPERM`,
+logged as missing.
 
 Whom a process acts as (`task.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
@@ -316,7 +254,7 @@ thread names its sender, its pid and real uid, kept with it pending
 (`ProcessSignals.thread_from`): `SI_TKILL` for tkill's and tgkill's
 (glibc's SIGCANCEL handler acts only on `SI_TKILL` from its own process,
 so pthread_cancel needs it: VLC's quit); kill's is `SI_USER` with no
-sender (a known difference from Linux). A thread's own pending signals' senders are its
+sender, where Linux's names it. A thread's own pending signals' senders are its
 process's, keeping `Thread` small, so
 one signal pending on two threads from two senders shows the last. The
 kernel's own (an alarm's, SIGPIPE) have `SI_USER` and no sender. A signal sent to the
@@ -381,8 +319,7 @@ SIGTRAP with `SI_KERNEL`, after the instruction; a stack fault (a stack pointer 
 canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE;
 an x87 or SSE exception the program unmasked (`feenableexcept`, or an
 MXCSR a sigreturn restores) SIGFPE with `FPE_FLTUNK` ("unknown", where
-Linux's code names the first unmasked flag: a deliberate difference,
-a known difference from Linux), at the faulting instruction (SSE) or the next x87 one; a step with the
+Linux's code names the first unmasked flag), at the faulting instruction (SSE) or the next x87 one; a step with the
 trap flag set (by `popf`, or a frame `rt_sigreturn` restores) SIGTRAP,
 `TRAP_TRACE`; an undefined instruction (`ud2`, a compiler's
 `__builtin_trap`) SIGILL, `ILL_ILLOPN`, logged with `hypercall::missing`, as
@@ -433,19 +370,12 @@ a timeout restart; a futex wait with one and a wait through
 `wait::wait_until` (a sleep, a poll, `select`, `epoll_wait`,
 `rt_sigtimedwait`, `pause` and `rt_sigsuspend`) don't, as Linux's -ERESTARTNOHAND and
 -ERESTART_RESTARTBLOCK, and would wait on, or start their timeout
-again, otherwise. Timers:
-`setitimer`'s and `alarm`'s real-time timer is a deadline in virtual
-time per process, firing once (an interval is logged as missing;
-the deadlines are time.rs's, by pid (`time::set_alarm`, which never
-asks for the process: its callers pass the pid), and `sched::fire_alarms`
-sends SIGALRM for those due (`time::take_due`), in the order they were
-set; the earliest is
-kept (`time::next_alarm`), found again when one is set, fires, or its
-process exits; the scheduler jumps time
-to it when every thread waits; one too far off to come, past
-`time::deadline`'s `NEVER`, is none, as a wait's timeout is), and
-`pause` waits for a signal
-(`rt_sigsuspend` with the mask it has); the timers of CPU time
+again, otherwise.
+
+Timers: `setitimer`'s and `alarm`'s real-time timer is a deadline in
+virtual time per process, firing once (an interval is logged as
+missing), SIGALRM sent when it is due; the scheduler jumps time to it
+when every thread waits ([time.md](time.md)). The timers of CPU time
 (`ITIMER_VIRTUAL`, `ITIMER_PROF`) are `EINVAL`, CPU time not being
-counted; `getitimer` and `timer_create` aren't there. A sleep a signal
-interrupts doesn't say how much was left.
+counted; `getitimer` and `timer_create` aren't there. `pause` waits for
+a signal. A sleep a signal interrupts doesn't say how much was left.

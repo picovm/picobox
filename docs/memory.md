@@ -29,51 +29,30 @@ sparsely, and its heap, below), RAM's top 2 MiB, where programs' frames
 start, and its first 2 MiB, where files' frames start, are 4 KiB pages
 (an idle shell's few hundred KB, or the 24 KB of .pyc files a python
 start writes, would take a whole 2 MiB page); the rest of RAM, the
-files' past their first 2 MiB among it, is 2 MiB pages. The cost: the first
-2 MiB of files take 4 KiB at a time, an EPT fault each, where one
-page's fault was all of them. The 2 MiB pages make memory-heavy
-programs faster, for some more host memory per VM. The
+files' past their first 2 MiB among it, is 2 MiB pages. The 2 MiB pages
+make memory-heavy programs faster, for some more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
 which Linux places on a 2 MiB boundary. The 4 KiB parts
 are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
-so a host whose THP mode is "always" keeps them off 2 MiB pages too. In a
-process with several VMs (the tests, a harness), RAM's top and the head of the VM
-placed just above, of like flags, may merge into one mapping, which
-smaps counts whole: what measures a VM's memory by smaps
-(tests/features/resident.rs) runs with one VM in the process.
+so a host whose THP mode is "always" keeps them off 2 MiB pages too.
 
 The first GiB is the kernel's, laid out by the table in picobox-abi's
-[memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose
-order a const assert checks), the one source
-of truth for it. In its first 2 MiB: the
-kernel's stack (all the room below the kernel down to the second page,
-which `_start` in the kernel's arch.rs takes: an overflow runs into page 0, which holds nothing, then
-past the kernel's mapping, a fault that ends the VM, not the boot page
-tables below the stack), the
-kernel's 512 KiB slot (`KERNEL_SLOT`, the boot page tables, `BOOT_PAGE_TABLES`, among its file's pages), and the 512 KiB call area
-(`HYPERCALL_AREA`: `CallArea`, which holds the boot block at boot). The
-host checks the kernel fits its slot as it builds (an assert on
-`KERNEL`; an unoptimized kernel would outgrow it, so debug builds
-compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
-frames, one after another, each from a page of its own (so none shares
-one) with room for the limits (RAM 63 GiB, which the host checks
-before a boot with the image's layers, 128 GiB, and its metadata, 1 GiB,
-the room the address space has for them, `picobox_host::boot`; and 4
-million inodes, which an
-image is refused past as it is imported, picobox-image's `write_meta`): the counts
-of frames allocated of RAM's 2 MiB pages at 2 MiB (`HUGE_PAGES`, a record
-of 8 bytes a page: the count, which the host reads, and the head of
-the page's freed frames and its place on its list of pages, the
-kernel's alone; one record, as allocating and freeing a frame use both),
-each frame's reference count less one (`FRAMES`, through which each
-page's freed frames are linked), and a
+[memory.rs](../picobox-abi/src/memory.rs), the one source of truth for
+it. In its first 2 MiB: the kernel's stack, the kernel's slot
+(`KERNEL_SLOT`, the boot page tables among it), and the call area
+(`HYPERCALL_AREA`). From 2 MiB, the kernel's tables, each with room for
+its limit (RAM 63 GiB; 4 million inodes, past which an image is refused
+as it is imported): each 2 MiB page's count of frames allocated
+(`HUGE_PAGES`), each frame's reference count less one (`FRAMES`), and a
 pointer to the vnode of each image inode while one lives
-(`IMAGE_VNODES`, ending at 97.25 MiB). Then
-the kernel heap, to RAM's start (`HEAP`):
-the two pieces that grow are at the ends, the stack down toward page 0
-and the heap up toward RAM.
+(`IMAGE_VNODES`). They are reached through the direct map and left as
+the host zeroed them, so boot writes none of them and the host backs
+only what they fill. Then the kernel heap, to RAM's start (`HEAP`). The
+two pieces that grow are at the ends: the stack down toward page 0 (an
+overflow runs into it and past the kernel's mapping, a fault that ends
+the VM) and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages grow up from its bottom; programs' pages
 and their page tables (every page table: the kernel's half is the
@@ -88,54 +67,20 @@ have an end of their own because the files a step writes outlive the
 programs that wrote them: among the programs' freed pages they would
 keep 2 MiB pages from going back. The cost is a slightly higher peak,
 as two ends touch more 2 MiB pages before either's freed frames are
-reused. Freed frames
-are listed by their 2 MiB page, each page's reused last freed first
-(linked through the reference counts, which a freed frame doesn't use:
-each freed frame's holds the next's place in the page, so the lists take
-no room of their own and never run out of it; not through the freed
-frames themselves, which give-back zeroes). Each end has a list of the
-pages with a frame listed, doubly linked and circular through a record
-of its own (so a page leaves it by its neighbours alone; in `Frames`,
-not past RAM's pages' records, where it would back a host page of its
-own): those with frames allocated first, then those with none, which the
-host may have taken back. An end allocates from its list's first page, so a
-frame comes from a page already backed while there is one (a branch's
-copy, whose give-back took back the pages its original's last step
-freed, then backs no new 2 MiB page for its first command:
-`a_copys_first_frames_are_from_pages_it_holds`). A page moves only as
-it changes class, never a frame at a time: it joins its list with its
-first frame listed (first, or last with none allocated), goes last as its
-count of frames allocated falls to 0, and leaves as its last listed frame
-is allocated. One with none allocated that an end allocates from stays first, as
-every page after it has none allocated too. A freed frame's page goes on
-its end's list (one compare, with the lowest frame allocated from the
-top); a page partly untouched joins one only once a frame of it
-is freed. An end takes the other's freed frames only once the two ends
-meet. The kernel heap holds the file tree (but not
-files' data, which is in frames). It is the first GiB's last piece
-(`HEAP`, from past the tables to RAM's start, 926 MiB), reached
-through the direct map, so nothing is mapped for it, and
-outside RAM, so `-m` doesn't bound it: RAM is programs' and files'.
-Every allocation comes from a free list for its size class (powers of
-two from 16 bytes), so its cost doesn't depend on the order of earlier
-ones, as first fit's would. With none
-free, one of up to 4 KiB is cut from a page of its class's own, one
-block at a time (threading a whole page into the list at once would cost
-startup more guest instructions); a larger one is whole pages,
-aligned to its size. Both come from one bump pointer up the room
-(`KernelHeap.top`): a freed block stays on its class's list, never
-given back (not fixed), and the room used up ends the run, as RAM used
-up does (`frame::out_of_memory`). The host backs all of the heap a 4 KiB page at a time, as it is
-touched, so the heap holds only the pages it touched (an alignment's
-gap costs room, not host memory). The heap's high-water mark (its room
-handed out at the end) is tens of KB for an idle shell and up to a few
-MB for heavy commands; a 4 KiB page's first touch costs an EPT fault,
-about 3 µs, where a 2 MiB page's costs about 350 µs (the host zeroing
-it) and holds the whole page for as long as the environment lives.
-And no 2 MiB page of
-RAM holds a heap page, so files deleted leave theirs whole to give
-back: the heap's frames, never freed, would keep the 2 MiB pages they
-were in. /proc/meminfo's `Slab` is the room handed out,
+reused. Freed frames are listed by their 2 MiB page, linked through the
+reference counts a freed frame doesn't use (so the lists take no room of
+their own), and an end allocates from a page already backed while there
+is one, so its freed 2 MiB pages stay whole to give back
+(`a_copys_first_frames_are_from_pages_it_holds`). An end takes the
+other's freed frames only once the two ends meet. The kernel heap holds
+the file tree (but not files' data, which is in frames). It is outside
+RAM, so `-m` doesn't bound it: RAM is programs' and files'. Every
+allocation comes from a free list for its size class (powers of two
+from 16 bytes); a freed block stays on its class's list, never given
+back, and the room used up ends the run, as RAM used up does
+(`frame::out_of_memory`). The host backs the heap a 4 KiB page at a
+time, as it is touched, and no 2 MiB page of RAM holds a heap page, so
+files deleted leave theirs whole to give back. /proc/meminfo's `Slab` is the room handed out,
 which the tests that catch the heap keeping what it frees subtract
 from `MemFree` (sysinfo's free RAM doesn't count the heap). The
 scratch frame an absorbed fault maps is a page of the heap's.
@@ -149,20 +94,6 @@ of a hole, which may add the file's page to its map), take their memory from wha
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. An allocation on one shows as more
 guest instructions.
-
-The counts (and so the free lists) are outside the heap, at fixed
-places with room for their limits; they are reached through
-the direct map, so boot maps nothing for them. Each has room for
-its limit at a fixed base (8 bytes for each 2 MiB page of RAM, its count and its freed frames'
-list; 4, a reference count less one, for each of RAM's frames, by its
-place past RAM's start, `frame::refs`, a freed frame's the next freed
-one's place in its page: 252 KiB and 63 MiB at RAM's most), and the
-host backs only what they fill; the freed frames' lists take no room of their own, so
-nothing grows when a process frees GBs at once (a doubling would need a
-new buffer while the old is held). The vnode table (`fs::Fs.image_vnodes`) is outside too: 8
-bytes (`IMAGE_VNODES_BYTES`) for each of the metadata's inodes. Left as the
-host zeroed it, every slot reads empty, and only pages of slots a vnode
-was made in are backed, so boot writes none of it.
 
 When RAM is all used, a program's page fault from user mode that can't
 get a frame (an anonymous page, a copy-on-write copy, a private
@@ -198,15 +129,11 @@ host can drop and reread (no swap needed, and a read takes no guest
 frames); files a run writes are anonymous host memory, like tmpfs, so
 past the host's RAM they need the host's swap or zswap.
 
-RAM's size costs nothing measurable until it is used: a start, an idle
-environment's resident memory, a snapshot, a branch, and a checkpoint
-are the same at 2 and 16 GiB, in wall time and in guest and host kernel
-instructions. What grows with `-m` is
-virtual only: the part of the kernel's tables RAM's frames fill (4 bytes
-a frame and 8 a 2 MiB page, 16 MiB at 16 GiB, backed as filled).
-What a larger `-m` does cost is the limit: past the host's memory over
-the environments running at once, the host's OOM killer, not the
-guest's, ends a run that grows.
+RAM's size costs nothing until it is used: what grows with `-m` is
+virtual only, the part of the kernel's tables RAM's frames fill. What a
+larger `-m` does cost is the limit: past the host's memory over the
+environments running at once, the host's OOM killer, not the guest's,
+ends a run that grows.
 
 Untouched frames need no zeroing, and each end's freed ones are reused
 first, so the same run gets the same addresses. They carry a reference count,
@@ -217,19 +144,11 @@ times, which would wrap a 16-bit count and free the page while mapped.
 ## The image's frames
 
 The image sits in physical memory at fixed bases, whatever RAM's size
-([vmm.md](vmm.md)): its metadata at `META` (64 GiB, past RAM's most), its layers
-at `LAYERS` (65 GiB, past the metadata's most), so a file's first page is `LAYERS` plus its page number;
-each layer from a 2 MiB boundary (the VMM maps each file
-private and read-only, so its pages stay shared with other VMs in the
-host's page cache, and a write to one ends the run: [vmm.md](vmm.md)). The
-boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
-pieces of every layer whole, and KVM then map them 2 MiB at a time, with
-far fewer EPT faults. They cost host
-memory and address space: a 2 MiB piece of the page cache holds the
-parts of the layer nobody read too (shared by every VM that maps the
-layer, and evictable as any clean page cache); and the gaps between
-files (under 2 MiB a file) are guest address space the host never backs,
-reserved `PROT_NONE`, so a guest's access there ends its VM ([vmm.md](vmm.md)). The kernel never writes them ([files.md](files.md)'s I1):
+([vmm.md](vmm.md)): its metadata at `META`, its layers at `LAYERS`, so a
+file's first page is `LAYERS` plus its page number; each layer from a
+2 MiB boundary, so the host can map its page cache 2 MiB at a time. The
+VMM maps them read-only, and a write to one ends the run. The kernel
+never writes them ([files.md](files.md)'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
@@ -295,14 +214,8 @@ command's own wait under a second never gives back; one longer (a
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it; a
 page given back whole costs one.
-But RAM's top 2 MiB, which 4 KiB host pages back (`Memory::new`), at
-the idle wait's give-back goes back a frame at a time too
-(`Memory::give_back_top`): its freed frames are its own free list, from
-its record's `head` through `FRAMES`, walked at most 512 links, each
-checked within the page (the guest's words: a bad list gives back only
-its own top page's frames), and given back with MADV_DONTNEED a frame
-at a time. RAM's first 2 MiB, files' frames, is not walked: walking it
-gave back nothing more after a pip install and uninstall.
+But RAM's top 2 MiB, which 4 KiB host pages back, goes back a frame at
+a time (`Memory::give_back_top`).
 A run that reads its
 stdin (`pbox run -i`) waits for its input in a POLL
 too, so it gives back as an environment does. The VMM frees
@@ -388,7 +301,8 @@ A private mapping of a file unchanged when it was mapped keeps the
 file's first page in the image and its count there (a private `Map`'s
 `extent`), so its faults find each page by arithmetic, without the
 file's vnode, and
-keep finding the image's pages if the file changes later (a known difference from Linux).
+keep finding the image's pages if the file changes later, where Linux's
+would see the change.
 
 A fault the handler refuses is the program's SIGSEGV ([processes.md](processes.md)),
 or, the kernel's in a syscall, absorbed: the syscall fails `EFAULT`
@@ -398,7 +312,7 @@ Truncating a file frees its frames past the end, but a mapped one stays,
 zeroed, so that its mappings see the file if it grows again; a file
 from the image, copied first, leaves a shared mapping's pages mapped
 before as they were, and a private mapping made before on the image's
-pages, all of them (a known difference from Linux).
+pages, all of them.
 
 `fork` shares every mapped page, read-only in both processes (but a
 shared mapping's, which stay writable), with one TLB flush, in one walk
@@ -407,7 +321,7 @@ fault on a shared page copies it, or just makes it writable if no one
 else maps it any more (copy-on-write). `mmap` places mappings top-down
 below an 8 MiB stack that ends at `0x7fff_ffff_f000`, or at a fixed
 address (`MAP_FIXED`, or `MAP_FIXED_NOREPLACE`, `EEXIST` over a
-mapping: Wine's; an address without either is not taken, a known difference from Linux;
+mapping: Wine's; an address without either is ignored, where Linux's tries it first;
 `MAP_32BIT` is ignored, logged as missing); `munmap`, `mprotect`,
 and `brk` split VMAs, and private anonymous memory mapped next to
 private anonymous memory alike joins its VMA, but the stack's, as on
