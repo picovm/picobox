@@ -69,7 +69,10 @@ the archive). Deleting removes the
 name (an image name is marked removed), so the guest writes no
 whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
-again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
+again: ENOENT, as Linux's `linkat` without O_TMPFILE; nor is a file of
+/proc or an object, a pipe's end through /proc/self/fd/N: EXDEV, as
+Linux's other file systems, where a pipe's write end named in a
+directory would stay open for good), and the tree,
 being guest memory, will branch with the VM.
 Every call that takes a path walks it with `fs::walk`, from the cwd or
 a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
@@ -103,7 +106,7 @@ end had cost every lookup about 20 instructions: the measurements).
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
 access, and readlink (`path_at`, `found_at`), open's create
-(`find_or_create`), exec's (`exe_path`), and unlinkat (rm conda +3.58%
+(`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
 through the shared copy). The nine others that change a name (rename's
 two, mkdir, mknod, symlink, link, a Unix socket's bind, a pty's
 /dev/pts/N made and removed, and `mkdir_p`) share one: `fs::walk_to`

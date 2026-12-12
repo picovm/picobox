@@ -674,5 +674,33 @@ fn main() -> u64 {
     let there = |path: &core::ffi::CStr| guest::stat(path, 0).is_ok();
     let (b2, f) = (there(c"lower/b2") && !there(c"lower/b"), there(c"lower/sub/f"));
     println!("rename within {within} ({b2}), between {between} ({f})");
+    links_through_proc();
     0
+}
+
+/// A file of /proc, or an object, linked into the tree through /proc is
+/// EXDEV (/proc is another file system on Linux): a pipe's write end
+/// named in a directory would stay open for good, its reader never at
+/// end of file. A file of the tree's /proc/self/fd/N links (Linux's too).
+fn links_through_proc() {
+    let link = |from: &core::ffi::CStr, to: &core::ffi::CStr| {
+        let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);
+        let follow = AT_SYMLINK_FOLLOW as u64;
+        guest::syscall6(__NR_linkat, AT_FDCWD as u64, from, AT_FDCWD as u64, to, follow, 0)
+    };
+    let (r, w) = guest::pipe(0);
+    let pipe = link(guest::path!("/proc/self/fd/{w}").cstr(), c"data/pipe");
+    guest::close(w);
+    let eof = guest::read(r, &mut [0u8; 1]);
+    guest::close(r);
+    let stat = link(c"/proc/self/stat", c"data/stat");
+    let file = guest::open(c"data/hello.txt", O_RDONLY);
+    let tree = link(guest::path!("/proc/self/fd/{file}").cstr(), c"data/hello2");
+    let (from, to) = (guest::path!("/proc/self/fd/{file}"), c"data/hello3".as_ptr() as u64);
+    let from = from.cstr().as_ptr() as u64;
+    let unfollowed = guest::syscall6(__NR_linkat, AT_FDCWD as u64, from, AT_FDCWD as u64, to, 0, 0);
+    guest::close(file as u64);
+    println!(
+        "linked through /proc: a pipe {pipe}, then its read {eof}; /proc/self/stat {stat}; a file {tree}, its link itself {unfollowed}"
+    );
 }

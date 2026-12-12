@@ -855,6 +855,12 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let inode = path_at(olddirfd, mm::path(old)?, follow)?;
+    // /proc's files and objects (a pipe's end, through /proc/self/fd/N)
+    // are no file of the tree: as on Linux, another file system. Named
+    // in a directory, a pipe's write end would stay open for good.
+    if !fs::has_name(&inode) {
+        return Err(EXDEV);
+    }
     walk(newdirfd, new, |w| fs::link(&inode, w))?;
     Ok(0)
 }
