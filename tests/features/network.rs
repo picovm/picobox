@@ -414,54 +414,21 @@ print(got, time.monotonic() - start < 1)",
     echoing.join().unwrap();
 }
 
-/// A UDP port on `host` that refuses, found by a probe from the host: a
-/// privileged one, so no test running at once (none is root) can take it
-/// between the probe and its use.
-fn closed_udp_port(host: std::net::Ipv4Addr) -> u16 {
-    let probe = std::net::UdpSocket::bind((host, 0)).unwrap();
-    probe.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-    let refused = |port: u16| {
-        probe.connect((host, port)).unwrap();
-        // A refusal can be rate-limited away: three tries a port.
-        (0..3).any(|_| {
-            probe.send(b"?").unwrap();
-            let got = probe.recv(&mut [0; 1]);
-            got.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
-        })
-    };
-    (1..1024).find(|&port| refused(port)).expect("a closed privileged UDP port")
-}
-
 /// A connected UDP socket is connected on the host too: it takes only its
-/// peer's datagrams, and a port with nothing there is ECONNREFUSED at its
-/// next receive (glibc's resolver moves on to its next server so).
+/// peer's datagrams. (A port with nothing there, ECONNREFUSED at its next
+/// receive: picobox-vmm's calls.rs.)
 #[test]
 fn a_connected_udp_socket_takes_its_peer_alone() {
     let host = host_address();
     let peer = std::net::UdpSocket::bind((host, 0)).unwrap();
     let other = std::net::UdpSocket::bind((host, 0)).unwrap();
-    let closed = closed_udp_port(host);
-    // `y` again every 200 ms, as a resolver would: Linux rate-limits its
-    // port-unreachable ICMPs, and another test's can take this one's turn.
     let script = format!(
         "import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.settimeout(5)
 s.connect(('{host}', {}))
 s.send(b'x')
-print(s.recv(10))
-s.connect(('{host}', {closed}))
-s.settimeout(0.2)
-for _ in range(25):
-    s.send(b'y')
-    try:
-        print(s.recv(10))
-        break
-    except socket.timeout:
-        continue
-    except OSError as e:
-        print(type(e).__name__)
-        break",
+print(s.recv(10))",
         peer.local_addr().unwrap().port()
     );
     let answering = thread::spawn(move || {
@@ -471,7 +438,7 @@ for _ in range(25):
         peer.send_to(b"peer", from).unwrap();
     });
     let got = vm(image(&reference("python")), &["python3", "-c", &script]);
-    let want = "b'peer'\nConnectionRefusedError\n";
+    let want = "b'peer'\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
     answering.join().unwrap();
 }
@@ -508,20 +475,13 @@ print(len(first) == 65500, set(first), second)",
 /// An ICMP datagram socket (Linux's ping socket, unprivileged within the
 /// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
 /// host's, as a UDP socket is: an echo to the host gets its reply,
-/// connected or disconnected (AF_UNSPEC: still a ping socket). A host whose
-/// ping_group_range refuses the user refuses the first send, EACCES.
+/// connected or disconnected (AF_UNSPEC: still a ping socket). (A host
+/// whose ping_group_range refuses the user: picobox-vmm's calls.rs.)
 #[test]
 fn a_ping_socket_gets_the_hosts_reply() {
     let host = host_address();
     if !picobox_tests::can_ping() {
-        let script = format!(
-            "import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
-try: s.sendto(bytes(8), ('{host}', 0))
-except PermissionError: print('EACCES')"
-        );
-        let got = vm(image(&reference("python")), &["python3", "-c", &script]);
-        assert_eq!(got, Outcome { output: "EACCES\n".into(), exit: Exit::Code(0) });
+        eprintln!("skipped: ping_group_range refuses this user");
         return;
     }
     let script = format!(

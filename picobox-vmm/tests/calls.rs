@@ -346,7 +346,7 @@ fn a_ping_socket_is_icmp_only() {
 }
 
 /// Whether the host lets this process open ping sockets: its effective gid or a
-/// supplementary group within `ping_group_range` (setup.sh admits kvm's).
+/// supplementary group within `ping_group_range` (setup.sh admits its user's).
 fn can_ping() -> bool {
     let range = std::fs::read_to_string("/proc/sys/net/ipv4/ping_group_range").unwrap();
     let range: Vec<u32> = range.split_whitespace().map(|gid| gid.parse().unwrap()).collect();
