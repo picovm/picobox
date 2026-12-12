@@ -12,7 +12,7 @@ use picobox_host::oci::EARLIEST;
 use picobox_host::record::Record;
 use picobox_host::replay::Replay;
 use picobox_host::{Exit, Input, Layer, Live, Ran, Responder, Run, Source, Vm};
-use picobox_image::{Builder, Changeset, Kind, Node};
+use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -403,7 +403,7 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
     let fresh = fresh(&path);
     let write = |out: &mut fs::File| -> Result<Changeset, Box<dyn std::error::Error>> {
-        let mut builder = Builder::new(out)?;
+        let mut builder = LayerBuilder::new(out)?;
         for (at, content) in files {
             let node = match content {
                 Content::File(data, mode) => Node::new(builder.file(*data)?, *mode),

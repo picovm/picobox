@@ -310,7 +310,7 @@ pub fn key(name: &[u8]) -> u64 {
 /// written out whole (`write`).
 #[cfg(feature = "std")]
 #[derive(Default)]
-pub struct Tables<'a> {
+pub struct MetaBuilder<'a> {
     pub dirents: std::vec::Vec<Dirent>,
     pub inodes: std::vec::Vec<Inode>,
     pub perms: std::vec::Vec<Perm>,
@@ -320,10 +320,10 @@ pub struct Tables<'a> {
 }
 
 #[cfg(feature = "std")]
-impl<'a> Tables<'a> {
+impl<'a> MetaBuilder<'a> {
     /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
     pub fn new() -> Self {
-        let mut t = Tables::default();
+        let mut t = MetaBuilder::default();
         t.inodes.push(Inode::default());
         t
     }
@@ -411,7 +411,7 @@ mod tests {
     /// itself, and one to the file with a trailing slash.
     #[test]
     fn a_walk_s_rules() {
-        let mut t = Tables::new();
+        let mut t = MetaBuilder::new();
         let mut perm = |mode| t.perm(Perm { mode, uid: 0, gid: 0 });
         let (dir, file, link) =
             (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));

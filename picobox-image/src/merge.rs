@@ -3,7 +3,7 @@
 //! layer's changeset made a layer's metadata (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
-use crate::meta::{Inode, Meta, Perm, ROOT, Stat, Tables, fits};
+use crate::meta::{Inode, Meta, MetaBuilder, Perm, ROOT, Stat, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use picobox_abi::HUGE_PAGE_SIZE;
 use std::collections::{BTreeMap, HashMap};
@@ -149,11 +149,11 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
 }
 
 /// A layer's metadata, made from its `changeset` (lib.rs says how it differs
-/// from an image's), in memory: `Tables::meta` reads it. Breadth first, so
+/// from an image's), in memory: `MetaBuilder::meta` reads it. Breadth first, so
 /// that each directory's children are contiguous; within a directory they
 /// are sorted by name, since the changeset is sorted by path and they
 /// share the prefix.
-pub fn layer(changeset: &Changeset) -> Tables<'_> {
+pub fn layer(changeset: &Changeset) -> MetaBuilder<'_> {
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for path in changeset.keys().filter(|p| !p.is_empty()) {
         children.entry(parent(path)).or_default().push(path);
@@ -167,7 +167,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
         order.extend(kids);
         i += 1;
     }
-    let mut t = Tables::new();
+    let mut t = MetaBuilder::new();
     // Hard links: each file's inode, by its blob.
     let mut inodes = HashMap::new();
     for (i, path) in order.iter().enumerate() {
@@ -221,8 +221,8 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
         bases.push(at / PAGE);
         at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
-    let tables: Vec<Tables> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
-    let layers: Vec<Meta> = tables.iter().map(Tables::meta).collect();
+    let tables: Vec<MetaBuilder> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
+    let layers: Vec<Meta> = tables.iter().map(MetaBuilder::meta).collect();
     // Each name and what shows of it; each directory's children.
     let mut merged: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
     let mut children = Vec::new();
@@ -234,7 +234,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
         children.push(first..merged.len());
         i += 1;
     }
-    let mut t = Tables::new();
+    let mut t = MetaBuilder::new();
     // Each layer inode's inode in the metadata: a hard link's names, one
     // inode, counted as they show.
     let mut inodes = HashMap::new();
@@ -276,7 +276,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
 /// The metadata `t` to `out`, unless it has more inodes than the kernel's
 /// table of them holds (abi's INODES_MAX): one past it is refused as it is
 /// made, not at a run's boot.
-fn write_tables(t: &Tables, mut out: impl Write) -> io::Result<()> {
+fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
     let inodes = t.inodes.len();
     if inodes as u64 > picobox_abi::INODES_MAX {
         let most = picobox_abi::INODES_MAX;
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn an_image_past_the_inodes_the_kernel_holds_is_refused() {
         let most = picobox_abi::INODES_MAX as usize;
-        let mut t = Tables::new();
+        let mut t = MetaBuilder::new();
         t.inodes.reserve_exact(most + 1);
         t.inodes.resize(most, Inode::default());
         assert!(write_tables(&t, io::sink()).is_ok());

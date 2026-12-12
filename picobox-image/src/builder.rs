@@ -70,7 +70,7 @@ impl Node {
 }
 
 /// A layer being written: its changeset, and its blocks to `out`.
-pub struct Builder<W: Write> {
+pub struct LayerBuilder<W: Write> {
     nodes: Changeset,
     out: W,
     end: u64,
@@ -87,14 +87,14 @@ pub(crate) fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
 
-impl<W: Write> Builder<W> {
+impl<W: Write> LayerBuilder<W> {
     pub fn new(mut out: W) -> io::Result<Self> {
         // The first page is empty: a layer's blocks are never empty, as a
         // VM maps each (and mmap maps no empty file).
         out.write_all(&[0; PAGE as usize])?;
         let mut nodes = BTreeMap::new();
         nodes.insert(String::new(), Node::new(Kind::Dir { opaque: false, implied: true }, 0o755));
-        Ok(Builder { nodes, out, end: PAGE, files: 0 })
+        Ok(LayerBuilder { nodes, out, end: PAGE, files: 0 })
     }
 
     /// Write `data` out, for a file node.

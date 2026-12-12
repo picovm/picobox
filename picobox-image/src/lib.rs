@@ -7,7 +7,7 @@
 //! contract between the two, so writers and readers live here together:
 //! one reader, of metadata (`meta::Meta`), the kernel's, which reads a
 //! layer's metadata too (`layer`, made from its changeset); the writers, of a
-//! layer (`Builder`) and of an image's metadata (`write_meta`, by `merge`), on
+//! layer (`LayerBuilder`) and of an image's metadata (`write_meta`, by `merge`), on
 //! the host's side alone (`std`).
 //!
 //! A layer's blocks:
@@ -60,7 +60,7 @@ mod builder;
 #[cfg(feature = "std")]
 mod merge;
 #[cfg(feature = "std")]
-pub use builder::{Builder, Changeset, Kind, Node};
+pub use builder::{Changeset, Kind, LayerBuilder, Node};
 #[cfg(feature = "std")]
 pub use merge::{At, Merged, layer, merge, root, write_meta};
 

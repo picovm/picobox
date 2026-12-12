@@ -135,7 +135,7 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 `pbox` never logs or stores the login.
 
 Conversion (`oci/import.rs`) reads a layer's tar, streaming, into a
-`Builder` (`builder.rs`), which writes the blocks as the files come and
+`LayerBuilder` (`builder.rs`), which writes the blocks as the files come and
 keeps the changeset, whiteouts and opaque directories in it; every image
 gets one more layer, ours, written once for each init (by its digest),
 over the image's: the

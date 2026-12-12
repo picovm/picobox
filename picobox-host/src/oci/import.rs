@@ -4,7 +4,8 @@
 //! Runs on the host, once per layer; the VMM itself never parses images.
 
 use picobox_image::{
-    Builder, Changeset, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, Node,
+    Changeset, DEV_NULL, DEV_PTMX, DEV_RANDOM, DEV_TTY, DEV_URANDOM, DEV_ZERO, Kind, LayerBuilder,
+    Node,
 };
 use std::error::Error;
 use std::fs::File;
@@ -103,7 +104,7 @@ pub fn layer_from(
 ) -> Result<Changeset, Box<dyn Error>> {
     let layer: Box<dyn Read + '_> =
         if gzip { Box::new(flate2::read::GzDecoder::new(stream)) } else { Box::new(stream) };
-    let mut builder = Builder::new(BufWriter::new(out))?;
+    let mut builder = LayerBuilder::new(BufWriter::new(out))?;
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
@@ -193,7 +194,7 @@ const FD_LINKS: [(&str, &str); 4] = [
 /// /pbox-init (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
 /// an image's own is hidden by it.
 pub fn ours(out: &mut File) -> io::Result<Changeset> {
-    let mut builder = Builder::new(BufWriter::new(out))?;
+    let mut builder = LayerBuilder::new(BufWriter::new(out))?;
     let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
     builder.insert("dev", opaque.clone());
     for (path, number) in DEVICES {
@@ -225,7 +226,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 #[cfg(test)]
 mod tests {
     use picobox_abi::HUGE_PAGE_SIZE;
-    use picobox_image::meta::{Dirent, Inode, Meta, ROOT, Tables, key};
+    use picobox_image::meta::{Dirent, Inode, Meta, MetaBuilder, ROOT, key};
     use picobox_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -325,7 +326,7 @@ mod tests {
 
     /// The metadata of `layers` (blocks), made from the changesets beside
     /// them, as `merge` reads them (the changesets kept for the test's life).
-    fn tables_of(layers: &[crate::Layer]) -> Vec<Tables<'static>> {
+    fn tables_of(layers: &[crate::Layer]) -> Vec<MetaBuilder<'static>> {
         let read = |l: &crate::Layer| fs::read(crate::store::changeset(&l.path)).unwrap();
         let changesets = layers.iter().map(|l| serde_json::from_slice(&read(l)).unwrap());
         changesets.map(|c| layer(Box::leak(Box::new(c)))).collect()
@@ -355,7 +356,7 @@ mod tests {
     }
 
     /// An image's layers' blocks, its metadata, and its layers' metadata.
-    struct View(Vec<crate::Layer>, crate::Layer, Vec<Tables<'static>>);
+    struct View(Vec<crate::Layer>, crate::Layer, Vec<MetaBuilder<'static>>);
 
     /// What `View::check` saw: each layer inode's inode in the metadata, and
     /// back, and how many names each file has there.
@@ -372,7 +373,7 @@ mod tests {
         }
 
         fn layers(&self) -> Vec<Meta<'_>> {
-            self.2.iter().map(Tables::meta).collect()
+            self.2.iter().map(MetaBuilder::meta).collect()
         }
 
         fn layer(&self, i: usize) -> Meta<'_> {
