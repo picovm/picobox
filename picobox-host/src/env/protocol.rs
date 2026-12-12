@@ -137,7 +137,7 @@ impl Ask {
     /// Every variant: one left out reads as no ask, its request dropped.
     const ALL: [Ask; 5] = [Ask::Exec, Ask::Branch, Ask::Snapshot, Ask::Checkpoint, Ask::Stop];
 
-    pub(super) fn from(byte: u8) -> Option<Ask> {
+    pub(super) fn from_byte(byte: u8) -> Option<Ask> {
         Self::ALL.into_iter().find(|&ask| ask as u8 == byte)
     }
 }
@@ -164,7 +164,7 @@ impl Reply {
     const ALL: [Reply; 6] =
         [Reply::Stdout, Reply::Stderr, Reply::Exited, Reply::Taken, Reply::Stopped, Reply::Written];
 
-    pub(super) fn from(byte: u8) -> Option<Reply> {
+    pub(super) fn from_byte(byte: u8) -> Option<Reply> {
         Self::ALL.into_iter().find(|&reply| reply as u8 == byte)
     }
 }

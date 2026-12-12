@@ -172,7 +172,7 @@ environment as it was after that many events: its VM starts from the nearest
 checkpoint at or before there (by the index each holds; a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of
 another, a branch's named so, is passed over), or boots, replays the
-journal on (`Replay::from`, `Replay::until`),
+journal on (`Replay::starting_at`, `Replay::until`),
 stops after that event, and is kept there; each branch of it journals to
 `<journal>.<name>`: a branch of the recording there, then its own events
 (as far as the VM was given it, `Replay::end`, or a checkpoint's at its own index: a

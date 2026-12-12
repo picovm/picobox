@@ -185,7 +185,7 @@ impl Snapshot {
         let (mut path, mut why) = (None, "the checkpoint failed".to_owned());
         let mut replies = &reply[..];
         while let Ok((kind, payload)) = read_message(&mut replies) {
-            match Reply::from(kind) {
+            match Reply::from_byte(kind) {
                 Some(Reply::Taken) => path = Some(PathBuf::from(OsStr::from_bytes(&payload))),
                 Some(Reply::Written) => return path.ok_or(io::ErrorKind::InvalidData.into()),
                 Some(Reply::Stderr) => why = String::from_utf8_lossy(&payload).into_owned(),
@@ -249,7 +249,7 @@ fn replies(
             io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
             _ => ended(),
         })?;
-        let to: &mut dyn Write = match Reply::from(kind) {
+        let to: &mut dyn Write = match Reply::from_byte(kind) {
             Some(Reply::Exited) => {
                 return protocol::read_exited(&payload).ok_or_else(ended);
             }
@@ -284,7 +284,7 @@ pub fn stop(socket: &Path) -> io::Result<()> {
     match read_message(&mut s) {
         Ok(_) => {
             s.set_read_timeout(None)?;
-            let stopped = read_message(&mut s).ok().and_then(|(kind, _)| Reply::from(kind));
+            let stopped = read_message(&mut s).ok().and_then(|(kind, _)| Reply::from_byte(kind));
             if stopped != Some(Reply::Stopped) {
                 let why = format!(
                     "{} failed as it stopped: its journal, if any, is cut short",

@@ -230,7 +230,7 @@ impl Server {
             let Ok((kind, mut payload)) = read_message(&mut client) else {
                 continue; // a client gone, or its ask cut short: the next one's
             };
-            let (answer, copies): (Answer, u32) = match Ask::from(kind) {
+            let (answer, copies): (Answer, u32) = match Ask::from_byte(kind) {
                 Some(Ask::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     // Init ignores the flag; it goes so that a counted EXEC's
@@ -706,7 +706,7 @@ pub(super) fn hold(snapshot: picobox_vmm::Frozen, mut host: Served) -> Result<()
         let Ok((kind, payload)) = read_message(&mut client) else {
             continue; // a client gone: the snapshot stays for the next
         };
-        let (answer, copies): (Answer, u32) = match Ask::from(kind) {
+        let (answer, copies): (Answer, u32) = match Ask::from_byte(kind) {
             Some(Ask::Branch) => {
                 let Some(copies) = protocol::copies(&payload) else { continue };
                 (copy, copies)

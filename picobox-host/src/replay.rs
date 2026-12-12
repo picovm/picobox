@@ -35,7 +35,7 @@ impl<'a, H: Source> Replay<'a, H> {
 
     /// The replay of a VM already at `index` (a checkpoint's): its
     /// responses up to there given, the next is the one after.
-    pub fn from(mut self, index: usize) -> io::Result<Self> {
+    pub fn starting_at(mut self, index: usize) -> io::Result<Self> {
         for _ in 0..index {
             field(&mut self.events)?;
         }

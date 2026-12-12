@@ -352,7 +352,8 @@ fn resume(
                     Some((state, _)) => state.resume()?,
                     None => crate::boot(&image, &header.run, false)?,
                 };
-                let mut replay = Replay::new(Quiet, recorded)?.from(at as usize)?.until(n as usize);
+                let mut replay =
+                    Replay::new(Quiet, recorded)?.starting_at(at as usize)?.until(n as usize);
                 if n > at {
                     match crate::run(&mut vm, &mut replay) {
                         Ok(Ran::Stopped) => {}

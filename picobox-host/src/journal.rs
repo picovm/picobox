@@ -629,7 +629,8 @@ mod tests {
         let parent = dir.join("p");
         fs::write(&parent, &journal).unwrap();
         for at in 0..=3 {
-            let end = Replay::new(Fake::default(), &journal).unwrap().from(at).unwrap().end();
+            let end =
+                Replay::new(Fake::default(), &journal).unwrap().starting_at(at).unwrap().end();
             let name = parent.to_str().unwrap().to_owned();
             let out: Box<dyn Write> = Box::new(io::sink());
             let host = Live::new(Fake::default());
