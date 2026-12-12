@@ -220,40 +220,60 @@ fn stop_waits_for_the_journal() {
 
 /// A stop the environment took but couldn't end as it should (here its
 /// journal's reader gone, so its next record fails) fails: its journal
-/// is cut short.
+/// is cut short. The reader is a `cat` of its own, not an fd of ours: a
+/// child another case forks holds a copy of ours until its exec, and a
+/// record written then finds a reader.
 #[test]
 fn a_failed_stop_fails() {
     let tmp = env!("CARGO_TARGET_TMPDIR");
     let fifo = format!("{tmp}/failed-stop-{}.nook", std::process::id());
-    let (id, pipe, _) = recording_to_a_fifo(&fifo);
-    drop(pipe);
+    let read = format!("{fifo}.read");
+    mkfifo(&fifo);
+    let out = std::fs::File::create(&read).unwrap();
+    let mut reader = Command::new("cat").arg(&fifo).stdout(out).spawn().unwrap();
+    let id = nook(&["run", "-d", "--record", &fifo, &pinned("busybox")]).trim().to_owned();
+    until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
+    reader.kill().unwrap();
+    reader.wait().unwrap();
     let stop = nook_command().args(["stop", &id]).output().unwrap();
     let why = String::from_utf8_lossy(&stop.stderr);
     assert!(!stop.status.success() && why.contains("cut short"), "{why}");
     std::fs::remove_file(&fifo).unwrap();
+    std::fs::remove_file(&read).unwrap();
 }
 
 /// A recorded environment of busybox (its id) at its first wait for a
-/// command, journaling to the FIFO `fifo`, and the journal so far: then
-/// nothing more is written until a client asks. The FIFO's ends are ours,
-/// read and write (so nook's open finds a reader, and ours never an end),
-/// not blocking.
+/// command, journaling to the FIFO `fifo`, and the journal so far. The
+/// FIFO's ends are ours, read and write (so nook's open finds a reader,
+/// and ours never an end), not blocking.
 fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
     use std::os::unix::fs::OpenOptionsExt;
-    let _ = std::fs::remove_file(fifo);
-    let path = std::ffi::CString::new(fifo).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
     let id = nook(&["run", "-d", "--record", fifo, &pinned("busybox")]).trim().to_owned();
+    let journal = until_waiting(|journal| drain(&pipe, journal));
+    (id, pipe, journal)
+}
+
+fn mkfifo(path: &str) {
+    let _ = std::fs::remove_file(path);
+    let path = std::ffi::CString::new(path).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+}
+
+/// The journal `read` gives (into what it has read so far), once it is at
+/// the environment's first wait for a command: then nothing more is
+/// written until a client asks.
+fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
     let start = std::time::Instant::now();
     while !tags(&journal).is_some_and(|tags| tags.ends_with(b"C")) {
         assert!(start.elapsed().as_secs() < 30, "no wait for a command: {journal:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
-        drain(&pipe, &mut journal);
+        read(&mut journal);
     }
-    (id, pipe, journal)
+    journal
 }
 
 /// What `pipe` (not blocking) holds now, into `into`.
