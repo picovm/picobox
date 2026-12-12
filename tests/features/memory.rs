@@ -147,7 +147,8 @@ fn image_frames_are_freed() {
     assert_eq!(vm.run(&mut Captured::lines(&[&free])).unwrap(), Exit::Paused);
     let copied = image_copies(&vm) >> 10;
     assert!(copied < 1 << 10, "the host still holds {copied} KiB of the image's copies");
-    let check = "python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); print(m[:].count(0) == len(m))\"\n";
+    let check =
+        "python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); print(m[:].count(0) == len(m))\"\n";
     let mut host = Captured::lines(&[check]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
     assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
