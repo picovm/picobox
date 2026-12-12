@@ -252,7 +252,7 @@ impl Ends {
 
     /// How much waits to be read (all of it, a seqpacket's too, as Linux's
     /// FIONREAD says).
-    pub fn waiting(&self) -> usize {
+    pub fn unread(&self) -> usize {
         self.rx.as_ref().map_or(0, |p| p.borrow().buf.len())
     }
 

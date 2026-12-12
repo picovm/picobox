@@ -553,7 +553,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
     if path.is_empty() {
         return Err(ENOENT);
     }
-    let found = resolve(&start(dirfd)?, path, follow);
+    let found = resolve(&start_dir(dirfd)?, path, follow);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(found, Err(ENOENT)) && logged() {
@@ -563,7 +563,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
 }
 
 /// The directory a path argument starts from: `dirfd`'s, or the cwd.
-pub fn start(dirfd: u64) -> Result<InodeRef> {
+pub fn start_dir(dirfd: u64) -> Result<InodeRef> {
     if dirfd as i32 == AT_FDCWD {
         Ok(fd::cwd())
     } else {
@@ -593,7 +593,7 @@ fn resolve_depth(start: &InodeRef, path: &[u8], follow: bool, depth: u32) -> Res
             _ => {
                 let next = match child(&cur, name) {
                     Err(ENOENT) if let Some(at) = pseudo::proc_which(cur.borrow().ino) => {
-                        pseudo::pid(at, name)?
+                        pseudo::lookup_proc(at, name)?
                     }
                     found => found?,
                 };
@@ -636,15 +636,15 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
     let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
         dir = resolve(&dir, name, true)
-            .or_else(|_| insert(&dir, name, S_IFDIR | mode, Kind::Dir(Dir::default())))
+            .or_else(|_| create(&dir, name, S_IFDIR | mode, Kind::Dir(Dir::default())))
             .unwrap();
     }
     dir
 }
 
-pub fn insert(dir: &InodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<InodeRef> {
-    // Free first: a new inode takes an inode number and reads the clock.
-    free(dir, name)?;
+pub fn create(dir: &InodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<InodeRef> {
+    // Checked first: a new inode takes an inode number and reads the clock.
+    check_absent(dir, name)?;
     let inode = new_inode(mode, kind);
     name_it(dir, name, inode.clone());
     Ok(inode)
@@ -653,7 +653,7 @@ pub fn insert(dir: &InodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<Inod
 /// Name each of `inodes` in `dir`, a directory with no changes yet,
 /// skipping a name the image has there (its file stays): boot's /proc's
 /// (`pseudo::init_proc`), their map of added names built at once, where
-/// `insert` looked each name up before and after and read the clock twice.
+/// `create` looked each name up before and after and read the clock twice.
 pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8], InodeRef)>) {
     let (mut d, index, mut subdirs) = (dir.borrow_mut(), INDEX.get(), 0);
     let fresh = inodes.into_iter().filter(|(name, _)| index.search(&d.dinode, name).is_err());
@@ -666,7 +666,7 @@ pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8],
 }
 
 /// Whether `name` is free in `dir`.
-fn free(dir: &InodeRef, name: &[u8]) -> Result<()> {
+fn check_absent(dir: &InodeRef, name: &[u8]) -> Result<()> {
     match child(dir, name) {
         Ok(_) => Err(EEXIST),
         Err(ENOENT) => Ok(()),
@@ -711,7 +711,7 @@ pub fn link(inode: &InodeRef, dir: &InodeRef, name: &[u8]) -> Result<()> {
     if inode.borrow().dinode.nlink == 0 {
         return Err(ENOENT);
     }
-    free(dir, name)?;
+    check_absent(dir, name)?;
     name_it(dir, name, inode.clone());
     inode.borrow_mut().dinode.nlink += 1;
     Ok(())

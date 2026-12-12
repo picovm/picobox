@@ -181,20 +181,20 @@ fn vma_at(vmas: &[Vma], addr: u64) -> Option<&Vma> {
 
 /// The protection that permits an access: any of these bits (a read of an
 /// execute-only page goes ahead, as on x86).
-fn permits(write: bool) -> u32 {
+fn prot_needed(write: bool) -> u32 {
     if write { PROT_WRITE } else { PROT_READ | PROT_EXEC }
 }
 
 /// How many of the `len` bytes from `addr` are mapped for the access with
 /// no gap: where a page fault would map the pages, so the kernel may touch
 /// them (the helpers below check every pointer a program passes).
-pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
+pub fn accessible_len(addr: u64, len: u64, write: bool) -> u64 {
     let vmas = &mm().vmas;
     let end = addr.saturating_add(len);
     let mut at = addr;
     while at < end {
         match vma_at(vmas, at) {
-            Some(v) if v.prot & permits(write) != 0 => at = v.end,
+            Some(v) if v.prot & prot_needed(write) != 0 => at = v.end,
             _ => break,
         }
     }
@@ -203,13 +203,13 @@ pub fn accessible(addr: u64, len: u64, write: bool) -> u64 {
 
 // The program's memory, as syscalls read and write it: bytes and strings
 // at the addresses it passes, and values written back. Each address is
-// checked against the mappings first (`accessible`): one that isn't
+// checked against the mappings first (`accessible_len`): one that isn't
 // mapped for the access is EFAULT, as on Linux, before the syscall has
 // done anything with it. The kernel then uses the memory in place.
 
 /// EFAULT unless [addr, addr + len) is mapped for the access.
 fn check(addr: u64, len: usize, write: bool) -> Result<()> {
-    let mapped = accessible(addr, len as u64, write);
+    let mapped = accessible_len(addr, len as u64, write);
     if mapped == len as u64 { Ok(()) } else { Err(EFAULT) }
 }
 
@@ -269,7 +269,7 @@ pub fn path(addr: u64) -> Result<&'static [u8]> {
 /// A NUL-terminated string from the program, `too_long` past `max` bytes.
 /// Reads only up to the NUL, since the bytes after it may not be mapped.
 pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
-    let mapped = memory(addr, accessible(addr, max as u64, false) as usize);
+    let mapped = memory(addr, accessible_len(addr, max as u64, false) as usize);
     match mapped.iter().position(|&b| b == 0) {
         Some(len) => Ok(&mapped[..len]),
         None if mapped.len() < max => Err(EFAULT),
@@ -301,10 +301,10 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     let mm = mm();
     let Some(v) = vma_at(&mm.vmas, addr) else { return false };
     let page = addr & !(PAGE - 1);
-    if v.prot & permits(write) == 0 {
+    if v.prot & prot_needed(write) == 0 {
         return false;
     }
-    let leaf = paging::leaf_entries(mm.pml4, page);
+    let leaf = paging::leaf_table(mm.pml4, page);
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::mapped(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
@@ -317,12 +317,12 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if !v.shared() && frame::held_elsewhere(frame) {
             let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-            paging::set(e, page, copy, v.prot);
+            paging::set_entry(e, page, copy, v.prot);
             frame::put(frame);
             return true;
         }
         if !frame::in_image(frame) {
-            paging::set(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, v.prot);
             return true;
         }
         frame::put(frame);
@@ -337,11 +337,11 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if f.shared && (write || !inode.page(at / PAGE).is_some_and(frame::in_image)) {
             let frame = inode.page_for_write(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::get(frame);
-            paging::set(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, v.prot);
         } else if write || inode.page(at / PAGE).is_none() {
             let frame = frame::alloc();
             inode.read(at, frame::bytes(frame));
-            paging::set(e, page, frame, v.prot);
+            paging::set_entry(e, page, frame, v.prot);
             return true;
         }
         // A read maps the file's page in place, with those around it the
@@ -358,14 +358,14 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
                 if paging::mapped(*e).is_none()
                     && let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
                 {
-                    paging::set(e, p, frame, v.prot & !PROT_WRITE);
+                    paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
                     frame::get(frame);
                 }
             }
         }
         return true;
     }
-    paging::set(e, page, frame::alloc(), v.prot);
+    paging::set_entry(e, page, frame::alloc(), v.prot);
     true
 }
 

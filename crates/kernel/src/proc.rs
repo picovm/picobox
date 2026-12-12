@@ -6,7 +6,7 @@
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, parked, or exited.
 
-use crate::arch::{FpuState, Regs};
+use crate::arch::{ArchState, Regs};
 use crate::fs::Inode;
 use crate::sched::{ParkedOn, Run, alarms_changed, futex_key, futex_wake, unpark, wake_all};
 use crate::signal::{self, AltStack, SigActions};
@@ -71,7 +71,7 @@ pub(crate) struct Thread {
     /// unknown, anything).
     pub(crate) wake_mask: u64,
     pub(crate) regs: Regs,
-    pub(crate) fpu: FpuState,
+    pub(crate) arch: ArchState,
 }
 
 /// A wait status: the signal that killed the process in its low bits, or
@@ -94,7 +94,7 @@ impl Thread {
             awaits: Vec::new(),
             wake_mask: 0,
             regs: Regs::default(),
-            fpu: FpuState::default(),
+            arch: ArchState::default(),
         }
     }
 
@@ -277,10 +277,10 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if stack != 0 {
         t.regs.rsp = stack;
     }
-    me.fpu.save();
-    t.fpu = me.fpu.clone();
+    me.arch.save();
+    t.arch = me.arch.clone();
     if has(CLONE_SETTLS) {
-        t.fpu.fs_base = tls;
+        t.arch.fs_base = tls;
     }
     t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
@@ -336,8 +336,8 @@ pub fn begin_new_exec() {
     // The old program's alternate stack and tid word are gone with it.
     t.sigaltstack = AltStack::default();
     t.clear_child_tid = 0;
-    t.fpu = FpuState::default();
-    t.fpu.restore();
+    t.arch = ArchState::default();
+    t.arch.restore();
     unpark(ParkedOn::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
 }
 

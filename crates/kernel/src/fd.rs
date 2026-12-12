@@ -181,7 +181,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         }
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
-            let n = f.borrow().waiting()?;
+            let n = f.borrow().unread()?;
             mm::write_struct(arg, &(n as u32))?;
             Ok(0)
         }

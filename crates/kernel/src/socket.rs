@@ -372,9 +372,9 @@ pub struct Received {
 
 /// What a read would get now (FIONREAD), from a socket connected inside
 /// the guest; None for any other.
-pub fn waiting(socket: &SocketRef) -> Option<usize> {
+pub fn unread(socket: &SocketRef) -> Option<usize> {
     match &socket.borrow().state {
-        State::Connected { ends, .. } => Some(ends.waiting()),
+        State::Connected { ends, .. } => Some(ends.unread()),
         _ => None,
     }
 }
@@ -450,7 +450,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     let (dir, name) = fs::resolve_parent(&fd::cwd(), path)?;
     let mode = S_IFSOCK | 0o777 & !proc::files().umask;
-    let inode = fs::insert(&dir, name, mode, Kind::File(fs::Pages::default()));
+    let inode = fs::create(&dir, name, mode, Kind::File(fs::Pages::default()));
     let inode = inode.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
     s.local = Some([&UNNAMED_UNIX[..], path, b"\0"].concat());

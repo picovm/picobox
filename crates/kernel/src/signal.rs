@@ -2,7 +2,7 @@
 //! a fault), and running a handler on the program's stack, or ending the
 //! process.
 
-use crate::arch::{FpuState, Regs};
+use crate::arch::{ArchState, Regs};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::{Run, reschedule, wait_until, wake_all};
@@ -154,9 +154,9 @@ const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-fn fpstate(fpu: &FpuState) -> [u8; FPSTATE] {
+fn fpstate(arch: &ArchState) -> [u8; FPSTATE] {
     let mut area = [0; FPSTATE];
-    area[..XSAVE_SIZE].copy_from_slice(fpu.area());
+    area[..XSAVE_SIZE].copy_from_slice(arch.area());
     let sw = &mut area[SW_BYTES..XSAVE_HEADER];
     sw.fill(0); // xsave leaves these bytes; the program may have written them
     sw[..4].copy_from_slice(&FP_XSTATE_MAGIC1.to_le_bytes());
@@ -217,7 +217,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
         }
     }
     let old_mask = t.sigmask_to_save();
-    t.fpu.save();
+    t.arch.save();
     // On the alternate stack if the handler asks (SA_ONSTACK) and there is
     // one (Go's handlers insist), unless already on it.
     let alt = &t.sigaltstack;
@@ -250,7 +250,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.
-    let written = mm::write_struct(sp, &words).and(mm::write_struct(fp, &fpstate(&t.fpu)));
+    let written = mm::write_struct(sp, &words).and(mm::write_struct(fp, &fpstate(&t.arch)));
     if written.is_err() {
         return killed(regs, SIGSEGV);
     }
@@ -280,13 +280,13 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     let t = current();
     t.sigmask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
-        0 => t.fpu.set_area(None),
-        fp => mm::read_struct(fp).is_ok_and(|area| t.fpu.set_area(Some(area))),
+        0 => t.arch.set_area(None),
+        fp => mm::read_struct(fp).is_ok_and(|area| t.arch.set_area(Some(area))),
     };
     if !restored {
         return end_process(SIGSEGV);
     }
-    t.fpu.restore();
+    t.arch.restore();
     Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 

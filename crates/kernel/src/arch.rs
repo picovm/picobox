@@ -342,14 +342,14 @@ extern "C" fn exception_entry() -> ! {
     )
 }
 
-/// Only setting the TLS pointer (fs's base). Kept in the thread's `fpu`
+/// Only setting the TLS pointer (fs's base). Kept in the thread's `arch`
 /// too: with CR4.FSGSBASE off, only this and clone set it, so a switch
 /// needn't read it back.
-pub fn arch_prctl(fpu: &mut FpuState, code: u64, addr: u64) -> crate::Result<u64> {
+pub fn arch_prctl(arch: &mut ArchState, code: u64, addr: u64) -> crate::Result<u64> {
     if code != u64::from(ARCH_SET_FS) {
         return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}"));
     }
-    fpu.fs_base = addr;
+    arch.fs_base = addr;
     unsafe { wrmsr(MSR_FS_BASE, addr) };
     Ok(0)
 }
@@ -361,7 +361,7 @@ pub fn enter_user(regs: &Regs) -> ! {
 
 /// The program's registers, saved by `syscall_entry` or
 /// `exception_entry`, in one layout (as Linux's pt_regs): with the
-/// FpuState, all of a thread's state. Linux syscall ABI: number in rax,
+/// ArchState, all of a thread's state. Linux syscall ABI: number in rax,
 /// arguments in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]
 #[repr(C)]
@@ -467,7 +467,7 @@ impl Regs {
 /// which `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
 #[repr(C, align(64))]
-pub struct FpuState {
+pub struct ArchState {
     xsave: [u8; XSAVE_SIZE],
     pub fs_base: u64,
 }
@@ -486,17 +486,17 @@ const XCOMP_BV: usize = 520;
 /// MXCSR's reset value: every float exception masked, round to nearest.
 const MXCSR_DEFAULT: u32 = 0x1f80;
 
-impl Default for FpuState {
+impl Default for ArchState {
     /// As after exec: every component in its initial state (the header's
     /// bitmap is zero), and SSE's reset control word.
     fn default() -> Self {
         let mut xsave = [0; XSAVE_SIZE];
         xsave[MXCSR..][..4].copy_from_slice(&MXCSR_DEFAULT.to_le_bytes());
-        FpuState { xsave, fs_base: 0 }
+        ArchState { xsave, fs_base: 0 }
     }
 }
 
-impl FpuState {
+impl ArchState {
     // xsave and xrstor take a mask of register sets in edx:eax: all ones,
     // every set XCR0 has on. The area must be 64-byte aligned (`align(64)`).
     pub fn save(&mut self) {
@@ -514,7 +514,7 @@ impl FpuState {
     /// which Linux's rt_sigreturn ends with SIGSEGV.
     pub fn set_area(&mut self, area: Option<[u8; XSAVE_SIZE]>) -> bool {
         let Some(area) = area else {
-            self.xsave = FpuState::default().xsave;
+            self.xsave = ArchState::default().xsave;
             return true;
         };
         let word = |at: usize| u64::from_le_bytes(area[at..][..8].try_into().unwrap());

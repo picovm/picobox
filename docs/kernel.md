@@ -167,7 +167,7 @@ journal recorded without the trace replays with it.
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory only through `mm.rs`'s helpers
 (`mm::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
-which check the range first against the mappings (`mm::accessible`: the
+which check the range first against the mappings (`mm::accessible_len`: the
 check a page fault would make, a binary search of the VMAs) and return
 `EFAULT` where it isn't mapped for the access, before the syscall has
 done anything with it; then they use the memory in place, with no copy.

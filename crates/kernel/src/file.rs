@@ -10,7 +10,7 @@
 //! in socket.rs, an eventfd's in poll.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, InodeRef, Kind, Pages, lookup, start};
+use crate::fs::{self, InodeRef, Kind, Pages, lookup, start_dir};
 use crate::proc::files;
 use crate::pseudo::{self, Dev, ProcFile};
 use crate::time::SEC;
@@ -129,10 +129,10 @@ impl OpenFile {
     /// What a read would get now (FIONREAD): from a pipe, or a socket
     /// connected in the guest; ENOTTY from anything else (glibc's resolver
     /// asks a UDP socket, and copes).
-    pub fn waiting(&self) -> Result<usize> {
+    pub fn unread(&self) -> Result<usize> {
         match &self.inode.borrow().kind {
-            Kind::Pipe(ends) => Ok(ends.waiting()),
-            Kind::Socket(socket) => socket::waiting(socket).ok_or(ENOTTY),
+            Kind::Pipe(ends) => Ok(ends.unread()),
+            Kind::Socket(socket) => socket::unread(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
         }
     }
@@ -203,7 +203,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
         Ok(_) if create && flags & O_EXCL != 0 => Err(EEXIST),
         Err(ENOENT) if create => {
             let mode = S_IFREG | mode & 0o7777 & !files().umask;
-            create_file(&start(dirfd)?, path, mode, flags & O_EXCL == 0, 0)
+            create_file(&start_dir(dirfd)?, path, mode, flags & O_EXCL == 0, 0)
         }
         found => found,
     }
@@ -224,7 +224,7 @@ fn create_file(
     match target {
         Some(_) if follow && depth == fs::MAX_SYMLINKS => Err(ELOOP),
         Some(target) if follow => create_file(&dir, &target, mode, follow, depth + 1),
-        _ => fs::insert(&dir, name, mode, Kind::File(Pages::default())),
+        _ => fs::create(&dir, name, mode, Kind::File(Pages::default())),
     }
 }
 
@@ -439,13 +439,13 @@ fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -
     Ok(total)
 }
 
-fn parent_of(dirfd: u64, path: u64) -> Result<(InodeRef, &'static [u8])> {
-    fs::resolve_parent(&start(dirfd)?, mm::path(path)?)
+fn parent_at(dirfd: u64, path: u64) -> Result<(InodeRef, &'static [u8])> {
+    fs::resolve_parent(&start_dir(dirfd)?, mm::path(path)?)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
 /// `dirfd`'s with AT_EMPTY_PATH and no path.
-fn stat_inode(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+fn lookup_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
@@ -503,13 +503,13 @@ pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_of(&stat_inode(dirfd, path, flags)?))?;
+    mm::write_struct(buf, &stat_of(&lookup_at_flags(dirfd, path, flags)?))?;
     Ok(0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat_of(&stat_inode(dirfd, path, flags)?);
+    let st = stat_of(&lookup_at_flags(dirfd, path, flags)?);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     let mut x: statx = unsafe { core::mem::zeroed() };
@@ -571,37 +571,37 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     // ".", "..", and "/" exist (tar makes "." first).
-    let (dir, name) = parent_of(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
+    let (dir, name) = parent_at(dirfd, path).map_err(|e| if e == EINVAL { EEXIST } else { e })?;
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    fs::insert(&dir, name, mode, Kind::Dir(fs::Dir::default()))?;
+    fs::create(&dir, name, mode, Kind::Dir(fs::Dir::default()))?;
     Ok(0)
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     let link = Kind::Symlink(mm::path(target)?.to_vec().into());
-    let (dir, name) = parent_of(dirfd, path)?;
-    fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
+    let (dir, name) = parent_at(dirfd, path)?;
+    fs::create(&dir, name, S_IFLNK | 0o777, link)?;
     Ok(0)
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
     let inode = lookup(olddirfd, mm::path(old)?, follow)?;
-    let (dir, name) = parent_of(newdirfd, new)?;
+    let (dir, name) = parent_at(newdirfd, new)?;
     fs::link(&inode, &dir, name)?;
     Ok(0)
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let (dir, name) = parent_of(dirfd, path)?;
+    let (dir, name) = parent_at(dirfd, path)?;
     fs::remove(&dir, name, flags as u32 & AT_REMOVEDIR != 0)?;
     Ok(0)
 }
 
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target.
 pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
-    let (from, old) = parent_of(olddirfd, old)?;
-    let (to, new) = parent_of(newdirfd, new)?;
+    let (from, old) = parent_at(olddirfd, old)?;
+    let (to, new) = parent_at(newdirfd, new)?;
     match flags as u32 {
         RENAME_NOREPLACE if fs::child(&to, new).is_ok() => return Err(EEXIST),
         0 | RENAME_NOREPLACE => fs::rename(&from, old, &to, new)?,
@@ -611,7 +611,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 }
 
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&stat_inode(dirfd, path, flags)?, mode)
+    chmod(&lookup_at_flags(dirfd, path, flags)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
@@ -656,7 +656,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&stat_inode(dirfd, path, flags)?, uid, gid)
+    chown(&lookup_at_flags(dirfd, path, flags)?, uid, gid)
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
@@ -680,8 +680,8 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     if mode & S_IFMT != S_IFIFO {
         return Err(crate::unsupported!(EPERM, "mknod of a file not a FIFO"));
     }
-    let (dir, name) = parent_of(dirfd, path)?;
+    let (dir, name) = parent_at(dirfd, path)?;
     let fifo = Kind::Fifo(crate::pipe::Pipe::fifo());
-    fs::insert(&dir, name, S_IFIFO | mode & 0o7777 & !files().umask, fifo)?;
+    fs::create(&dir, name, S_IFIFO | mode & 0o7777 & !files().umask, fifo)?;
     Ok(0)
 }

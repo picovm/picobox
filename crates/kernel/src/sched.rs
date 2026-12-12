@@ -296,7 +296,7 @@ fn switch(regs: &mut Regs, next: usize) {
         let me = &mut tasks.threads[tasks.current];
         if me.live() {
             me.regs = regs.clone();
-            me.fpu.save();
+            me.arch.save();
         }
         let old =
             if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
@@ -309,7 +309,7 @@ fn switch(regs: &mut Regs, next: usize) {
         tasks.current = next;
         tasks.syscalls = 0;
         set_child_tid = core::mem::take(&mut t.set_child_tid);
-        t.fpu.restore();
+        t.arch.restore();
         *regs = t.regs.clone();
     }
     // Switched to at a syscall that blocked: it runs it again.

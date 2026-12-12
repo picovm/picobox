@@ -137,7 +137,7 @@ pub fn proc_entries() -> Dir {
 
 /// A name not their own in /proc (`proc_which` 0), the directory of the
 /// process it numbers, or in /proc/self, the running one's file.
-pub fn pid(which: usize, name: &[u8]) -> Result<InodeRef> {
+pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
         return pid_file(proc::getpid()? as u32, name);
     }
@@ -237,6 +237,6 @@ pub fn in_fd_dir(dirfd: u64, path: &[u8]) -> Result<bool> {
     if !path.windows(3).any(|w| w == b"fd/") {
         return Ok(false);
     }
-    let (dir, _) = fs::resolve_parent(&fs::start(dirfd)?, path)?;
+    let (dir, _) = fs::resolve_parent(&fs::start_dir(dirfd)?, path)?;
     Ok(matches!(dir.borrow().kind, Kind::Proc(ProcFile::Fd)))
 }
