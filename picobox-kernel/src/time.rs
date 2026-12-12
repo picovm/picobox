@@ -10,7 +10,7 @@
 //! Sections, in order: clocks; timeouts and deadlines; interval timers
 //! (each process's alarm, by pid, for which the scheduler sends SIGALRM).
 
-use crate::{OneCpu, Result, Unchecked, user};
+use crate::{OneCpu, Result, Unchecked, uaccess};
 use alloc::vec::Vec;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
@@ -62,21 +62,21 @@ static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = now() + offset(clock as u32);
-    user::write_struct(ts, &[ns / SEC, ns % SEC])?;
+    uaccess::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
     let us = realtime_ns() as u64 / 1000;
-    user::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
+    uaccess::write_unless_null(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
     let secs = realtime_ns() as u64 / SEC;
-    user::write_unless_null(t, &secs)?;
+    uaccess::write_unless_null(t, &secs)?;
     Ok(secs)
 }
 
@@ -84,7 +84,7 @@ pub fn time(t: u64) -> Result<u64> {
 /// within the resolution, so a wrong resolution fires every timeout at
 /// once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
-    user::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
+    uaccess::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
     Ok(0)
 }
 
@@ -148,7 +148,7 @@ fn offset(clock: u32) -> u64 {
 
 /// A timespec at `addr`, in nanoseconds (`nanos`).
 pub fn timespec(addr: u64) -> Result<u64> {
-    let t: timespec = user::read_struct(addr)?;
+    let t: timespec = uaccess::read_struct(addr)?;
     if t.tv_nsec >= SEC as i64 {
         return Err(EINVAL);
     }
@@ -181,7 +181,7 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
 /// none (NULL means wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
-    (addr != 0).then(|| user::read_struct(addr).and_then(timeval_ns)).transpose()
+    (addr != 0).then(|| uaccess::read_struct(addr).and_then(timeval_ns)).transpose()
 }
 
 /// `t` in nanoseconds; microseconds past a second are seconds, as on Linux.
@@ -215,7 +215,7 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
     // Linux, the new one is read and checked first and the old written
     // last: they may be one buffer, or either unusable.
     let times = |t: itimerval| Ok((timeval_ns(t.it_interval)?, timeval_ns(t.it_value)?));
-    let new = (new != 0).then(|| user::read_struct(new).and_then(times)).transpose()?;
+    let new = (new != 0).then(|| uaccess::read_struct(new).and_then(times)).transpose()?;
     let left = alarm_left(pid);
     if let Some((interval, value)) = new {
         if interval != 0 {
@@ -223,7 +223,7 @@ pub fn setitimer(pid: u32, which: u64, new: u64, old: u64) -> Result<u64> {
         }
         set_alarm(pid, value);
     }
-    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    uaccess::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     Ok(0)
 }
 

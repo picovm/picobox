@@ -3,7 +3,7 @@
 
 use crate::arch::Regs;
 use crate::fs::{self, Body, Program, Vnode, VnodeRef};
-use crate::{Result, frame, mm, task, user};
+use crate::{Result, frame, mm, task, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -33,7 +33,7 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let envp = user_strings(envp, &mut room)?;
     // Where the program couldn't be placed, the process is killed with
     // SIGSEGV, as on Linux.
-    let Some(started) = exec(user::path(path)?, argv, &envp)? else {
+    let Some(started) = exec(uaccess::path(path)?, argv, &envp)? else {
         task::end_process(SIGSEGV);
         return Ok(0);
     };
@@ -122,11 +122,11 @@ fn exec_ids(vnode: &Vnode) {
 fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = user::read_struct::<u64>(ptr)?;
+        let s = uaccess::read_struct::<u64>(ptr)?;
         if s == 0 {
             break;
         }
-        let s = user::cstr(s, MAX_ARG_STRLEN, E2BIG)?;
+        let s = uaccess::cstr(s, MAX_ARG_STRLEN, E2BIG)?;
         *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
         strings.push(s.to_vec());
         ptr += size_of::<u64>() as u64;
@@ -274,7 +274,7 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
         // on Linux (whose zeroing faults there, and the fault is ignored).
         if ph.p_memsz > ph.p_filesz && ph.p_filesz > 0 && prot & PROT_WRITE != 0 {
             let tail = addr + ph.p_filesz;
-            user::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
+            uaccess::bytes_mut(tail, (file_end - tail) as usize).unwrap().fill(0);
         }
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
@@ -303,10 +303,10 @@ fn build_stack(
 ) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
-    crate::pseudo::random(user::bytes_mut(random, 16).unwrap());
+    crate::pseudo::random(uaccess::bytes_mut(random, 16).unwrap());
     // A string, NUL-terminated, at `at` on the stack just mapped (writable).
     let put = |at: u64, s: &[u8]| {
-        let mem = user::bytes_mut(at, s.len() + 1).unwrap();
+        let mem = uaccess::bytes_mut(at, s.len() + 1).unwrap();
         mem[..s.len()].copy_from_slice(s);
         mem[s.len()] = 0;
     };
@@ -343,7 +343,7 @@ fn build_stack(
     let slots = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
     let sp = (str_at - slots as u64 * 8) & !15;
     // The stack just mapped: writable.
-    let words = user::bytes_mut(sp, slots * 8).unwrap();
+    let words = uaccess::bytes_mut(sp, slots * 8).unwrap();
     let mut slot = 0;
     let mut push = |v: u64| {
         words[slot * 8..][..8].copy_from_slice(&v.to_le_bytes());

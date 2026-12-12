@@ -24,7 +24,7 @@ use crate::file::as_vnode;
 use crate::frame;
 use crate::pseudo::{self, ProcNode};
 use crate::time::SEC;
-use crate::{Result, Unchecked, fd, user};
+use crate::{Result, Unchecked, fd, uaccess};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -653,7 +653,7 @@ fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<
     let n = size.saturating_sub(off).min(out.len() as u64) as usize;
     // Stopped at a page that absorbed a fault: a huge buffer over a gap,
     // reading a huge hole, would absorb every page until RAM ran out.
-    for (index, in_page, part) in pieces(off, n).take_while(|_| !crate::user::absorbed()) {
+    for (index, in_page, part) in pieces(off, n).take_while(|_| !crate::uaccess::absorbed()) {
         let out = &mut out[part];
         match page(index) {
             Some(frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
@@ -675,7 +675,7 @@ pub fn write(vnode: &VnodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     for (index, in_page, part) in pieces(off, bytes.len()) {
         let Some(frame) = vnode.borrow_mut().page_for_write(index) else { break };
         frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
-        if crate::user::absorbed() {
+        if crate::uaccess::absorbed() {
             break; // this page has zeros from a bad buffer: a huge one would fill RAM
         }
         done = part.end;
@@ -1117,18 +1117,18 @@ fn is_under(dir: &VnodeRef, vnode: &VnodeRef) -> bool {
 // ## Names' syscalls
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
-    let name = user::path(path)?;
+    let name = uaccess::path(path)?;
     // A trailing slash follows the link, as for any lookup (`lookup_at`),
     // an fd's too: to its file, no link.
     let target = lookup_at(dirfd, name, false)?.borrow().target().ok_or(EINVAL)?;
     let n = target.len().min(len as usize);
-    user::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
+    uaccess::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
     Ok(n as u64)
 }
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | fd::umasked(mode as u32);
-    walk_arg(dirfd, user::path(path)?, |w| create(w, mode, Body::Dir(Dir::default())))?;
+    walk_arg(dirfd, uaccess::path(path)?, |w| create(w, mode, Body::Dir(Dir::default())))?;
     Ok(0)
 }
 
@@ -1142,32 +1142,32 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
         _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | fd::umasked(mode);
-    walk_arg(dirfd, user::path(path)?, |w| create(w, mode, body))?;
+    walk_arg(dirfd, uaccess::path(path)?, |w| create(w, mode, body))?;
     Ok(0)
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let target = user::path(target)?;
+    let target = uaccess::path(target)?;
     let link = Body::Symlink(target.to_vec().into());
-    walk_arg(dirfd, user::path(path)?, |w| create(w, S_IFLNK | 0o777, link))?;
+    walk_arg(dirfd, uaccess::path(path)?, |w| create(w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let vnode = lookup_at(olddirfd, user::path(old)?, follow)?;
+    let vnode = lookup_at(olddirfd, uaccess::path(old)?, follow)?;
     // /proc's files and anon files (a pipe's end, through /proc/self/fd/N)
     // are no file of the tree: as on Linux, another file system. Named
     // in a directory, a pipe's write end would stay open for good.
     if !has_name(&vnode) {
         return Err(EXDEV);
     }
-    walk_arg(newdirfd, user::path(new)?, |w| link(&vnode, w))?;
+    walk_arg(newdirfd, uaccess::path(new)?, |w| link(&vnode, w))?;
     Ok(0)
 }
 
 pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
-    let path = user::path(path)?;
+    let path = uaccess::path(path)?;
     let slashed = path.ends_with(b"/");
     // Its own copy of the walk, rather than `walk_to`: rm conda's
     // 21,806 unlinks.
@@ -1185,7 +1185,7 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
         return Err(missing!(EINVAL, "renameat2's flags {flags:#x}"));
     }
     let noreplace = flags as u32 & RENAME_NOREPLACE != 0;
-    let (old, new) = (user::path(old)?, user::path(new)?);
+    let (old, new) = (uaccess::path(old)?, uaccess::path(new)?);
     // A trailing slash on either name asks a directory of what moves.
     let slashed = old.ends_with(b"/") || new.ends_with(b"/");
     let rename = |from: &WalkEnd| {
@@ -1232,7 +1232,7 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
 /// utimes: utimensat's with timevals, at the working directory, no
 /// UTIME_* (bullseye's apt sets the time of what it fetched so).
 pub fn utimes(path: u64, times: u64) -> Result<u64> {
-    let vnode = lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let vnode = lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?;
     set_mtime(&vnode, times, |t: timeval| (t.tv_sec, t.tv_usec.saturating_mul(1000)))
 }
 
@@ -1245,7 +1245,7 @@ fn set_mtime<T>(vnode: &VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64)
     let second = times.wrapping_add(size_of::<T>() as u64);
     let (secs, nsec) = match times {
         0 => (0, UTIME_NOW as i64),
-        _ => modified(user::read_struct(second)?),
+        _ => modified(uaccess::read_struct(second)?),
     };
     let mut n = pin_mut(vnode);
     // On the whole i64: one past 32 bits is no UTIME_* (Linux's EINVAL,
@@ -1288,7 +1288,7 @@ pub fn chown(vnode: &VnodeRef, uid: u64, gid: u64) -> Result<u64> {
 /// path, `dirfd`'s own (`vnode_of_fd`).
 pub fn vnode_at(dirfd: u64, path: u64, flags: u64) -> Result<VnodeRef> {
     let flags = flags as u32;
-    let path = user::path(path)?;
+    let path = uaccess::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return vnode_of_fd(dirfd);
     }

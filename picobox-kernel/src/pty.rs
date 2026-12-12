@@ -18,7 +18,7 @@
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnds, PipeRef};
-use crate::{OneCpu, Result, user};
+use crate::{OneCpu, Result, uaccess};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -259,15 +259,15 @@ impl Pty {
 pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
     let mut p = end.pty.borrow_mut();
     match req {
-        TCGETS => user::write_struct(arg, &p.termios)?,
-        TCSETS | TCSETSW | TCSETSF => p.termios = user::read_struct(arg)?,
-        TIOCGWINSZ => user::write_struct(arg, &p.winsize)?,
+        TCGETS => uaccess::write_struct(arg, &p.termios)?,
+        TCSETS | TCSETSW | TCSETSF => p.termios = uaccess::read_struct(arg)?,
+        TIOCGWINSZ => uaccess::write_struct(arg, &p.winsize)?,
         // No SIGWINCH: no workload resizes a terminal once it runs.
-        TIOCSWINSZ => p.winsize = user::read_struct(arg)?,
-        TIOCGPTN if end.is_master() => user::write_struct(arg, &p.n)?,
+        TIOCSWINSZ => p.winsize = uaccess::read_struct(arg)?,
+        TIOCGPTN if end.is_master() => uaccess::write_struct(arg, &p.n)?,
         TIOCSPTLCK if end.is_master() => {} // never locked
         // VTE's (xfce4-terminal's) master reads with a status byte.
-        TIOCPKT if end.is_master() => p.packet = user::read_struct::<i32>(arg)? != 0,
+        TIOCPKT if end.is_master() => p.packet = uaccess::read_struct::<i32>(arg)? != 0,
         // Make it the caller's controlling terminal, with the caller's group
         // as the foreground one; otherwise bash runs without job control and
         // ^C reaches no one.
@@ -278,11 +278,11 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         // None set: not its controlling terminal, as Linux says (bash then
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.
-        TIOCGPGRP => user::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
+        TIOCGPGRP => uaccess::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
         // A negative group is EINVAL, as on Linux (-1 once made ^C signal
         // pid 1); 0 sets no group.
         TIOCSPGRP => {
-            let group: i32 = user::read_struct(arg)?;
+            let group: i32 = uaccess::read_struct(arg)?;
             p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);
         }
         _ => return Err(missing!(ENOTTY, "terminal ioctl {req:#x}")),

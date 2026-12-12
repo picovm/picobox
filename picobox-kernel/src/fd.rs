@@ -13,7 +13,7 @@ use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
 use crate::task::{self, files};
 use crate::wait::{self, BLOCK, Key};
-use crate::{Result, Unchecked, user};
+use crate::{Result, Unchecked, uaccess};
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use core::ops::Range;
@@ -133,7 +133,7 @@ pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>
     let [first, second] = ends;
     let first = install(first)?;
     let second = install(second).inspect_err(|_| _ = close(first))?;
-    user::write_struct(at, &[first as u32, second as u32])?;
+    uaccess::write_struct(at, &[first as u32, second as u32])?;
     Ok(0)
 }
 
@@ -194,7 +194,7 @@ pub fn umasked(mode: u32) -> u32 {
 }
 
 pub fn chdir(path: u64) -> Result<u64> {
-    files().cwd = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().cwd = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -207,7 +207,7 @@ pub fn fchdir(fd: u64) -> Result<u64> {
 
 /// chroot: `path` becomes where absolute paths start and `..` stops.
 pub fn chroot(path: u64) -> Result<u64> {
-    files().root = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?)?;
+    files().root = fs::as_dir(fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?)?;
     Ok(0)
 }
 
@@ -218,7 +218,7 @@ pub fn getcwd(buf: u64, size: u64) -> Result<u64> {
     if path.len() > size as usize {
         return Err(ERANGE);
     }
-    user::bytes_mut(buf, path.len())?.copy_from_slice(&path);
+    uaccess::bytes_mut(buf, path.len())?.copy_from_slice(&path);
     Ok(path.len() as u64)
 }
 
@@ -263,7 +263,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
     match req as u32 {
         FIOCLEX | FIONCLEX => set_cloexec(fd, req as u32 == FIOCLEX),
         FIONBIO => {
-            let on = user::read_struct::<u32>(arg)? != 0;
+            let on = uaccess::read_struct::<u32>(arg)? != 0;
             let mut f = f.borrow_mut();
             f.flags = if on { f.flags | O_NONBLOCK } else { f.flags & !O_NONBLOCK };
             Ok(0)
@@ -271,7 +271,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
         // What a read would get now (the JDK's available() asks a pipe).
         FIONREAD => {
             let n = f.borrow().unread()?;
-            user::write_struct(arg, &(n as u32))?;
+            uaccess::write_struct(arg, &(n as u32))?;
             Ok(0)
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
@@ -349,7 +349,7 @@ impl Drop for Fd {
 /// them. A file not of the tree is never locked. A type not one of the
 /// three is EINVAL, as an unlock is to F_GETLK.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
-    let mut asked: flock = user::read_struct(arg)?;
+    let mut asked: flock = uaccess::read_struct(arg)?;
     let l_type = asked.l_type as u32;
     let unlock = l_type == F_UNLCK && cmd != F_GETLK; // F_GETLK asks of a lock, not an unlock
     if !matches!(l_type, F_RDLCK | F_WRLCK) && !unlock {
@@ -404,11 +404,11 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             // padding as the caller's bytes, as Linux does (a copy's padding
             // is unspecified).
             let at = |offset: usize| arg + offset as u64;
-            user::write_struct(at(offset_of!(flock, l_type)), &asked.l_type)?;
-            user::write_struct(at(offset_of!(flock, l_whence)), &asked.l_whence)?;
-            user::write_struct(at(offset_of!(flock, l_start)), &asked.l_start)?;
-            user::write_struct(at(offset_of!(flock, l_len)), &asked.l_len)?;
-            user::write_struct(at(offset_of!(flock, l_pid)), &asked.l_pid)?;
+            uaccess::write_struct(at(offset_of!(flock, l_type)), &asked.l_type)?;
+            uaccess::write_struct(at(offset_of!(flock, l_whence)), &asked.l_whence)?;
+            uaccess::write_struct(at(offset_of!(flock, l_start)), &asked.l_start)?;
+            uaccess::write_struct(at(offset_of!(flock, l_len)), &asked.l_len)?;
+            uaccess::write_struct(at(offset_of!(flock, l_pid)), &asked.l_pid)?;
             Ok(0)
         }
         (F_SETLKW, Some(lock)) if l_type != F_UNLCK => {

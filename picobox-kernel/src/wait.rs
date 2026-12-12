@@ -5,7 +5,7 @@
 
 use crate::task::{TASKS, Thread, current, process};
 use crate::time::{self, GOLDEN};
-use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, user};
+use crate::{Errno, OneCpu, Result, Unchecked, inet, mm, sched, uaccess};
 use alloc::collections::VecDeque;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
@@ -375,7 +375,7 @@ pub(crate) fn begin() -> &'static mut Thread {
 }
 
 /// Thread `t`'s syscall ended. A retry that ended, or a syscall about to
-/// wait whose fault was absorbed (`user::absorbing`), goes on.
+/// wait whose fault was absorbed (`uaccess::absorbing`), goes on.
 pub(crate) fn end(t: &mut Thread) {
     if let Run::Waiting { .. } = t.run {
         t.run = Run::Ready;
@@ -460,7 +460,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             if first.is_some_and(|when| when <= time::now()) {
                 return Err(ETIMEDOUT); // its retry, past its deadline
             }
-            let word = user::read_struct::<u32>(addr)?;
+            let word = uaccess::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
             }
@@ -488,7 +488,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             let wake_op = bitset >> 28;
             let arg = (bitset << 8) as i32 >> 20;
             let arg = if wake_op & FUTEX_OP_OPARG_SHIFT != 0 { 1 << (arg & 31) } else { arg };
-            let old = user::read_struct::<i32>(addr2)?;
+            let old = uaccess::read_struct::<i32>(addr2)?;
             let new = match wake_op & 7 {
                 FUTEX_OP_SET => arg,
                 FUTEX_OP_ADD => old.wrapping_add(arg),
@@ -497,7 +497,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
                 FUTEX_OP_XOR => old ^ arg,
                 _ => return Err(ENOSYS),
             };
-            user::write_struct(addr2, &new)?;
+            uaccess::write_struct(addr2, &new)?;
             let test = (bitset << 20) as i32 >> 20;
             let passes = match bitset >> 24 & 0xf {
                 FUTEX_OP_CMP_EQ => old == test,
@@ -522,7 +522,7 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
     // key it by. An unmapped futex is keyed as private, which no waiter can
     // be on.
     if op & FUTEX_PRIVATE_FLAG == 0
-        && user::read_bytes(addr, size_of::<u32>()).is_ok()
+        && uaccess::read_bytes(addr, size_of::<u32>()).is_ok()
         && let Some(physical) = mm::shared_phys(addr)
     {
         return FutexKey::Shared(physical);

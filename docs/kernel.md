@@ -19,7 +19,7 @@ it.
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output, the end, the log (`log!`, `missing!`; the VMM's channels from boot are sockets: `socket::boot_channel`, CONTROL's reads `inet::read_control`) | here, [vmm.md](vmm.md) |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | [memory.md](memory.md) |
-| `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
+| `uaccess.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
 | `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | [processes.md](processes.md) |
 | `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | [processes.md](processes.md) |
@@ -59,7 +59,7 @@ call nothing above them but `main.rs`'s `OneCpu`, `Unchecked`, `Result` and `Err
 hands a syscall to `main.rs`'s `handle_syscall` and an exception to its
 `handle_exception`, which gives a page fault to `mm::page_fault` and a
 program's fault to `signal::fault`, reads the faulting instruction
-through `user.rs`, and answers rdtsc from the clocks. Threads
+through `uaccess.rs`, and answers rdtsc from the clocks. Threads
 and processes (`TASKS`) are touched only in `task.rs`, `wait.rs`,
 `sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`,
 the waits' (`WAIT`) only in `wait.rs`;
@@ -81,7 +81,7 @@ frame and ucontext (the layout is the interface, Go reads it); and a
 program's memory borrowed in place by a syscall rather than copied in and
 out (why hot paths don't allocate; its rule follows).
 
-`Unchecked::get` hands out `&'static mut`, and `user::bytes` `&'static`
+`Unchecked::get` hands out `&'static mut`, and `uaccess::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
 or across a copy to or from the program's memory (a fault there enters
@@ -94,7 +94,7 @@ Rust takes a reference to be readable: a load the compiler hoists faults
 and is absorbed like any, so at worst a syscall is `EFAULT` where its
 own code wouldn't have touched the bad bytes; NULL makes no slice. What
 an absorbed fault changes, the compiler doesn't see (no call reaches
-it), so the record of it is read behind a compiler barrier (`user::fenced_record`):
+it), so the record of it is read behind a compiler barrier (`uaccess::fenced_record`):
 without one, clone3 read it before its arguments, and made a child from
 zeros. The same barrier follows the store that starts absorbing
 (`in_syscall`), so that no access moves before it and faults unabsorbed.
@@ -159,7 +159,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
 | flock's locks (`WHOLE_LOCKS`) | `fd.rs` | each lock's file (by inode number), open file (by its address), and kind | boot; a lock goes at its unlock, a conversion, or its open file's last close (`OpenFile`'s `Drop`) |
-| Absorbed faults (`ABSORBED`) | `user.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
+| Absorbed faults (`ABSORBED`) | `uaccess.rs` | whether a syscall runs, the pages it absorbed with the entries they replaced, the scratch frame | as each syscall returns, and as a process ends |
 | Frames and the kernel heap (`RAM`, `HEAP`) | `frame.rs`, `heap.rs` | `Frames`: the untouched frames (`untouched`), RAM's size, the freed frames, each 2 MiB page's frames allocated and its freed frames' list (`pages`, abi's `HUGE_PAGES`), each end's list of those pages (`lists`), each RAM frame's holders less one (`frames`, abi's `FRAMES`; the image's frames have none); the heap's free lists, pages being cut, and its room's first byte never handed out (`top`) | boot |
 | The file tree (`FS`) | `fs.rs` | `Fs`: the image's metadata (`image`), the next inode number (a new file's or an anon file's: `new_ino`), the distinct modes and owners (`perms`), a pointer to the vnode of each image inode while one lives (`image_vnodes`, a table off the heap, at abi's `IMAGE_VNODES`; the vnodes are on it); a cache, the last image directories made (`recent`) | boot; a vnode goes with its last holder unless it changed (a directory's names or time too), a changed one's with its last name and holder |
 | `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
@@ -181,8 +181,8 @@ blocks, by what they touch:
   GDT, TSS, IDT, and LSTAR in one; `wrmsr` and its two calls for FS and
   GS, xsave, xrstor, `enter_user`'s jump), `main.rs`'s cr2 in
   `handle_exception`, `paging.rs` 2 (cr3, invlpg in `flush`), and
-  `user.rs`'s compiler barrier `fenced_record`.
-- The program's memory, 7: `user.rs` 5 (slices, a struct's or an
+  `uaccess.rs`'s compiler barrier `fenced_record`.
+- The program's memory, 7: `uaccess.rs` 5 (slices, a struct's or an
   iovec's read, a C string's words, the touch that faults a page in, all
   in a range `check` passed: in the program's half, where a bad access is
   absorbed) and `poll.rs` 2 (a program's pollfds by `read_head`).
@@ -196,8 +196,8 @@ blocks, by what they touch:
   metadata); a 2 MiB page's record's index, unchecked, 1 (`frame.rs`'s
   `Frames::record`, on the paths that allocate and free every frame); the
   heap's free lists, 2 (`heap.rs`), and the scratch page's allocation, 1
-  (`user.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
-  structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
+  (`uaccess.rs`); `Fs.image_vnodes`'s raw `Rc` counts, 3 (`fs.rs`); C
+  structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `uaccess.rs`'s `write_struct`).
 
 Besides: `unsafe impl Sync for OneCpu` (`Unchecked` is `Sync` through the
 `OneCpu` it holds) and `GlobalAlloc for OneCpu<KernelHeap>`
@@ -216,7 +216,7 @@ What nothing checks, stated plainly:
   every accessor built on one (`process()`, `files()`, `mm()`,
   `current()`) relies on it, and rustc marks a `&mut` argument `noalias`
   for LLVM, so a break is undefined behaviour the optimizer may act on.
-- The program's memory: a slice `user` hands out may cover memory no
+- The program's memory: a slice `uaccess` hands out may cover memory no
   mapping allows, and two of one syscall may overlap (the rules above).
 - An `Fd`'s `Drop` (its record locks' release) calls `process()`, so no
   fd is dropped while a `&mut` to its process or thread is held:
@@ -245,7 +245,7 @@ being guest RAM; the one thing outside is the host's side of the
 channels, the VMM's sockets, which a branch's copy starts without
 ([vmm.md](vmm.md)).
 
-## Syscalls (`main.rs`, `user.rs`, `hypercall.rs`)
+## Syscalls (`main.rs`, `uaccess.rs`, `hypercall.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -323,14 +323,14 @@ kernel runs and allocates the same traced or not ([debugging.md](debugging.md)).
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory only through `user.rs`
-(`user::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
+reads and writes the program's memory only through `uaccess.rs`
+(`uaccess::bytes`, `read_struct`, `write_struct`, `cstr`, and the like),
 which use it in place, with no copy and no look at the mappings: only
 NULL (Rust has no reference there) and a range past the program's half
 (the kernel's own memory, which wouldn't fault) are `EFAULT` at once. A
 bad address faults when the kernel touches it (a `PROT_NONE` page too:
 its entry isn't present, [memory.md](memory.md)), and in a syscall the fault is
-absorbed (`user::absorb`): one the page fault handler refuses (it
+absorbed (`uaccess::absorb`): one the page fault handler refuses (it
 runs first, so copy-on-write and first touches are as before), in the
 program's half, maps a frame of the kernel's there for the kernel alone,
 the entry it replaced kept, and the copy goes on, reading zeros (or what
@@ -339,16 +339,16 @@ is logged (its number and the page), so a kernel bug's wild access shows
 in the run's console (not at the fault, which may come in the middle of a
 copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
-the syscall returns (`user::absorbing`, around every syscall: a result or
+the syscall returns (`uaccess::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`task::end_process`, before its space
 is let go or handed back to a vfork parent), the entries are put back
-and the frame is zeroed (`user::put_back`); as it returns, the syscall
+and the frame is zeroed (`uaccess::put_back`); as it returns, the syscall
 fails, `EFAULT`, however many pages
 it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
 buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
 mapped (a known difference from Linux). An absorbed page is tolerated within one bounded
 copy, never iterated over: a syscall that copies from or to the program
-in a loop over a length the program chose checks `user::absorbed` a page
+in a loop over a length the program chose checks `uaccess::absorbed` a page
 (or a chunk) at a time and stops at the first absorbed fault, or a huge
 buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
@@ -370,7 +370,7 @@ first), and the tid writes
 of `set_tid_address` (at exit), `CLONE_CHILD_SETTID`, and
 `CLONE_PARENT_SETTID` at a bad address are skipped, as Linux skips them
 (the child made all the same). These absorb their own faults, outside a
-syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
+syscall too (`uaccess::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the

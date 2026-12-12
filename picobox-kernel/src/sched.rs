@@ -20,7 +20,7 @@ use crate::arch::Regs;
 use crate::task::{State, TASKS, Thread, current};
 use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
-use crate::{OneCpu, Result, Unchecked, hypercall, inet, paging, signal, user};
+use crate::{OneCpu, Result, Unchecked, hypercall, inet, paging, signal, uaccess};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -315,7 +315,7 @@ fn switch(regs: &mut Regs, next: usize) {
     // writing the program's memory enters the table. At a bad address the
     // tid is not written, as on Linux.
     if set_child_tid != 0 {
-        user::write_if_mapped(set_child_tid, &tid);
+        uaccess::write_if_mapped(set_child_tid, &tid);
     }
 }
 
@@ -344,7 +344,7 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
     if len == 0 || !len.is_multiple_of(8) {
         return Err(EINVAL);
     }
-    let out = user::bytes_mut(mask, len.min(8) as usize)?;
+    let out = uaccess::bytes_mut(mask, len.min(8) as usize)?;
     out.fill(0);
     out[0] = 1;
     Ok(out.len() as u64)
@@ -354,13 +354,13 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
 /// setting them changes nothing (ZeroMQ's threads read them and set them
 /// back, through pthread_{get,set}schedparam).
 pub fn sched_getparam(param: u64) -> Result<u64> {
-    user::write_struct(param, &0i32)?;
+    uaccess::write_struct(param, &0i32)?;
     Ok(0)
 }
 
 /// One CPU, on node 0.
 pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
-    user::write_unless_null(cpu, &0u32)?;
-    user::write_unless_null(node, &0u32)?;
+    uaccess::write_unless_null(cpu, &0u32)?;
+    uaccess::write_unless_null(node, &0u32)?;
     Ok(0)
 }

@@ -3,7 +3,7 @@
 //! pipe (socket.rs), a container's, canned in data/; and the device ioctls.
 
 use crate::socket::{GUEST_IP, GUEST_PREFIX};
-use crate::{Result, user};
+use crate::{Result, uaccess};
 use alloc::vec::Vec;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
@@ -148,12 +148,12 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
         SIOCGIFBRDADDR => [&sockaddr_in([0, 0, 0, 0]), &sockaddr_in(GUEST_BROADCAST.to_be_bytes())],
         _ => return Err(missing!(ENOTTY, "ioctl {req:#x} on a socket")),
     };
-    let mut ifreq = user::read_struct::<[u8; IFREQ_SIZE]>(arg)?;
+    let mut ifreq = uaccess::read_struct::<[u8; IFREQ_SIZE]>(arg)?;
     ifreq[IFR_NAME_SIZE - 1] = 0; // as Linux ends the name
     let name = ifreq.split(|&b| b == 0).next().unwrap();
     let at = DEVICE_NAMES.iter().position(|&n| n == name).ok_or(ENODEV)?;
     ifreq[IFR_NAME_SIZE..][..answers[at].len()].copy_from_slice(answers[at]);
-    user::write_struct(arg, &ifreq)?;
+    uaccess::write_struct(arg, &ifreq)?;
     Ok(0)
 }
 
@@ -162,13 +162,13 @@ pub fn device_ioctl(req: u32, arg: u64) -> Result<u64> {
 /// (NULL), set it to the bytes all would take.
 fn ifconf(arg: u64) -> Result<u64> {
     // struct ifconf: an int, the buffer's length, then (at 8) its address.
-    let [len, buf] = user::read_struct::<[u64; 2]>(arg)?;
+    let [len, buf] = uaccess::read_struct::<[u64; 2]>(arg)?;
     let room = (len as u32 as i32).max(0) as usize; // negative: none
     let listed = if buf == 0 { IFREQS.len() } else { IFREQS.len().min(room / IFREQ_SIZE) };
     if buf != 0 {
-        user::write_struct(buf, IFREQS[..listed].as_flattened())?;
+        uaccess::write_struct(buf, IFREQS[..listed].as_flattened())?;
     }
-    user::write_struct(arg, &((listed * IFREQ_SIZE) as i32))?;
+    uaccess::write_struct(arg, &((listed * IFREQ_SIZE) as i32))?;
     Ok(0)
 }
 

@@ -13,7 +13,7 @@ use crate::sched::reschedule;
 use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::wait::{Key, end_for_signal, interrupt, wait_on, wait_until, wake};
-use crate::{Result, time, user};
+use crate::{Result, time, uaccess};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use picobox_abi::*;
@@ -90,14 +90,14 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if !(1..=_NSIG).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
         return Err(EINVAL);
     }
-    let new = if new == 0 { None } else { Some(user::read_struct::<Action>(new)?) };
+    let new = if new == 0 { None } else { Some(uaccess::read_struct::<Action>(new)?) };
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
         missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
     let action = process().signals.action(sig);
-    user::write_unless_null(old, action)?;
+    uaccess::write_unless_null(old, action)?;
     if let Some(new) = new {
         *action = new;
     }
@@ -108,7 +108,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = current();
     let mask = t.signals.mask;
     if set != 0 {
-        let set = user::read_struct::<u64>(set)?;
+        let set = uaccess::read_struct::<u64>(set)?;
         let new = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -117,7 +117,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
         };
         t.signals.mask = new & !UNBLOCKABLE;
     }
-    user::write_unless_null(old, &mask)?;
+    uaccess::write_unless_null(old, &mask)?;
     Ok(0)
 }
 
@@ -140,7 +140,7 @@ pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
 pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = user::read_struct::<u64>(set)? & !UNBLOCKABLE;
+    let set = uaccess::read_struct::<u64>(set)? & !UNBLOCKABLE;
     // It takes its own signals and its process's, as on Linux, because
     // OCaml's signal thread waits this way while every thread blocks them.
     let t = current();
@@ -148,7 +148,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     if ready != 0 {
         let sig = ready.trailing_zeros() + 1;
         let (code, from) = t.take(sig);
-        user::write_unless_null(info, &siginfo(sig, code, from))?;
+        uaccess::write_unless_null(info, &siginfo(sig, code, from))?;
         return Ok(sig as u64);
     }
     wait_on(Key::Process(process().pid)); // a signal sent to it wakes it
@@ -415,7 +415,7 @@ const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 /// misaligned one too).
 pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     let uc = regs.rsp; // the handler returned, so sp is at uc
-    let Some(ucontext) = user::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
+    let Some(ucontext) = uaccess::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
         end_process(SIGSEGV); // as for a frame that can't be written
         return 0;
     };
@@ -424,7 +424,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.context.set_area(None),
-        fp => user::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
+        fp => uaccess::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
     };
     if !restored {
         end_process(SIGSEGV);
@@ -436,9 +436,9 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = current();
-    user::write_unless_null(old, &t.signals.altstack)?;
+    uaccess::write_unless_null(old, &t.signals.altstack)?;
     if new != 0 {
-        t.signals.altstack = user::read_struct(new)?;
+        t.signals.altstack = uaccess::read_struct(new)?;
     }
     Ok(0)
 }
@@ -552,7 +552,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     // If the frame can't go on the stack (overflowed, or never set up),
     // the process is killed by SIGSEGV, as Linux's force_sigsegv does.
     let written =
-        user::write_if_mapped(sp, &words) && user::write_if_mapped(fp, &fpstate(&t.context));
+        uaccess::write_if_mapped(sp, &words) && uaccess::write_if_mapped(fp, &fpstate(&t.context));
     if !written {
         return kill_current(regs, SIGSEGV);
     }

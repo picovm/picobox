@@ -43,7 +43,7 @@ const FLUSH_ALL_PAST: usize = 32;
 const LINE: usize = 8;
 
 /// An entry's flags that map a frame for the kernel alone (as an absorbed
-/// fault maps one: `user::absorb`).
+/// fault maps one: `uaccess::absorb`).
 pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
 
 /// The bytes an entry at `level` maps.

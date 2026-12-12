@@ -52,7 +52,7 @@ mod signal;
 mod socket;
 mod task;
 mod time;
-mod user;
+mod uaccess;
 mod wait;
 
 use arch::Regs;
@@ -145,11 +145,11 @@ extern "C" fn kmain() -> ! {
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall
-/// had a fault absorbed (`user::absorb`), `user::absorbing` undoes it as
+/// had a fault absorbed (`uaccess::absorb`), `uaccess::absorbing` undoes it as
 /// the syscall returns (when it is done, about to wait, or its process has
 /// ended), before anything else runs, and the syscall fails with EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
-    let ret = user::absorbing(regs.rax, || syscall(regs));
+    let ret = uaccess::absorbing(regs.rax, || syscall(regs));
     sched::after_syscall(regs, ret);
 }
 
@@ -260,7 +260,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => Ok(signal::rt_sigreturn(regs)),
-        __NR_rt_sigsuspend => signal::rt_sigsuspend(user::read_struct(a0)?),
+        __NR_rt_sigsuspend => signal::rt_sigsuspend(uaccess::read_struct(a0)?),
         __NR_pause => signal::rt_sigsuspend(task::current().signals.mask),
         __NR_rt_sigtimedwait => signal::rt_sigtimedwait(a0, a1, a2),
         __NR_sigaltstack => signal::sigaltstack(a0, a1),
@@ -307,7 +307,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_statx => file::statx(a0, a1, a2, a4),
         // There is one answer for every file system; the path or fd only
         // has to exist.
-        __NR_statfs => fs::lookup_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
+        __NR_statfs => fs::lookup_at(CWD, uaccess::path(a0)?, true).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
         __NR_faccessat2 => file::faccessat(a0, a1, a2, a3),
         __NR_faccessat => file::faccessat(a0, a1, a2, 0),
@@ -366,7 +366,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_poll => poll::poll(a0, a1, time::timeout_ms(a2), 0),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.
-            let set = if a5 == 0 { Ok(0) } else { user::read_struct::<u64>(a5) };
+            let set = if a5 == 0 { Ok(0) } else { uaccess::read_struct::<u64>(a5) };
             let select = |set| poll::select(a0, [a1, a2, a3], time::timeout(a4)?, set);
             poll::unmasked(set.and_then(select))
         }
@@ -439,8 +439,8 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // SAFETY: reads a register (the faulting address), no memory.
     unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2) };
     // A fault in the program's half that `page_fault` refuses is absorbed
-    // (`user::absorb`) if it came during a syscall (the fault is then the
-    // kernel's, as no program code runs during one) or `user::on_its_own`.
+    // (`uaccess::absorb`) if it came during a syscall (the fault is then the
+    // kernel's, as no program code runs during one) or `uaccess::on_its_own`.
     let write = regs.error & PF_WRITE != 0;
     let paged = (regs.vector == PAGE_FAULT).then(|| mm::page_fault(cr2, write));
     // RAM can't hold the page. In a syscall, which can't be abandoned half
@@ -452,7 +452,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         }
         log!("out of memory: pid {} killed", task::process().pid);
     }
-    let absorbed = matches!(paged, Some(Err(_))) && user::absorb(cr2);
+    let absorbed = matches!(paged, Some(Err(_))) && uaccess::absorb(cr2);
     if paged == Some(Ok(())) || absorbed {
         return;
     }
@@ -463,7 +463,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         if regs.vector == GENERAL_PROTECTION {
             // The faulting instruction's bytes; both instructions answer in
             // edx:eax, and the program goes on after it.
-            let code = user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
+            let code = uaccess::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
             let len = if code.starts_with(&RDTSC) {
                 RDTSC.len()
             } else if code == RDTSCP {

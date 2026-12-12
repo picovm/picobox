@@ -4,7 +4,7 @@
 //! half: one linked at a fixed address (ET_EXEC) lives there, a
 //! position-independent one at PIE_BASE, with the brk heap after it; mmap
 //! grows down from below the stack. Syscalls reach the program's memory
-//! through user.rs.
+//! through uaccess.rs.
 //!
 //! Sections, in order:
 //! - Address spaces and VMAs: `Mm`, `Map`, fork, exec's new space, the VMA
@@ -15,7 +15,7 @@
 
 use crate::frame;
 use crate::fs::{Body, VnodeRef, new_vnode};
-use crate::{Result, Unchecked, paging, user};
+use crate::{Result, Unchecked, paging, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -419,7 +419,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     if !covered(vec, n, PROT_WRITE) {
         return Err(EFAULT);
     }
-    let out = user::bytes_mut(vec, n as usize)?;
+    let out = uaccess::bytes_mut(vec, n as usize)?;
     let pages = (addr..end).step_by(PAGE_SIZE as usize);
     for (b, page) in out.iter_mut().zip(pages) {
         // The space isn't held across the write, because a fault there takes

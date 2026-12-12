@@ -18,7 +18,7 @@ use crate::pty::Pty;
 use crate::sched;
 use crate::signal::{self, ProcessSignals, ThreadSignals};
 use crate::wait::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, wake_some};
-use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, user};
+use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, uaccess};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -305,7 +305,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     // program's memory enters the table. At a bad address the tid isn't written,
     // and the child is made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {
-        user::write_if_mapped(ptid, &tid);
+        uaccess::write_if_mapped(ptid, &tid);
     }
     if has(CLONE_VFORK) { Err(BLOCK) } else { Ok(tid as u64) }
 }
@@ -326,7 +326,7 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     if let Some(child) = wait::vfork_answered() {
         return Ok(child);
     }
-    let a: clone_args = user::read_struct(args)?;
+    let a: clone_args = uaccess::read_struct(args)?;
     if a.set_tid | a.set_tid_size != 0 {
         return Err(missing!(EINVAL, "clone3's set_tid"));
     }
@@ -343,7 +343,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = current();
     if me.clear_child_tid != 0 {
         // At a bad address, the tid stays, as on Linux.
-        user::write_if_mapped(me.clear_child_tid, &0u32);
+        uaccess::write_if_mapped(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
         // Its joiner waits on that futex; nothing else waits for it.
     }
@@ -366,8 +366,8 @@ pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
     let Some(child) = reap_child(pid as i32, options as u32)? else {
         return Ok(0);
     };
-    user::write_unless_null(status, &child.status)?;
-    user::write_unless_null(usage, &NO_USAGE)?;
+    uaccess::write_unless_null(status, &child.status)?;
+    uaccess::write_unless_null(usage, &NO_USAGE)?;
     Ok(child.pid as u64)
 }
 
@@ -384,9 +384,9 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
     let mut siginfo = [0u64; 4];
     if let Some(child) = reap_child(pid, options as u32)? {
         siginfo = child_info(child);
-        user::write_unless_null(usage, &NO_USAGE)?;
+        uaccess::write_unless_null(usage, &NO_USAGE)?;
     }
-    user::write_unless_null(info, &siginfo)?;
+    uaccess::write_unless_null(info, &siginfo)?;
     Ok(0)
 }
 
@@ -424,7 +424,7 @@ pub(crate) fn exited_with(code: u64) -> u32 {
 /// End the current process, all its threads, with wait `status`: an exit
 /// code, or the signal that killed it. When pid 1 ends, the VM ends too.
 pub(crate) fn end_process(status: u32) {
-    user::put_back(0); // what a syscall absorbed, before its space goes
+    uaccess::put_back(0); // what a syscall absorbed, before its space goes
     let pid = process().pid;
     if pid == 1 {
         // With the exit code a shell reports: the code, or 128 + the
@@ -569,7 +569,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
         // Only the soft limit is kept, so only it is checked.
-        let [soft, _hard] = user::read_struct::<[u64; 2]>(new)?;
+        let [soft, _hard] = uaccess::read_struct::<[u64; 2]>(new)?;
         if soft > fd::MAX_FDS as u64 {
             return Err(EPERM);
         }
@@ -577,14 +577,14 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     } else if new != 0 {
         missing!("prlimit64 setting resource {resource}");
     }
-    user::write_unless_null(old, &[cur, max])?;
+    uaccess::write_unless_null(old, &[cur, max])?;
     Ok(0)
 }
 
 /// struct rusage: no usage counted (the host counts the guest's
 /// instructions instead).
 pub fn getrusage(usage: u64) -> Result<u64> {
-    user::write_struct(usage, &NO_USAGE)?;
+    uaccess::write_struct(usage, &NO_USAGE)?;
     Ok(0)
 }
 
@@ -596,8 +596,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
         PR_SET_NAME => {
             // Its first 15 bytes if it is longer, as on Linux.
-            let name = match user::cstr(arg, COMM_LEN, ENAMETOOLONG) {
-                Err(ENAMETOOLONG) => user::read_bytes(arg, COMM_LEN)?,
+            let name = match uaccess::cstr(arg, COMM_LEN, ENAMETOOLONG) {
+                Err(ENAMETOOLONG) => uaccess::read_bytes(arg, COMM_LEN)?,
                 name => name?,
             };
             set_comm(name);
@@ -606,8 +606,8 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
         PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_NO_NEW_PRIVS | PR_SET_KEEPCAPS => Ok(0),
         PR_GET_DUMPABLE => Ok(1),
         PR_GET_NAME => {
-            user::write_struct(arg, &current().comm)?;
-            user::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
+            uaccess::write_struct(arg, &current().comm)?;
+            uaccess::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
         }
         _ => Err(missing!(EINVAL, "prctl {option}")),
     }
@@ -625,7 +625,7 @@ const ARCH_GET_GS: u32 = 0x1004;
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
     // Wine's exception path reads gs's base back, into `addr`.
     if code as u32 == ARCH_GET_GS {
-        user::write_struct(addr, &arch.gs_base)?;
+        uaccess::write_struct(addr, &arch.gs_base)?;
         return Ok(0);
     }
     let base = match code as u32 {
@@ -654,13 +654,13 @@ pub const CAPABILITIES: u32 = 0xa80405fb;
 /// libcap asks for the version this way. Every process has the same
 /// capabilities.
 pub fn capget(header: u64, data: u64) -> Result<u64> {
-    let version: u32 = user::read_struct(header)?;
+    let version: u32 = uaccess::read_struct(header)?;
     if version != _LINUX_CAPABILITY_VERSION_3 {
-        user::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
+        uaccess::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
         return if data == 0 { Ok(0) } else { Err(EINVAL) };
     }
     // Effective, permitted, inheritable: the low words, then the high.
-    user::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
+    uaccess::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
     Ok(0)
 }
 
@@ -709,7 +709,7 @@ impl Cred {
 pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
     let ids = process().cred.ids_mut(kind).map(|id| *id);
     for (p, value) in ptrs.into_iter().zip(ids) {
-        user::write_struct(p, &value)?;
+        uaccess::write_struct(p, &value)?;
     }
     Ok(0)
 }

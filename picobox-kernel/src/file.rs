@@ -28,7 +28,7 @@ use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::time::SEC;
 use crate::wait::would_block;
-use crate::{Result, socket, user};
+use crate::{Result, socket, uaccess};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -365,7 +365,7 @@ pub fn is_borrowable(file: &OpenFileRef) -> bool {
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let vnode = find_or_create(dirfd, user::path(path)?, flags, mode as u32)?;
+    let vnode = find_or_create(dirfd, uaccess::path(path)?, flags, mode as u32)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
@@ -459,12 +459,12 @@ pub fn mappable(fd: u64) -> Result<(VnodeRef, bool)> {
 
 /// read, or pread64 from `at` (the file's own position not moved).
 pub fn read(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    fd::hold(fd)?.borrow_mut().read_at(user::bytes_mut(buf, len as usize)?, at)
+    fd::hold(fd)?.borrow_mut().read_at(uaccess::bytes_mut(buf, len as usize)?, at)
 }
 
 /// write, or pwrite64 at `at` (as `read`).
 pub fn write(fd: u64, buf: u64, len: u64, at: Option<u64>) -> Result<u64> {
-    Ok(fd::hold(fd)?.borrow_mut().write_at(user::bytes(buf, len as usize)?, at)?.0)
+    Ok(fd::hold(fd)?.borrow_mut().write_at(uaccess::bytes(buf, len as usize)?, at)?.0)
 }
 
 /// An offset a call is given, which must not be negative (as a signed
@@ -519,7 +519,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
-    let vnode = fs::lookup_at(AT_FDCWD as u64, user::path(path)?, true)?;
+    let vnode = fs::lookup_at(AT_FDCWD as u64, uaccess::path(path)?, true)?;
     let mut vnode = vnode.borrow_mut();
     match vnode.body {
         Body::File(_) => vnode.truncate(len).map(|_| 0),
@@ -578,8 +578,8 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE_SIZE as usize];
     let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
-    let pos = if in_off == 0 { at(&input) } else { offset(user::read_struct(in_off)?)? };
-    let mut end = if out_off == 0 { at(&out) } else { offset(user::read_struct(out_off)?)? };
+    let pos = if in_off == 0 { at(&input) } else { offset(uaccess::read_struct(in_off)?)? };
+    let mut end = if out_off == 0 { at(&out) } else { offset(uaccess::read_struct(out_off)?)? };
     // Only a stream out may take less than it is given (a file or
     // /dev/null takes all), so only then is a pipe in peeked at first.
     let may_cut = out.borrow().is_stream();
@@ -618,11 +618,11 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     };
     match out_off {
         0 => moved(&out, end),
-        _ => user::write_struct(out_off, &end)?,
+        _ => uaccess::write_struct(out_off, &end)?,
     }
     match in_off {
         0 => moved(&input, pos + written),
-        _ => user::write_struct(in_off, &(pos + written))?,
+        _ => uaccess::write_struct(in_off, &(pos + written))?,
     }
     Ok(written)
 }
@@ -635,7 +635,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 /// would block ends a readv that read some, as musl's stdio reads.
 pub fn vectored(fd: u64, iov: u64, count: u64, mut at: Option<u64>, io: Io) -> Result<u64> {
     let mut total = 0;
-    for v in user::iovecs(iov, count as usize, EINVAL)? {
+    for v in uaccess::iovecs(iov, count as usize, EINVAL)? {
         let n = match io(fd, v.iov_base as u64, v.iov_len, at) {
             Err(_) if total > 0 => break,
             r => r?,
@@ -677,7 +677,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let f = &mut *file.borrow_mut();
     let Backing::Dir { pos, last_name, .. } = &mut f.backing else { unreachable!("a directory") };
     // The buffer checked first: an EFAULT returns with the name in place.
-    let out = user::bytes_mut(buf, len as usize)?;
+    let out = uaccess::bytes_mut(buf, len as usize)?;
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
@@ -729,12 +729,12 @@ fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 // ## Metadata
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    user::write_struct(buf, &fd::hold(fd)?.borrow().stat())?;
+    uaccess::write_struct(buf, &fd::hold(fd)?.borrow().stat())?;
     Ok(0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    user::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?))?;
+    uaccess::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?))?;
     Ok(0)
 }
 
@@ -767,7 +767,7 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     let rdev = st.st_rdev as u32;
     x.stx_rdev_major = rdev >> MINOR_BITS;
     x.stx_rdev_minor = rdev & ((1 << MINOR_BITS) - 1);
-    user::write_struct(buf, &x)?;
+    uaccess::write_struct(buf, &x)?;
     Ok(0)
 }
 
@@ -780,7 +780,7 @@ const MINOR_BITS: u32 = 8;
 const STATFS: &[u8; 120] = include_bytes!("../data/statfs.bin");
 
 pub fn statfs(buf: u64) -> Result<u64> {
-    user::write_struct(buf, STATFS)?;
+    uaccess::write_struct(buf, STATFS)?;
     Ok(0)
 }
 
@@ -791,7 +791,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
     if flags & !(AT_EACCESS as u64) != 0 {
         missing!("faccessat2's flags {flags:#x}");
     }
-    let m = lookup_at(dirfd, user::path(path)?, true)?.borrow().mode();
+    let m = lookup_at(dirfd, uaccess::path(path)?, true)?.borrow().mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }

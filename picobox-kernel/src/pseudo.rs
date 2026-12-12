@@ -8,7 +8,7 @@ use crate::file::{Backing, OpenFileRef, as_vnode, is_borrowable};
 use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
 use crate::mm::{self, Map};
 use crate::time::{GOLDEN, xorshift};
-use crate::{OneCpu, Result, fd, frame, task, time, user};
+use crate::{OneCpu, Result, fd, frame, task, time, uaccess};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::{cell::Cell, mem::offset_of};
@@ -44,7 +44,7 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> usize {
     }
     // A page at a time, stopping at a fault absorbed, as `pages`.
     let chunks = bytes.chunks(PAGE_SIZE as usize);
-    for &b in chunks.take_while(|_| !user::absorbed()).flatten() {
+    for &b in chunks.take_while(|_| !uaccess::absorbed()).flatten() {
         RANDOM.update(|s| (s ^ b as u64).wrapping_mul(GOLDEN));
     }
     // Not xorshift's fixed point, 0, which a mix can land on.
@@ -59,7 +59,7 @@ static RANDOM: OneCpu<Cell<u64>> = OneCpu(Cell::new(0x2545_f491_4f6c_dd1d));
 
 /// getrandom: its flags change nothing here (the stream never blocks).
 pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
-    random(user::bytes_mut(buf, len as usize)?);
+    random(uaccess::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 
@@ -80,7 +80,7 @@ pub fn random(out: &mut [u8]) {
 /// fault, so a buffer running into a gap stops there rather than after a
 /// length the program may make huge.
 fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
-    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !user::absorbed())
+    out.chunks_mut(PAGE_SIZE as usize).take_while(|_| !uaccess::absorbed())
 }
 
 // ## /proc
@@ -385,7 +385,7 @@ fn fd_link(file: &OpenFileRef) -> VnodeRef {
 const UNAME: &[u8; size_of::<new_utsname>()] = include_bytes!("../data/uname.bin");
 
 pub fn uname(buf: u64) -> Result<u64> {
-    user::write_struct(buf, UNAME)?;
+    uaccess::write_struct(buf, UNAME)?;
     Ok(0)
 }
 
@@ -394,12 +394,12 @@ pub fn uname(buf: u64) -> Result<u64> {
 pub fn sysinfo(info: u64) -> Result<u64> {
     // Zeros, then the fields, as Linux's memset: a struct's own padding is
     // unspecified, so none is copied out.
-    user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
+    uaccess::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
     let at = |offset: usize| info + offset as u64;
-    user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::now() / time::SEC))?;
-    user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
-    user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
-    user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
-    user::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
+    uaccess::write_struct(at(offset_of!(sysinfo, uptime)), &(time::now() / time::SEC))?;
+    uaccess::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
+    uaccess::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
+    uaccess::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;
+    uaccess::write_struct(at(offset_of!(sysinfo, mem_unit)), &1u32)?;
     Ok(0)
 }
