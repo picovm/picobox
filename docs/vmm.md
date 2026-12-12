@@ -78,7 +78,16 @@ writes, and their calls), `kernook-image` 4 (the metadata read in place,
 wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
 env.rs, perf and signals in profile.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
-headers, and the journal's and WAIT's heads.
+headers, and the journal's and WAIT's heads. respond.rs stays on libc
+where std::net has a wrapper too (2026-11-15): a non-blocking connect,
+the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
+what it could replace (listen, accept, recvfrom, sendto, shutdown) would
+save about 10 lines and 8 unsafe blocks less the 8 a typed `Dialed`
+adds back, for two changes: `TcpListener` listens with a backlog of 128,
+not SOMAXCONN's 4,096, and accept's and recv_from's `SocketAddr`,
+encoded again by `sockaddr`, would drop an IPv6 peer's flowinfo and
+scope_id, which the kernel's `sockaddr_in6` keeps (a response's, and
+so a journal's, bytes).
 
 ## The calls: byte channels
 
@@ -233,7 +242,8 @@ that fails is an `Err`, never Refused; a replay calls `check` itself, so
 its error names the journal's position. With nothing to copy, the
 request is read where it lies, decoded once, and the response written in
 its own area. The MSR filter (`msr_filter`: `KVM_X86_SET_MSR_FILTER`, default
-deny, `GUEST_MSRS` allowed, with `KVM_CAP_X86_USER_SPACE_MSR` exiting on
+deny, `GUEST_MSRS` allowed: the three the kernel writes, LSTAR and the
+FS and GS bases, the rest being the VMM's to set (`create_vcpu`), with `KVM_CAP_X86_USER_SPACE_MSR` exiting on
 the filter) makes any other rdmsr or wrmsr an exit, Refused, so a copy's
 saved state (`Cpu`, the syscall MSRs `KERNEL_MSRS`, with EFER and the bases in
 the special registers) is all the guest could have set.

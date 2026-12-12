@@ -760,7 +760,7 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
 /// another exits here (`run`'s Refused) where KVM would have answered it,
 /// so a copy's saved state (`Cpu`) is all the guest could have set.
 fn msr_filter(vm: &VmFd) -> Result<(), Box<dyn Error>> {
-    const BASE: u32 = MSR_EFER; // the lowest; the bases the highest
+    const BASE: u32 = MSR_LSTAR; // the lowest; the bases the highest
     const COUNT: u32 = MSR_GS_BASE - BASE + 1;
     let mut bitmap = [0u8; COUNT.div_ceil(8) as usize];
     for msr in GUEST_MSRS {

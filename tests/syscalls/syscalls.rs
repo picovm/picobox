@@ -616,13 +616,14 @@ fn a_pipe_write_past_a_mib_is_short() {
 }
 
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
-/// TSC (so not compared with the host), and rdtscp reads the same clock, on
-/// CPU 0: see timer.rs.
+/// TSC (so not compared with the host), and reads the monotonic clock (so a
+/// TSC not trapped fails); rdtscp reads the same clock, on CPU 0: see
+/// timer.rs.
 #[test]
 fn timer() {
     let out = run_in_vm(&program("timer"));
     let expected = "advances: true\nsteps vary: true\n\
-        rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\n";
+        rdtscp between rdtsc's reads: true\nrdtscp's CPU: 0\nthe monotonic clock: true\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 

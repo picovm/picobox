@@ -550,14 +550,20 @@ fn a_write_to_the_image_ends_the_run() {
 /// The guest reads and writes its own MSRs only (`GUEST_MSRS`): a read of
 /// another (the APIC base's) is refused at the rdmsr, where KVM would
 /// have answered it, and so a copy's saved state has all the guest set;
-/// one of its own (EFER) goes on, to the halt.
+/// one of its own (LSTAR) goes on, to the halt. EFER, which the VMM sets
+/// and the kernel no longer writes, is refused at a wrmsr too.
 #[test]
 fn an_msr_not_the_guests_is_refused() {
     let rdmsr = |msr: u32| [&[0xb9][..], &msr.to_le_bytes(), &[0x0f, 0x32, 0xf4]].concat(); // mov ecx; rdmsr; hlt
     let why = refused(&rdmsr(0x1b));
     assert!(why.contains("X86Rdmsr"), "{why}");
-    let why = refused(&rdmsr(kernook_abi::MSR_EFER));
+    let why = refused(&rdmsr(kernook_abi::MSR_LSTAR));
     assert!(why.contains("Hlt"), "{why}");
+    const EFER: u32 = 0xc000_0080;
+    let mut wrmsr = [&[0xb9][..], &EFER.to_le_bytes()].concat(); // mov ecx, EFER
+    wrmsr.extend([0x31, 0xc0, 0x31, 0xd2, 0x0f, 0x30, 0xf4]); // xor eax; xor edx; wrmsr; hlt
+    let why = refused(&wrmsr);
+    assert!(why.contains("X86Wrmsr"), "{why}");
 }
 
 /// A guest whose request is none the kernel makes (here an op past the

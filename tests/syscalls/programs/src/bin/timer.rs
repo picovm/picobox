@@ -37,5 +37,10 @@ fn main() -> u64 {
     let after = rdtsc();
     guest::println!("rdtscp between rdtsc's reads: {}", before < t && t < after);
     guest::println!("rdtscp's CPU: {cpu}");
+    // Virtual time: within a millisecond of the monotonic clock, as the
+    // kernel answers it (trapped by CR4.TSD), where a real TSC counts cycles
+    // since the host booted.
+    let (monotonic, tsc) = (guest::monotonic(), rdtsc());
+    guest::println!("the monotonic clock: {}", tsc.wrapping_sub(monotonic) < 1_000_000);
     0
 }

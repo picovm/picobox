@@ -611,13 +611,11 @@ pub const MSR_SFMASK: u32 = 0xc000_0084;
 /// The syscall MSRs, which a copy of the vCPU must keep (EFER and the FS
 /// and GS bases are in KVM's special registers).
 pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
-/// All the MSRs the guest may read or write (the VMM's filter refuses any
-/// other): EFER, the three above, and the FS and GS bases.
-pub const MSR_EFER: u32 = 0xc000_0080;
+/// All the MSRs the guest may read or write, those the kernel writes (the
+/// VMM's filter refuses any other): LSTAR, and the FS and GS bases.
 pub const MSR_FS_BASE: u32 = 0xc000_0100;
 pub const MSR_GS_BASE: u32 = 0xc000_0101;
-pub const GUEST_MSRS: [u32; 6] =
-    [MSR_EFER, MSR_STAR, MSR_LSTAR, MSR_SFMASK, MSR_FS_BASE, MSR_GS_BASE];
+pub const GUEST_MSRS: [u32; 3] = [MSR_LSTAR, MSR_FS_BASE, MSR_GS_BASE];
 
 /// The kernel's release and version as programs see them (uname, and
 /// /proc/version, our layer's file: the CLI's `import::ETC`, checked
