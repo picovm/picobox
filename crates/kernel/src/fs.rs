@@ -5,14 +5,9 @@
 //! there are no whiteouts, and since the tree lives in guest memory, a
 //! fork of the VM copies it too.
 
-pub mod fd;
-pub mod file;
-pub mod pipe;
-pub mod poll;
-
 use crate::frame::{self, PAGE};
 use crate::time::SEC;
-use crate::{Global, Result};
+use crate::{Global, Result, fd};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -55,7 +50,7 @@ pub enum Kind {
     },
     Dev(Dev),
     /// A pipe's end.
-    Pipe(pipe::Stream),
+    Pipe(crate::pipe::Stream),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::net::SocketRef),
     /// A file of /proc/self, made for the process using it.
@@ -64,7 +59,7 @@ pub enum Kind {
     EventFd(crate::poll::EventFd),
     Epoll(crate::poll::Epoll),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
-    Fifo(pipe::PipeRef),
+    Fifo(crate::pipe::PipeRef),
 }
 
 /// A regular file's contents, in pages on the disk, which mappings of the

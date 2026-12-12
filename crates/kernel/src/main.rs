@@ -23,16 +23,19 @@ const fn phys(p: u64) -> *mut u8 {
 const BOOT: *mut u8 = phys(worldline_abi::BOOT);
 
 mod arch;
+mod fd;
+mod file;
 mod frame;
 mod fs;
 mod host;
 mod mm;
 mod net;
+mod pipe;
+mod poll;
 mod proc;
 mod sys;
 mod time;
-use fs::{fd, file, pipe, poll};
-use mm::user;
+mod user;
 use proc::cred::{self, EFFECTIVE, Id, REAL};
 use proc::{exec, signal};
 
@@ -138,7 +141,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
     let [a0, a1, a2, a3, a4, a5] = frame.args();
     const CWD: u64 = AT_FDCWD as u64;
     match nr {
-        // Open files: fs/file.rs
+        // Open files: file.rs
         __NR_read => file::read(a0, a1, a2),
         __NR_write => file::write(a0, a1, a2),
         __NR_readv => file::readv(a0, a1, a2),
@@ -154,7 +157,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
         __NR_pipe2 => pipe::pipe2(a0, a1),
 
-        // Files themselves, their names and metadata: fs/file.rs too
+        // Files themselves, their names and metadata: file.rs too
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
         __NR_statx => file::statx(a0, a1, a2, a4),
@@ -176,7 +179,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_fchownat => file::fchownat(a0, a1, a2, a3, a4),
         __NR_utimensat => file::utimensat(a0, a1, a2, a3),
 
-        // File descriptors: fs/fd.rs
+        // File descriptors: fd.rs
         __NR_close => fd::close(a0),
         __NR_umask => fd::umask(a0),
         __NR_chdir => fd::chdir(a0),
@@ -189,7 +192,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_dup => fd::dup(a0),
         __NR_dup3 => fd::dup3(a0, a1, a2),
 
-        // Waiting on files: fs/poll.rs
+        // Waiting on files: poll.rs
         __NR_ppoll => signal::with_sigmask(a3, poll::poll(a0, a1, time::timeout(a2)?)),
         __NR_pselect6 => {
             // Its sigmask argument is a struct: the sigset's address, then size.

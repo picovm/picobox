@@ -16,8 +16,8 @@ mod local;
 pub mod msg;
 
 use crate::file::FileRef;
-use crate::fs::pipe::Stream;
 use crate::fs::{self, Kind};
+use crate::pipe::Stream;
 use crate::{Result, fd, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
@@ -321,7 +321,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     Ok(0)
 }
 
-// What the file calls (`fs/file.rs`, `fs/fd.rs`, `fs/poll.rs`) and
+// What the file calls (`file.rs`, `fd.rs`, `poll.rs`) and
 // `msg.rs` use: sockets as files.
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
@@ -367,7 +367,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
 pub struct Received {
     pub len: u64,
     from: Vec<u8>,
-    passed: fs::pipe::Passed,
+    passed: crate::pipe::Passed,
 }
 
 /// What a read would get now (FIONREAD), from a socket connected inside

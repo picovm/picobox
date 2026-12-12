@@ -16,12 +16,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `proc/signal.rs` | signals and interval timers | `processes.md` |
 | `proc/cred.rs` | user and group ids | `processes.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
-| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; its `user` module, the program's memory as syscalls read and write it | `memory.md`, here |
+| `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
+| `user.rs` | the program's memory as syscalls read and write it, checked against the mappings | here |
 | `fs.rs` | the file tree over the image, and path lookup; its `proc` module, `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
-| `fs/file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
-| `fs/fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
-| `fs/pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
-| `fs/poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
+| `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, ...) | `files.md` |
+| `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
+| `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
+| `poll.rs` | `poll`, `select`, `epoll`, `eventfd` | `files.md` |
 | `net.rs` | sockets: the socket syscalls, and sockets as files (send, receive, readiness), each by the socket's `State`; its `addr` module, socket addresses read and written back | `network.md` |
 | `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
 | `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
@@ -34,7 +35,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 `main.rs` names the parts inside the directories crate-wide by their short
 names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 
-## Syscalls (`main.rs`, `sys.rs`, `mm.rs`'s `user`, `host.rs`)
+## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
@@ -80,7 +81,7 @@ runners, and the tests); otherwise `log!` and `missing` do nothing, not
 even format their message.
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
-reads and writes the program's memory only through `mm::user`'s helpers,
+reads and writes the program's memory only through `user.rs`'s helpers,
 which check the range first against the mappings (`mm::accessible`: the
 check a page fault would make, a binary search of the VMAs) and return
 `EFAULT` where it isn't mapped for the access, before the syscall has

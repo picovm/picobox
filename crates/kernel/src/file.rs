@@ -162,7 +162,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let node = match &mut node.borrow_mut().kind {
         Kind::Proc(SelfFile::Maps) => proc::open_maps()?,
         Kind::Fifo(pipe) => {
-            fs::new_node(S_IFIFO | 0o600, fs::pipe::open_fifo(pipe, flags & O_ACCMODE))
+            fs::new_node(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
         _ => node.clone(),
     };
@@ -628,7 +628,7 @@ fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
 pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     let (ty, kind) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Kind::Fifo(fs::pipe::Pipe::fifo())),
+        S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
         0 | S_IFREG => (S_IFREG, Kind::File(Data::default())),
         _ => return Err(EPERM),
     };

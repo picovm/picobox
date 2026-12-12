@@ -6,7 +6,7 @@ disk, where files are written in place. No overlay, no host files, and
 since it is the VM's memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
-## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
+## Files (`fs.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
@@ -28,18 +28,18 @@ devices seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")`
 checks that it can).
 
 The tree is `fs.rs`; pipes, and in-guest sockets' streams,
-`fs/pipe.rs`; open files and their syscalls, and syscalls on a file
-itself (its names and metadata), `fs/file.rs`; and each process's file
+`pipe.rs`; open files and their syscalls, and syscalls on a file
+itself (its names and metadata), `file.rs`; and each process's file
 table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
 path-tracing tasks jail their program; umask; shared under
-`CLONE_FILES` until exec, copied by `fork`) `fs/fd.rs`. An open file's
+`CLONE_FILES` until exec, copied by `fork`) `fd.rs`. An open file's
 operations (`OpenFile`'s reading, writing, readiness, `FIONREAD`'s
 count, room for a write) each match once on its node's kind, and call
 that kind's own code, beside its type: a regular file's `Data` and a
-device's `Dev` in `fs.rs`, a pipe's `Stream` in `fs/pipe.rs`, a
-socket's in `net.rs`, an eventfd's `EventFd` in `fs/poll.rs`. Open files are
+device's `Dev` in `fs.rs`, a pipe's `Stream` in `pipe.rs`, a
+socket's in `net.rs`, an eventfd's `EventFd` in `poll.rs`. Open files are
 shared by `dup` and `fork`, offset included, as in Linux; each fd also
 has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half
@@ -75,7 +75,7 @@ of a missing /dev path is logged, as /proc's and /sys's are), so a
 program wanting one fails to open it, as in a container without devpts
 (apt only warns).
 
-A pipe (`fs/pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
+A pipe (`pipe.rs`) holds 64 KiB, as Linux's (`pipe::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits;
 unbounded, a writer running ahead of its reader filled memory, and
@@ -171,7 +171,7 @@ GraalVM's native images their heap). Those are the only files in
 `/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 
-`fs/poll.rs` has readiness: a pipe's end, or a socket's connected in
+`poll.rs` has readiness: a pipe's end, or a socket's connected in
 the guest, is readable with data or no writers left and writable with 4
 KiB of room or no readers left (`EPIPE`; a pipe's write end then also
 reports `POLLERR`, as Linux's does, whatever was asked: asyncio learns
