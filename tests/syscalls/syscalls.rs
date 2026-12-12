@@ -81,6 +81,8 @@ fn enosys() {
     for line in [
         "missing /dev/ptmx",
         "missing socket(17, 3, 0)",
+        "missing socketpair(2, 1)",
+        "missing fallocate",
         "missing arch_prctl 0x9999",
         "missing futex op 99",
         "missing lseek's whence 99",

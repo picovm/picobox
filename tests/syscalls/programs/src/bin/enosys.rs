@@ -1,14 +1,15 @@
 //! An unknown syscall must fail with -ENOSYS, each time: exits with 38.
 //! A path under /proc that isn't there is asked for twice too, and a
-//! socket of a family not there, an arch_prctl code not there, and the
-//! options, flags, and commands of other calls that aren't there.
+//! socket of a family not there, an internet socketpair, fallocate, an
+//! arch_prctl code not there, and the options, flags, and commands of
+//! other calls that aren't there.
 
 #![no_std]
 #![no_main]
 
 use guest::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::{AF_PACKET, SOCK_RAW};
+use linux_raw_sys::net::{AF_INET, AF_PACKET, SOCK_RAW, SOCK_STREAM};
 
 guest::entry!(main);
 
@@ -18,6 +19,11 @@ fn main() -> u64 {
     // No terminals: tmux and expect would fail here.
     let _ = guest::stat(c"/dev/ptmx", 0);
     let _ = guest::syscall3(__NR_socket, AF_PACKET as u64, SOCK_RAW as u64, 0);
+    let mut fds = [0u32; 2];
+    let (inet, stream) = (AF_INET as u64, SOCK_STREAM as u64);
+    let _ = guest::syscall6(__NR_socketpair, inet, stream, 0, fds.as_mut_ptr() as u64, 0, 0);
+    // On no fd, so the host allocates nothing.
+    let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);
     let _ = guest::syscall6(__NR_futex, 0, 99, 0, 0, 0, 0);
     let dir = guest::open(c"/", O_RDONLY) as u64;

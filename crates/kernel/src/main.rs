@@ -367,7 +367,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setpriority => Ok(0),
         // Optional for a file system; callers fall back (Go's linker
         // ftruncates instead).
-        __NR_fallocate => Err(EOPNOTSUPP),
+        __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
         // No extended attributes, as on a file system without them.
         __NR_getxattr | __NR_lgetxattr | __NR_fgetxattr | __NR_listxattr | __NR_llistxattr
         | __NR_flistxattr | __NR_setxattr | __NR_lsetxattr | __NR_fsetxattr | __NR_removexattr

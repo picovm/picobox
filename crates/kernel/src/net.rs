@@ -113,7 +113,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     let flags = type_and_flags as u32;
     let ty = flags & TYPE_MASK;
     if domain as u32 != AF_UNIX || !matches!(ty, SOCK_STREAM | SOCK_SEQPACKET) {
-        return Err(EOPNOTSUPP);
+        return Err(crate::unsupported!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
     }
     for (i, end) in local::pair(ty).into_iter().enumerate() {
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
