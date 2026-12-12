@@ -88,6 +88,12 @@ fn enosys() {
         "missing prctl 47",
         "missing renameat2's flags 0x2",
         "missing mknod of a device",
+        "missing syscall 213", // epoll_create
+        "missing syscall 284", // eventfd
+        "missing syscall 125", // capget
+        "missing supplementary groups (not kept)",
+        "missing fcntl 37", // F_OFD_SETLK
+        "missing CLONE_FILES for a new process",
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }

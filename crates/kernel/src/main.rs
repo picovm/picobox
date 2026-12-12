@@ -45,10 +45,10 @@ use alloc::vec::Vec;
 use trap::TrapFrame;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
-/// (by its threads), its space and files (by vfork and CLONE_FILES
-/// children). Safe to hand out as `&mut`: one CPU and no
-/// preemption, so nothing else runs while a syscall uses it, and callers
-/// don't hold it across calls that change what they use. Not a `RefCell`:
+/// (by its threads), its space (by vfork children). Safe to hand out as
+/// `&mut`: one CPU and no preemption, so nothing else runs while a syscall
+/// uses it, and callers don't hold it across calls that change what they
+/// use. Not a `RefCell`:
 /// a page fault while a syscall writes to the program takes the space the
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
 pub struct Global<T>(core::cell::UnsafeCell<T>);
@@ -224,12 +224,10 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         }
         __NR_select => poll::select(a0, [a1, a2, a3], time::timeval(a4)?),
         __NR_epoll_create1 => poll::epoll_create1(a0),
-        __NR_epoll_create => poll::epoll_create1(0),
         __NR_epoll_ctl => poll::epoll_ctl(a0, a1, a2, a3),
         __NR_epoll_pwait => signal::with_sigmask(a4, poll::epoll_pwait(a0, a1, a2, a3)),
         __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
-        __NR_eventfd => poll::eventfd2(a0, 0),
 
         // Memory: mm.rs
         __NR_brk => mm::brk(a0),
@@ -283,8 +281,8 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setgid => cred::setid(Id::Group, a0),
         __NR_setresuid => cred::setresid(Id::User, [a0, a1, a2]),
         __NR_setresgid => cred::setresid(Id::Group, [a0, a1, a2]),
-        __NR_getgroups => cred::getgroups(a0, a1),
-        __NR_setgroups => cred::setgroups(a0, a1),
+        __NR_getgroups => Ok(0), // no supplementary groups (cred::setgroups)
+        __NR_setgroups => cred::setgroups(),
 
         // Signals and timers: proc/signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
@@ -326,7 +324,6 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getrlimit => sys::prlimit64(a0, a1),
         __NR_getrusage => sys::getrusage(a1),
         __NR_prctl => sys::prctl(a0, a1),
-        __NR_capget => sys::capget(a1),
         __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
         __NR_sched_getparam => sys::sched_getparam(a1),
         __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),

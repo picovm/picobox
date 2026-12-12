@@ -39,14 +39,15 @@ address space, and file table (fds, cwd, umask), and once it has exited
 its wait status, a zombie's until `wait4`. Its threads hold it by a
 reference-counted handle, and a table (`Tasks`) keeps every thread and
 every process, live or a zombie, in the order they were made, for
-`wait4`, `kill`, and groups. A new process's space and files are
-reference-counted handles too: `CLONE_VM` (vfork) shares the parent's
-space and `CLONE_FILES` its files, otherwise it gets a copy, and a new
-thread (`CLONE_THREAD`) uses its process's (one asking for its own,
-which no program has, is logged as missing); the last handle to go frees
-them (exit lets go of them, exec of the old space, and makes a file
-table shared with another process its own). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
-and pending signals, alternate stack, user and group ids, and where it
+`wait4`, `kill`, and groups. A new process's space is a
+reference-counted handle too: `CLONE_VM` (vfork) shares the parent's,
+otherwise it gets a copy, and the last handle to go frees it (exit lets
+go of it, exec of the old one). Its file table is its own, a copy of
+the parent's: `CLONE_FILES` for a new process, which no program in use
+asks for, is `EINVAL` and logged as missing. A new thread
+(`CLONE_THREAD`) uses its process's space and files (one asking for its
+own, which no program has, is logged as missing). A thread (`Thread`) holds what is its own: its tid, registers, signal mask
+and pending signals, alternate stack, and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once the event count moves (or
 at once, once switched to or past its deadline), with the deadline its
@@ -109,9 +110,11 @@ succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`.
 
 Whom a process acts as (`proc/cred.rs`): its user and group ids, each
-real, effective, and saved, and its supplementary groups, held by each
-thread (as in Linux: glibc and musl change every thread's) and copied by
-`clone`; root at first.
+real, effective, and saved, held by the process (Linux keeps them per
+thread, but glibc and musl change every thread's at once) and copied by
+`fork`; root at first. There are no supplementary groups: `getgroups`
+gives none, and root's `setgroups` keeps none (logged as missing; apt
+checks only that it is in no group but its own).
 `setresuid` and the like change them, and only root (effective uid 0)
 may take an id it doesn't already have, so a process that dropped all
 three can't come back: apt drops to `_apt` and checks that. Nothing else

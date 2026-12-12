@@ -17,6 +17,10 @@ try:
     os.setuid(0)
 except PermissionError:
     p('no way back')
+try:
+    os.setgroups([])
+except PermissionError:
+    p('no groups either')
 if os.fork() == 0:
     p('child', os.geteuid())
     os._exit(0)

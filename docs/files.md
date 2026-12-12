@@ -45,8 +45,8 @@ itself (its names and metadata), `file.rs`; and each process's file
 table (fds, at
 most 1024, else `EMFILE`; working directory; root, `/` until `chroot`,
 where absolute paths start and `..` stops, as Terminal-Bench's
-path-tracing tasks jail their program; umask; shared under
-`CLONE_FILES` until exec, copied by `fork`) `fd.rs`. An open file's
+path-tracing tasks jail their program; umask; a process's, shared by
+its threads, copied by `fork`) `fd.rs`. An open file's
 operations (`OpenFile`'s reading, writing, readiness, `FIONREAD`'s
 count, room for a write) each match once on its node's kind, and call
 that kind's own code, beside its type: a regular file's `Data` and a
@@ -205,6 +205,6 @@ new event is an edge, even on a file already ready (mio's waker writes
 an eventfd it never reads, and tokio programs slept through it to their
 timeouts); this reports more edges than Linux, never fewer.
 
-`EPOLLONESHOT` entries report once. An entry holds its file weakly: once
-the file is closed for good it is gone, so its fd, reused, can be added
-again.
+`EPOLLONESHOT` entries report once (Chromium fails without them). An
+entry holds its file weakly: once the file is closed for good it is
+gone, so its fd, reused, can be added again.

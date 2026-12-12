@@ -39,15 +39,15 @@ names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
 `fork`, `pipe`, ...) sit beside the calls that replaced them, calling
-their handlers. A syscall returns a value or an errno, or `BLOCK`. Each is real,
+their handlers, but those no program in use calls (`epoll_create`,
+`eventfd`: glibc and musl call the newer ones), which are missing. A syscall returns a value or an errno, or `BLOCK`. Each is real,
 or else:
 
 - a fixed answer: `uname`, `prlimit64`, `sysinfo` with the RAM and what
-  is free, `getrusage` with nothing counted, `capget` root's
-  capabilities, `prctl`'s settings accepted (EINVAL for an option not
-  there), `getcpu` CPU 0, node 0 (without it the JVM calls the vsyscall
-  page, which isn't mapped);
-- a no-op: `fsync`, `msync`, `fadvise64`;
+  is free, `getrusage` with nothing counted, `prctl`'s settings accepted
+  (EINVAL for an option not there), `getcpu` CPU 0, node 0 (without it
+  the JVM calls the vsyscall page, which isn't mapped);
+- a no-op: `fsync`, `msync`, `fadvise64`, `capset` (Chromium's);
 - the error Linux would give in our situation, when programs cope with
   it: `rseq`; `socket` in a family the host lacks; the `*xattr` calls, as on a
   file system without extended attributes.
@@ -73,7 +73,8 @@ under `/proc`, `/sys`, or `/dev` not there (`ENOENT`: a terminal's
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` of a device
 (`EPERM`); a thread (`CLONE_THREAD`)
-without `CLONE_VM` or `CLONE_FILES` (it shares them); `SA_NODEFER` and `SA_RESETHAND`
+without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`
+for a new process (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `SO_PASSCRED` before

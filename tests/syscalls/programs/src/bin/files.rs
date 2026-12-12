@@ -106,24 +106,22 @@ fn main() -> u64 {
     let mkdir = |p: &core::ffi::CStr| guest::syscall3(__NR_mkdir, p.as_ptr() as u64, 0o755, 0);
     println!("mkdir . and data/..: {} {}", mkdir(c"."), mkdir(c"data/.."));
 
-    // Record locks (dpkg's), process and OFD: granted, and F_GETLK finds
-    // nothing in the way. struct flock: l_type, l_whence (i16), l_start,
-    // l_len (i64), l_pid (i32).
+    // Record locks (dpkg's): granted, and F_GETLK finds nothing in the
+    // way. struct flock: l_type, l_whence (i16), l_start, l_len (i64),
+    // l_pid (i32).
     let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
-    for (setlk, getlk) in [(F_SETLK, F_GETLK), (F_OFD_SETLK, F_OFD_GETLK)] {
-        let mut lock = [0u8; 32];
-        lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
-        let ptr = lock.as_mut_ptr() as u64;
-        let set = guest::syscall3(__NR_fcntl, fd, setlk as u64, ptr);
-        let get = guest::syscall3(__NR_fcntl, fd, getlk as u64, ptr);
-        let l_type = i16::from_le_bytes([lock[0], lock[1]]);
-        println!("lock: {set}, {get}, type {l_type}");
-        // A write lock on a file open only to read: EBADF (SQLite, closing
-        // a read-only connection, keeps the WAL when it can't take one).
-        lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
-        let write = guest::syscall3(__NR_fcntl, fd, setlk as u64, ptr);
-        println!("write lock, read-only: EBADF {}", -write == EBADF as i64);
-    }
+    let mut lock = [0u8; 32];
+    lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
+    let ptr = lock.as_mut_ptr() as u64;
+    let set = guest::syscall3(__NR_fcntl, fd, F_SETLK as u64, ptr);
+    let get = guest::syscall3(__NR_fcntl, fd, F_GETLK as u64, ptr);
+    let l_type = i16::from_le_bytes([lock[0], lock[1]]);
+    println!("lock: {set}, {get}, type {l_type}");
+    // A write lock on a file open only to read: EBADF (SQLite, closing a
+    // read-only connection, keeps the WAL when it can't take one).
+    lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
+    let write = guest::syscall3(__NR_fcntl, fd, F_SETLK as u64, ptr);
+    println!("write lock, read-only: EBADF {}", -write == EBADF as i64);
     // Writing a file open only to read: EBADF, and ftruncate EINVAL.
     let write = guest::write(fd, b"x");
     let truncate = guest::syscall3(__NR_ftruncate, fd, 0, 0);
@@ -216,7 +214,7 @@ fn main() -> u64 {
     );
     // copy_file_range (coreutils' cp tries it first), fchmodat2 (glibc's
     // fchmodat tries it first), and settings that answer as Linux's do:
-    // prctl's, capget.
+    // prctl's.
     let to = guest::open(c"data/copied", O_RDWR | O_CREAT | O_TRUNC) as u64;
     let mut from_off = 0u64;
     let copied =
@@ -235,11 +233,8 @@ fn main() -> u64 {
     const PR_SET_NAME: u64 = 15;
     let named = guest::syscall3(__NR_prctl, PR_SET_NAME, c"worker".as_ptr() as u64, 0);
     let deathsig = guest::syscall3(__NR_prctl, PR_SET_PDEATHSIG, SIGTERM as u64, 0);
-    let mut caps = [0u32; 6];
-    let header = [0x20080522u32, 0]; // _LINUX_CAPABILITY_VERSION_3, this process
-    let capget = guest::syscall3(__NR_capget, header.as_ptr() as u64, caps.as_mut_ptr() as u64, 0);
     println!(
-        "copy_file_range {copied}: {:?}; fchmodat2 {chmod}: {mode:o}; prctl {named} {deathsig}; capget {capget}",
+        "copy_file_range {copied}: {:?}; fchmodat2 {chmod}: {mode:o}; prctl {named} {deathsig}",
         core::str::from_utf8(&buf[..got.max(0) as usize]),
         mode = mode.unwrap_or(0)
     );

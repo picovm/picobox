@@ -4,8 +4,7 @@
 
 use crate::file::{FileRef, open_file};
 use crate::fs::{self, Dev, Kind, NodeRef, lookup};
-use crate::{Global, Result, user};
-use alloc::rc::Rc;
+use crate::{Result, user};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -21,7 +20,7 @@ struct Fd {
 }
 
 /// A process's fd table, cwd, root, and umask (Linux's files and fs),
-/// shared by its threads and a CLONE_FILES child, copied by fork.
+/// shared by its threads, copied by fork.
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
@@ -30,12 +29,7 @@ pub struct Files {
     pub umask: u32,
 }
 
-pub type FilesRef = Rc<Global<Files>>;
-
-/// The running process's files.
-pub fn files() -> &'static mut Files {
-    crate::proc::files_slot().as_ref().unwrap().get()
-}
+pub use crate::proc::files;
 
 fn fds() -> &'static mut Vec<Option<Fd>> {
     &mut files().fds
@@ -57,7 +51,7 @@ pub fn root_dir() -> NodeRef {
 
 /// stdin is the VMM's (a pipe, as under `docker run -i`) or /dev/null;
 /// stdout and stderr are the VMM's, kept separate.
-pub fn init(stdin: bool) -> FilesRef {
+pub fn init(stdin: bool) -> Files {
     let out = |dev| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(dev)), O_WRONLY);
     let stdin = if stdin {
         fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin))
@@ -66,30 +60,17 @@ pub fn init(stdin: bool) -> FilesRef {
     };
     let stdin = open_file(stdin, O_RDONLY);
     let fd = |file| Some(Fd { file, cloexec: false });
-    Rc::new(Global::new(Files {
+    Files {
         fds: alloc::vec![fd(stdin), fd(out(Dev::Stdout)), fd(out(Dev::Stderr))],
         cwd: fs::tree_root(),
         root: fs::tree_root(),
         umask: 0o022,
-    }))
+    }
 }
 
 /// The working directory at boot, created if missing, as docker does.
 pub fn set_cwd(path: &[u8]) {
     files().cwd = fs::mkdir_p(path, 0o755);
-}
-
-pub fn fork() -> FilesRef {
-    Rc::new(Global::new(files().clone()))
-}
-
-/// At exec, a table shared with another process (CLONE_FILES) becomes
-/// the process's own, as in Linux.
-pub fn unshare() {
-    let files = crate::proc::files_slot();
-    if Rc::strong_count(files.as_ref().unwrap()) > 1 {
-        *files = Some(fork());
-    }
 }
 
 pub fn umask(mask: u64) -> Result<u64> {
@@ -239,7 +220,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // Record locks are always granted, as flock's, but as on Linux a
         // lock needs the matching access mode (SQLite deletes the WAL if a
         // read-only connection gets a write lock as it closes).
-        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
+        F_SETLK | F_SETLKW => {
             let l_type = user::read_struct::<i16>(arg)? as u32; // flock's first field
             let f = f.borrow();
             match l_type {
@@ -249,7 +230,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             }
         }
         // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
-        F_GETLK | F_OFD_GETLK => {
+        F_GETLK => {
             user::write_struct(arg, &(F_UNLCK as i16))?;
             Ok(0)
         }

@@ -294,18 +294,15 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         _ => None,
     };
     let file = node.map(|node| FileMap { node, offset: off, shared });
-    // Without MAP_FIXED, `addr` is a hint, taken if the range is free, as
-    // Linux takes it; MAP_FIXED_NOREPLACE is one too.
-    let end = addr.checked_add(len).filter(|&e| e <= USER_END);
-    let free = end.is_some_and(|end| overlapping(&space().vmas, addr, end).is_empty());
-    let start = if flags & MAP_FIXED != 0 {
-        end.ok_or(EINVAL)?;
-        unmap(addr, addr + len);
-        addr
-    } else if addr != 0 && free {
-        addr
+    let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
+        find_gap(len)? // `addr` is only a hint, and not taken
     } else {
-        find_gap(len)?
+        let end = addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
+        if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&space().vmas, addr, end).is_empty() {
+            return Err(EEXIST);
+        }
+        unmap(addr, end);
+        addr
     };
     insert(start, start + len, prot as u32, file);
     Ok(start)

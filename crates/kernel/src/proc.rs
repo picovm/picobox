@@ -35,10 +35,13 @@ struct Process {
     alarm: Option<u64>,
     /// Its wait status, once it has exited: a zombie until waited for.
     exit: Option<u32>,
-    /// Its address space and files: a vfork child shares its parent's
-    /// space, a CLONE_FILES one its files. None once it exits.
+    /// Its address space (a vfork child shares its parent's) and files;
+    /// None once it exits.
     mm: Option<mm::SpaceRef>,
-    files: Option<fd::FilesRef>,
+    files: Option<fd::Files>,
+    /// Whom it acts as: its threads' (glibc and musl change every thread's
+    /// at once, which Linux keeps per thread).
+    ids: cred::Ids,
 }
 
 type ProcessRef = Rc<Global<Process>>;
@@ -46,9 +49,6 @@ type ProcessRef = Rc<Global<Process>>;
 struct Thread {
     tid: u32,
     process: ProcessRef,
-    /// Whom it acts as: each thread's own, as in Linux (glibc and musl
-    /// change them in every thread).
-    ids: cred::Ids,
     run: Run,
     /// Zeroed and woken at exit (set_tid_address, CLONE_CHILD_CLEARTID).
     clear_tid: u64,
@@ -122,7 +122,6 @@ impl Thread {
         Thread {
             tid,
             process,
-            ids: cred::Ids::default(),
             run: Run::Ready,
             clear_tid: 0,
             set_tid: 0,
@@ -196,7 +195,7 @@ static TASKS: Global<Tasks> = Global::new(Tasks {
 
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
-pub fn init(files: fd::FilesRef) {
+pub fn init(files: fd::Files) {
     let first = Process { pid: 1, pgid: 1, files: Some(files), ..Default::default() };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
@@ -247,9 +246,9 @@ pub fn space_slot() -> &'static mut Option<mm::SpaceRef> {
     &mut process().mm
 }
 
-/// The running process's files (`fd::files` is the table itself).
-pub fn files_slot() -> &'static mut Option<fd::FilesRef> {
-    &mut process().files
+/// The running process's files.
+pub fn files() -> &'static mut fd::Files {
+    process().files.as_mut().unwrap()
 }
 
 /// How many threads the current process has.
@@ -473,8 +472,8 @@ fn switch(frame: &mut TrapFrame, next: usize) {
 // Processes: made, replaced, ended, waited for.
 
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
-/// copy of the memory (with CLONE_VM, the same) and of the file table (with
-/// CLONE_FILES, the same), sharing the open files; a thread, its process's.
+/// copy of the memory (with CLONE_VM, the same) and of the file table,
+/// sharing the open files; a thread, its process's.
 pub fn clone(
     frame: &TrapFrame,
     flags: u64,
@@ -484,6 +483,10 @@ pub fn clone(
     tls: u64,
 ) -> Result<u64> {
     let has = |flag: u32| flags as u32 & flag != 0;
+    if has(CLONE_FILES) && !has(CLONE_THREAD) {
+        vmm::missing(format_args!("CLONE_FILES for a new process"));
+        return Err(EINVAL);
+    }
     let tasks = TASKS.get();
     let tid = tasks.next_tid;
     tasks.next_tid += 1;
@@ -501,7 +504,8 @@ pub fn clone(
             pgid: p.pgid,
             actions: p.actions,
             mm: Some(if has(CLONE_VM) { p.mm.clone().unwrap() } else { mm::fork() }),
-            files: Some(if has(CLONE_FILES) { p.files.clone().unwrap() } else { fd::fork() }),
+            files: p.files.clone(),
+            ids: p.ids,
             ..Default::default()
         };
         let child = Rc::new(Global::new(child));
@@ -521,7 +525,6 @@ pub fn clone(
     }
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
-    t.ids = me.ids.clone();
     t.sigmask = me.sigmask;
     if has(CLONE_PARENT_SETTID) {
         user::write_struct(ptid, &tid)?;
@@ -553,7 +556,6 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     let p = process();
     // The process's other threads end (it keeps its pid).
     threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
-    fd::unshare();
     fd::close_on_exec();
     p.actions = signal::after_exec(&p.actions);
     t.handler_fpus = Vec::new();

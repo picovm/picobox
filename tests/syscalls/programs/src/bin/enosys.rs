@@ -6,6 +6,7 @@
 #![no_std]
 #![no_main]
 
+use guest::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{AF_PACKET, SOCK_RAW};
 
@@ -37,12 +38,30 @@ fn main() -> u64 {
         0,
     );
     // Its directory isn't there, so the host makes no device either.
-    let _ = guest::syscall3(
-        __NR_mknod,
+    let _ = guest::syscall6(
+        __NR_mknodat,
+        at,
         c"/no-such-dir/dev".as_ptr() as u64,
         (S_IFCHR | 0o600) as u64,
         0,
+        0,
+        0,
     );
+    // Calls kept out: the legacy epoll_create and eventfd (glibc and musl
+    // call the newer forms), capget, OFD locks, and CLONE_FILES for a new
+    // process (with CLONE_SIGHAND but no CLONE_VM, which Linux fails too,
+    // so the host makes no child); root's groups aren't kept (the host,
+    // not root, gets EPERM).
+    let _ = guest::syscall3(__NR_epoll_create, 1, 0, 0);
+    let _ = guest::syscall3(__NR_eventfd, 0, 0, 0);
+    let _ = guest::syscall3(__NR_capget, 0, 0, 0);
+    let _ = guest::syscall3(__NR_setgroups, 0, 0, 0);
+    let mut lock = [0u8; 32];
+    let _ = guest::syscall3(__NR_fcntl, dir, F_OFD_SETLK as u64, lock.as_mut_ptr() as u64);
+    let shared = (CLONE_FILES | CLONE_SIGHAND) as u64;
+    if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
+        return 1;
+    }
     guest::syscall3(999, 0, 0, 0);
     -guest::syscall3(999, 0, 0, 0) as u64
 }
