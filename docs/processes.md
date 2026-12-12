@@ -77,7 +77,10 @@ killed it, as a shell reports it. `setsid` returns the pid (there is one
 session), and process groups are kept per process (`setpgid`, `getpgid`,
 `getpgrp`; a fork's child is in its parent's; `setsid` makes a process
 its own group), which `kill` sends to (0: the caller's; -1: every
-process but the caller and pid 1; -g: group g).
+process but the caller and pid 1; -g: group g); `getsid` gives the
+group. Every process has nice 0 (`getpriority` 20), and `setpriority`
+changes nothing: sudo's PAM session (`pam_limits`) fails without the
+three.
 
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's

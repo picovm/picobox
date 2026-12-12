@@ -233,6 +233,12 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_kill => proc::kill(a0, a1),
             __NR_getpgrp => proc::getpgid(0),
             __NR_getpgid => proc::getpgid(a0),
+            // One session is kept (see setsid): its group stands in.
+            __NR_getsid => proc::getpgid(a0),
+            // Every process has nice 0, which getpriority gives as 20 - nice,
+            // and setting it changes nothing (CPU time isn't counted).
+            __NR_getpriority => Ok(20),
+            __NR_setpriority => Ok(0),
             __NR_setpgid => proc::setpgid(a0, a1),
             __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
             __NR_socket => net::socket(a0, a1),

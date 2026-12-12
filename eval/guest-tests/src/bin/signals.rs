@@ -423,6 +423,12 @@ fn main() -> u64 {
         mine != pid,
         -none == ESRCH as i64
     );
+    // sudo's PAM session (pam_limits) asks the session and priority, and
+    // sets the priority, and fails if it can't.
+    let sid = syscall6(__NR_getsid, 0, 0, 0, 0, 0, 0);
+    let priority = syscall6(__NR_getpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
+    let set = syscall6(__NR_setpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
+    println!("getsid {}, getpriority {}, setpriority {set}", sid > 0, (1..=40).contains(&priority));
     let usr2 = 1u64 << (SIGUSR2 - 1);
     mask(SIG_BLOCK, usr2);
     let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
