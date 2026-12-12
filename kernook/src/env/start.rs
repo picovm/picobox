@@ -6,6 +6,7 @@ use super::list::{listed, published, unpublish};
 use super::server::{Served, Server, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header, Record, Replay};
+use crate::oci;
 use crate::respond::{Live, Source};
 use crate::store;
 use crate::{Frozen, Layer};
@@ -92,7 +93,7 @@ pub fn plan(
     opts: &Options,
 ) -> Result<Option<Planned>, Box<dyn Error>> {
     let (hex, image) = store::image(data, image)?;
-    let config = store::config(data, &hex)?;
+    let config = oci::config(data, &hex)?;
     let cmd = config.argv(args, opts.entrypoint);
     if cmd.is_empty() {
         return Ok(None);

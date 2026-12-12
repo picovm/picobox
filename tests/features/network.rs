@@ -1126,7 +1126,7 @@ c.sendall(b'inside')
 print(a.recv(6).decode())"
         )
     };
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
@@ -1206,7 +1206,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
@@ -1257,7 +1257,7 @@ a.sendall(b'accepted')"
         second.read_to_string(&mut accepted).unwrap();
         accepted
     });
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");

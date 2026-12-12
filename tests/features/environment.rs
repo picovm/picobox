@@ -7,7 +7,7 @@ use kernook::Run;
 use kernook::checkpoint;
 use kernook::env::{Env, Server};
 use kernook::journal::{Header, Record};
-use kernook::store::DEFAULT_PATH;
+use kernook::oci::DEFAULT_PATH;
 use kernook_tests::{image, reference, test_run};
 use std::cell::RefCell;
 use std::fs::{self, File};

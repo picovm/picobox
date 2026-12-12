@@ -45,11 +45,10 @@ logs go in `run/` beside it (`running.md`).
 
 The code is in two halves. The OCI image format's is `oci`
 (kernook/src/oci/): the names and blobs under `oci/`, manifests, a pull
-(`oci/registry.rs`) and a load, and the conversion of a layer's blob to
-our format (`oci/import.rs`). Our own store's is `store` (store.rs): our
-layers, the trees, our layer over every image, `gc`, and, until a later change's
-env/ settles, the image config (`store::config`, which `env/start.rs`
-calls by that path).
+(`oci/registry.rs`) and a load, the conversion of a layer's blob to our
+format (`oci/import.rs`), and the image config (`oci/config.rs`). Our own
+store's is `store` (store.rs): our layers, the trees, our layer over
+every image, and `gc`.
 
 `oci` (kernook/src/oci/) pulls and resolves references with its own client
 (`oci/registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
@@ -212,7 +211,7 @@ startup's cost (the measurements), and its inode numbers are small and
 stable.
 
 The image's config (entrypoint, command, environment, working directory,
-and creation time) is read on the host by `store::config` and passed in
+and creation time) is read on the host by `oci::config` and passed in
 the boot block; the kernel never sees it. The host also finds the
 command on `PATH` in the image's tree and passes its path (`vmm.md`).
 The kernel makes the working directory where missing, as Docker does; one through or at a file, or at

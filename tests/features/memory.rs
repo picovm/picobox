@@ -561,7 +561,7 @@ print(mapped, same, free() - before)";
     // Python's copies of the file (its slices) are mapped, and unmapped
     // when freed: under 32 MiB, glibc's moving threshold puts them in its
     // heap, kept, once one was unmapped.
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
     let out = vm_log(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();

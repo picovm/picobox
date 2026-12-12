@@ -14,7 +14,7 @@ on another host its name lookup needs a matching glibc (a known gap).
 ## Running an image
 
 `nook run` starts an image as `docker run` would: its config (read from
-the data directory by `store::config`; the kernel never sees it) gives
+the data directory by `oci::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are

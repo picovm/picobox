@@ -2,10 +2,14 @@
 //! serve them, under the data directory's oci/ (its layout is in `store`'s
 //! module comment), the names and the blobs; a pull (`registry`) or a
 //! `docker save` (`load`) writing them, and the conversion of a layer's
-//! blob to our format (`import`), which `store` keeps beside them.
+//! blob to our format (`import`), which `store` keeps beside them. An
+//! image's config, how it says to start, is read here too (`config`).
 
+mod config;
 pub(crate) mod import;
 mod registry;
+
+pub use config::{Config, DEFAULT_PATH, EARLIEST, config};
 
 use crate::store::{converted, if_there, write_aside};
 use registry::{Reference, Version, fetch, write_blob};

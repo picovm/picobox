@@ -7,7 +7,7 @@
 pub mod cases;
 
 use kernook::journal::{self, Header, Record, Replay};
-use kernook::store::EARLIEST;
+use kernook::oci::EARLIEST;
 use kernook::{Exit, Host, Input, Layer, Live, Ran, Run, Source, Vm};
 use kernook_abi::*;
 use kernook_image::{Builder, Changeset, Kind, Node};
@@ -32,9 +32,9 @@ pub fn root() -> PathBuf {
 }
 
 /// The config of `reference`, which must have been pulled.
-pub fn config(reference: &str) -> kernook::store::Config {
+pub fn config(reference: &str) -> kernook::oci::Config {
     let hex = kernook::oci::resolve(&kernook::store::data_dir(), reference).unwrap().unwrap();
-    kernook::store::config(&kernook::store::data_dir(), &hex).unwrap()
+    kernook::oci::config(&kernook::store::data_dir(), &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -144,7 +144,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
 pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
 }
 
@@ -187,7 +187,7 @@ pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
 /// instructions (perf's `instructions:G`, as the benchmarks count them),
 /// the same every run.
 pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = kernook::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
     let counter = kernook::profile::counter(0).expect("perf's counter (./setup.sh allows it)");

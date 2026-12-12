@@ -454,7 +454,7 @@ fn uutils_coreutils() {
 /// `script` run by the python image's python3 from its stdin (`vm_log`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
     vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
@@ -467,7 +467,7 @@ fn python_stdin(script: &str) -> Outcome {
 fn a_seed_per_run() {
     let urandom = |seed| {
         let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
-        let path = format!("PATH={}", kernook::store::DEFAULT_PATH);
+        let path = format!("PATH={}", kernook::oci::DEFAULT_PATH);
         let run = kernook::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
         let header = kernook::journal::Header { image: String::new(), run };
         let (first, journal) = kernook_tests::record(busybox(), &header, Default::default(), true);

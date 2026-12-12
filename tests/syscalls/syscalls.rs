@@ -138,7 +138,7 @@ fn expected_is_the_hosts() {
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
-    let env = [&format!("PATH={}", kernook::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let (vm, log) = vm_log(&image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
