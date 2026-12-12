@@ -616,9 +616,10 @@ fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -
 }
 
 /// Walk a path argument to its last name, a symlink there not followed:
-/// what a call that changes the name takes (`fs::walk`).
-fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(Walk) -> Result<T>) -> Result<T> {
-    fs::walk_at(dirfd, mm::path(path)?, false, last)
+/// what a call that changes the name takes (`fs::walk_to`). Lent, not
+/// moved out of the `Result`: moved, the walk's end is copied whole.
+fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
+    fs::walk_to(dirfd, mm::path(path)?).as_ref().map_err(|&e| e).and_then(last)
 }
 
 /// What stat and statx describe: `record_at`'s file, its inode not made

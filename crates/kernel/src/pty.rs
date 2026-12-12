@@ -72,7 +72,7 @@ fn path(n: u32) -> Vec<u8> {
 /// last end may close as its process exits, its root going.
 /// A program may have removed or replaced /dev/pts: the walk fails then.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
-    fs::walk(fs::Found::Inode(fs::tree_root()), &path(n), false, &mut 0, last)
+    last(fs::walk_from(fs::Found::Inode(fs::tree_root()), &path(n))?)
 }
 
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its

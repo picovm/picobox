@@ -975,14 +975,41 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), found_of)
 }
 
+/// Where `path` ends, relative to `dirfd`, a symlink there not followed:
+/// for a call that changes the name, all of them through one copy of the
+/// walk (`ended`), where a closure each made 4 to 6 KB of text each. The
+/// lookups keep their own, `walk` inlined into them.
+pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<Walk<'_>> {
+    let (dir, place, found) = walk_at(dirfd, path, false, ended)?;
+    Ok(Walk { dir, name: last_name(path), place, found })
+}
+
+/// As `walk_to`, from `start`.
+pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
+    let (dir, place, found) = walk(start, path, false, &mut 0, ended)?;
+    Ok(Walk { dir, name: last_name(path), place, found })
+}
+
+/// A walk's end but its name, which, no symlink at the end followed, is
+/// the path's own (`last_name`).
+fn ended(w: Walk) -> Result<(Found, Result<Place>, Option<Found>)> {
+    Ok((w.dir, w.place, w.found))
+}
+
+/// The last name in `path`, as `walk` takes it: past the last slash but
+/// those at the end ("" for "/").
+fn last_name(path: &[u8]) -> &[u8] {
+    let path = &path[..path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1)];
+    &path[path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)..]
+}
+
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
 pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
     let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
-        let made = |w: Walk| {
-            create(&w, S_IFDIR | mode, Kind::Dir(Dir::default())).or_else(|_| inode_of(w))
-        };
-        dir = walk(Found::Inode(dir), name, true, &mut 0, made).unwrap();
+        let made = walk_from(Found::Inode(dir.clone()), name)
+            .and_then(|w| create(&w, S_IFDIR | mode, Kind::Dir(Dir::default())));
+        dir = made.or_else(|_| walk(Found::Inode(dir), name, true, &mut 0, inode_of)).unwrap();
     }
     dir
 }
