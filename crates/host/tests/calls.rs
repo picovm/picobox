@@ -1,22 +1,23 @@
-//! The calls as the host answers them (`Host::call`): stdin, and the
-//! dialed channels as host sockets (`Net`). A WAIT waits, for time or a
-//! channel (STDIN too); a RECV of stdin is answered by `Host::read` (here
+//! The calls as a live host answers them (`Live`'s `Host::call`): stdin,
+//! and the dialed channels as host sockets (`Net`). A WAIT waits, for time
+//! or a channel (STDIN too); a RECV of stdin is answered by `Source::read` (here
 //! at once, -EAGAIN for none yet); only answers that bring something from
 //! outside carry the host's time.
 
+use host::{Host, Live, Reply, Source};
 use kernook_abi::*;
-use kernook_vmm::{Host, Net, Reply};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd;
 
+use host::answer;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
 /// reads counted, at time 7.
 struct Input(Vec<&'static [u8]>, usize);
 
-impl Host for Input {
+impl Source for Input {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -37,8 +38,7 @@ type Answered = (i64, u64, Vec<u8>);
 /// A call, `arg` a RECV's most or a datagram SEND's sockaddr's length: its
 /// answer's result, time, and data.
 fn call(
-    host: &mut Input,
-    net: &mut Net,
+    host: &mut Live<Input>,
     op: u32,
     channel: u32,
     arg: u32,
@@ -48,7 +48,7 @@ fn call(
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-    let Reply::Bytes(n) = host.call(net, &request, &mut answer).unwrap() else { panic!() };
+    let Reply::Bytes(n) = host.call(&request, &mut answer).unwrap() else { panic!() };
     let Answer { result, time, .. } = read_head(&answer);
     (result, time, answer[ANSWER_HEAD..n].to_vec())
 }
@@ -72,18 +72,18 @@ const MOST: u32 = MAX_RECV as u32;
 /// RECV a read of the host's, the end 0, and the next RECV reads again.
 #[test]
 fn a_recv_reads_stdin() {
-    let (mut host, mut net) = (Input(vec![b"abc", b"", b"de"], 0), Net::default());
-    let mut recv = |most| call(&mut host, &mut net, RECV, STDIN, most, 0, &[]);
+    let mut host = Live::new(Input(vec![b"abc", b"", b"de"], 0));
+    let mut recv = |most| call(&mut host, RECV, STDIN, most, 0, &[]);
     assert_eq!(recv(MOST), (3, 7, b"abc".to_vec()));
     assert_eq!(recv(MOST), (0, 7, vec![]));
     assert_eq!(recv(1), (1, 7, b"d".to_vec()));
-    assert_eq!(host.1, 3);
+    assert_eq!(host.source.1, 3);
 }
 
 /// Stdin a pipe's read end, read without waiting.
 struct Piped(i32);
 
-impl Host for Piped {
+impl Source for Piped {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -103,12 +103,12 @@ impl Host for Piped {
 fn stdin_is_waited_for() {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
-    let (mut host, mut net) = (Piped(fds[0]), Net::default());
+    let mut host = Live::new(Piped(fds[0]));
     let mut request = |op, data: &[u8]| {
         let mut request = [&[0; REQUEST_HEAD][..], data].concat();
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
         let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-        let Reply::Bytes(n) = host.call(&mut net, &request, &mut answer).unwrap() else { panic!() };
+        let Reply::Bytes(n) = host.call(&request, &mut answer).unwrap() else { panic!() };
         let Answer { result, time, .. } = read_head(&answer);
         (result, time, answer[ANSWER_HEAD..n].to_vec())
     };
@@ -130,8 +130,8 @@ fn stdin_is_waited_for() {
 /// ready for what it awaits, so the program finds out.
 #[test]
 fn a_channel_unknown_is_reset() {
-    let (mut host, mut net) = (Input(vec![], 0), Net::default());
-    let mut call = |op, data: &[u8]| call(&mut host, &mut net, op, 4, 16, 0, data);
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |op, data: &[u8]| call(&mut host, op, 4, 16, 0, data);
     assert_eq!(call(RECV, &[]).0, -libc::ECONNRESET as i64);
     let (_, _, events) = call(WAIT, &wait(4, libc::POLLIN));
     assert_eq!(events, ((libc::POLLIN | libc::POLLNVAL) as u32).to_le_bytes());
@@ -146,10 +146,10 @@ fn a_channel_unknown_is_reset() {
 fn a_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
-    let (mut host, mut net) = (Input(vec![], 0), Net::default());
+    let mut host = Live::new(Input(vec![], 0));
     let mut call = |op, ch, flags, data: &[u8]| {
         let arg = if op == RECV { 16 } else { 0 };
-        call(&mut host, &mut net, op, ch, arg, flags, data)
+        call(&mut host, op, ch, arg, flags, data)
     };
     assert_eq!(call(DIAL, 4, DIAL_STREAM, &at), (0, 0, vec![]));
     let (mut peer, _) = listener.accept().unwrap();
@@ -186,8 +186,8 @@ fn a_stream() {
 /// fails at DIAL, which makes no channel.
 #[test]
 fn a_failed_dial_makes_no_channel() {
-    let (mut host, mut net) = (Input(vec![], 0), Net::default());
-    let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |op, flags, data: &[u8]| call(&mut host, op, 4, 16, flags, data);
     assert!(call(DIAL, DIAL_STREAM, &sockaddr_of("255.255.255.255:9")).0 < 0);
     assert_eq!(call(RECV, 0, &[]).0, -libc::ECONNRESET as i64);
 }
@@ -198,8 +198,8 @@ fn a_failed_dial_makes_no_channel() {
 /// VM, with an error.
 #[test]
 fn only_internet_addresses() {
-    let (mut host, mut net) = (Input(vec![], 0), Net::default());
-    let mut call = |op, flags, data: &[u8]| call(&mut host, &mut net, op, 4, 16, flags, data);
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |op, flags, data: &[u8]| call(&mut host, op, 4, 16, flags, data);
     // A sockaddr_un of /run/x, in the 16 bytes `call` gives SEND's sockaddr.
     let mut unix = [0; 16];
     unix[..8].copy_from_slice(&[&(libc::AF_UNIX as u16).to_le_bytes()[..], b"/run/x"].concat());
@@ -207,7 +207,7 @@ fn only_internet_addresses() {
     assert_eq!(call(SEND, 0, &[&unix[..], b"x"].concat()).0, -libc::EAFNOSUPPORT as i64);
     let mut request = [&[0; REQUEST_HEAD][..], &unix].concat();
     write_head(&mut request, Request { op: DIAL, channel: 4, arg: 0, flags: DIAL_STREAM });
-    let dial = host.call(&mut net, &request, &mut vec![0; HYPERCALL_BUF_SIZE]);
+    let dial = host.call(&request, &mut vec![0; HYPERCALL_BUF_SIZE]);
     assert!(dial.unwrap_err().to_string().contains("never makes"));
 }
 
@@ -221,8 +221,8 @@ fn only_internet_addresses() {
 fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
-    let (mut host, mut net) = (Input(vec![], 0), Net::default());
-    let mut call = |op, arg, flags, data: &[u8]| call(&mut host, &mut net, op, 4, arg, flags, data);
+    let mut host = Live::new(Input(vec![], 0));
+    let mut call = |op, arg, flags, data: &[u8]| call(&mut host, op, 4, arg, flags, data);
     let first = call(DIAL, 0, DIAL_STREAM, &at).0;
     assert!(first == 0 || first == -libc::EINPROGRESS as i64, "{first}");
     let (mut conn, _) = listener.accept().unwrap();

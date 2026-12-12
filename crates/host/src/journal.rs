@@ -12,8 +12,9 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
+use crate::answer::Source;
 use kernook_abi::*;
-use kernook_vmm::{Host, Net, Reply, Run};
+use kernook_vmm::{Host, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -88,8 +89,8 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 
     /// Every answer, a stop's too.
-    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
-        let reply = self.host.call(net, request, answer)?;
+    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+        let reply = self.host.call(request, answer)?;
         let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
         // One write: an answer is in the file whole or not at all.
         self.out.write_all(&framed(&answer[..n]))?;
@@ -234,7 +235,7 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 }
 
 /// Replays a journal's records: input comes from them; output goes to
-/// `host`, unchecked.
+/// `host` (a `Source` whose stdin is never read), unchecked.
 pub struct Replay<'a, H> {
     host: H,
     records: &'a [u8],
@@ -253,7 +254,7 @@ fn diverged(what: &str) -> io::Error {
     io::Error::other(format!("the replay diverged: {what}"))
 }
 
-impl<'a, H: Host> Replay<'a, H> {
+impl<'a, H: Source> Replay<'a, H> {
     pub fn new(host: H, records: &'a [u8]) -> Self {
         Replay { host, records, at: 0, until: None }
     }
@@ -279,14 +280,14 @@ impl<'a, H: Host> Replay<'a, H> {
     }
 }
 
-impl<H: Host> Host for Replay<'_, H> {
+impl<H: Source> Host for Replay<'_, H> {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         self.host.out(channel, bytes)
     }
 
     /// From the journal, if it answers this call (its op and channel): the
     /// VM's sockets are never used (the outside world isn't there).
-    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
@@ -313,28 +314,27 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::answer::Live;
     use kernook_vmm::{Exit, Ran};
 
-    /// Stands in for a VM's host: what comes in from a list, output kept.
+    /// Stands in for a VM's host: stdin from a list, output kept.
     #[derive(Default)]
     struct Fake {
         inputs: Vec<&'static [u8]>,
         output: Vec<u8>,
     }
 
-    impl Host for Fake {
+    impl Source for Fake {
         fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
             if channel != LOG {
                 self.output.extend(bytes);
             }
             Ok(())
         }
-        fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
             let input = self.inputs.remove(0);
-            let Request { op, channel, .. } = read_head(request);
-            write_head(answer, Answer { op, channel, result: input.len() as i64, time: 0 });
-            answer[ANSWER_HEAD..][..input.len()].copy_from_slice(input);
-            Ok(Reply::Bytes(ANSWER_HEAD + input.len()))
+            buf[..input.len()].copy_from_slice(input);
+            Ok(Some(input.len()))
         }
     }
 
@@ -350,9 +350,9 @@ mod tests {
     fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 64];
         loop {
-            let Reply::Bytes(n) =
-                host.call(&mut Net::default(), &request(RECV, STDIN), &mut buf)?
-            else {
+            // The request in the buffer the answer goes to, as the VMM has it.
+            buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
+            let Reply::Bytes(n) = host.call(&request(RECV, STDIN), &mut buf)? else {
                 return Ok(Ran::Paused);
             };
             if n == ANSWER_HEAD {
@@ -377,7 +377,7 @@ mod tests {
 
     /// A run of `guest`.
     fn record() -> Vec<u8> {
-        let host = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
+        let host = Live::new(Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() });
         let mut journal = Vec::new();
         let mut rec = Record::new(host, &mut journal, &header()).unwrap();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
@@ -395,7 +395,7 @@ mod tests {
 
     /// One call of a replay of `records`, with a buffer of `size`.
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
-        replay.call(&mut Net::default(), &request(RECV, STDIN), &mut vec![0; size])
+        replay.call(&request(RECV, STDIN), &mut vec![0; size])
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -405,7 +405,7 @@ mod tests {
             let mut h = header();
             h.run.cmd = cmd;
             let mut journal = Vec::new();
-            Record::new(Fake::default(), &mut journal, &h).unwrap();
+            Record::new(Live::new(Fake::default()), &mut journal, &h).unwrap();
             assert_eq!(parse(&journal).unwrap().0, h);
         }
     }
@@ -468,7 +468,7 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
         ask(&mut replay, 64).unwrap();
-        let err = replay.call(&mut Net::default(), &request(WAIT, 5), &mut [0; 64]).unwrap_err();
+        let err = replay.call(&request(WAIT, 5), &mut [0; 64]).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }

@@ -259,7 +259,6 @@ dependencies = [
  "kernook-abi",
  "kernook-host",
  "kernook-tests",
- "kernook-vmm",
  "libc",
  "serde",
  "serde_json",

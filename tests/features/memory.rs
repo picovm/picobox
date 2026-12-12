@@ -353,10 +353,10 @@ fn reused_memory_reads_zero() {
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
-    while !host.input.is_empty() {
+    while !host.source.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.output), "-1\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
@@ -426,16 +426,16 @@ fn files_are_in_ram() {
 ";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
-    while !host.input.is_empty() {
+    while !host.source.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Captured::lines(&["rm /f\n", program]);
-    while !host.input.is_empty() {
+    while !host.source.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.output), "0\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }
@@ -457,10 +457,10 @@ fn image_files_are_copied_not_written() {
         m = mmap.mmap(f.fileno(), 0); m[:4]; m[:4] = b'ROOT'; \
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
-    while !host.input.is_empty() {
+    while !host.source.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
-    assert_eq!(String::from_utf8_lossy(&host.output), "b'ROOT'\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
     assert_eq!(copied, 0, "the host copied {copied} KiB of the image");
     let perms: Vec<String> = smaps(&vm)
@@ -477,7 +477,7 @@ fn image_files_are_copied_not_written() {
     );
     let mut host = Captured::lines(&[&check]);
     assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
-    assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "True\n");
 }
 
 /// A private mapping of an unchanged image file finds its pages in the
@@ -583,7 +583,8 @@ fn a_write_to_the_image_ends_the_run() {
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let run = Run { memory, ..test_run(&[], &[], "/") };
     let mut vm = Vm::new(&code, image(&reference("busybox")), &run, host::Log::Off).unwrap();
-    let exit = vm.run(&mut Captured::default()).map(|_| ()).unwrap_err().to_string();
+    let exit =
+        vm.run(&mut host::Live::new(Captured::default())).map(|_| ()).unwrap_err().to_string();
     assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
 }
 

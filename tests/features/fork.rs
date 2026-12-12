@@ -26,18 +26,23 @@ fn one_at_a_time() -> MutexGuard<'static, ()> {
 /// to the socket returned, and exits with the guest's exit code (255 if
 /// it didn't exit); the original gets back `vm`, the copy's pid, and that
 /// socket.
-fn fork_copy(mut vm: Vm, host: &mut Captured, input: &str) -> (Vm, libc::pid_t, UnixStream) {
+fn fork_copy(
+    mut vm: Vm,
+    host: &mut host::Live<Captured>,
+    input: &str,
+) -> (Vm, libc::pid_t, UnixStream) {
     let (from_copy, mut to_original) = UnixStream::pair().unwrap();
     let state = vm.save().unwrap();
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         let mut vm = vm.snapshot(state).resume().unwrap();
-        host.input.push_back(Some(input.as_bytes().to_vec()));
+        host.net = host::Net::default(); // the original's sockets are not the copy's
+        host.source.input.push_back(Some(input.as_bytes().to_vec()));
         let code = match vm.run(host) {
             Ok(Ran::Exited(Exit::Code(code))) => code.into(),
             _ => 255,
         };
-        let _ = to_original.write_all(&host.output);
+        let _ = to_original.write_all(&host.source.output);
         unsafe { libc::_exit(code) }; // not back into the test harness, nor a panic
     }
     (vm, pid, from_copy)
@@ -62,18 +67,18 @@ fn fork() {
     let mut host = Captured::lines(&["before\n"]);
     assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
 
-    host.output.clear();
+    host.source.output.clear();
     let start = Instant::now();
     let (mut vm, _, mut from_copy) = fork_copy(vm, &mut host, "child\n");
     let forked = start.elapsed();
-    host.input.push_back(Some(b"parent\n".to_vec()));
+    host.source.input.push_back(Some(b"parent\n".to_vec()));
     let exit = vm.run(&mut host).unwrap();
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
     assert_eq!(exit, Ran::Exited(Exit::Code(0)));
     let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
-    assert_eq!(String::from_utf8_lossy(&host.output), out("parent"));
+    assert_eq!(String::from_utf8_lossy(&host.source.output), out("parent"));
     assert_eq!(String::from_utf8_lossy(&theirs), out("child"));
 }
 
@@ -141,7 +146,7 @@ for _ in range(3):
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
-    host.input.push_back(Some(b"go\n".to_vec()));
+    host.source.input.push_back(Some(b"go\n".to_vec()));
     // A copy still on the original's connection would wait for its echo.
     from_copy.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
     let mut theirs = Vec::new();
@@ -161,7 +166,7 @@ for _ in range(3):
     assert_eq!(vm.run(&mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     echoing.join().unwrap();
     drop(talking.join().unwrap());
-    assert_eq!(String::from_utf8_lossy(&host.output), "False []\nFalse 0\nb'x'\nb'b'\n");
+    assert_eq!(String::from_utf8_lossy(&host.source.output), "False []\nFalse 0\nb'x'\nb'b'\n");
 }
 
 /// A copy's vCPU is a new one, given the pinned CPUID too: the cpuid

@@ -4,6 +4,7 @@
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
 
+pub mod answer;
 pub mod checkpoint;
 pub mod env;
 mod import;
@@ -11,8 +12,9 @@ pub mod journal;
 pub mod profile;
 pub mod store;
 
+pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Ran, Reply, Run, Snapshot, Vm};
+pub use kernook_vmm::{Exit, Host, Log, Mmap, Ran, Reply, Run, Snapshot, Vm};
 use std::error::Error;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:

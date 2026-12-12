@@ -15,20 +15,9 @@ use std::path::Path;
 use std::{ptr, slice};
 
 mod arch;
-mod net;
 
 pub use arch::State;
 pub use kernook_abi::Log;
-pub use net::Net;
-
-/// The host's time, in ns since 1970: what answers that bring something
-/// from outside carry (stdin's RECV's by `Host::now`), and what
-/// a live environment's or a run's clock catches up to when input comes
-/// (see the kernel's time.rs).
-fn host_time() -> u64 {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    now.map_or(0, |d| d.as_nanos() as u64)
-}
 
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,59 +64,13 @@ pub trait Host {
     /// What the guest sends out on `channel`: the program's output
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
-    /// of it: 0 at its end (at once for a run with none). A host with an
-    /// `input` answers at once, `WouldBlock` for nothing yet, which the
-    /// guest then awaits in a WAIT; one without blocks (the VM waits).
-    /// `None` is nothing yet too, and the VM stops once that is answered
-    /// (`Ran::Paused`).
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<Option<usize>> {
-        Ok(Some(0))
-    }
-    /// What a WAIT awaiting STDIN polls: an fd readable once `read` would
-    /// not be `WouldBlock` (-1 for a host whose `read` never is).
-    fn input(&self) -> i32 {
-        -1
-    }
-    /// When the input just read came, in ns since 1970, or 0 for no real
-    /// time: the guest's wall clock catches up to it (a live environment's
-    /// clock moves on between commands, as real time does).
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(host_time())
-    }
     /// A call whose answer comes from outside the VM (all but output,
-    /// RELEASE, and EXIT), unless the host answers it itself (a replay,
-    /// from its journal): a RECV of stdin here, read by `read` (which may
-    /// stop the VM), with the time from `now`; the rest from `net`, the
-    /// VM's host sockets, a WAIT polling `input` for STDIN. The answer goes
-    /// in `answer`, which holds the request as it comes, so the answer's
-    /// head keeps the request's op and channel where they are; returns its
-    /// length, and whether the VM stops after it.
-    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
-        let call = parse(request).map_err(io::Error::other)?;
-        let Call::Stdin(most) = call else {
-            return Ok(Reply::Bytes(net.call(call, answer, self.input())));
-        };
-        // Read into a buffer of ours, then copied: a pipe's read straight
-        // into guest memory took 9% longer than the copy (the measurements).
-        let mut bytes = [0; MAX_RECV];
-        let mut none_yet = || {
-            write_answer(answer, -libc::EAGAIN as i64, 0);
-            ANSWER_HEAD
-        };
-        let n = match self.read(&mut bytes[..most]) {
-            Ok(Some(n)) => n,
-            Ok(None) => return Ok(Reply::Stop(none_yet())),
-            // A host with nothing to poll (`input`) has no "none yet" else.
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.input() >= 0 => {
-                return Ok(Reply::Bytes(none_yet()));
-            }
-            Err(e) => return Err(e),
-        };
-        answer[ANSWER_HEAD..][..n].copy_from_slice(&bytes[..n]);
-        write_answer(answer, n as i64, self.now()?);
-        Ok(Reply::Bytes(ANSWER_HEAD + n))
-    }
+    /// RELEASE, and EXIT): a live host's (the host crate's `answer`), or
+    /// a replay's from its journal. The answer goes in `answer`, which
+    /// holds `request` as it comes, so the answer's head keeps the
+    /// request's op and channel where they are; returns its length, and
+    /// whether the VM stops after it.
+    fn call(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<Reply>;
 }
 
 /// What a `Host` gives a call: its answer's length, and whether the VM
@@ -269,7 +212,6 @@ pub struct Guest {
     pub memory: Mmap,
     /// RAM's size: where the image starts.
     pub ram: u64,
-    pub net: Net,
 }
 
 impl Vm {
@@ -294,7 +236,7 @@ impl Vm {
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        let guest = Guest { memory, ram, net: Net::default() };
+        let guest = Guest { memory, ram };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 
@@ -395,7 +337,7 @@ impl Guest {
             Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
             _ => {
                 let request = request.to_vec();
-                let reply = host.call(&mut self.net, &request, buf)?;
+                let reply = host.call(&request, buf)?;
                 return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
             }
         };
@@ -527,7 +469,7 @@ impl Snapshot {
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let guest = Guest { memory: self.memory, ram: self.ram, net: Net::default() };
+        let guest = Guest { memory: self.memory, ram: self.ram };
         Ok(Vm { vcpu, _vm: vm, guest, samples: None })
     }
 }

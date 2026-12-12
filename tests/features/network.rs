@@ -99,26 +99,22 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
         talked
     });
     /// Counts the WAITs a run makes.
-    struct Waits<'a>(Captured, &'a mut usize);
+    struct Waits<'a>(host::Live<Captured>, &'a mut usize);
     impl host::Host for Waits<'_> {
         fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
             self.0.out(channel, bytes)
         }
-        fn call(
-            &mut self,
-            net: &mut host::Net,
-            request: &[u8],
-            answer: &mut [u8],
-        ) -> std::io::Result<host::Reply> {
+        fn call(&mut self, request: &[u8], answer: &mut [u8]) -> std::io::Result<host::Reply> {
             *self.1 += (read_head::<Request>(request).op == WAIT) as usize;
-            self.0.call(net, request, answer)
+            self.0.call(request, answer)
         }
     }
     let reference = reference("python");
     let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
     let mut waits = 0;
-    let counting = Waits(Captured::default(), &mut waits);
-    let (got, log) = run_on(image(&reference), &run, host::Log::On, counting, |host, _| Ok(host.0));
+    let counting = Waits(host::Live::new(Captured::default()), &mut waits);
+    let (got, log) =
+        run_on(image(&reference), &run, host::Log::On, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
     drop(talking.join().unwrap());

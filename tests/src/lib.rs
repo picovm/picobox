@@ -8,7 +8,7 @@ pub mod cases;
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
-use host::{Exit, Host, Mmap, Ran, Run, Vm};
+use host::{Exit, Host, Live, Mmap, Ran, Run, Source, Vm};
 use kernook_abi::*;
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
@@ -67,14 +67,15 @@ pub struct Captured {
 }
 
 impl Captured {
-    /// Stdin a line at a time; when they run out, the VM pauses.
-    pub fn lines(lines: &[&str]) -> Captured {
+    /// A live host with stdin a line at a time; when they run out, the VM
+    /// pauses.
+    pub fn lines(lines: &[&str]) -> Live<Captured> {
         let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).chain([None]).collect();
-        Captured { input, ..Captured::default() }
+        Live::new(Captured { input, ..Captured::default() })
     }
 }
 
-impl Host for Captured {
+impl Source for Captured {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         let to = match channel {
             STDOUT => &mut self.output,
@@ -158,10 +159,10 @@ pub fn vm_log(
 /// Run `cmd` on `image` once, with `--log=trace`'s line per syscall in the
 /// log: the outcome, and the log.
 pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
-    let mut host = Captured::default();
+    let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), host::Log::Trace).unwrap();
     let exit = exited(vm.run(&mut host).unwrap());
-    outcome(host, exit)
+    outcome(host.source, exit)
 }
 
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
@@ -169,16 +170,16 @@ pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
 /// the same every run.
 pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
-    let mut host = Captured::default();
+    let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &env, "/"), host::Log::On).unwrap();
     let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
     let exit = exited(vm.run(&mut host).unwrap());
     let mut count = [0; 8];
     io::Read::read_exact(&mut counter, &mut count).unwrap();
-    (outcome(host, exit).0, u64::from_le_bytes(count))
+    (outcome(host.source, exit).0, u64::from_le_bytes(count))
 }
 
-/// Run `run` on `image`, served by `host`, a `Captured` or a journal
+/// Run `run` on `image`, served by `host`, a live `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's log
 /// (at the level `log`).
 pub fn run_on<H: Host>(
@@ -214,8 +215,9 @@ pub fn record(
     log: host::Log,
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
-    let record = Record::new(host, &mut journal, header).unwrap();
-    (run_on(image, &header.run, log, record, |record, _| record.finish()), journal)
+    let record = Record::new(Live::new(host), &mut journal, header).unwrap();
+    let finish = |record: Record<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
+    (run_on(image, &header.run, log, record, finish), journal)
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.

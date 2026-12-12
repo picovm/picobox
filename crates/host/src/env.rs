@@ -29,9 +29,10 @@
 //! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
 //! it holds to the client and exits.
 
+use crate::answer::{Live, Net, Source};
 use crate::checkpoint;
 use crate::journal::Record;
-use kernook_vmm::{Host, Ran, Vm};
+use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -204,7 +205,7 @@ impl Server {
     }
 }
 
-impl Host for Server {
+impl Source for Server {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.log) {
             (kernook_abi::STDOUT, _) => self.output(bytes),
@@ -270,7 +271,7 @@ impl Drop for Server {
     }
 }
 
-type Served = Record<Server, Box<dyn Write>>;
+type Served = Record<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
@@ -286,9 +287,9 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         if let Ran::Exited(_) = vm.run(&mut host)? {
             break;
         }
-        let (ask, client) = host.host().paused_by.take().expect("paused by a client");
+        let (ask, client) = host.host().source.paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
-        let path = host.host().path.with_file_name(format!("{}.{kind}", random_hex(6)?));
+        let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
         // Here, before we go on and may journal more.
         let from = if ask == b'c' { None } else { so_far(&record)? };
         let state = vm.save()?;
@@ -299,7 +300,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         }
     }
     let mut env = host.finish()?;
-    let stopper = env.stopper.take();
+    let stopper = env.source.stopper.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(mut stopper) = stopper {
         let _ = stopper.write_all(&[STOPPED]);
@@ -330,10 +331,13 @@ fn answer(
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
-/// when we end (until `own` gives us one of our own).
+/// when we end (until `own` gives us one of our own), nor its VM's
+/// sockets ours to use (our copies of them closed: in the copy, a call on
+/// a channel dialed before is ECONNRESET).
 fn disown(host: &mut Served) {
-    let server = host.host();
-    server.path = PathBuf::new();
+    let live = host.host();
+    live.source.path = PathBuf::new();
+    live.net = Net::default();
 }
 
 /// The journal `record` (if any), open, and its length now: a copy's
@@ -359,7 +363,7 @@ fn copy(
     disown(&mut host);
     let vm = snapshot.resume()?;
     let journal = own(&mut host, from, path, client)?;
-    let server = host.host();
+    let server = &mut host.host().source;
     if server.log.is_some() {
         // Its own, not interleaved with the original's.
         server.log = Some(File::create(server.path.with_extension("log"))?);
@@ -380,7 +384,7 @@ fn own(
     mut client: UnixStream,
 ) -> io::Result<Option<String>> {
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
-    let server = host.host();
+    let server = &mut host.host().source;
     server.listener = UnixListener::bind(&path)?;
     server.path = path;
     let journal = match from {
@@ -424,7 +428,7 @@ fn keep(
     disown(&mut host);
     own(&mut host, None, path, client)?;
     loop {
-        let Ok((mut client, _)) = host.host().listener.accept() else { continue };
+        let Ok((mut client, _)) = host.host().source.listener.accept() else { continue };
         let mut ask = Vec::new();
         if client.read_to_end(&mut ask).is_err() {
             continue; // a client gone: the snapshot stays for the next
@@ -432,7 +436,7 @@ fn keep(
         match ask.as_slice() {
             &[ask @ (b'b' | b'c')] => {
                 let Ok(id) = random_hex(6) else { continue };
-                let path = host.host().path.with_file_name(format!("{id}.sock"));
+                let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
                     answer(ask, snapshot, host, from, path, client)

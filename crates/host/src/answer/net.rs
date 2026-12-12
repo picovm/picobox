@@ -9,8 +9,8 @@
 //! socket; where they go is the host network's to say, as for a
 //! container.
 
-use crate::Call;
 use kernook_abi::*;
+use kernook_vmm::Call;
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -87,7 +87,7 @@ impl Net {
     /// HANGUP, the answer in `answer`; returns its length. Answers that
     /// bring something from outside (a WAIT, a RECV that isn't -errno)
     /// carry the host's time, the rest 0.
-    /// A WAIT polls `stdin` (`Host::input`) for STDIN.
+    /// A WAIT polls `stdin` (`Source::input`) for STDIN.
     pub(crate) fn call(&mut self, call: Call, answer: &mut [u8], stdin: i32) -> usize {
         let out = &mut answer[ANSWER_HEAD..];
         let (wait, recv_) = (matches!(call, Call::Wait { .. }), matches!(call, Call::Recv { .. }));
@@ -116,7 +116,7 @@ impl Net {
             _ => unreachable!("a call `Vm::run` answers itself"),
         };
         let outside = wait || recv_ && result >= 0;
-        write_answer(answer, result, if outside { crate::host_time() } else { 0 });
+        write_answer(answer, result, if outside { super::host_time() } else { 0 });
         ANSWER_HEAD + extra
     }
 

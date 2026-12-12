@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use host::journal::{Header, Record};
-use host::{Exit, Host, Mmap};
+use host::{Exit, Live, Mmap, Source};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_log, vm_trace};
 use std::io::{self, Read, Write};
@@ -426,7 +426,7 @@ struct NothingYet {
     _writer: io::PipeWriter,
 }
 
-impl Host for NothingYet {
+impl Source for NothingYet {
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         self.captured.out(channel, bytes)
     }
@@ -455,8 +455,10 @@ fn manychannels() {
         let (input, _writer) = io::pipe().unwrap();
         let host = NothingYet { captured: Captured::default(), input, _writer };
         let mut journal = Vec::new();
-        let record = Record::new(host, &mut journal, &header);
-        let finish = |record: Record<NothingYet, _>, _: &Exit| record.finish().map(|h| h.captured);
+        let record = Record::new(Live::new(host), &mut journal, &header);
+        let finish = |record: Record<Live<NothingYet>, _>, _: &Exit| {
+            record.finish().map(|h| h.source.captured)
+        };
         let first = run_on(&image, &header.run, host::Log::On, record.unwrap(), finish);
         assert_eq!(first, replay(&image, &journal, host::Log::On), "a run and its replay differ");
         first

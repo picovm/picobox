@@ -1,8 +1,12 @@
-//! All a guest hands the VMM, from any bytes (tests/fuzz), its sockets
-//! all closed once the VM is gone.
+//! All a guest hands the VMM, from any bytes (the host's tests/fuzz), and
+//! the host's answers to it (its src/answer, by path: the fuzz can't
+//! depend on the host crate, whose build.rs refuses a RUSTFLAGS such as
+//! the sanitizer's), its sockets all closed once the VM is gone.
 #![no_main]
 
-#[path = "../tests/fuzz/mod.rs"]
+#[path = "../../host/src/answer/mod.rs"]
+mod answer;
+#[path = "../../host/tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {

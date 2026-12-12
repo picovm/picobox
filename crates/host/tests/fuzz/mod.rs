@@ -1,10 +1,12 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target, crates/vmm/fuzz) and replaying what it found (calls.rs's
-//! `found_by_fuzzing`): whatever the guest does, the VMM answers or ends
-//! the VM with an error, never a panic.
+//! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
+//! (`crate::answer`, the host's, which the fuzz target includes by path)
+//! answer or end the VM with an error, never a panic.
 
+use crate::answer::{Live, Source};
 use kernook_abi::*;
-use kernook_vmm::{Guest, Host, Mmap, Net, Ran, walk};
+use kernook_vmm::{Guest, Mmap, Ran, walk};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::OnceLock;
@@ -12,7 +14,7 @@ use std::sync::OnceLock;
 /// Stdin: a few bytes a read, every third read none, stopping the VM.
 struct Stdin(usize);
 
-impl Host for Stdin {
+impl Source for Stdin {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -59,10 +61,10 @@ pub fn steps(mut bytes: &[u8]) {
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
     let memory = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut guest = Guest { memory, ram: RAM as u64, net: Net::default() };
+    let mut guest = Guest { memory, ram: RAM as u64 };
     let guard = unsafe { guest.memory.as_mut_slice().as_mut_ptr().add(RAM) };
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
-    let mut host = Stdin(0);
+    let mut host = Live::new(Stdin(0));
     while let [kind] = take(&mut bytes, 1) {
         if *kind == 0 {
             let [rip, rsp, rbp] = [(); 3].map(|_| u64::from_le_bytes(word(&mut bytes)));
