@@ -488,8 +488,21 @@ fn files_are_in_ram() {
 /// or the shell's pages, they were split: AnonHugePages fell to a few MiB.
 #[test]
 fn given_back_pages_stay_whole() {
+    give_back_in(256 << 20);
+}
+
+/// A VM of 256 GiB with little of it in use gives back as a small one does:
+/// give-back counts each 2 MiB page's free frames in the free list's room,
+/// which the lists' own frames ensure whatever the size
+/// (`frame::ROOM_SUFFICES`).
+#[test]
+fn a_large_vm_gives_back() {
+    give_back_in(256 << 30);
+}
+
+fn give_back_in(ram: u64) {
     let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = host::boot(busybox, &run, true).unwrap();
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
     let mut host = Idle(Captured::lines(&[program, "echo $?\n"]), false);

@@ -317,10 +317,10 @@ const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
 pub fn give_back() {
     let pool = FREE.get();
     let pages = ram().div_ceil(HUGE) as usize;
-    // Each page's free frames, counted in the list's room past its end:
-    // never all free frames, the kernel's own and the image's are in it.
+    // Each page's free frames, counted in the list's room past its end
+    // (`ROOM_SUFFICES`).
+    let () = ROOM_SUFFICES;
     let room = pool.free.spare_capacity_mut();
-    assert!(room.len() * size_of::<u64>() >= pages * size_of::<u16>());
     let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
     free.fill(0);
     for &frame in &pool.free {
@@ -340,6 +340,15 @@ pub fn give_back() {
     send(&batch[..n]);
     pool.released = pool.free.len().saturating_sub(KEEP);
 }
+
+/// The free list has a slot for every frame, and the frames the lists
+/// themselves take (`FRAME_LIST_BYTES` a frame) are never on it: their
+/// slots alone hold a count for every 2 MiB page, whatever RAM's size and
+/// however much of it is free.
+const ROOM_SUFFICES: () = {
+    let list_frames_per_page = FRAME_LIST_BYTES * HUGE_FRAMES as u64 / PAGE;
+    assert!(list_frames_per_page * size_of::<u64>() as u64 >= size_of::<u16>() as u64);
+};
 
 /// RELEASE `pages` (2 MiB pages' addresses).
 fn send(pages: &[u64]) {
