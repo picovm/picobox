@@ -229,7 +229,8 @@ call: no versions between our own components, so one from another build
 may misbehave), and nothing calls `fsync`.
 
 Writing: an environment pauses as for a snapshot, and its child writes
-the checkpoint to the client and exits (`serve`), so the environment
+the checkpoint to the client and exits (`answer`, which a branch's and a
+snapshot's child go through too), so the environment
 goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
 for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
 6.7) over its own copy of guest memory, before it writes anything: pages

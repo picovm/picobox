@@ -266,7 +266,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         if exit != Exit::Paused {
             break exit;
         }
-        let (ask, mut client) = host.host().paused_by.take().expect("paused by a client");
+        let (ask, client) = host.host().paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
         let path = host.host().path.with_file_name(format!("{}.{kind}", random_hex(6)?));
         // Here, before we go on and may journal more.
@@ -274,19 +274,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let state = vm.save()?;
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
-            0 => {
-                let snapshot = vm.snapshot(state);
-                let done = match ask {
-                    b'b' => copy(snapshot, host, from, path, client),
-                    b'k' => keep(snapshot, host, from, path, client),
-                    // Not `?`: an error here must exit, not return into
-                    // the parent's code with its socket to remove.
-                    _ => {
-                        checkpoint::write(&mut client, host.header(), &snapshot).map_err(Into::into)
-                    }
-                };
-                process::exit(if done.is_ok() { 0 } else { 1 })
-            }
+            0 => answer(ask, vm.snapshot(state), host, from, path, client),
             _ => drop(client), // theirs: the copy or the snapshot answers
         }
     };
@@ -300,6 +288,25 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     // the answer, as `nook run` exits before it.
     drop(vm);
     Ok(())
+}
+
+/// A paused VM's forked child: answers `ask` (`b` a copy, `k` a snapshot,
+/// `c` a checkpoint) and exits, never returning into the parent's code
+/// with its socket to remove.
+fn answer(
+    ask: u8,
+    snapshot: kernook_vmm::Snapshot,
+    host: Served,
+    from: Option<(String, u64)>,
+    path: PathBuf,
+    mut client: UnixStream,
+) -> ! {
+    let done = match ask {
+        b'b' => copy(snapshot, host, from, path, client),
+        b'k' => keep(snapshot, host, from, path, client),
+        _ => checkpoint::write(&mut client, host.header(), &snapshot).map_err(Into::into),
+    };
+    process::exit(if done.is_ok() { 0 } else { 1 })
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -387,24 +394,13 @@ fn keep(
             continue; // a client gone: the snapshot stays for the next
         }
         match ask.as_slice() {
-            b"b" => {
+            &[ask @ (b'b' | b'c')] => {
                 let Ok(id) = random_hex(6) else { continue };
                 let path = host.host().path.with_file_name(format!("{id}.sock"));
                 let Ok(from) = so_far(&record) else { continue };
-                match unsafe { libc::fork() } {
-                    -1 => {} // the client answered with nothing: failed
-                    0 => {
-                        let done = copy(snapshot, host, from, path, client);
-                        process::exit(if done.is_ok() { 0 } else { 1 })
-                    }
-                    _ => {} // the copy answers
-                }
-            }
-            b"c" => {
                 // The child answers (or fails to fork: nothing).
                 if unsafe { libc::fork() } == 0 {
-                    let done = checkpoint::write(&mut client, host.header(), &snapshot);
-                    process::exit(if done.is_ok() { 0 } else { 1 })
+                    answer(ask, snapshot, host, from, path, client)
                 }
             }
             b"s" => {
