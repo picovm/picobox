@@ -79,9 +79,9 @@ without one, clone3 read it before its arguments, and made a child from
 zeros.
 
 A second rule, for waiting: a file's readiness (`ready`, a pipe's
-`room`, a host socket's `awaits`) names its wake bits whatever it finds
-(`processes.md`'s wake mask; as Linux's `->poll` calls `poll_wait`
-first), and which changes wake a bit is the object's choice: a bit named
+`room`, a host socket's `awaits`) names its keys whatever it finds
+(`processes.md`'s wait lists; as Linux's `->poll` calls `poll_wait`
+first), and which changes wake a key is the object's choice: a key named
 only while the thing was not ready lost a wake-up each time (a later change's
 four). A listening or unconnected socket names none: what changes it
 (a connection, a connect) wakes every thread (`sched::wake_all`).
@@ -94,8 +94,8 @@ as the run goes:
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `wake_mask`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the parked threads' lists, the earliest alarm, and its counts (wakes, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
+| Threads and processes (`TASKS`) | `proc.rs` | each thread's registers, FPU, signals, and what its syscall waits on (`awaits`, `waits`); each process's ids, handlers, alarm, space, and fds; the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`UNUSED_START`, `UNUSED_END`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |

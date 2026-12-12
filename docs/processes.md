@@ -17,26 +17,31 @@ into its registers, past the `syscall`, and it goes on from there; a
 wait past its deadline retries once more without waiting: a futex wait
 returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
-serves all. Which blocked threads are worth retrying comes from the wake
-mask (`Thread.wake_mask`): a bit per object its syscall's try found not
-ready, a pipe's side, an eventfd, a host channel, and the epoll an
-`epoll_wait` waits in (a file's readiness names its bits whatever it
-finds: `kernel.md`, `files.md`), hashed by `sched::wake_bit` (cleared, with the awaited
-host channels, as the thread goes back to the program:
-`Thread::reset_waits`), which a change of the object names too
+serves all. Which blocked threads are worth retrying comes from Linux's
+wait queues: a syscall's try names the keys (`sched::Key`) of what it
+looks at (`sched::wait_on`, onto `Thread.waits`), a pipe's side, an
+eventfd, a host channel, and the epoll an `epoll_wait` waits in (a
+file's readiness names its keys whatever it finds: `kernel.md`,
+`files.md`); if it blocks, `syscall_done` puts the thread in each key's
+list of 64, by a hash of the key (`Sched.waiters`), under a number for
+this wait (`Thread.wait`). A change of the object wakes its key
 (`sched::wake`: a pipe or an eventfd written, a pipe read where a
-writer may lack room, a pipe's end closed, a socket ready; `sched::rouse`, an epoll's set changed); a
-change no
-object is named for (`sched::wake_all`: a thread or process exiting, a
-connection waiting to be accepted, a signal sent) names every bit. A
-thread whose syscall found nothing it names not ready (`wait4`,
-`accept`, `pause`) waits on every bit, so any change wakes it; a wait
-with a deadline that found nothing not ready, a sleep, has the one bit
-no object has, so it wakes only at its deadline, for a signal, or for a
-`wake_all`. Woken (a blocked `Run`'s `woken`: by a change it
-waits on, or a switch to it), or past its deadline, it retries. Every wake
-also moves the wake count (`wake_count`), which only says whether anything happened:
-a yield's (below), an epoll edge's (`files.md`). Waits with a timeout end when virtual time
+writer may lack room, a pipe's end closed, a socket ready, an epoll's
+set changed), which walks the one list and wakes the waiters on that
+key, each then out of the list. Nothing is removed otherwise: as the
+thread goes back to the program, its waits are forgotten
+(`Thread::reset_waits`, with the awaited host channels), and an entry
+whose number is no longer its thread's is stale, dropped at its list's
+next walk, or when a push would grow the list. A change no object is
+named for (`sched::wake_all`: a thread or process exiting, a connection
+waiting to be accepted, a signal sent) walks the table and wakes every
+blocked thread; a thread whose syscall named no key (`wait4`,
+`accept`, `pause`, a sleep) is woken only so, by its deadline, or by a
+signal. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
+switch to it), or past its deadline, it retries. Every wake but an
+epoll's also moves the wake count (`wake_count`), which only says
+whether anything happened: a yield's (below), an epoll edge's
+(`files.md`). Waits with a timeout end when virtual time
 reaches it (a retried wait keeps its first deadline): a thread waiting
 past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a
@@ -93,12 +98,10 @@ retries keep (a sleep is such a wait, with only a deadline); parked,
 woken by name, with its syscall's result (`sched::unpark`): a futex
 wait by a wake of its futex, a vfork parent by its child's exec or
 exit, with the child's pid (a futex wait also runs again past its
-deadline, to return ETIMEDOUT, or for a signal), and off the CPU it
-waits in one of 64 lists by a hash of what it waits on, in the order it
-parked (`Sched.parked`, as Linux's futex hash table), so a wake looks
-only at the threads of its list (it leaves the list as it is unparked,
-switched to again, or ended; a list keeps its room, so a park allocates
-nothing once warm); or exited, its slot free once out of the run queue. The syscall entry saves all
+deadline, to return ETIMEDOUT, or for a signal), in the list of its
+key with the blocked (as Linux's futex hash table), in the order it
+parked, so a wake looks only at the threads of its list (a list keeps
+its room, so a wait allocates nothing once warm); or exited, its slot free once out of the run queue. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so

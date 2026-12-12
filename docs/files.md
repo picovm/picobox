@@ -487,10 +487,10 @@ see the `POLLERR` of the child closing it) and by a read only where a
 writer may lack room, under `PIPE_BUF` free or a seqpacket's message, so
 a read gives a writable pipe no edge, as on Linux; a Unix stream's,
 a known gap.) An
-epoll is itself waited on: its waiters name its bit (`poll::wake_bit`,
+epoll is itself waited on: its waiters name its key (`Key::Epoll`,
 by its set's address), and every `epoll_ctl` that changes the set
-wakes them (`sched::rouse`, the wake count left alone, so no `EPOLLET`
-entry takes it for an edge), so a thread blocked in `epoll_wait` looks
+wakes them (`sched::wake`, the wake count left alone for that key, so
+no `EPOLLET` entry takes it for an edge), so a thread blocked in `epoll_wait` looks
 again at a file another thread added, changed, or removed, and waits on
 what the set holds now, a host socket's channel too (tokio registers a
 connection from a worker while its driver waits).
