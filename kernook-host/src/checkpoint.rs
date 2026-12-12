@@ -3,21 +3,24 @@
 //! anything that holds a stream can take a VM to another machine. In
 //! order: the run's journal header (a journal's first record, a u32
 //! length and its bytes, `Header`: the image's digest and the run's boot
-//! block, RAM's size among it), the journal so far (a u64 length and its
-//! bytes; empty for an environment that wasn't recorded), the vCPU's
+//! block, RAM's size among it, and as its parent, as a branch's journal's
+//! header has, the journal so far: `Parent`, its full path and its end;
+//! none for an environment that wasn't recorded), the vCPU's
 //! state (`Cpu`'s bytes), then extents of guest memory, each
 //! its guest physical address and page count (u64s) and those pages'
 //! bytes, ended by `END`, an extent of no pages at an address no extent
 //! has, so that a client sees a stream cut short. The extents are RAM's present pages but those
 //! all zeros (a restored VM's RAM starts zeroed). The image isn't in it
 //! (the guest never writes it, `files.md`'s I1): the target maps its own
-//! copy, by digest. A branch of it records on from that journal, and
+//! copy, by digest; nor its journal, which must be at its path there
+//! (`nook journal --flatten` to move one alone). A branch of it records
+//! on from that journal, and
 //! `nook branch <journal> --at` starts from the nearest one at or before
 //! its position.
 //! Nothing checks a checkpoint came from this build: one from another may
 //! misbehave (by design).
 
-use crate::journal::{self, Header, SoFar};
+use crate::journal::{self, Header, Parent};
 use kernook_abi::*;
 use kernook_vmm::{Cpu, Mmap, State};
 use std::error::Error;
@@ -37,14 +40,13 @@ pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
 pub fn write(
     out: &mut dyn Write,
     header: &Header,
-    journal: Option<SoFar>,
+    journal: Option<Parent>,
     snapshot: &State,
 ) -> io::Result<()> {
     let ram = &snapshot.memory[..snapshot.ram as usize];
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal::header_record(header))?;
-    write_journal(&mut out, journal)?;
+    out.write_all(&journal::header_record(header, journal.as_ref()))?;
     out.write_all(bytes(&snapshot.cpu))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
@@ -55,36 +57,11 @@ pub fn write(
     out.flush()
 }
 
-/// A checkpoint's header and its journal so far's length (0 for none),
-/// its first parts. Next comes the journal (`journal` or `journal_is`),
-/// then, with the image mapped, the snapshot (`read`).
-pub fn header(input: &mut dyn Read) -> Result<(Header, u64), Box<dyn Error>> {
-    Ok((journal::header(&read_field(input)?)?, u64_of(input)?))
-}
-
-/// The journal so far, the `len` bytes of `input` after its `header`.
-pub fn journal(input: &mut dyn Read, len: u64) -> io::Result<Vec<u8>> {
-    let mut journal = vec![0; len as usize];
-    input.read_exact(&mut journal)?;
-    Ok(journal)
-}
-
-/// How much of a journal a copy or a compare holds at once.
-pub const JOURNAL_CHUNK: usize = 1 << 20;
-
-/// Whether the journal so far, after `header` in `input`, is `prefix`
-/// (`header`'s length long), streamed: read a chunk at a time up to the
-/// first that differs.
-pub fn journal_is(input: &mut dyn Read, prefix: &[u8]) -> io::Result<bool> {
-    let mut chunk = vec![0; JOURNAL_CHUNK];
-    for expected in prefix.chunks(chunk.len()) {
-        let read = &mut chunk[..expected.len()];
-        input.read_exact(read)?;
-        if read != expected {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// A checkpoint's header and its journal so far (none for an unrecorded
+/// run's), its first part. Next, with the image mapped, the snapshot
+/// (`read`).
+pub fn header(input: &mut dyn Read) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
+    journal::header(&read_field(input)?)
 }
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
@@ -123,16 +100,6 @@ fn u64_of(input: &mut dyn Read) -> io::Result<u64> {
     let mut word = [0; 8];
     input.read_exact(&mut word)?;
     Ok(u64::from_le_bytes(word))
-}
-
-/// The journal so far (none, empty), after a u64 length: a journal may
-/// pass 4 GiB. Copied 1 MiB at a time (`BufReader`'s, which `io::copy`
-/// reads into).
-fn write_journal(out: &mut dyn Write, journal: Option<SoFar>) -> io::Result<()> {
-    let Some(journal) = journal else { return out.write_all(&0u64.to_le_bytes()) };
-    out.write_all(&journal.len.to_le_bytes())?;
-    io::copy(&mut io::BufReader::with_capacity(JOURNAL_CHUNK, journal), out)?;
-    Ok(())
 }
 
 fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
@@ -220,41 +187,3 @@ struct PageRegion {
     categories: u64,
 }
 const _: () = assert!(size_of::<PmScanArg>() == 96);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A journal past 4 GiB keeps its whole length: written as a u64, its
-    /// bytes streamed from the file, and read back as one (a stream holding
-    /// fewer bytes is cut short, not a shorter journal). Its file is sparse.
-    #[test]
-    fn a_journal_past_4_gib_keeps_its_length() {
-        let len = (1 << 32) + 3;
-        let path = std::env::temp_dir().join(format!("kernook-journal-{}", std::process::id()));
-        File::create(&path).unwrap().set_len(len as u64).unwrap();
-        let journal = Some(SoFar::open(path.to_str().unwrap()).unwrap());
-        std::fs::remove_file(&path).unwrap();
-        /// The first bytes written, and how many.
-        struct Head(Vec<u8>, usize);
-        impl Write for Head {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                let room = 8usize.saturating_sub(self.0.len()).min(bytes.len());
-                self.0.extend(&bytes[..room]);
-                self.1 += bytes.len();
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut head = Head(Vec::new(), 0);
-        write_journal(&mut head, journal).unwrap();
-        assert_eq!(head.1, 8 + len);
-        let mut stream = &[&head.0[..], b"abc"].concat()[..];
-        let read = u64_of(&mut stream).unwrap();
-        assert_eq!(read, len as u64);
-        let cut = super::journal(&mut stream, read).unwrap_err();
-        assert_eq!(cut.kind(), io::ErrorKind::UnexpectedEof);
-    }
-}

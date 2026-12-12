@@ -14,8 +14,9 @@ first, in abi's encoding (`vmm.md`: the command and environment as
 resolved from its config, the directory, the wall clock at boot, the
 random seed, `time.md`, and RAM's size; the metadata's place and the log
 flag, which aren't the run's, as 0), read back by abi's decoder, so the
-journal has no encoding of its own (a checkpoint starts with the same
-record); then each response from outside, as written into the
+journal has no encoding of its own, then its parent (a branch's, below;
+empty and 0 for a run's; a checkpoint starts with the same record);
+then each response from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0
@@ -92,10 +93,51 @@ exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
 A journal starts at boot. A checkpoint of a recorded environment
-(`running.md`) carries its journal so far, streamed from the journal's
-file, never read whole, so an environment branched
-from it records on from there in `<checkpoint>.<id>`; one of an
-environment that wasn't recorded, or read from stdin, isn't recorded.
+(`running.md`) points at its journal so far, so an environment branched
+from it records on from there, a branch of that journal; one of
+an environment that wasn't recorded isn't recorded.
+
+## A branch's journal points at its parent's
+
+Nothing is copied.
+A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
+a checkpoint's branch's) is the file `<parent>.<id>` beside its parent's
+journal, its header naming the parent (by its file name, so a directory
+moved whole still reads) and the parent's end: the byte offset in the
+parent's journal, read whole, where the branch's starts; then only its
+own responses. A checkpoint's header points the same way, at its
+journal's full path (a checkpoint may be written anywhere). The parent
+may go on growing (a live environment appends after a branch), and the
+prefix up to the end never changes, since a journal only appends. The
+response count isn't stored: it is the reading's (`journal::responses`).
+
+One reader, `journal::read`, gives a journal's bytes as one file
+holding it all would: the parent's, read so in turn (a branch of a
+branch, and so on), up to its end, then the file's own responses; and
+`Replay` replays those, so a chain replays exactly the bytes a copy
+would have held (`a_branch_reads_as_its_copy`,
+`branches_point_at_their_parents`). `nook replay`, `--at`, a
+checkpoint's branch, `nook journal`, and the benchmark harness
+read through it. `nook journal --flatten FILE` writes it out, a journal
+needing no other (to move a branch alone, or a checkpoint's journal to
+another machine). A parent missing fails at the read, naming its path;
+nothing compares the files (the repository's rules: no validation between our own
+files), so a parent found shorter than the end is "cut short".
+
+A journal is never written over: `nook run --record FILE` refuses a
+FILE that exists ("exists: a journal is recorded to a new name", `run`
+in `main.rs`; a FIFO, which holds nothing to point at, is written as
+before), and a branch's journal takes a new id. So what points at a
+journal, a branch beside it or a checkpoint anywhere, finds its prefix
+as it was for as long as the journal is there
+(`a_journal_is_never_recorded_over`). Removed, its branches and
+checkpoints no longer read, so whoever removes a journal removes its
+branches (`<journal>.*`, beside it) with it: the benchmark harness removes the
+task's directory whole, and Harbor's trial directories (`nook.journal`
+and its branches' `nook.journal.<id>` in each) go whole as jobs are
+cleaned; nook removes no journal but a branch's own whose start failed.
+A live environment's journal is named in full (from `nook run -d
+--record`'s and `--at`'s paths), as a checkpoint names it.
 
 ## Positions, and branching a recording
 
@@ -105,13 +147,12 @@ whatever call that was, mid-command too. `nook branch <journal> --at
 <n>` (`branch_recording` in `main.rs`) starts a new environment as the
 recorded one was after its n-th response: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
-`<journal>.<anything>.checkpoint` whose journal is the start of this
-one, compared a chunk at a time as it streams in, not read whole:
-`checkpoint::journal_is`), or boots, replays the journal on
-(`Replay::from`, `Replay::until`),
+`<journal>.<anything>.checkpoint` pointing at this journal: one of
+another, a branch's named so, is passed over), or boots, replays the
+journal on (`Replay::from`, `Replay::until`),
 stops after that response, and from there serves as any environment
-does, journaling to `<journal>.<id>`: the recording up to there, then its
-own responses (`Replay::record`, which writes the journal as far as the
+does, journaling to `<journal>.<id>`: a branch of the recording there,
+then its own responses (`Replay::record`, which points as far as the
 VM was given it: a recording can't go on from responses its VM wasn't
 given), so it replays from the start and branches in turn. At 0 it boots
 and replays nothing.
@@ -132,7 +173,7 @@ state ids either).
 
 ## Reading a journal
 
-`nook journal FILE` (`journal::show`) reads a journal without a VM: a
+`nook journal FILE` (`journal::show` of `journal::read`) reads a journal without a VM: a
 line per thing a person recognizes, each at its position (the
 responses before it, what `--at` takes, so `nook branch FILE --at` that
 number starts just before it): stdin's inputs with their text (a live

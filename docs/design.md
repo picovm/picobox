@@ -259,8 +259,10 @@ snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
 `--record` a recording. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
-checkpoint of a recorded environment carries its journal so far, so an
-environment branched from it records on, and `nook branch <journal> --at
+branch's journal copies nothing: it points at its parent's and where it
+branched, then holds its own responses,
+and so does a checkpoint of a recorded
+environment, so an environment branched from it records on, and `nook branch <journal> --at
 <n>` starts from the nearest checkpoint at or before n beside the journal
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come

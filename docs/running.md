@@ -162,19 +162,22 @@ other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
-The journal (with `--record`) is copied as it stands to `<file>.<id>`,
-which the copy goes on writing (and a branch of the copy copies that), so
-each branch's journal replays it from the start; a journal is written a
-record at a time, so the copy has all of it. The original takes its
-length at the stop (`journal::SoFar`), and the copy copies that much once its
-socket is bound (`own`), so a copy that fails before it serves leaves no
-journal. A request that fails before the fork (its journal moved or
-removed, the VM's state unread, no fork) fails to its caller alone: the
-original drops its connection unanswered and goes on serving. A recorded environment can also be branched
+The journal (with `--record`) isn't copied: the copy journals to
+`<file>.<id>`, a branch of the original's (`journals.md`), whose
+header points at `<file>` and at how far it had come at the stop (the
+`Record`'s length then, which the forked copy holds), then only the
+copy's own responses (and a branch of the copy points at the copy's), so
+each branch's journal, read through its parents, replays from the start;
+a journal is written a record at a time, so its parent has all of what
+it points at. The copy writes that header once its socket is bound
+(`own`), so a copy that fails before it serves leaves no journal. A
+request that fails before the fork (the VM's state unread, no fork)
+fails to its caller alone: the original drops its connection unanswered
+and goes on serving. A recorded environment can also be branched
 after it is gone, from its journal at any response (`nook branch
 <journal> --at <n>`, `journals.md`): n counts responses, and a harness
-reads its position after a command from the journal's file
-(`journal::responses`); `nook journal <journal>` lists each command and
+reads its position after a command from the journal
+(`journal::responses` of `journal::read`); `nook journal <journal>` lists each command and
 download with its position, to pick one.
 
 Costs (the benchmarks; the numbers are in the measurements, A
@@ -214,15 +217,16 @@ snapshot stays for the next:
 
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
-`--record`). A snapshot has none: it keeps the environment's journal
-open and its length at the snapshot (`journal::SoFar`), and each copy copies that
-much of it (as a branch's is, `own`, streamed, at offsets of its own since
-the copies share the file's position) to `<file>.<id>`; so a branch of a snapshot
-replays from the start, without the commands the environment ran after
-the snapshot, and the snapshot costs the same whatever the journal's
-size. Open, the file is the snapshot's even if its name is removed or
-replaced; the environment only appends to it, stopped or killed (a step
-past its timeout, the benchmark harness) included. The processes that serve
+`--record`). A snapshot has none: it keeps the environment's journal's
+name and its length at the snapshot (in its forked `Record`), and each
+copy's journal is a branch of it there (as a branch's is, `own`), in
+`<file>.<id>`; so a branch of a snapshot replays from the start, without
+the commands the environment ran after the snapshot, and the snapshot
+costs the same whatever the journal's size. The environment only appends
+to the file, stopped or killed (a step past its timeout,
+the benchmark harness) included, and nothing records over a journal
+(`journals.md`), so what the copies point at stays as long as the file
+does. The processes that serve
 environments and snapshots ignore `SIGCHLD`, so the copies they fork,
 ended, leave nothing behind. Each forked child first lets go of its parent's socket
 path (`disown`), so that if it fails before it has its own, it doesn't
@@ -261,11 +265,15 @@ in one pass and read in one, so anything that holds a stream holds it (a
 file, a pipe, `aws s3 cp - s3://...` in theory). The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
-the environment's journal so far (after a u64 length, as a journal may
-pass 4 GiB; empty if it isn't recorded; written streamed from its
-file, as a copy's is), the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
+pointing, as a branch's journal's does, at the environment's journal so
+far (its full path, the checkpoint being written anywhere, and its end;
+none if it isn't recorded), the vCPU's state (`kernook_vmm::Cpu`, KVM's structs as they
 are), then extents of guest memory
-(address, page count, bytes). The image isn't in it: the target maps its
+(address, page count, bytes). The journal isn't in it: a checkpoint of
+a recorded environment needs its journal at the same path, there or on
+another machine, or its branch fails naming it; `nook journal --flatten
+<journal>` writes the journal whole (its parents' responses in it), the
+way to move one alone. The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull
 <name>@sha256:<digest>`: the checkpoint has no repository name to pull
 from). Nothing checks it came from the same build of `nook` (the user's
@@ -289,9 +297,10 @@ connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `nook checkpoint`, which removes the file.
-The new environment records on from the checkpoint's journal, in
-`<file>.<id>`, so it replays from boot (`journals.md`); one of an
-environment that wasn't recorded, or read from stdin, isn't recorded.
+The new environment records on from the checkpoint's journal, a branch
+of it in `<journal>.<id>` beside it,
+so it replays from boot (`journals.md`); one of an environment that
+wasn't recorded isn't recorded.
 
 Costs: the measurements ("Checkpoints").
 

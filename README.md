@@ -187,13 +187,14 @@ numbers, in the measurements.
 | `nook run -d [options] <image> [args]...` | Start a live environment in the background and print its id. |
 | `nook exec [-i] [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours): its output and errors, apart, then its exit code. |
 | `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
-| `nook branch <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. A checkpoint of a recorded environment, from a file, records on in `<file>.<id>`. An argument that is a file that exists (or `-`) is a checkpoint; any other, an id. |
+| `nook branch <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. A checkpoint of a recorded environment records on in `<journal>.<id>`, beside the journal it points at. An argument that is a file that exists (or `-`) is a checkpoint; any other, an id. |
 | `nook branch <journal> --at <n>` | A new environment as a recorded one (`--record`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
-| `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine; the environment goes on. |
+| `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine (a recorded one's points at its journal, which must be there too); the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output). |
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
+| `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |

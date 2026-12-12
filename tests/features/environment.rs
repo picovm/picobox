@@ -252,25 +252,6 @@ fn a_failed_branch_leaves_no_journal() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A branch, a snapshot, or a checkpoint that fails before the fork
-/// (here the journal it starts from is gone) fails to its caller alone:
-/// the environment goes on.
-#[test]
-fn a_request_that_fails_leaves_the_environment() {
-    let served = Served::start("gone");
-    let env = &served.env;
-    assert_eq!(run(env, "", &["echo", "before"]), out("before\n", 0));
-    fs::remove_file(&served.record).unwrap();
-    let Err(err) = env.branch() else { panic!("branched without its journal") };
-    assert!(err.to_string().contains("the branch failed"), "{err}");
-    assert!(env.snapshot().is_err());
-    assert!(env.checkpoint(&mut Vec::new()).is_err());
-    assert_eq!(run(env, "", &["echo", "after"]), out("after\n", 0));
-    let dir = served.dir.clone();
-    served.stop();
-    fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A checkpoint cut short (its writer failed, or was killed) fails, though
 /// bytes came: it lacks the stream's end.
 #[test]
@@ -320,8 +301,7 @@ impl Served {
 
     /// An environment from the checkpoint `input`, `name` in `dir`.
     fn restore(dir: &Path, name: &str, input: &mut dyn Read) -> Served {
-        let (header, len) = checkpoint::header(input).unwrap();
-        checkpoint::journal(input, len).unwrap();
+        let (header, _) = checkpoint::header(input).unwrap();
         let snapshot = checkpoint::read(input, &header, image(&header.image)).unwrap();
         Served::serve(dir, name, header, Some(snapshot))
     }
@@ -364,7 +344,8 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output and the server's markers.
 fn replay(file: &str) -> String {
-    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap(), true).0.output
+    let journal = host::journal::read(file.as_ref()).unwrap();
+    kernook_tests::replay(image(&reference("busybox")), &journal, true).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.

@@ -2,10 +2,13 @@
 //! messages to the guest in order, and nothing from it: first a header, a
 //! length (u32) and the bytes: the image's name, NUL-ended, then the boot
 //! block the guest is handed first (abi's bytes: what ran, when, with
-//! which seed; `header_record`); then each response from outside
-//! (`Host::respond`'s, all that comes in, stdin and the network, with the
-//! host's time where something came, `time.md`), as written into the
-//! hypercall buffer, a length (u32) and those bytes. The guest is
+//! which seed), then the parent's name, NUL-ended, and its end (a u64):
+//! empty and 0 but for a branch's (`header_record`); then each response
+//! from outside (`Host::respond`'s, all that comes in, stdin and the
+//! network, with the host's time where something came, `time.md`), as
+//! written into the hypercall buffer, a length (u32) and those bytes. A
+//! branch's file holds only its own responses: its journal is its
+//! parent's up to the end, then them (`read`). The guest is
 //! deterministic, so the same image, command, seed, and inputs give the
 //! same output and calls: replay responds from the journal, and checks only that
 //! the run asks for exactly the responses recorded, then exits by itself.
@@ -18,9 +21,9 @@ use kernook_abi::*;
 use kernook_vmm::{Call, Host, Then};
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::FileExt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,13 +34,50 @@ pub struct Header {
     pub run: Run,
 }
 
+/// Where a branch's journal starts (a checkpoint's is where it was
+/// taken): the journal `name` (beside the branch's file, or a full path)
+/// up to `end`, a byte offset in it as `read` gives it. The parent only
+/// grows, so that much of it never changes; and it is never rewritten or
+/// removed while a branch points at it (`journals.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parent {
+    pub name: String,
+    pub end: u64,
+}
+
+impl Parent {
+    /// The parent's journal up to the end, read in `dir` (the branch's) if
+    /// its name isn't a full path.
+    pub fn journal(&self, dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut journal = read(&dir.join(&self.name))?;
+        if journal.len() < self.end as usize {
+            return Err(format!("{}: cut short", self.name).into());
+        }
+        journal.truncate(self.end as usize);
+        Ok(journal)
+    }
+}
+
 /// `header` as a journal's first record, framed by its length (u32): the
 /// image, NUL-ended, then the boot block the run hands its guest first
 /// (abi's bytes, `Run::boot_block`), but for two fields that aren't the
 /// run's: the metadata's place (the image names it) and the log level (a
-/// replay logs as it asks), each 0.
-pub fn header_record(header: &Header) -> Vec<u8> {
-    framed(&[header.image.as_bytes(), &[0], &header.run.boot_block(0, false)].concat())
+/// replay logs as it asks), each 0; then `parent`'s name, NUL-ended, and
+/// its end (none: empty, and 0).
+pub fn header_record(header: &Header, parent: Option<&Parent>) -> Vec<u8> {
+    let (name, end) = parent.map_or(("", 0), |p| (p.name.as_str(), p.end));
+    let boot = header.run.boot_block(0, false);
+    let parts: [&[u8]; 6] =
+        [header.image.as_bytes(), &[0], &boot, name.as_bytes(), &[0], &end.to_le_bytes()];
+    framed(&parts.concat())
+}
+
+/// The header of a branch's journal, a file beside its parent's
+/// (`parent`, a path), which it names by its file name, so that a
+/// directory moved whole still reads.
+fn branch_header(header: &Header, parent: &str, end: u64) -> Vec<u8> {
+    let name = Path::new(parent).file_name().unwrap().to_string_lossy().into_owned();
+    header_record(header, Some(&Parent { name, end }))
 }
 
 /// `bytes` framed as a journal's records are (a checkpoint's header too):
@@ -52,12 +92,16 @@ pub struct Record<H, W: Write> {
     host: H,
     out: W,
     header: Header,
+    /// The journal's length so far, as `read` gives it (a branch's,
+    /// its parent's up to its end too): a branch of it starts there.
+    end: u64,
 }
 
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
-        out.write_all(&header_record(header))?;
-        Ok(Record { host, out, header: header.clone() })
+        let record = header_record(header, None);
+        out.write_all(&record)?;
+        Ok(Record { host, out, header: header.clone(), end: record.len() as u64 })
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -68,9 +112,19 @@ impl<H: Host, W: Write> Record<H, W> {
         &self.header
     }
 
-    /// Record to `out` from now on (a forked copy's own journal).
-    pub fn set_out(&mut self, out: W) {
+    /// Record to `out` from now on, a forked copy's own journal, a file
+    /// beside this one's, `parent`: a header pointing at `parent` as far
+    /// as it is now, then the responses from here.
+    pub fn branch(&mut self, mut out: W, parent: &str) -> io::Result<()> {
+        out.write_all(&branch_header(&self.header, parent, self.end))?;
         self.out = out;
+        Ok(())
+    }
+
+    /// This journal so far, the file `name` (a full path: a checkpoint
+    /// may be written anywhere), as a checkpoint's parent.
+    pub fn so_far(&self, name: &str) -> Parent {
+        Parent { name: name.into(), end: self.end }
     }
 
     /// The run ended; returns the host.
@@ -89,59 +143,42 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     fn respond(&mut self, call: Call, response: &mut [u8]) -> io::Result<(usize, Then)> {
         let (n, then) = self.host.respond(call, response)?;
         // One write: a response is in the file whole or not at all.
-        self.out.write_all(&framed(&response[..n]))?;
+        let record = framed(&response[..n]);
+        self.out.write_all(&record)?;
+        self.end += record.len() as u64;
         Ok((n, then))
     }
 }
 
-/// A journal so far: the file `name`, open, and its length then. A live
-/// environment's copy's journal starts as that much of it (`env::own`), a
-/// branch's now, a snapshot's copies' later, and a checkpoint holds it.
-/// Open, so the prefix is that file's even if its name is replaced
-/// meanwhile; it only grows past the length. It reads (`Read`) from the
-/// start to the length, streamed, never whole in memory, at offsets of its
-/// own (`at`): a snapshot's copies share the file's position.
-pub struct SoFar {
-    pub name: String,
-    file: File,
-    pub len: u64,
-    at: u64,
+/// The journal at `path` whole, as one file holding it all would: a
+/// branch's is its parent's up to its end (read so in turn), then the
+/// responses in its file. The one reader of a journal's file: replay,
+/// `--at`, a checkpoint's branch, and `nook journal` take its bytes.
+pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut responses = &bytes[..];
+    let Some(parent) = header(field(&mut responses)?)?.1 else { return Ok(bytes) };
+    let mut journal = parent.journal(path.parent().unwrap())?;
+    journal.extend_from_slice(responses);
+    Ok(journal)
 }
 
-impl SoFar {
-    /// The journal `name` as it is now.
-    pub fn open(name: &str) -> io::Result<SoFar> {
-        let file = File::open(name)?;
-        let len = file.metadata()?.len();
-        Ok(SoFar { name: name.into(), file, len, at: 0 })
-    }
-}
-
-/// Read whole, as far as asked: a file found shorter than its length is
-/// an error, not a shorter journal.
-impl Read for SoFar {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = (self.len - self.at).min(buf.len() as u64) as usize;
-        self.file.read_exact_at(&mut buf[..n], self.at)?;
-        self.at += n as u64;
-        Ok(n)
-    }
-}
-
-/// Split a journal into its header and the responses after.
+/// Split a journal (as `read` gives it) into its header and the responses
+/// after.
 pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
     let mut responses = journal;
-    Ok((header(field(&mut responses)?)?, responses))
+    Ok((header(field(&mut responses)?)?.0, responses))
 }
 
 /// A header record's bytes (past its length) back into its `Header`, its
-/// boot block by abi's `read_boot`.
-pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
+/// boot block by abi's `read_boot`, and its parent.
+pub fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn Error>> {
     let nul = bytes.iter().position(|&b| b == 0).ok_or("not a journal")?;
-    if bytes.len() - nul - 1 < size_of::<Boot>() {
+    let (block, end) = bytes[nul + 1..].split_last_chunk::<8>().ok_or("not a journal")?;
+    if block.len() < size_of::<Boot>() {
         return Err("not a journal".into());
     }
-    let (boot, strings) = read_boot(&bytes[nul + 1..]);
+    let (boot, strings) = read_boot(block);
     let mut strings = strings.map(|s| String::from_utf8(s.to_vec()));
     let mut take = |n| strings.by_ref().take(n as usize).collect::<Result<Vec<_>, _>>();
     let run = Run {
@@ -152,7 +189,9 @@ pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
         seed: boot.seed,
         ram: boot.ram,
     };
-    Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
+    let name = take(1)?.concat();
+    let parent = (!name.is_empty()).then(|| Parent { name, end: u64::from_le_bytes(*end) });
+    Ok((Header { image: String::from_utf8(bytes[..nul].to_vec())?, run }, parent))
 }
 
 /// How many whole responses a journal's responses (after its header) hold: a
@@ -293,13 +332,20 @@ impl<'a, H: Source> Replay<'a, H> {
         Ok(Replay { at: position, ..self })
     }
 
-    /// A recording going on from here to `out`, served by `host`: the
-    /// journal as far as the VM was given it (its header, then each
-    /// response replayed), then `host`'s. Only a replay makes one, so a
-    /// recording can't go on from responses its VM wasn't given.
-    pub fn record<L: Host, W: Write>(self, host: L, mut out: W) -> io::Result<Record<L, W>> {
-        out.write_all(&self.journal[..self.journal.len() - self.records.len()])?;
-        Ok(Record { host, out, header: self.header })
+    /// A recording going on from here to `out`, a file beside the
+    /// journal `parent` (the one replayed), served by `host`: a branch of
+    /// it as far as the VM was given it, its header pointing there, then
+    /// `host`'s responses. Only a replay makes one, so a recording can't
+    /// go on from responses its VM wasn't given.
+    pub fn record<L: Host, W: Write>(
+        self,
+        host: L,
+        mut out: W,
+        parent: &str,
+    ) -> io::Result<Record<L, W>> {
+        let end = (self.journal.len() - self.records.len()) as u64;
+        out.write_all(&branch_header(&self.header, parent, end))?;
+        Ok(Record { host, out, header: self.header, end })
     }
 
     /// Stop the run after its `position`-th response (`Ran::Paused`), at
@@ -388,6 +434,7 @@ mod tests {
     use super::*;
     use crate::respond::Live;
     use kernook_vmm::{Exit, Ran};
+    use std::fs::File;
 
     /// Stands in for a VM's host: stdin from a list, output kept.
     #[derive(Default)]
@@ -496,7 +543,7 @@ mod tests {
     /// it asks), and one cut short is not a journal, not a panic.
     #[test]
     fn a_header_of_any_bytes_reads_or_fails() {
-        let record = header_record(&header());
+        let record = header_record(&header(), None);
         let boot = record.iter().skip(4).position(|&b| b == 0).unwrap() + 4 + 1;
         let mut logs = record.clone();
         logs[boot + std::mem::offset_of!(Boot, log)] = 2;
@@ -570,18 +617,86 @@ mod tests {
         assert_eq!(responses(&records[..records.len() - 1]), 2);
     }
 
-    /// A replay from a position (a checkpoint's) records on with the
-    /// journal's first bytes up to it: its header and that many responses.
+    /// A directory of its own for a test's files, empty.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kernook-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A replay from a position (a checkpoint's) records on as a branch of
+    /// the journal replayed, its file holding none of it: read, the
+    /// journal's first bytes up to there, its header and that many
+    /// responses.
     #[test]
     fn a_recording_goes_on_from_a_replays_position() {
         let journal = record();
+        let dir = scratch("position");
+        let parent = dir.join("p");
+        fs::write(&parent, &journal).unwrap();
         for at in 0..=3 {
             let replay = Replay::new(Fake::default(), &journal).unwrap().from(at).unwrap();
-            let mut prefix = Vec::new();
-            replay.record(Live::new(Fake::default()), &mut prefix).unwrap();
-            assert!(journal.starts_with(&prefix));
-            assert_eq!(responses(parse(&prefix).unwrap().1), at);
+            let branch = dir.join(format!("p.{at}"));
+            let out = File::create(&branch).unwrap();
+            replay.record(Live::new(Fake::default()), out, parent.to_str().unwrap()).unwrap();
+            assert_eq!(responses(&own(&branch)), 0);
+            let read = read(&branch).unwrap();
+            assert!(journal.starts_with(&read));
+            assert_eq!(responses(parse(&read).unwrap().1), at);
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The responses in the file of the journal `path`, after its header.
+    fn own(path: &Path) -> Vec<u8> {
+        let bytes = fs::read(path).unwrap();
+        let mut responses = &bytes[..];
+        field(&mut responses).unwrap();
+        responses.to_vec()
+    }
+
+    /// One RECV of stdin, served by `host`.
+    fn take_input(host: &mut dyn Host) {
+        let mut buf = [0u8; 64];
+        buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
+        host.respond(Call::Stdin(16), &mut buf).unwrap();
+    }
+
+    /// A live branch's journal (a branch of a branch too) is a file of its
+    /// own responses, its header pointing at its parent's as far as it
+    /// had come: read, it is byte for byte the copy a branch made before
+    /// (the parent's file as it was, then the branch's responses),
+    /// whatever the parent wrote after, its directory moved whole too, and
+    /// replays as the run; one whose parent is gone fails, naming it.
+    #[test]
+    fn a_branch_reads_as_its_copy() {
+        let dir = scratch("chain");
+        let [p, a, b] = ["p", "p.a", "p.a.b"].map(|name| dir.join(name));
+        let fake = Fake { inputs: vec![b"x\n", b"yz\n", b""], ..Fake::default() };
+        let mut rec = Record::new(Live::new(fake), File::create(&p).unwrap(), &header()).unwrap();
+        take_input(&mut rec);
+        let mut copy = fs::read(&p).unwrap();
+        rec.branch(File::create(&a).unwrap(), p.to_str().unwrap()).unwrap();
+        take_input(&mut rec);
+        copy.extend(own(&a));
+        rec.branch(File::create(&b).unwrap(), a.to_str().unwrap()).unwrap();
+        take_input(&mut rec);
+        rec.finish().unwrap();
+        copy.extend(own(&b));
+        File::options().append(true).open(&p).unwrap().write_all(&[1; 9]).unwrap();
+        let moved = dir.with_extension("moved");
+        let _ = fs::remove_dir_all(&moved);
+        fs::rename(&dir, &moved).unwrap();
+        let [p, b] = [p, b].map(|file| moved.join(file.file_name().unwrap()));
+        let chained = read(&b).unwrap();
+        assert_eq!(chained, copy);
+        assert_eq!(responses(&own(&b)), 1);
+        assert_eq!(replay(&chained).unwrap(), b"> x\n> yz\n");
+        fs::remove_file(&p).unwrap();
+        let err = read(&b).unwrap_err().to_string();
+        assert!(err.starts_with(p.to_str().unwrap()), "{err}");
+        fs::remove_dir_all(&moved).unwrap();
     }
 
     /// A replay whose run makes another call than the recording's response is for
@@ -605,7 +720,7 @@ mod tests {
     #[test]
     fn an_accept_given_no_connection_is_caught() {
         let journal = [
-            header_record(&header()),
+            header_record(&header(), None),
             response(DIAL, 4, 0, 1, b""),
             response(RECV, 4, 5, 1, b"hello"),
         ]
@@ -629,7 +744,7 @@ mod tests {
     fn a_journal_shows() {
         let s = 1_000_000_000;
         let journal = [
-            header_record(&header()),
+            header_record(&header(), None),
             response(RECV, STDIN, 3, s, b"ls\n"),
             response(DIAL, 4, 0, 0, b""),
             response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
@@ -652,31 +767,6 @@ mod tests {
         let verbose = show(&journal, true).unwrap();
         let lines: String = verbose.lines().skip(2).take(2).map(|l| format!("{l}\n")).collect();
         assert_eq!(lines, every);
-    }
-
-    /// A journal so far reads its bytes up to its length when opened, at
-    /// offsets of its own: not what was written since, whatever the
-    /// file's position (shared with a snapshot's other copies); and fails
-    /// if the file is found shorter.
-    #[test]
-    fn a_journal_so_far_reads_to_its_length() {
-        use std::io::Seek;
-        let path = std::env::temp_dir().join(format!("kernook-so-far-{}", std::process::id()));
-        std::fs::write(&path, b"abcdef").unwrap();
-        let mut so_far = SoFar::open(path.to_str().unwrap()).unwrap();
-        File::options().append(true).open(&path).unwrap().write_all(b"gh").unwrap();
-        so_far.file.seek(io::SeekFrom::Start(4)).unwrap();
-        let mut bytes = vec![0; 2];
-        so_far.read_exact(&mut bytes).unwrap();
-        so_far.file.seek(io::SeekFrom::Start(1)).unwrap();
-        so_far.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"abcdef");
-        // A file found shorter than its length is an error, not less.
-        let mut cut = SoFar::open(path.to_str().unwrap()).unwrap();
-        File::options().write(true).open(&path).unwrap().set_len(3).unwrap();
-        let err = cut.read_to_end(&mut Vec::new()).unwrap_err();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

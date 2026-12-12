@@ -39,7 +39,7 @@ fn log_only_when_asked() {
 #[test]
 fn trace_only_when_asked() {
     let image = pinned("busybox");
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/trace.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/trace.nook"));
     let stderr = |args: &[&str]| {
         String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
@@ -114,7 +114,7 @@ fn hostname() {
 /// `nook replay --log` shows the kernel's log, as `nook run --log` does.
 #[test]
 fn replay_log() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook"));
     nook(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
     let replay = nook_command().args(["replay", "--log", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
@@ -125,7 +125,7 @@ fn replay_log() {
 /// it replays them without it (the seed is in its header).
 #[test]
 fn a_seed_replays() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/seed.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/seed.nook"));
     let urandom = |seed: &[&str]| {
         let cmd = [&pinned("busybox"), "sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
         nook(&[&["run"], seed, &cmd].concat())
@@ -143,7 +143,7 @@ fn a_seed_replays() {
 /// take that much heap.
 #[test]
 fn a_logged_run_replays_unlogged() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/logged.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/logged.nook"));
     let program = "import sys
 held = []
 long = 'x' * 200
@@ -687,14 +687,15 @@ fn snapshot_and_branch() {
 }
 
 /// A snapshot copies no journal: it keeps where in the environment's it
-/// was taken, and a branch of it journals that much of the environment's
-/// (the commands since left out), then its own, even once the
-/// environment is stopped (a step past its timeout: a benchmark runner) and
-/// its journal's name taken by another run's: it replays the branch.
-/// With `nook snapshot` and `nook branch` of a snapshot.
+/// was taken, and a branch of it journals a branch of the environment's
+/// there (the commands since left out), then its own, even once the
+/// environment is stopped (a step past its timeout: a benchmark runner): it
+/// replays the branch. With `nook snapshot` and `nook branch` of a
+/// snapshot.
 #[test]
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&journal);
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "echo", "before"]);
@@ -704,9 +705,6 @@ fn snapshot_journals() {
     assert!(!std::path::Path::new(&copied).exists(), "a snapshot copied the journal");
     assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
     nook(&["stop", id]);
-    let moved = format!("{journal}.moved");
-    std::fs::rename(&journal, &moved).unwrap();
-    nook(&["run", "--record", &journal, &pinned("busybox"), "echo", "another"]);
     let copy = nook(&["branch", snapshot]);
     let copy = copy.trim();
     assert_eq!(nook(&["exec", copy, "echo", "branched"]), "branched\n");
@@ -714,10 +712,52 @@ fn snapshot_journals() {
         nook(&["stop", env]);
     }
     // The environment's journal is its own still, whole.
-    assert!(nook(&["replay", &moved]).contains("dropped"));
+    assert!(nook(&["replay", &journal]).contains("dropped"));
     let replayed = nook(&["replay", &format!("{journal}.{copy}")]);
     assert!(replayed.contains("before\n") && replayed.contains("branched"), "{replayed}");
     assert!(!replayed.contains("dropped"), "{replayed}");
+}
+
+/// A branch's journal points at its parent's: a branch of a
+/// branch of a recorded environment holds only its own responses, and
+/// replays as the copy `nook journal --flatten` writes of it does; with
+/// its parent gone it fails, naming it.
+#[test]
+fn branches_point_at_their_parents() {
+    let journal = format!("{}/chain-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&journal);
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "echo", "one"]);
+    let a = nook(&["branch", id]);
+    let a = a.trim();
+    nook(&["exec", a, "echo", "two"]);
+    let b = nook(&["branch", a]);
+    let b = b.trim();
+    nook(&["exec", b, "echo", "three"]);
+    for env in [b, a, id] {
+        nook(&["stop", env]);
+    }
+    let (parent, chained) = (format!("{journal}.{a}"), format!("{journal}.{a}.{b}"));
+    let flat = nook_command().args(["journal", "--flatten", &chained]).output().unwrap().stdout;
+    let own = records(&std::fs::read(&chained).unwrap()).len();
+    assert!(own < records(&flat).len(), "{own} responses of its own");
+    let copy = format!("{journal}.copy");
+    std::fs::write(&copy, &flat).unwrap();
+    let replayed = nook(&["replay", &chained]);
+    assert_eq!(replayed, nook(&["replay", &copy]));
+    let three = ["one\n", "two\n", "three\n"];
+    assert!(three.iter().all(|line| replayed.contains(line)), "{replayed}");
+    let moved = format!("{journal}.moved");
+    std::fs::rename(&parent, &moved).unwrap();
+    let gone = nook_command().args(["replay", &chained]).output().unwrap();
+    let why = String::from_utf8_lossy(&gone.stderr);
+    assert!(!gone.status.success() && why.contains(&parent), "{why}");
+    assert!(nook(&["replay", &journal]).contains("one\n"));
+    for file in branches_of(&journal) {
+        std::fs::remove_file(std::path::Path::new(&journal).with_file_name(file)).unwrap();
+    }
+    std::fs::remove_file(&journal).unwrap();
 }
 
 /// A checkpoint branched from its file (`nook branch <file>`) and from
@@ -779,10 +819,17 @@ fn checkpoint_to_stdout_pipes_into_branch() {
     }
 }
 
+/// `path`, a journal to record, with what an earlier run of the tests
+/// left there removed: nook records onto no journal that exists.
+fn fresh(path: &str) -> &str {
+    let _ = std::fs::remove_file(path);
+    path
+}
+
 /// The responses `journal` holds so far: a position after the commands
 /// that have returned.
 fn position(journal: &str) -> usize {
-    let bytes = std::fs::read(journal).unwrap();
+    let bytes = host::journal::read(journal.as_ref()).unwrap();
     host::journal::responses(host::journal::parse(&bytes).unwrap().1)
 }
 
@@ -805,6 +852,7 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 #[test]
 fn branch_a_recording() {
     let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&journal);
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
@@ -845,20 +893,59 @@ fn branch_a_recording() {
     assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no response"));
     // A run's journal, not an environment's, can't be branched.
     let run = format!("{journal}.run");
+    fresh(&run);
     nook(&["run", "--record", &run, &pinned("busybox"), "echo", "hi"]);
     let not = nook_command().args(["branch", &run, "--at", "0"]).output().unwrap();
     let why = String::from_utf8_lossy(&not.stderr);
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
-/// A checkpoint of a recorded environment carries its journal so far
-/// a branch of it records on from there, and its journal replays
+/// A journal is never recorded over: recording onto one fails, so
+/// a checkpoint written outside its directory, once the run is recorded
+/// again under a new name, still branches from the prefix it was taken at.
+#[test]
+fn a_journal_is_never_recorded_over() {
+    let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let journal = format!("{tmp}/kept-{pid}.nook");
+    let again = format!("{tmp}/kept-{pid}-again.nook");
+    let elsewhere = format!("{tmp}/kept-{pid}");
+    for file in [&journal, &again] {
+        fresh(file);
+    }
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let checkpoint = format!("{elsewhere}/checkpoint");
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "sh", "-c", "echo one > /f"]);
+    nook(&["checkpoint", id, &checkpoint]);
+    nook(&["stop", id]);
+    let over = ["run", "--record", &journal, &pinned("busybox"), "true"];
+    let over = nook_command().args(over).output().unwrap();
+    let why = String::from_utf8_lossy(&over.stderr);
+    assert!(!over.status.success() && why.contains("exists"), "{why}");
+    nook(&["run", "--record", &again, &pinned("busybox"), "echo", "two"]);
+    let branch = nook(&["branch", &checkpoint]);
+    let branch = branch.trim();
+    assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
+    nook(&["stop", branch]);
+    let branched = format!("{journal}.{branch}");
+    assert!(nook(&["replay", &branched]).contains("one\n"));
+    for file in [journal, again, branched] {
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+}
+
+/// A checkpoint of a recorded environment points at its journal so far
+/// a branch of it records on from there, a branch of that
+/// journal beside it, and its journal replays
 /// from boot to the outputs the environment and the branch gave; and
 /// `nook branch <journal> --at` past the checkpoint (beside the journal)
 /// reaches the state the recording had there.
 #[test]
 fn branch_a_recorded_checkpoint() {
     let journal = format!("{}/recorded-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    fresh(&journal);
     let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
     let one = nook(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
@@ -872,8 +959,7 @@ fn branch_a_recorded_checkpoint() {
     let three = nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
     nook(&["stop", branch]);
     assert_eq!((&one[..], &three[..]), ("one\n", "one\nthree\n"));
-    let replay =
-        nook_command().args(["replay", &format!("{checkpoint}.{branch}")]).output().unwrap();
+    let replay = nook_command().args(["replay", &format!("{journal}.{branch}")]).output().unwrap();
     assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
     // Each command's output, then its exit (`<id> <status>`).
     let replayed = String::from_utf8(replay.stdout).unwrap();
@@ -892,12 +978,12 @@ fn branch_a_recorded_checkpoint() {
     std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
     let cut = nook_command().args(["branch", &journal, "--at", &two]).output().unwrap();
     assert!(!cut.status.success());
-    // One whose journal so far isn't this journal's start (its last byte
-    // changed) is passed over, never read on: the branch boots.
+    // One pointing at another journal (its name's last byte changed,
+    // before the NUL and the end that end the header) is passed over,
+    // never read on: the branch boots.
     let header = 4 + u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-    let len = u64::from_le_bytes(bytes[header..][..8].try_into().unwrap()) as usize;
     let mut other = bytes[..bytes.len() - 16].to_vec();
-    other[header + 8 + len - 1] ^= 1;
+    other[header - 8 - 2] ^= 1;
     std::fs::write(&checkpoint, other).unwrap();
     let booted = nook(&["branch", &journal, "--at", &two]);
     assert_eq!(nook(&["exec", booted.trim(), "cat", "/f"]), "one\ntwo\n");
@@ -917,7 +1003,7 @@ fn branch_a_recorded_checkpoint() {
 /// before), as the journal's replay shows.
 #[test]
 fn stdin_read_ahead() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.nook"));
     let input: String = (0..30000).map(|i| format!("{i}\n")).collect();
     // Lines to 20000 (109 KB) by `read`, the rest by `cat`, to the end.
     let script = r#"while read -r l && [ "$l" != 20000 ]; do echo "$l"; done; echo $l; cat"#;
@@ -961,7 +1047,7 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
 /// two-call shape, would show).
 #[test]
 fn one_record_per_input() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/input.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.nook"));
     let mut child = nook_command()
         .args(["run", "-i", "--record", journal, &pinned("busybox"), "cat"])
         .stdin(Stdio::piped())
@@ -980,7 +1066,7 @@ fn one_record_per_input() {
 /// having read nothing), and the end is the journal's one input.
 #[test]
 fn no_stdin_ends_at_once() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-stdin.nook");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/no-stdin.nook"));
     let mut child = nook_command()
         .args(["run", "--record", journal, &pinned("busybox"), "cat"])
         .stdin(Stdio::piped())
@@ -1109,6 +1195,7 @@ fn journals_and_checkpoints_are_private() {
     let dir = format!("{}/private-{}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     std::fs::create_dir_all(&dir).unwrap();
     let (journal, checkpoint) = (format!("{dir}/journal"), format!("{dir}/checkpoint"));
+    fresh(&journal);
     let mut run = nook_command();
     run.args(["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = String::from_utf8(run.output().unwrap().stdout).unwrap();
