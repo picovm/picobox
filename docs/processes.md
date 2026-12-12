@@ -31,8 +31,10 @@ set changed), which walks the one list and wakes the waiters on that
 key, each then out of the list. Nothing is removed otherwise: as the
 thread goes back to the program, its waits are forgotten
 (`Thread::reset_waits`, with the awaited host channels), and an entry
-whose number is no longer its thread's is stale, dropped at its list's
-next walk, or when a push would grow the list. A change no object is
+is stale once its thread waits no more (its `Run` neither blocked nor
+parked) or waits again under a new number, dropped at its list's next
+walk, or when a push would grow the list; so a syscall that never
+waits (a stat, a getdents) pays nothing for the lists at its end. A change no object is
 named for (`sched::wake_all`: a thread or process exiting, a connection
 waiting to be accepted, a signal sent) walks the table and wakes every
 blocked thread; a thread whose syscall named no key (`wait4`,
