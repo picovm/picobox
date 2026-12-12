@@ -41,14 +41,13 @@ pub struct Inode {
     /// names it, for printing its path. Dangling for the
     /// root, whose parent is itself.
     parent: Weak<RefCell<Inode>>,
-    /// The index's dentry it was first found by (`NO_DENTRY`: none), its
-    /// name while that is one of its parent's and not gone: its path
-    /// (`path_of`) needs no walk of the parent's names then.
+    /// The index's dentry it was first found by (0, the root's, which no
+    /// directory holds: none), its name while that is one of its parent's
+    /// and not gone: its path (`path_of`) needs no walk of the parent's
+    /// names then.
     dentry: u32,
     pub kind: Kind,
 }
-
-const NO_DENTRY: u32 = u32::MAX;
 
 // An inode's `Rc` block (its two counts, then the inode) stays in the
 // heap's 128-byte class: an inode is made per file looked up.
@@ -447,7 +446,7 @@ pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     let dinode =
         Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
     let ino = *NEXT_INO.get();
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: NO_DENTRY, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, parent: Weak::new(), dentry: 0, kind }))
 }
 
 pub fn is_dir(inode: &InodeRef) -> bool {
@@ -763,11 +762,9 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
     let (index, at) = (INDEX.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
-    let name = match index.children(&p.dinode).get(at) {
-        Some(e) if !d.is_gone(at) => Some(index.name(e)),
-        // Named here since, or that name gone: another name here for it.
-        _ => p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, _, _)| name),
-    };
-    path.extend_from_slice(name.unwrap_or(b"(deleted)"));
+    let found = index.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
+    // Named here since, or that name gone: another name here for it.
+    let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);
+    path.extend_from_slice(found.map(|e| index.name(e)).or_else(walk).unwrap_or(b"(deleted)"));
     path
 }

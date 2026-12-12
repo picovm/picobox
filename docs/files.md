@@ -381,8 +381,7 @@ the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's path, /proc/self/maps' commonest, costs no
 walk (Chrome's libraries' 593-name directory had made it half the kernel's
-instructions at Chrome's start: see the measurements), and `mm::maps` makes
-it once for consecutive mappings of one file (a library's three to five). Keeping a name in each open file instead (Linux's
+instructions at Chrome's start: see the measurements). Keeping a name in each open file instead (Linux's
 `f_path`) was considered and not taken: copied at open, it goes stale on
 a rename, so a file moved while open (log rotation) would read as
 deleted.
