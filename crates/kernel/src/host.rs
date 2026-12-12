@@ -40,7 +40,7 @@ pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u
     }
     unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
     let answer: Answer = worldline_abi::read_head(buf);
-    time::catch_up_wall(answer.time);
+    time::catch_up_boot_time(answer.time);
     let result = match answer.result {
         ..0 => Err(-answer.result as u32),
         n => Ok(n as usize),

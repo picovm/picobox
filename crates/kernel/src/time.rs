@@ -1,5 +1,8 @@
 //! Virtual time (the clocks programs read, and the deadlines of waits),
-//! and randomness: both the same every run.
+//! and randomness: both the same every run. Two numbers make every clock,
+//! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
+//! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
+//! comes in only through answers the journal records.
 
 use crate::{Global, Result, user};
 use linux_raw_sys::general::*;
@@ -7,44 +10,44 @@ use linux_raw_sys::general::*;
 /// Nanoseconds in a second.
 pub const SEC: u64 = 1_000_000_000;
 
-/// Virtual time since boot: it advances 1 µs per read, so loops waiting
+/// Time since boot: it advances 1 µs per read, so loops waiting
 /// for time to pass still finish, and jumps to the end of a sleep or
 /// timeout when every thread waits (proc.rs): waits take no real time.
-static NOW_NS: Global<u64> = Global::new(0);
-/// The wall clock less time since boot: at first the boot block's time
+static MONOTONIC_NS: Global<u64> = Global::new(0);
+/// When the guest booted, in ns since 1970: at first the boot block's
 /// (the image's creation), then moved on, never back, by the host's time
-/// in each network and stdin answer, so that what comes from outside
+/// in each network and stdin answer (less time since boot), so that what comes from outside
 /// (certificates, signed package lists) is not from the future. Only those
 /// answers bring real time in, and they are journaled: runs stay
 /// reproducible.
-static WALL_NS: Global<u64> = Global::new(0);
+static BOOT_TIME_NS: Global<u64> = Global::new(0);
 
-pub fn init(wall: u64) {
-    *WALL_NS.get() = wall;
+pub fn init(boot_time: u64) {
+    *BOOT_TIME_NS.get() = boot_time;
 }
 
-/// A network or stdin answer came at `host_ns` (ns since 1970): the wall
-/// clock moves on to it, if behind.
-pub fn catch_up_wall(host_ns: u64) {
-    let wall = WALL_NS.get();
-    *wall = (*wall).max(host_ns.saturating_sub(now()));
+/// A network or stdin answer came at `host_ns` (ns since 1970): the boot
+/// time moves on so that the wall clock reads it now, if behind.
+pub fn catch_up_boot_time(host_ns: u64) {
+    let boot_time = BOOT_TIME_NS.get();
+    *boot_time = (*boot_time).max(host_ns.saturating_sub(monotonic()));
 }
 
-/// Virtual time since boot now, without advancing it.
-pub fn now() -> u64 {
-    *NOW_NS.get()
+/// Time since boot now, without advancing it.
+pub fn monotonic() -> u64 {
+    *MONOTONIC_NS.get()
 }
 
 /// Time passes to `when` (a timeout ending while every thread waits).
 pub fn jump_to(when: u64) {
-    let now = NOW_NS.get();
+    let now = MONOTONIC_NS.get();
     *now = (*now).max(when);
 }
 
-/// Virtual time since boot, advanced by a read's 1 µs first.
-pub fn tick() -> u64 {
-    *NOW_NS.get() += 1000;
-    *NOW_NS.get()
+/// A clock read: time since boot, advanced by the read's 1 µs first.
+pub fn read_clock() -> u64 {
+    *MONOTONIC_NS.get() += 1000;
+    *MONOTONIC_NS.get()
 }
 
 /// rdtsc's noise's own state, so that how often a program reads rdtsc
@@ -55,12 +58,12 @@ static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    tick() + xorshift(NOISE.get()) % 1000
+    read_clock() + xorshift(NOISE.get()) % 1000
 }
 
-/// The wall clock now, in ns since 1970 (a file's times).
-pub fn wall_ns() -> i64 {
-    (tick() + *WALL_NS.get()) as i64
+/// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
+pub fn realtime_ns() -> i64 {
+    (read_clock() + *BOOT_TIME_NS.get()) as i64
 }
 
 /// A timespec at `addr`, in nanoseconds.
@@ -85,33 +88,33 @@ pub fn timeval(addr: u64) -> Result<Option<u64>> {
 /// `absolute` the time `ns` on `clock` (the wall clock, or else time since
 /// boot).
 pub fn deadline(ns: u64, absolute: bool, clock: u32) -> u64 {
-    if absolute { ns.saturating_sub(offset(clock)) } else { now() + ns }
+    if absolute { ns.saturating_sub(offset(clock)) } else { monotonic() + ns }
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.
 fn offset(clock: u32) -> u64 {
     match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => *WALL_NS.get(),
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => *BOOT_TIME_NS.get(),
         _ => 0,
     }
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = tick() + offset(clock as u32);
+    let ns = read_clock() + offset(clock as u32);
     user::write_u64s(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc asks the kernel.
 pub fn gettimeofday(tv: u64) -> Result<u64> {
-    let us = wall_ns() as u64 / 1000;
+    let us = realtime_ns() as u64 / 1000;
     user::write_u64s(tv, &[us / 1_000_000, us % 1_000_000])?;
     Ok(0)
 }
 
 /// No vDSO, so glibc's time() asks the kernel too.
 pub fn time(t: u64) -> Result<u64> {
-    let secs = wall_ns() as u64 / SEC;
+    let secs = realtime_ns() as u64 / SEC;
     user::write_u64s(t, &[secs])?;
     Ok(secs)
 }

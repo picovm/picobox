@@ -368,11 +368,11 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
 
 /// What is left of the current process's timer.
 fn timer() -> u64 {
-    process().alarm.map_or(0, |when| when.saturating_sub(time::now()))
+    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
 }
 
 fn arm(value: u64) {
-    process().alarm = if value == 0 { None } else { Some(time::now().saturating_add(value)) };
+    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
 }
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
@@ -420,7 +420,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
 
 /// SIGALRM for each timer due.
 pub(super) fn fire_timers() {
-    let now = time::now();
+    let now = time::monotonic();
     if next_timer().is_none_or(|when| when > now) {
         return; // on every syscall: mostly no timer at all
     }

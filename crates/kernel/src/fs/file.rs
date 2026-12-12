@@ -71,7 +71,7 @@ impl OpenFile {
             Kind::File(data) => {
                 let pos = if self.flags & O_APPEND != 0 { data.len() } else { self.pos };
                 let n = data.write(pos, bytes)? as u64;
-                node.mtime = crate::time::wall_ns();
+                node.mtime = crate::time::realtime_ns();
                 self.pos = pos + n;
                 n
             }
@@ -172,7 +172,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
             d.truncate(0);
-            n.mtime = crate::time::wall_ns();
+            n.mtime = crate::time::realtime_ns();
         }
         _ => {}
     }
@@ -245,7 +245,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
         Kind::File(d) if f.writable() => d.truncate(len),
         _ => return Err(EINVAL),
     }
-    node.mtime = crate::time::wall_ns();
+    node.mtime = crate::time::realtime_ns();
     Ok(0)
 }
 

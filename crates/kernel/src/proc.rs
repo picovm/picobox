@@ -312,7 +312,7 @@ pub fn syscall_done() {
 pub fn wait_until(timeout: Option<u64>) -> Result<()> {
     let t = cur();
     let first = t.deadline();
-    if timeout == Some(0) || first.is_some_and(|when| when <= time::now()) {
+    if timeout == Some(0) || first.is_some_and(|when| when <= time::monotonic()) {
         return Ok(());
     }
     let deadline = first.or(timeout.map(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)));
@@ -351,7 +351,8 @@ const SLICE: u32 = 1000;
 pub fn reschedule(frame: &mut TrapFrame) {
     let tasks = TASKS.get();
     signal::fire_timers();
-    for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= time::now())) {
+    let now = time::monotonic();
+    for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
         time_out(t);
     }
     let events_before = tasks.events;
@@ -404,12 +405,12 @@ fn idle(yielded: bool) -> Option<usize> {
     let earliest = threads.filter_map(|(i, t)| Some((t.deadline()?, i))).min();
     let timer = signal::next_timer();
     let soonest = [earliest.map(|(when, _)| when), timer].into_iter().flatten().min();
-    let left = soonest.map(|when| when.saturating_sub(time::now()));
+    let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     // A yielding thread may wait on no socket: look, but don't wait.
     let wait = if yielded { Some(0) } else { left };
     let before_wait = tasks.events;
     if let Some(passed) = net::host::wait(wait) {
-        time::jump_to(time::now() + passed);
+        time::jump_to(time::monotonic() + passed);
         if tasks.events != before_wait {
             return None; // a socket is ready
         }

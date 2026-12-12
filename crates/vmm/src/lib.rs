@@ -210,7 +210,7 @@ impl Vm {
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
             image_len: image.len() as u64,
-            wall_ns: run.time,
+            boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
             stdin: run.stdin,

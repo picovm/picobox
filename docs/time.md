@@ -18,12 +18,13 @@ threads run, and when none can, the counter jumps to the earliest
 deadline: waits take no real time, but a wait for a host socket, which
 takes real time, and the counter moves on by as much.
 
-The wall clock (`CLOCK_REALTIME`) is that counter plus an offset. It
-starts at the image's creation (its config's `created`, but not before
+The wall clock (`CLOCK_REALTIME`) is that counter plus the boot time
+(`BOOT_TIME_NS`): when the guest booted, on the wall clock. Both are
+virtual. The boot time starts at the image's creation (its config's `created`, but not before
 2026-01-01; the boot block carries it), so no file in the image is from
 the future and a run with no network repeats exactly. Every network
-answer carries the host's time, and the offset moves forward (never
-back) to it. What comes from outside has real dates (TLS certificates'
+answer carries the host's time, and the boot time moves forward (never
+back) so that the wall clock reads it (`catch_up_boot_time`). What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
 Input brings it too: a read of stdin from a host that keeps real time

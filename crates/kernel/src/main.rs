@@ -85,7 +85,7 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let boot = boot();
     *host::LOGGING.get() = boot.log;
-    time::init(boot.wall_ns);
+    time::init(boot.boot_time_ns);
     frame::init(boot.memory, boot.image_len);
     fs::init();
     proc::init(fd::init(boot.stdin));

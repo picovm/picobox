@@ -104,7 +104,7 @@ pub const BOOT: u64 = 0x18_0000;
 pub struct Boot {
     pub image_len: u64,
     /// The wall clock at boot, in ns since 1970.
-    pub wall_ns: u64,
+    pub boot_time_ns: u64,
     pub argc: u32,
     pub envc: u32,
     /// Whether fd 0 reads stdin (READ); otherwise it is /dev/null.

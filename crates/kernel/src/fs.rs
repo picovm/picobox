@@ -326,7 +326,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mode,
         uid: 0,
         gid: 0,
-        mtime: crate::time::wall_ns(),
+        mtime: crate::time::realtime_ns(),
         parent: Weak::new(),
         kind,
     }))
@@ -457,7 +457,7 @@ pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeR
 }
 
 pub fn touch(node: &NodeRef) {
-    node.borrow_mut().mtime = crate::time::wall_ns();
+    node.borrow_mut().mtime = crate::time::realtime_ns();
 }
 
 /// Remove `name` from `dir`: a directory (which must be empty) if
