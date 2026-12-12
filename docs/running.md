@@ -46,11 +46,11 @@ it was a third of a step, and its stdin's byte count), then those bytes,
 which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce and the exit code,
-which the host strips. The client side is one, `host::env::Env`
-(`start`, `open`, `exec`, `put`, `get`, `branch`, `snapshot`, `restore`,
-`stop`: a request on its socket or a snapshot's each, but
-`start`, which runs `nook run -d`): `nook exec`, `nook branch`, and the others are it,
-from the command line. `exec` sends a command and its stdin and gets
+which the host strips. The client side is `host::env::Env` (`open`,
+`exec`, `branch`, `snapshot`, `checkpoint`, `restore`, `stop`: a request
+on its socket each), and `Snapshot` for a snapshot's (`open`, `branch`,
+`checkpoint`, `stop`): `nook exec`, `nook branch`, and the others are
+they, from the command line. `exec` sends a command and its stdin and gets
 its output and errors in chunks, each tagged with its stream, in the
 order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
