@@ -479,7 +479,8 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 // ## Page faults
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
-/// here. The signal for an access not allowed, else none.
+/// here. The signal for an access not allowed, or SIGKILL where RAM can't
+/// hold the page (`page_frame`), else none.
 pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     let mm = mm();
     let Some(v) = vma_at(&mm.vmas, addr) else { return Err(SIGSEGV) };
@@ -490,7 +491,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
     if v.prot & needed == 0 {
         return Err(SIGSEGV);
     }
-    let leaf = paging::leaf_table(mm.pml4, page);
+    let leaf = paging::leaf_table(mm.pml4, page).ok_or(SIGKILL)?;
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::mapped(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
@@ -501,7 +502,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             return Err(SIGSEGV);
         }
         if !v.map.is_shared() && frame::held_elsewhere(frame) {
-            let copy = frame::alloc_to_overwrite(frame::Pool::Programs);
+            let copy = page_frame(false)?;
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
             frame::put(frame);
@@ -522,7 +523,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         match image((offset + page - v.start) / PAGE) {
             Some(_) if !write => map_around(leaf, page, v, offset, image),
             src => {
-                let frame = frame::alloc(frame::Pool::Programs);
+                let frame = page_frame(true)?;
                 if let Some(src) = src {
                     frame::bytes(frame).copy_from_slice(frame::bytes(src));
                 }
@@ -555,7 +556,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // the image has every page, so this copies nothing up.
             inode.page_for_write(index).ok_or(SIGBUS)?;
         } else if write || held.is_none() {
-            let frame = frame::alloc(frame::Pool::Programs);
+            let frame = page_frame(true)?;
             inode.read(at, frame::bytes(frame));
             paging::set_entry(e, page, frame, v.prot);
             return Ok(());
@@ -570,8 +571,15 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         }
         return Ok(());
     }
-    paging::set_entry(e, page, frame::alloc(frame::Pool::Programs), v.prot);
+    paging::set_entry(e, page, page_frame(true)?, v.prot);
     Ok(())
+}
+
+/// A frame for a program's page, zeroed if `zero`. With RAM all used, the
+/// faulter ends, as SIGKILL ends it: no victim is looked for, so
+/// a hog asleep lives and a newcomer touching a page dies.
+fn page_frame(zero: bool) -> Result<u64> {
+    frame::take(frame::Pool::Programs, zero).ok_or(SIGKILL)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned

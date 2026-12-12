@@ -104,9 +104,23 @@ host zeroed it, every slot reads empty, and only pages of slots an inode
 was made in are backed; on the heap, written at boot, it had been all of
 an idle shell's heap (552 KB on a SWE-bench django image).
 
-When RAM is all used, by a program's page or the kernel's, the run ends,
-killed (137, as Docker's OOM killer: `frame::out_of_memory`), not a
-panic. The limit is the VM's: a harness that needs more raises `-m`.
+When RAM is all used, a program's page fault from user mode that can't
+get a frame (an anonymous page, a copy-on-write copy, a private
+mapping's copy of a file's page, or a page table for one) ends the
+faulting process, as SIGKILL does (wait status 9, a shell's 137:
+`mm::page_frame`), and the run goes on. The faulter dies, not
+the largest process as Linux's OOM killer picks: nothing is counted or
+searched, so a hog asleep lives and a newcomer touching a page dies.
+Where the kernel needs the frame, the run ends, killed (137, as Docker's
+OOM killer: `frame::out_of_memory`), not a panic: a fault in kernel
+mode (a syscall's copy, a `read` into fresh memory, which can't be
+abandoned half done; a signal's frame), the kernel's own memory (the
+heap, pipe buffers too; page tables made outside a fault: fork's and
+exec's top tables, and `entry_cursor`'s for fork's shared pages and
+mremap), and pid 1's fault, whose end is the run's anyway (the console
+says so; ended as another process is, the run would end with 137 and no
+reason). The limit is the VM's: a
+harness that needs more raises `-m`.
 A shared mapping's page the file can't be given (RAM full, or a page
 too far past the file's end for its page map) is the process's SIGBUS,
 as Linux's past a file's end, not the run's end.

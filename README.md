@@ -249,8 +249,9 @@ Options of `pbox run`: `-i` (our stdin), `-d`, `--name <name>`, `-w <dir>`,
 `-e K=V` (repeatable: the variable K set to V, the image's or a new one,
 as `docker run -e`; K=V only, not docker's `-e K` from our own),
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
-2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
-the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
+2 GiB without; out of it, a write is `ENOSPC`, a program's page fault
+ends that process, and a syscall's or pid 1's the run, 137:
+`docs/memory.md`), `--seed <n>` (the random stream's, 0
 without: `docs/time.md`), `--entrypoint <cmd>`, `--journal <file>`,
 `--sample <samples>` (where the guest's instructions go, for `pbox
 report`: the measurements, "How it's measured"), `--stat` (what

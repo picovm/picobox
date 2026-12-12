@@ -594,6 +594,14 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // absorbed (`user::absorb`).
     let write = regs.error & PF_WRITE != 0;
     let paged = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
+    // RAM can't hold the page: in a syscall, which can't be abandoned half
+    // done, or for pid 1, whose end is the run's, the run ends as before.
+    if paged == Some(Err(SIGKILL)) {
+        let pid_1 = crate::process::process().pid == 1;
+        if !regs.in_user_mode() || pid_1 {
+            crate::frame::out_of_memory();
+        }
+    }
     let absorbed = matches!(paged, Some(Err(_))) && crate::user::absorb(cr2);
     if paged == Some(Ok(())) || absorbed {
         return;
@@ -641,6 +649,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
             PAGE_FAULT if paged == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
+            PAGE_FAULT if paged == Some(Err(SIGKILL)) => Some((SIGKILL, SI_KERNEL, 0)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,

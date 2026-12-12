@@ -1393,11 +1393,11 @@ fn a_command_near_the_boot_limit() {
     assert_eq!(pbox(&["replay", journal]), out);
 }
 
-/// Out of memory (`-m 128m`), the run ends, killed (137), whether a
-/// program or the kernel (a read into its memory) touches the page: not a
-/// kernel panic. Files are in that memory too, as Docker's memory cgroup
-/// counts tmpfs and the page cache, but a write past it is ENOSPC, and the
-/// run goes on.
+/// Out of memory (`-m 128m`), the run ends, killed (137), whether pid 1
+/// or the kernel (a read into its memory) touches the page: not a kernel
+/// panic; another process's touch ends that process alone.
+/// Files are in that memory too, as Docker's memory cgroup counts tmpfs
+/// and the page cache, but a write past it is ENOSPC, and the run goes on.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -1432,10 +1432,10 @@ fn out_of_memory() {
     // serve the next.
     let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
     assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
-    // In a shell that goes on (a live environment's), the run ends all the
-    // same.
+    // In a shell that goes on (a live environment's), the child is killed
+    // and the shell goes on (until a later change, the run ended here too).
     let child = format!("python3 -c \"{grab}\"\necho $?\n");
-    assert_eq!(run_in("128m", &["sh"], &child), (Some(137), String::new()));
+    assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
     // The limit is on what is in use, not the most ever used: frames a
     // program freed serve the kernel's heap after it (150,000 files' nodes
     // once 110 MiB is freed; the heap grew only into frames never handed
@@ -1444,6 +1444,20 @@ fn out_of_memory() {
     let files = "for i in range(150000): open('/tmp/f%d' % i, 'w').close()";
     let then = format!("python3 -c \"{big}\"\npython3 -c \"{files}\"\necho $?\n");
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
+}
+
+/// Pid 1 (`pbox run`'s program, exec'd in init's place) out of memory at
+/// its own page fault ends the run, killed (137), and the console says
+/// why: ended as another process is, its end would be the run's, with no
+/// reason given.
+#[test]
+fn pid_1_out_of_memory_says_why() {
+    let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
+    let args = ["run", "--console", "-m", "128m", &pinned("python"), "python3", "-c", grab];
+    let out = pbox_command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(137), "{stderr}");
+    assert!(stderr.contains("out of memory: the run ends, killed"), "{stderr}");
 }
 
 /// A snapshot keeps an environment's state, memory and files: a branch of

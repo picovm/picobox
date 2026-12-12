@@ -116,9 +116,9 @@ pub fn free_user_half(pml4: u64) {
 
 /// The leaf table holding `addr`'s entry, made if missing: a page fault
 /// works on its page's entry and those around it (`entry_in`) after one
-/// walk, not one per page.
-pub fn leaf_table(pml4: u64, addr: u64) -> &'static mut [u64; ENTRIES] {
-    table(walk_to_leaf(pml4, addr, true).unwrap())
+/// walk, not one per page. None if RAM can't hold a table it needs.
+pub fn leaf_table(pml4: u64, addr: u64) -> Option<&'static mut [u64; ENTRIES]> {
+    walk_to_leaf(pml4, addr, true).map(table)
 }
 
 /// `addr`'s entry in its leaf table.
@@ -149,7 +149,8 @@ pub fn clear_entry(e: &mut u64, addr: u64) {
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
 /// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
-    let old = core::mem::replace(entry_in(leaf_table(pml4, addr), addr), value);
+    let leaf = leaf_table(pml4, addr).unwrap_or_else(|| crate::frame::out_of_memory());
+    let old = core::mem::replace(entry_in(leaf, addr), value);
     flush(addr);
     old
 }
@@ -165,7 +166,8 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
     mapped(table(walk_to_leaf(pml4, addr, false)?)[index(addr, 0)])
 }
 
-/// The last-level table for `addr`, creating missing tables if `create`.
+/// The last-level table for `addr`, creating missing tables if `create`
+/// (none if RAM can't hold one).
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     use crate::frame::Pool;
     // The kernel's tables (the heap's large blocks') live as long as the heap.
@@ -177,7 +179,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
             if !create {
                 return None;
             }
-            *e = crate::frame::alloc(pool) | PRESENT | WRITABLE | USER | ACCESSED;
+            *e = crate::frame::take(pool, true)? | PRESENT | WRITABLE | USER | ACCESSED;
         }
         t = *e & ADDR_MASK;
     }
@@ -243,7 +245,8 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
     let (mut run, mut leaf) = (u64::MAX, 0);
     move |addr| {
         if addr / span(1) != run {
-            (run, leaf) = (addr / span(1), walk_to_leaf(pml4, addr, true).unwrap());
+            run = addr / span(1);
+            leaf = walk_to_leaf(pml4, addr, true).unwrap_or_else(|| crate::frame::out_of_memory());
         }
         &mut table(leaf)[index(addr, 0)]
     }

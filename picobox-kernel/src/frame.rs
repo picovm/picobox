@@ -145,7 +145,7 @@ pub fn init(ram: u64, image_len: u64, inodes: usize) -> (u64, usize) {
     *FRAMES.get() = Frames { unused: start..ram, ram, image_end, free, extra_refs };
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
-    paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT);
+    paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, HEAP_VIRT).unwrap();
     (table, inodes)
 }
 
@@ -181,33 +181,34 @@ pub fn free_bytes() -> u64 {
 
 /// A zeroed frame for `pool`.
 pub fn alloc(pool: Pool) -> u64 {
-    take(pool, true)
+    take(pool, true).unwrap_or_else(|| out_of_memory())
 }
 
 /// A frame its caller writes whole (copy-on-write's copy), so one reused
 /// isn't zeroed first.
 pub fn alloc_to_overwrite(pool: Pool) -> u64 {
-    take(pool, false)
+    take(pool, false).unwrap_or_else(|| out_of_memory())
 }
 
-/// A frame from `pool`'s end: one freed there, else one never handed
-/// out, else (the ends met) one freed at the other end.
-fn take(pool: Pool, zero: bool) -> u64 {
+/// A frame from `pool`'s end, zeroed if `zero`: one freed there, else one
+/// never handed out, else (the ends met) one freed at the other end; none
+/// once RAM is all used.
+pub fn take(pool: Pool, zero: bool) -> Option<u64> {
     if cfg!(debug_assertions) {
         *FRAMES_TAKEN.get() += 1;
     }
     let end = if pool == Pool::Programs { TOP } else { BOTTOM };
     // Its count is 0 (one holder) either way: never written, or set back
     // when freed.
-    FRAMES.get().free.pop(end, zero).unwrap_or_else(|| fresh(end, zero))
+    FRAMES.get().free.pop(end, zero).or_else(|| fresh(end, zero))
 }
 
 /// None freed at `end`: apart from `take`, so that the common case stays
 /// small where it is inlined.
 #[inline(never)]
-fn fresh(end: usize, zero: bool) -> u64 {
+fn fresh(end: usize, zero: bool) -> Option<u64> {
     let other = || FRAMES.get().free.pop(1 - end, zero);
-    unused(end).or_else(other).unwrap_or_else(|| out_of_memory())
+    unused(end).or_else(other)
 }
 
 /// A frame never handed out, so still zero, as the host gave it, from
@@ -255,9 +256,12 @@ fn extra_refs(frame: u64) -> &'static mut u32 {
     &mut extra_refs[((*image_end - frame) / PAGE - 1) as usize]
 }
 
-/// RAM is all used, by programs or the kernel: the run ends, killed (137,
-/// as Docker's OOM killer), not a panic. The limit is the VM's: a harness
-/// that needs more raises `-m`.
+/// RAM is all used, by the kernel (its heap, page tables made outside a
+/// fault: fork's, exec's, mremap's), in kernel mode (a syscall's copy,
+/// which can't be abandoned half done), or by pid 1: the run ends, killed
+/// (137, as Docker's OOM killer), not a panic. Another process's own page
+/// fault ends that process instead (`mm::page_frame`). The limit is the
+/// VM's: a harness that needs more raises `-m`.
 pub fn out_of_memory() -> ! {
     log!("out of memory: the run ends, killed");
     crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
@@ -368,7 +372,7 @@ impl KernelHeap {
 
 /// A frame for the heap, which needn't be zeroed.
 fn heap_frame() -> u64 {
-    take(Pool::Kept, false)
+    alloc_to_overwrite(Pool::Kept)
 }
 
 // ## Giving frames back

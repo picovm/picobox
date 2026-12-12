@@ -458,21 +458,40 @@ fn out_of_memory_kills_the_faulter() {
 }
 
 /// The one that dies is the one that faulted, not the largest, as Linux's
-/// OOM killer would pick: a hog fills memory to 4 MiB of free and sleeps,
-/// and a second shell that then grows a string to 8 MiB is killed; the hog
-/// sleeps on and ends as it would have.
+/// OOM killer would pick: a hog fills memory to 16 MiB of free and sleeps,
+/// and a second shell that then grows a string to 32 MiB is killed; the
+/// hog sleeps on and ends as it would have. (The 16 MiB leave the kernel
+/// room for the second shell's fork and exec.)
 #[test]
 fn out_of_memory_kills_the_faulter_not_the_hog() {
     let script = "python3 -c \"import os, time
-b = b'x' * (os.sysconf('SC_AVPHYS_PAGES') * 4096 - (4 << 20))
+b = b'x' * (os.sysconf('SC_AVPHYS_PAGES') * 4096 - (16 << 20))
 print('full', flush=True)
 time.sleep(10)\" &
 sleep 1
-sh -c 's=x; for i in $(seq 23); do s=$s$s; done; echo touched'
+sh -c 's=x; for i in $(seq 25); do s=$s$s; done; echo touched'
 echo toucher $?
 wait $!
 echo hog $?";
     let expected = "full\ntoucher 137\nhog 0\n";
+    assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
+}
+
+/// A copy-on-write copy that can't be had ends the process writing: a
+/// parent fills two thirds of free memory and forks, and the child that
+/// writes every page dies (status 9); the parent sees its own pages kept.
+#[test]
+fn out_of_memory_kills_a_child_copying_on_write() {
+    let script = "python3 -c 'import mmap, os
+n = os.sysconf(\"SC_AVPHYS_PAGES\") * 2 // 3 * 4096
+m = mmap.mmap(-1, n, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+m[::4096] = b\"x\" * (n // 4096)
+pid = os.fork()
+if pid == 0:
+    m[::4096] = b\"y\" * (n // 4096)
+    os._exit(0)
+print(os.waitpid(pid, 0)[1], m[:1])'";
+    let expected = "9 b'x'\n";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
