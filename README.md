@@ -83,7 +83,7 @@ How it works in detail: `docs/design.md`.
   Its only devices are four MMIO registers: console, exit, panic, log.
   The kernel is embedded in it.
 - `crates/wl`: the `wl` command, pulling images (skopeo) and flattening
-  them into our format; the tests.
+  them into our format.
 - `crates/image`: our read-only image format, written by the importer on
   the host and read in place by the kernel.
 - `crates/kernel`: `no_std` Rust. Runs Linux programs from the image in
@@ -96,6 +96,10 @@ How it works in detail: `docs/design.md`.
 - `crates/abi`: the memory map and MMIO registers, shared by both sides.
 - `crates/guest-tests`: static `no_std` Linux programs. Each runs twice in
   the VM (the runs must match) and natively (must match the VM).
+- `crates/compat`: the system tests: those programs against native, and
+  commands from real images (`containers.json`) against podman.
+- the benchmark harness: times and guest instructions against native, crun,
+  gVisor, podman, and another commit.
 - measurements that steer the work, each with its scripts
   (`syscalls/`: which syscalls agent workloads make).
 

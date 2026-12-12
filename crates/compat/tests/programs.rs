@@ -5,12 +5,10 @@
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
-mod common;
-
-use common::{Outcome, native, vm};
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
+use worldline_compat::{Outcome, native, vm};
 use worldline_image::{Builder, Node};
 use worldline_vmm::{Exit, Mmap};
 

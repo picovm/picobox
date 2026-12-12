@@ -1,8 +1,55 @@
-//! Shared by the tests that run programs in the VM.
+//! Does wl behave like Linux and docker? tests/programs.rs runs our test
+//! programs in the VM and natively; tests/containers.rs runs commands from
+//! real images (containers.json) and compares with podman. This library is
+//! what they, and the benchmarks, share: running a VM in-process, and the
+//! images.
 
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use worldline_vmm::{BOOT_STDIN, Exit, Host, Mmap, Net, Vm};
+
+/// containers.json: for each image, its pinned reference and the cases.
+pub fn spec() -> Value {
+    serde_json::from_str(include_str!("../containers.json")).unwrap()
+}
+
+/// Each image's pinned reference, by its name in containers.json.
+pub fn images() -> BTreeMap<String, String> {
+    let spec = spec();
+    let images = spec.as_object().unwrap().iter();
+    images
+        .map(|(name, image)| (name.clone(), image["image"].as_str().unwrap().into()))
+        .collect()
+}
+
+/// The repository's data/, where images are pulled.
+pub fn data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+/// An image pinned by the digest of its linux/amd64 manifest
+/// (`name@sha256:...`): pulled into data/ on first use, flattened, and
+/// mapped, as `wl run` does; once per process.
+pub fn image(reference: &str) -> &'static Mmap {
+    static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap();
+    cache.entry(reference.into()).or_insert_with(|| {
+        let path = wl::store::image(&data(), reference).unwrap();
+        Box::leak(Box::new(Mmap::image(&path).unwrap()))
+    })
+}
+
+/// The name podman needs, with the registry.
+pub fn qualified(reference: &str) -> String {
+    match reference.contains('/') {
+        true => format!("docker.io/{reference}"),
+        false => format!("docker.io/library/{reference}"),
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
