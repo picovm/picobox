@@ -484,12 +484,11 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let n = vnode.borrow();
     let size = match n.body {
         Body::File(_) => n.stat.size as i64,
-        Body::Dir(_) => 0,
-        // A /proc text that isn't made yet (a seek doesn't make it) has no
-        // end to seek from, as with Linux's seq_file (Python's open asks
-        // where it is).
-        Body::Proc(ProcNode::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
-        Body::Proc(ProcNode::Maps) => 0,
+        // A directory, and a /proc text that isn't made yet (a seek doesn't
+        // make it), are empty to seek in, their end 0, where Linux's
+        // seq_file has no end (EINVAL); Python's open asks where
+        // it is.
+        Body::Dir(_) | Body::Proc(ProcNode::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Body::Dev(_) => return Ok(0),
         _ => return Err(ESPIPE),
