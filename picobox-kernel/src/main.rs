@@ -140,8 +140,7 @@ extern "C" fn kmain() -> ! {
     // Our init, pid 1, takes no arguments: CONTROL says what to run.
     let argv = alloc::vec![INIT.to_vec()];
     let loaded = exec::exec(INIT, argv, Vec::new()).expect("pbox-init missing or not executable");
-    let (entry, sp) = loaded.expect("pbox-init's segments don't fit the address space");
-    arch::enter_user(&Regs::new(entry, sp))
+    arch::enter_user(&loaded.expect("pbox-init's segments don't fit the address space"))
 }
 
 /// Called by arch.rs's `syscall_entry` for every syscall. If the syscall

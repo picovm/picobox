@@ -32,20 +32,21 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     let envp = user_strings(envp, &mut room)?;
     // Where the program couldn't be placed, the process is killed with
     // SIGSEGV, as on Linux.
-    let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
+    let Some(started) = exec(user::path(path)?, argv, envp)? else {
         task::end_process(SIGSEGV);
         return Ok(0);
     };
     task::begin_new_exec();
-    *regs = Regs::new(entry, sp);
+    *regs = started;
     Ok(0)
 }
 
 /// Replace the current program with the one at `path` and return its
-/// entry point and stack pointer. Errors come before the old program is
-/// gone. Returns None if the program can't be loaded at a point where
-/// Linux has already given the old one up (`load_range`), so the process dies.
-pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<(u64, u64)>> {
+/// first registers: its entry point and stack pointer. Errors come before
+/// the old program is gone. Returns None if the program can't be loaded
+/// at a point where Linux has already given the old one up (`load_range`),
+/// so the process dies.
+pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<Option<Regs>> {
     let mut program = program_file(path)?;
     let execfn = path.to_vec(); // AT_EXECFN's: a script's path, not its interpreter's
     let mut found = execfn.clone();
@@ -96,7 +97,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     let ld = ld.map(|ld| load_elf(&ld, ld_base));
     let entry = ld.map_or(program.entry, |ld| ld.entry);
     let sp = build_stack(&argv, &envp, &execfn, &program, ld_base);
-    Ok(Some((entry, sp)))
+    Ok(Some(Regs::new(entry, sp)))
 }
 
 /// Set the ids after execve of `vnode`. A set-user-ID program runs as the

@@ -37,9 +37,9 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
 /// absorbed fault fails the write as it returns). Writes to /dev/random
 /// and /dev/urandom are mixed into the generator, as on Linux (so a
 /// harness can give a copy a stream of its own); the rest are dropped.
-pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
+pub fn dev_write(number: u32, bytes: &[u8]) -> usize {
     if !matches!(number, DEV_RANDOM | DEV_URANDOM) {
-        return bytes.len() as u64;
+        return bytes.len();
     }
     // A page at a time, stopping at a fault absorbed, as `pages`.
     let chunks = bytes.chunks(frame::PAGE as usize);
@@ -48,7 +48,7 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
     }
     // Not xorshift's fixed point, 0, which a mix can land on.
     RANDOM.update(|s| s.max(1));
-    bytes.len() as u64
+    bytes.len()
 }
 
 // ## The random generator

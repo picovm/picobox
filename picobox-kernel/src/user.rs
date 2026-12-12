@@ -168,13 +168,13 @@ pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
 }
 
 /// Write `bytes` (a sockaddr, or an option's value) to the program's `buf`,
-/// which has room for `*len` bytes, as Linux does: truncated if need be,
-/// and `*len` set to the full length.
-pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
-    let room = read_struct::<u32>(len)? as usize;
+/// which has room for the u32 at `len_at` bytes, as Linux does: truncated
+/// if need be, and that u32 set to the full length.
+pub fn write_with_len(bytes: &[u8], buf: u64, len_at: u64) -> Result<()> {
+    let room = read_struct::<u32>(len_at)? as usize;
     let n = room.min(bytes.len());
     bytes_mut(buf, n)?.copy_from_slice(&bytes[..n]);
-    write_struct(len, &(bytes.len() as u32))
+    write_struct(len_at, &(bytes.len() as u32))
 }
 
 // ## Absorbed faults

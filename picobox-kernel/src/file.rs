@@ -237,7 +237,7 @@ impl OpenFile {
         let off = match vnode.body {
             Body::File(_) if append => vnode.stat.size,
             Body::File(_) => start,
-            Body::Dev(rdev) => return Ok((pseudo::dev_write(rdev, bytes), start)),
+            Body::Dev(rdev) => return Ok((pseudo::dev_write(rdev, bytes) as u64, start)),
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
