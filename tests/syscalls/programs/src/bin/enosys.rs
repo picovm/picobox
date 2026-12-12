@@ -30,6 +30,10 @@ fn main() -> u64 {
     addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
     let udp = guest::syscall3(__NR_socket, inet, SOCK_DGRAM as u64, 0) as u64;
     let _ = guest::syscall3(__NR_bind, udp, addr.as_ptr() as u64, 16);
+    // An ICMP datagram socket (Wine's ping), which would be a UDP one
+    // here; the host may make it, and it is left open.
+    const IPPROTO_ICMP: u64 = 1;
+    let _ = guest::syscall3(__NR_socket, inet, SOCK_DGRAM as u64, IPPROTO_ICMP);
     // On no fd, so the host allocates nothing.
     let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);

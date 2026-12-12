@@ -52,7 +52,10 @@ a sendto's goes to the host as it is.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
 connection, so the host's TCP/IP does the protocol, and there is no
-network stack in the guest and no network card. The VMM passes the
+network stack in the guest and no network card. So an internet socket
+is TCP or UDP: another protocol (an ICMP datagram socket, which Wine's
+`ping` asks for) is `EPROTONOSUPPORT`, logged as missing, and a raw
+socket `EINVAL`. The VMM passes the
 sockaddrs it is given to the host's calls as they are (it reads only a
 dial's family: an internet socket), and a datagram's sender back as the
 host's recvfrom wrote it. `nook` gives every run

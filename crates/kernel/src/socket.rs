@@ -115,6 +115,9 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let family = domain as u32;
     let flags = type_and_flags as u32;
     let ty = flags & TYPE_MASK;
+    // An internet socket's protocol is its type's own, or 0: an ICMP
+    // datagram socket (Wine's ping) would otherwise be a UDP one.
+    let own = if ty == SOCK_STREAM { IPPROTO_TCP } else { IPPROTO_UDP } as u64;
     let state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
@@ -122,15 +125,18 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             let pipe = Pipe::datagram();
             State::Datagram { ends: Ends { rx: Some(pipe.clone()), tx: Some(pipe) }, peer: None }
         }
-        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(ty)),
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) if protocol == 0 || protocol == own => {
+            State::Host(Outbound::new(ty))
+        }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
             State::Netlink(Ends { rx: Some(pipe.clone()), tx: Some(pipe) })
         }
-        // Raw sockets, netlink, other families.
+        // Raw sockets, other internet protocols, netlink, other families.
         _ => {
             let e = match family {
                 AF_UNIX => EOPNOTSUPP,
+                AF_INET | AF_INET6 if matches!(ty, SOCK_STREAM | SOCK_DGRAM) => EPROTONOSUPPORT,
                 AF_INET | AF_INET6 => EINVAL,
                 AF_NETLINK if !matches!(ty, SOCK_RAW | SOCK_DGRAM) => ESOCKTNOSUPPORT,
                 // Another protocol (audit, sock_diag), as one not built in:

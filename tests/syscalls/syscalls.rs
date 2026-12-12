@@ -114,6 +114,7 @@ fn enosys() {
     for line in [
         "missing /dev/no-such-device",
         "missing socket(17, 3, 0)",
+        "missing socket(2, 2, 1)",
         "missing socketpair(2, 1)",
         "missing a datagram socket's bind (datagrams to it are lost)",
         "missing fallocate",
