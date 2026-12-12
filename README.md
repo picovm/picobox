@@ -206,6 +206,8 @@ numbers, in the measurements.
 | `nook gc [--dry-run] [--blobs] [<image>...]` | The one command that deletes: first forget the names given (as `docker rmi`), then remove all no name reaches (`docs/images.md`), and, with no image given, older format versions' files, each printed with its size; `--blobs` also the blobs of layers already converted; `--dry-run` only prints what would go. |
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
+`-e K=V` (repeatable: the variable K set to V, the image's or a new one,
+as `docker run -e`; K=V only, not docker's `-e K` from our own),
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
 the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0

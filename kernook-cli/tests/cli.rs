@@ -271,6 +271,19 @@ fn working_directory() {
     assert_eq!(nook(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
 }
 
+/// `-e K=V` overrides the image's variable K (golang's GOPATH) or adds
+/// one, as `docker run -e` does, the last of a K's winning; the image's
+/// others stay.
+#[test]
+fn run_environment() {
+    let golang = pinned("golang");
+    let run = ["run", "-e", "GOPATH=/x", "-e", "GOPATH=/elsewhere", "-e", "NEW=a=b", &golang];
+    let shown = nook(&[&run[..], &["sh", "-c", "echo $GOPATH $NEW $GOLANG_VERSION"]].concat());
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    assert_eq!(words[..2], ["/elsewhere", "a=b"], "{shown}");
+    assert_eq!(words.len(), 3, "{shown}");
+}
+
 /// A working directory that is missing is made, its parents too, as
 /// Docker's WORKDIR.
 #[test]

@@ -19,7 +19,7 @@ the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
 not in it), the random seed (0, or `--seed N`: `time.md`), the
-environment (with Docker's default `PATH` and `HOME` when missing, and `HOSTNAME`, as docker sets it: `kernook`, the name `uname` and /etc/hosts give), and the working
+environment (the image's, each `-e K=V` setting K, and Docker's default `PATH` and `HOME` when missing, and `HOSTNAME`, as docker sets it: `kernook`, the name `uname` and /etc/hosts give), and the working
 directory, which the boot block passes to the kernel (created if
 missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace
 periods), so `nook run` exits first: a child inherits the VM and tears it
@@ -43,7 +43,7 @@ export), `protocol.rs` (the control socket's bytes, below), `server.rs`
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
-(`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
+(`run -d --name -w -e --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
 (`kernook::env::start`, of the run `kernook::env::plan` makes, as `nook run`'s)
 forks a process that boots the VM, listens on its control socket,
 `run/<id>.sock` in the data directory (below, "The control socket"),
@@ -594,3 +594,15 @@ reset its renderer, after which the window stays black or empty, under
 docker 1 start in 3, here every start (the schedule is the same each
 time). a benchmark script runs the same start.sh on Ubuntu 24.04,
 its `$BROWSER` Mozilla's Firefox and no `$SITE` (2026-11-16).
+Both desktops take `-e SCREEN=WxH` (1280x800 without), `-e DPI=N` (96
+without: Xvfb's and Xfce's Xft/DPI, so text and widgets grow on a small
+screen), and `-e VNC_PASSWORD=none`, which starts x11vnc with no
+password (`-nopw`) instead of waiting for one; but every guest listener
+at `--addr` is on the host's loopback, and this host has several local
+users, so a desktop without a password is open to every one of them.
+A screenshot is taken in the guest and copied out:
+`nook exec <id> sh -c 'xwd -root -display :1 | xwdtopnm | pnmtopng > /tmp/shot.png'`
+(desktop-ubuntu's netpbm), then `nook exec <id> cat /tmp/shot.png > shot.png`;
+the figure is arranged first by the benchmark harness's script
+(`nook exec -i <id> sh < figure.sh`: Firefox beside an
+xfce4-terminal showing pid 1, the hostname, and `ps`).
