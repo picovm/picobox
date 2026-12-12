@@ -43,7 +43,10 @@ the files, otherwise the child gets a copy; the running thread's are the
 ones in use, and the last handle to go frees them (exec lets go of the
 other threads', and makes a file table shared with another process its
 own). The syscall entry saves all
-of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
+of a thread's registers (`TrapFrame`), in the layout an exception's
+entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
+the frame it came with, and a syscall that must leave by `iretq` does so
+from its own frame; with the FPU, SSE, and AVX state
 (saved by `xsave`) and the TLS pointer (`FpuState`; `arch_prctl` keeps
 it there as it sets it, so a switch only writes it back), that is
 all of its CPU state. After each syscall, if
