@@ -10,6 +10,17 @@
 //! eventfd's and an epoll's in poll.rs; a tree file's then on its inode's
 //! `Body`: a regular file's `Inode` methods over its `Pages` in fs.rs, a
 //! device's `dev_read` in pseudo.rs.
+//!
+//! Sections, in order:
+//! - Open files: `OpenFile`, its `Target`, and what each kind does.
+//! - Opening: `openat`.
+//! - Reading and writing: read, write, their vectored and positioned
+//!   forms, `lseek`, the truncates, `splice`.
+//! - Directory entries: `getdents64`.
+//! - Metadata: `stat` and its kin, `statfs`, `faccessat`.
+//! - Names: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`, `linkat`,
+//!   `unlinkat`, `renameat2`.
+//! - Changing metadata: `chmod`, `chown`, and the times.
 
 use crate::fd::{self, install};
 use crate::fs::{self, Body, Found, InodeRef, Pages, Walk, path_at};
@@ -30,6 +41,8 @@ use kernook_image::meta::{Perm, Stat};
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+// ## Open files
 
 /// An open file: what it is of, with that kind's own state, and the flags
 /// every kind has.
@@ -345,6 +358,8 @@ pub fn as_inode(file: &OpenFileRef) -> InodeRef {
     fs::object_inode(ino, stat, file.clone())
 }
 
+// ## Opening
+
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
@@ -418,8 +433,34 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     })
 }
 
+/// The file behind `fd`, for mmap, and whether `fd` may write it.
+pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
+    let f = fd::get(fd)?;
+    let f = f.borrow();
+    let inode = f.inode().ok_or(ENODEV)?;
+    match (&inode.borrow().body, f.flags & O_ACCMODE) {
+        (Body::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
+        (Body::File(_), _) => Err(EACCES),
+        _ => Err(ENODEV),
+    }
+}
+
+// ## Reading and writing
+
 pub fn read(fd: u64, buf: u64, len: u64) -> Result<u64> {
     fd::get(fd)?.borrow_mut().read_at(mm::bytes_mut(buf, len as usize)?, None)
+}
+
+pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
+    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, None)?.0)
+}
+
+pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    vectored(iov, count, |base, len| read(fd, base, len))
+}
+
+pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
+    vectored(iov, count, |base, len| write(fd, base, len))
 }
 
 pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
@@ -427,13 +468,16 @@ pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     fd::get(fd)?.borrow_mut().read_at(out, Some(off))
 }
 
-pub fn write(fd: u64, buf: u64, len: u64) -> Result<u64> {
-    Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, None)?.0)
-}
-
 pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
     Ok(fd::get(fd)?.borrow_mut().write_at(mm::bytes(buf, len as usize)?, Some(off))?.0)
 }
+
+/// preadv and pwritev (`io` pread64 or pwrite64): readv or writev at
+/// `off`, the file's own position not moved.
+pub fn at_offset(fd: u64, iov: u64, count: u64, mut off: u64, io: Io) -> Result<u64> {
+    vectored(iov, count, |base, len| io(fd, base, len, off).inspect(|n| off += n))
+}
+type Io = fn(u64, u64, u64, u64) -> Result<u64>;
 
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
@@ -488,6 +532,68 @@ pub fn truncate(path: u64, len: u64) -> Result<u64> {
         _ => Err(EINVAL),
     }
 }
+
+/// Copy between fds, as read + write, with no pipe needed at either end,
+/// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
+/// stands for that file's position and moves on. A file's position moves
+/// by what was written; a pipe's bytes are gone even if the write fails.
+pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
+    let (out, input) = (fd::get(out)?, fd::get(input)?);
+    if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
+        return Err(ESPIPE);
+    }
+    if !out.borrow().writable() {
+        return Err(EBADF);
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+    // No more than a pipe out has room for: what was read would be lost.
+    let room = out.borrow().room();
+    if room == 0 {
+        return Err(would_block(out.borrow().nonblock()));
+    }
+    let mut buf = [0u8; 4096];
+    let len = (count as usize).min(buf.len()).min(room);
+    let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
+    let pos = if in_off == 0 { at(&input) } else { mm::read_struct(in_off)? };
+    let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
+    let bytes = &buf[..n as usize];
+    let to = if out_off == 0 { at(&out) } else { mm::read_struct(out_off)? };
+    let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
+    let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
+    match out_off {
+        0 => drop(moved(&out, to + written)),
+        _ => mm::write_struct(out_off, &(to + written))?,
+    }
+    match in_off {
+        0 => drop(moved(&input, pos + written)),
+        _ => mm::write_struct(in_off, &(pos + written))?,
+    }
+    Ok(written)
+}
+
+/// Each buffer in turn, as Linux does: a short transfer ends the call (a
+/// socket takes what it can). An error once some bytes moved is the next
+/// call's, so that they don't move twice when a blocked call restarts; so
+/// a read that would block ends a readv that read some, as musl's stdio
+/// reads.
+fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
+    let mut total = 0;
+    for v in mm::iovecs(iov, count as usize, EINVAL)? {
+        let n = match io(v.iov_base as u64, v.iov_len) {
+            Err(_) if total > 0 => break,
+            r => r?,
+        };
+        total += n;
+        if n < v.iov_len {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+// ## Directory entries
 
 /// Positions 0 and 1 are "." and "..", then the entries in order.
 const DOTS: u64 = 2;
@@ -565,98 +671,64 @@ fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     rec[D_NAME..][..name.len()].copy_from_slice(name);
 }
 
-/// Copy between fds, as read + write, with no pipe needed at either end,
-/// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
-/// stands for that file's position and moves on. A file's position moves
-/// by what was written; a pipe's bytes are gone even if the write fails.
-pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
-    let (out, input) = (fd::get(out)?, fd::get(input)?);
-    if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
-        return Err(ESPIPE);
-    }
-    if !out.borrow().writable() {
-        return Err(EBADF);
-    }
-    if count == 0 {
-        return Ok(0);
-    }
-    // No more than a pipe out has room for: what was read would be lost.
-    let room = out.borrow().room();
-    if room == 0 {
-        return Err(would_block(out.borrow().nonblock()));
-    }
-    let mut buf = [0u8; 4096];
-    let len = (count as usize).min(buf.len()).min(room);
-    let at = |file: &OpenFileRef| file.borrow_mut().pos().map_or(0, |pos| *pos);
-    let pos = if in_off == 0 { at(&input) } else { mm::read_struct(in_off)? };
-    let n = input.borrow_mut().read_at(&mut buf[..len], Some(pos))?;
-    let bytes = &buf[..n as usize];
-    let to = if out_off == 0 { at(&out) } else { mm::read_struct(out_off)? };
-    let (written, to) = out.borrow_mut().write_at(bytes, Some(to))?;
-    let moved = |file: &OpenFileRef, at| file.borrow_mut().pos().map(|pos| *pos = at);
-    match out_off {
-        0 => drop(moved(&out, to + written)),
-        _ => mm::write_struct(out_off, &(to + written))?,
-    }
-    match in_off {
-        0 => drop(moved(&input, pos + written)),
-        _ => mm::write_struct(in_off, &(pos + written))?,
-    }
-    Ok(written)
+// ## Metadata
+
+pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
+    mm::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
+    Ok(0)
 }
 
-/// The file behind `fd`, for mmap, and whether `fd` may write it.
-pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
-    let f = fd::get(fd)?;
-    let f = f.borrow();
-    let inode = f.inode().ok_or(ENODEV)?;
-    match (&inode.borrow().body, f.flags & O_ACCMODE) {
-        (Body::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
-        (Body::File(_), _) => Err(EACCES),
-        _ => Err(ENODEV),
+pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
+    mm::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
+    Ok(0)
+}
+
+/// stat's information in statx's form (all it asks for, and no more).
+pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
+    let st = stat_found(&found_at_flags(dirfd, path, flags)?);
+    let time =
+        |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
+    let mut x: statx = unsafe { core::mem::zeroed() };
+    x.stx_mask = STATX_BASIC_STATS;
+    x.stx_blksize = st.st_blksize as u32;
+    x.stx_nlink = st.st_nlink as u32;
+    x.stx_uid = st.st_uid;
+    x.stx_gid = st.st_gid;
+    x.stx_mode = st.st_mode as u16;
+    x.stx_ino = st.st_ino;
+    x.stx_size = st.st_size as u64;
+    x.stx_blocks = st.st_blocks as u64;
+    x.stx_atime = time(st.st_atime, st.st_atime_nsec);
+    x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
+    x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
+    x.stx_dev_minor = st.st_dev as u32;
+    (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
+    mm::write_struct(buf, &x)?;
+    Ok(0)
+}
+
+/// File system statistics: a tmpfs-like answer, the same everywhere.
+pub fn statfs(buf: u64) -> Result<u64> {
+    let mut st: statfs = unsafe { core::mem::zeroed() };
+    st.f_type = TMPFS_MAGIC as _;
+    st.f_bsize = 4096;
+    st.f_frsize = 4096;
+    st.f_namelen = 255;
+    // 4 GiB in 4 KiB blocks, half of them free.
+    st.f_blocks = 1 << 20;
+    st.f_bfree = 1 << 19;
+    st.f_bavail = 1 << 19;
+    mm::write_struct(buf, &st)?;
+    Ok(0)
+}
+
+/// We run as root: only execute permission can be missing.
+pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
+    let m = fs::found_at(dirfd, mm::path(path)?, true)?.mode();
+    if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
+        return Err(EACCES);
     }
-}
-
-pub fn readv(fd: u64, iov: u64, count: u64) -> Result<u64> {
-    vectored(iov, count, |base, len| read(fd, base, len))
-}
-
-pub fn writev(fd: u64, iov: u64, count: u64) -> Result<u64> {
-    vectored(iov, count, |base, len| write(fd, base, len))
-}
-
-/// preadv and pwritev (`io` pread64 or pwrite64): readv or writev at
-/// `off`, the file's own position not moved.
-pub fn at_offset(fd: u64, iov: u64, count: u64, mut off: u64, io: Io) -> Result<u64> {
-    vectored(iov, count, |base, len| io(fd, base, len, off).inspect(|n| off += n))
-}
-type Io = fn(u64, u64, u64, u64) -> Result<u64>;
-
-/// Each buffer in turn, as Linux does: a short transfer ends the call (a
-/// socket takes what it can). An error once some bytes moved is the next
-/// call's, so that they don't move twice when a blocked call restarts; so
-/// a read that would block ends a readv that read some, as musl's stdio
-/// reads.
-fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -> Result<u64> {
-    let mut total = 0;
-    for v in mm::iovecs(iov, count as usize, EINVAL)? {
-        let n = match io(v.iov_base as u64, v.iov_len) {
-            Err(_) if total > 0 => break,
-            r => r?,
-        };
-        total += n;
-        if n < v.iov_len {
-            break;
-        }
-    }
-    Ok(total)
-}
-
-/// Walk a path argument to its last name, a symlink there not followed:
-/// what a call that changes the name takes (`fs::walk_to`). Lent, not
-/// moved out of the `Result`: moved, the walk's end is copied whole.
-fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
-    fs::walk_to(dirfd, mm::path(path)?).as_ref().map_err(|&e| e).and_then(last)
+    Ok(0)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
@@ -681,45 +753,6 @@ fn stat_found(found: &Found) -> stat {
             stat(found.ino(), &dinode.stat, dinode.off)
         }
     }
-}
-
-/// The file whose mode, ids, or time a call changes: the file at `path`
-/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path, as by its
-/// fd (`changeable_of`).
-fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
-    let flags = flags as u32;
-    let path = mm::path(path)?;
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return changeable_of(dirfd);
-    }
-    changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
-}
-
-/// `inode`, if its stat may change: an object's, walked to through
-/// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
-/// answer; not a pipe's, a socket's, or a terminal's: a known gap).
-fn changeable(inode: InodeRef) -> Result<InodeRef> {
-    if let Body::Object(_) = inode.borrow().body {
-        return Err(EOPNOTSUPP);
-    }
-    Ok(inode)
-}
-
-/// The file whose mode, ids, or time a call on `fd` changes. An object's
-/// mode, ids, and time change on Linux (a pipe's pipefs inode's, a
-/// socket's sockfs one's, a terminal's /dev/pts/N's), and aren't kept
-/// here: the call changes an inode made for it alone, logged (GNU `touch
-/// -` sets stdout's time). An eventfd's or an epoll's is EOPNOTSUPP, as
-/// Linux's anonymous inode.
-fn changeable_of(fd: u64) -> Result<InodeRef> {
-    let file = fd::file(fd)?;
-    if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
-        return Err(EOPNOTSUPP);
-    }
-    if file.borrow().inode().is_none() {
-        crate::missing!("an object's mode, ids, or time (not kept)");
-    }
-    Ok(as_inode(file))
 }
 
 /// What stat says of inode `ino`, a device's number `rdev`.
@@ -771,54 +804,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     st
 }
 
-pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    mm::write_struct(buf, &fd::get(fd)?.borrow().stat())?;
-    Ok(0)
-}
-
-pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
-    Ok(0)
-}
-
-/// stat's information in statx's form (all it asks for, and no more).
-pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat_found(&found_at_flags(dirfd, path, flags)?);
-    let time =
-        |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
-    let mut x: statx = unsafe { core::mem::zeroed() };
-    x.stx_mask = STATX_BASIC_STATS;
-    x.stx_blksize = st.st_blksize as u32;
-    x.stx_nlink = st.st_nlink as u32;
-    x.stx_uid = st.st_uid;
-    x.stx_gid = st.st_gid;
-    x.stx_mode = st.st_mode as u16;
-    x.stx_ino = st.st_ino;
-    x.stx_size = st.st_size as u64;
-    x.stx_blocks = st.st_blocks as u64;
-    x.stx_atime = time(st.st_atime, st.st_atime_nsec);
-    x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
-    x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
-    x.stx_dev_minor = st.st_dev as u32;
-    (x.stx_rdev_major, x.stx_rdev_minor) = (st.st_rdev as u32 >> 8, st.st_rdev as u32 & 0xff);
-    mm::write_struct(buf, &x)?;
-    Ok(0)
-}
-
-/// File system statistics: a tmpfs-like answer, the same everywhere.
-pub fn statfs(buf: u64) -> Result<u64> {
-    let mut st: statfs = unsafe { core::mem::zeroed() };
-    st.f_type = TMPFS_MAGIC as _;
-    st.f_bsize = 4096;
-    st.f_frsize = 4096;
-    st.f_namelen = 255;
-    // 4 GiB in 4 KiB blocks, half of them free.
-    st.f_blocks = 1 << 20;
-    st.f_bfree = 1 << 19;
-    st.f_bavail = 1 << 19;
-    mm::write_struct(buf, &st)?;
-    Ok(0)
-}
+// ## Names
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = mm::path(path)?;
@@ -830,18 +816,24 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// We run as root: only execute permission can be missing.
-pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let m = fs::found_at(dirfd, mm::path(path)?, true)?.mode();
-    if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
-        return Err(EACCES);
-    }
-    Ok(0)
-}
-
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
     walk(dirfd, path, |w| fs::create(w, mode, Body::Dir(fs::Dir::default())))?;
+    Ok(0)
+}
+
+/// A named pipe alone (valgrind's vgdb): no program makes anything else.
+pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
+    let mode = mode as u32;
+    // A FIFO, or an empty regular file (of type 0 too: Python's
+    // os.mknod(path) asks so).
+    let (ty, body) = match mode & S_IFMT {
+        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::fifo())),
+        0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
+        _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
+    };
+    let mode = ty | mode & 0o7777 & !files().umask;
+    walk(dirfd, path, |w| fs::create(w, mode, body))?;
     Ok(0)
 }
 
@@ -883,15 +875,6 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// ENOTDIR for a name to change that a trailing slash asks a directory of
-/// but names something else (a link to one too, not followed), as
-/// Linux's: `unlink("file/")` would remove the file. Asked only with a
-/// slash: is_dir reads an image file's dinode.
-fn no_dir(w: &Walk) -> Result<()> {
-    let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
-    if other { Err(ENOTDIR) } else { Ok(()) }
-}
-
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target.
 pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     if flags as u32 & !RENAME_NOREPLACE != 0 {
@@ -910,24 +893,38 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
     Ok(0)
 }
 
-pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&changeable_at(dirfd, path, flags)?, mode)
+/// Walk a path argument to its last name, a symlink there not followed:
+/// what a call that changes the name takes (`fs::walk_to`). Lent, not
+/// moved out of the `Result`: moved, the walk's end is copied whole.
+fn walk<T>(dirfd: u64, path: u64, last: impl FnOnce(&Walk) -> Result<T>) -> Result<T> {
+    fs::walk_to(dirfd, mm::path(path)?).as_ref().map_err(|&e| e).and_then(last)
 }
+
+/// ENOTDIR for a name to change that a trailing slash asks a directory of
+/// but names something else (a link to one too, not followed), as
+/// Linux's: `unlink("file/")` would remove the file. Asked only with a
+/// slash: is_dir reads an image file's dinode.
+fn no_dir(w: &Walk) -> Result<()> {
+    let other = w.found.as_ref().is_some_and(|f| !f.is_dir());
+    if other { Err(ENOTDIR) } else { Ok(()) }
+}
+
+// ## Changing metadata
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
     chmod(&changeable_of(fd)?, mode)
 }
 
-/// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
-/// ignores it).
-fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
-    let mut n = fs::change(inode);
-    let perm = n.perm();
-    if perm.mode & S_IFMT == S_IFLNK {
-        return Err(EOPNOTSUPP);
-    }
-    n.set_perm(Perm { mode: (perm.mode & S_IFMT) | (mode as u32 & 0o7777), ..perm });
-    Ok(0)
+pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
+    chmod(&changeable_at(dirfd, path, flags)?, mode)
+}
+
+pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
+    chown(&changeable_of(fd)?, uid, gid)
+}
+
+pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
+    chown(&changeable_at(dirfd, path, flags)?, uid, gid)
 }
 
 /// Sets a file's modification time (the only time kept; make and tar -x
@@ -974,12 +971,16 @@ pub fn utimes(path: u64, times: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&changeable_at(dirfd, path, flags)?, uid, gid)
-}
-
-pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&changeable_of(fd)?, uid, gid)
+/// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
+/// ignores it).
+fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
+    let mut n = fs::change(inode);
+    let perm = n.perm();
+    if perm.mode & S_IFMT == S_IFLNK {
+        return Err(EOPNOTSUPP);
+    }
+    n.set_perm(Perm { mode: (perm.mode & S_IFMT) | (mode as u32 & 0o7777), ..perm });
+    Ok(0)
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
@@ -995,17 +996,41 @@ fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A named pipe alone (valgrind's vgdb): no program makes anything else.
-pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let mode = mode as u32;
-    // A FIFO, or an empty regular file (of type 0 too: Python's
-    // os.mknod(path) asks so).
-    let (ty, body) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::fifo())),
-        0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
-        _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
-    };
-    let mode = ty | mode & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, body))?;
-    Ok(0)
+/// The file whose mode, ids, or time a call changes: the file at `path`
+/// from `dirfd`, or `dirfd`'s with AT_EMPTY_PATH and no path, as by its
+/// fd (`changeable_of`).
+fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
+    let flags = flags as u32;
+    let path = mm::path(path)?;
+    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        return changeable_of(dirfd);
+    }
+    changeable(path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)?)
+}
+
+/// `inode`, if its stat may change: an object's, walked to through
+/// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
+/// answer; not a pipe's, a socket's, or a terminal's: a known gap).
+fn changeable(inode: InodeRef) -> Result<InodeRef> {
+    if let Body::Object(_) = inode.borrow().body {
+        return Err(EOPNOTSUPP);
+    }
+    Ok(inode)
+}
+
+/// The file whose mode, ids, or time a call on `fd` changes. An object's
+/// mode, ids, and time change on Linux (a pipe's pipefs inode's, a
+/// socket's sockfs one's, a terminal's /dev/pts/N's), and aren't kept
+/// here: the call changes an inode made for it alone, logged (GNU `touch
+/// -` sets stdout's time). An eventfd's or an epoll's is EOPNOTSUPP, as
+/// Linux's anonymous inode.
+fn changeable_of(fd: u64) -> Result<InodeRef> {
+    let file = fd::file(fd)?;
+    if let Target::EventFd(_) | Target::Epoll(_) = file.borrow().target {
+        return Err(EOPNOTSUPP);
+    }
+    if file.borrow().inode().is_none() {
+        crate::missing!("an object's mode, ids, or time (not kept)");
+    }
+    Ok(as_inode(file))
 }
