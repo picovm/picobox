@@ -1,5 +1,6 @@
 #!/bin/sh
 # Install what's missing to build and test (Ubuntu host with KVM).
+# the benchmark setup: also what the benchmark needs 
 set -e
 
 missing=
@@ -25,5 +26,18 @@ aarch64) rustup target add aarch64-unknown-none-softfloat aarch64-unknown-none ;
 esac
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm  # until the next reboot
-# Let us count the guest's instructions with perf (the benchmark does).
+
+[ "$1" = bench ] || exit 0
+# perf may count the guest's instructions (until the next reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
+# gVisor, pinned, in ~/.local.
+if [ ! -x "$HOME/.local/bin/runsc" ]; then
+	url=https://storage.googleapis.com/gvisor/releases/release/20261012/$(uname -m)/gvisor.tar.bz2
+	tmp=$(mktemp -d)
+	curl -sSfo "$tmp/gvisor.tar.bz2" "$url"
+	echo "$(curl -sSf "$url.sha512" | cut -d' ' -f1)  $tmp/gvisor.tar.bz2" | sha512sum -c --quiet
+	mkdir -p "$HOME/.local/lib/gvisor" "$HOME/.local/bin"
+	tar -xjf "$tmp/gvisor.tar.bz2" -C "$HOME/.local/lib/gvisor"
+	ln -sf "$HOME/.local/lib/gvisor/runsc" "$HOME/.local/bin/runsc"
+	rm -rf "$tmp"
+fi
