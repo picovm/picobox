@@ -26,9 +26,10 @@ use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
 /// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
 /// (or room), which no change of what it is ready for shows.
 static CHANNELS: Global<BTreeMap<u32, u64>> = Global::new(BTreeMap::new());
-/// A gone channel's last edge (a branch's copy's: its reset), its only one
-/// though the VMM, which doesn't know the channel, answers every WAIT's
-/// EDGE for it.
+/// `CHANNELS`' mark for a channel the VMM no longer knows (a branch's copy
+/// of one), set at its reset's EDGE. The VMM answers EDGE for it at every
+/// WAIT after; each sets this same mark again, so `edges` doesn't move and
+/// an EPOLLET entry sees the reset once. `wait` leaves such a channel out.
 const GONE: u64 = u64::MAX;
 
 /// The host channels the last WAIT listed (the current poll's, for
@@ -303,8 +304,11 @@ fn wait_for(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> u64 {
     }
     asked.sort_unstable();
     asked.dedup_by(|(id, events), (kept, all)| {
-        *all |= if id == kept { *events } else { 0 };
-        id == kept
+        let duplicate = id == kept;
+        if duplicate {
+            *all |= *events;
+        }
+        duplicate
     });
     answers.extend(vmm::wait(timeout, asked));
     let mut ready = 0;
