@@ -3,10 +3,13 @@
 //! layers converted from them (each layer once, whatever images share it),
 //! with each image's metadata, which merges its layers' changesets, made from
 //! them alone (no blob read). A pull or load converts a layer as it reads
-//! it and keeps its blob only if the converter refuses it, so a
-//! `CHANGESET` bump means pulling (or loading) each image again; a blob
-//! still here (one stored before the converter, until `pbox gc --blobs`) converts
-//! again from it. A `META` bump needs no blob.
+//! it, and a build or `pbox image` once its tar is written (`store_tar`),
+//! and keeps its blob only if the converter refuses it, so a
+//! `CHANGESET` bump means pulling (or loading) each image again, a
+//! build's RUN layer made again from its journal (a COPY's from the
+//! context, a `pbox image` one gone); a blob still here (one
+//! stored before the converter, until `pbox gc --blobs`) converts again from it. A
+//! `META` bump needs no blob.
 //!
 //! ```text
 //! oci/
@@ -211,7 +214,7 @@ fn layer(data: &Path, descriptor: &Value) -> Result<Layer, Box<dyn Error>> {
     let hex = sha256_hex(digest(descriptor)?)?;
     let path = converted(data, hex);
     if !path.exists() {
-        let gone = || format!("layer {hex} gone: pull the image again (or load its build)");
+        let gone = || format!("layer {hex} gone: pull the image again (or load or build it)");
         let lock = if_there(File::open(blob(data, hex)))?.ok_or_else(gone)?;
         lock.lock()?;
         // Converted by another while this one waited; or not, and its blob

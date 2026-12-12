@@ -30,12 +30,21 @@ in a manifest that may come after it (`docker save` writes the blobs
 first), so a blob is taken for a layer by its look, gzip or a tar's
 `ustar`; one of another look (a pre-POSIX tar; a zstd layer, which
 fails at its first run as before) is kept as a blob and converted at
-its first run, as its media type says. The blob
+its first run, as its media type says. A pulled or loaded blob
 is written aside as it is read and removed once the layer is converted,
-so it seldom reaches the disk (writeback is cancelled). So a `CHANGESET`
+so it seldom reaches the disk (writeback is cancelled). A layer `pbox
+image` or `pbox build` makes (below) follows the same rule: its tar is
+written aside whole, hashed, converted (`oci::store_tar`), and removed,
+kept as the blob only if the converter refuses it, for the next
+conversion (the build's next step, or the image's first run) to fail on
+(one form of a layer in the store; a built layer was kept as both,
+3.40 GiB of tars for Polyglot's 213 builds). So a `CHANGESET`
 bump means pulling, or for an image built here loading, every image
 again (2026-11-17: keep the blob only when a layer can't be
-converted, and a format change means re-pulling); a layer whose blob a
+converted, and a format change means re-pulling); a built layer is
+rebuilt by replaying its step's journal (`pbox build`'s cache, whose
+entry finds its layer gone; a COPY's is made again from the context), and
+a `pbox image` of an environment is gone; a layer whose blob a
 store still holds from before (25.4 GB of the user's on 2026-11-17)
 converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
 for a pull, if either is (`oci::here`): a pull fetches only what neither
@@ -43,7 +52,7 @@ has. A run of an image a layer of which has neither fails, saying to
 pull it again. Each cached format has a version (`store.rs`):
 `CHANGESET`, what conversion writes (blocks and changeset), a bump of
 which converts again every layer whose blob is here and needs every
-other pulled or loaded again; and `META`, what the
+other pulled, loaded, or built again; and `META`, what the
 merge writes, a bump of which only merges the changesets again, reading
 no blob: the kernel's format (`meta.rs`) is the metadata's alone, so a change
 to its records costs a merge, under half a second an image, not a
@@ -235,11 +244,12 @@ number), copied from the image's metadata and blocks, a directory with all
 the image has under it; then what `dump --changed /` wrote; then OCI's
 `.wh.<name>` whiteouts for the image's names gone from each changed
 directory (a directory deleted and made again, its old names too). The
-tar is a blob of the store's like a pulled layer's, by its digest (the
-same changes twice are one layer), `application/vnd.oci.image.layer.v1.tar`
-in a manifest of the base's layers and it, its config the base's with
-the layer's digest appended to `rootfs.diff_ids`; it is converted, and
-the image's metadata made, before the name is written, as a pull's. A
+tar is named by its digest like a pulled layer (the same changes twice
+are one layer), `application/vnd.oci.image.layer.v1.tar` in a manifest
+of the base's layers and it, its config the base's with the layer's
+digest appended to `rootfs.diff_ids`; it is converted as it is stored,
+the tar then removed (above), and the image's metadata made before the
+name is written, as a pull's. A
 renamed image file that had other names in the image is a file of its
 own in the new image (a layer's hard link can't reach a lower layer's
 file: a known gap).
@@ -300,7 +310,7 @@ step's layer before the step names it, and a pull or load its
 blobs before naming the manifest, so an eviction beside them (Harbor's
 `--evict-each` beside Polyglot's `--pbox-build`, 2026-11-17) took a
 layer a build then missed ("a blob of its image is gone"). Every file
-is written aside and renamed, so its mtime is its last write; a blob
+is written aside and renamed, so its mtime is its last write; a layer
 stored again (the same layer, a rebuild) is written again, so young
 (what can still go under a build: a known gap). What a name reached until this
 gc (an image `gc <image>` forgets) goes at once, however young, so an

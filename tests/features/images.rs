@@ -651,6 +651,23 @@ fn a_dockerfile_builds_and_replays() {
     let first = pbox(&["build", "-t", &image, context]);
     // Its RUNs made again from their journals: the same layers.
     pbox(&["build", "--replay", first.trim()]);
+    // Each layer the build made kept once, converted, with no tar blob
+    // beside it; the image runs from those alone.
+    let data = picobox_host::store::data_dir();
+    let layers = |hex: &str| -> Vec<String> {
+        let manifest = fs::read(picobox_host::oci::blob(&data, hex)).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        let layers = manifest["layers"].as_array().unwrap().iter();
+        layers.map(|l| l["digest"].as_str().unwrap()[7..].to_owned()).collect()
+    };
+    let base = picobox_host::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
+    let base = layers(&base);
+    let made = layers(first.trim().strip_prefix("sha256:").unwrap());
+    assert_eq!(made.len(), base.len() + 6, "three COPYs' layers and three RUNs'");
+    for hex in &made[base.len()..] {
+        assert!(picobox_host::store::converted(&data, hex).exists(), "{hex}: not converted");
+        assert!(!picobox_host::oci::blob(&data, hex).exists(), "{hex}: its tar kept as a blob");
+    }
     let ran = Command::new(env!("CARGO_BIN_FILE_PICOBOX_CLI_pbox")).args(["run", &image]).output();
     let ran = ran.unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);
@@ -659,7 +676,6 @@ fn a_dockerfile_builds_and_replays() {
     assert_eq!(out, format!("hello 1 two words\n{hi}\n/app\n$HOME\ndeep\n{hi}\n{mtime}\n"));
     assert!(String::from_utf8_lossy(&ran.stderr).contains("/etc/group: No such file"));
     drop(owned);
-    let data = picobox_host::store::data_dir();
     let kept = data.join("builds").join(first.trim().strip_prefix("sha256:").unwrap());
     assert!(kept.join("from").is_file() && kept.join("9.journal").is_file(), "the build's record");
     fs::remove_dir_all(kept).unwrap();
@@ -735,13 +751,10 @@ fn builds_share_their_steps() {
     // The shared RUN's layer gone (this test's alone), then built again.
     let gone = &a[shared - 1];
     let converted = picobox_host::store::converted(&data, gone);
-    for file in [
-        picobox_host::oci::blob(&data, gone),
-        picobox_host::store::changeset(&converted),
-        converted,
-    ] {
+    for file in [picobox_host::store::changeset(&converted), converted] {
         fs::remove_file(file).unwrap();
     }
+    assert!(!picobox_host::oci::blob(&data, gone).exists(), "a tar blob kept");
     let (again, cached, err) = build(&b_args);
     assert_eq!(cached, 3, "the COPY, its file new but the same, and both RUNs: {err}");
     assert!(err.contains("made again from its journal"), "{err}");

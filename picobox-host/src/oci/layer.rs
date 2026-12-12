@@ -344,8 +344,11 @@ pub fn changes(
     store_tar(data, |out| layer(&image, dump, listing, out))
 }
 
-/// A layer's blob, the plain tar `write` writes, stored by its digest, so
-/// the same layer stored twice is one: its hex and size.
+/// A layer, the plain tar `write` writes, stored by its digest, so the
+/// same layer stored twice is one: its hex and size, the tar's. It is kept
+/// converted, its tar removed once read (the rule for a pulled or loaded
+/// layer); a tar the converter refuses is kept as the blob, to fail at the
+/// next conversion (a build's next step, or the image's first run).
 pub(crate) fn store_tar(
     data: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Box<dyn Error>>,
@@ -366,7 +369,17 @@ pub(crate) fn store_tar(
             return Err(e);
         }
     };
-    fs::rename(&aside, blob(data, &hex))?;
+    let converted =
+        store::convert(&store::converted(data, &hex), |f| super::import::layer(&aside, TAR, f));
+    match converted {
+        // Not checked: a gc may have taken the tar, young no more, as it
+        // was converted (`store::GRACE`); the layer is whole all the same.
+        Ok(()) => drop(fs::remove_file(&aside)),
+        Err(refused) => {
+            eprintln!("pbox: a layer kept as a tar, to convert at its first run: {refused}");
+            fs::rename(&aside, blob(data, &hex))?;
+        }
+    }
     Ok((hex, size))
 }
 
@@ -389,7 +402,7 @@ impl Manifest {
         Ok(Manifest { manifest, config })
     }
 
-    /// One layer more, a plain tar's blob as `store_tar` gives it (its hex
+    /// One layer more, a plain tar as `store_tar` gives it (its hex
     /// and size), its digest added to the config's `diff_ids` too.
     pub fn push(&mut self, (hex, size): (String, u64)) -> Result<(), Box<dyn Error>> {
         let digest = format!("sha256:{hex}");

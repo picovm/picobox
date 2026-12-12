@@ -235,9 +235,9 @@ impl Building<'_> {
         Ok((hex, layers))
     }
 
-    /// The image with `layer` more, its manifest and config stored and named
-    /// `localhost/pbox-build/<build>` (its layers not converted yet), so that
-    /// a `pbox gc` at once keeps them.
+    /// The image with `layer` more (converted as `oci::store_tar` stored
+    /// it), its manifest and config stored and named
+    /// `localhost/pbox-build/<build>`, so that a `pbox gc` at once keeps them.
     fn push(&mut self, layer: (String, u64)) -> Result<(), Box<dyn Error>> {
         self.image.push(layer)?;
         let hex = self.image.put(self.data)?;
