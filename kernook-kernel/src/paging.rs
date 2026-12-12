@@ -19,7 +19,7 @@ const DIRTY: u64 = 1 << 6;
 /// The frame or table an entry points to.
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
-const PAGE_SHIFT: u32 = 12;
+const PAGE_SHIFT: u32 = PAGE_SIZE.ilog2();
 /// Each level's index is 9 bits of the address.
 const LEVEL_BITS: u32 = ENTRIES.ilog2();
 /// The top level, the PML4's; level 0 maps pages.
@@ -185,7 +185,7 @@ fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
 /// top level every new address space copies.
 pub fn map_kernel(addr: u64, count: u64, frame: &mut dyn FnMut() -> u64) {
     let mut entry = entry_cursor(BOOT_PAGE_TABLES.0);
-    for page in (addr..).step_by(1 << PAGE_SHIFT).take(count as usize) {
+    for page in (addr..).step_by(PAGE_SIZE as usize).take(count as usize) {
         *entry(page) = frame() | PRESENT | WRITABLE | GLOBAL;
     }
 }
