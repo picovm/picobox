@@ -233,7 +233,8 @@ it). `picobox_host::env::list` (`pbox ps`, `picobox.list()`) reads them from
 VmRSS read as `memory` (guest RAM touched, what copies share counted
 in each); one whose socket isn't bound yet, its server starting, is
 listed too. Any other is removed with its socket, as a refused
-request's are, and `pbox run -d --name` frees a gone one's name so.
+request's are, and so is a socket with no record (`sweep`); `pbox run
+-d --name` frees a gone one's name so.
 Listing must not touch a guest's journal, which is why there is no
 status request on the API socket, and the listing never connects
 to one: a connect wakes a waiting guest and writes to its journal

@@ -113,26 +113,31 @@ pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
 }
 
 /// The environments and snapshots in the data directory `data`, by their
-/// records (`run/<name>.json`), those whose servers are there (`listed`): a
-/// record whose server has gone is removed with its socket, as `ask`
-/// removes a refused socket.
+/// records (`run/<name>.json`), those whose servers are there (`listed`),
+/// once the files of those that have gone are removed (`sweep`).
 pub fn list(data: &Path) -> io::Result<Vec<Listing>> {
-    let run = data.join("run");
+    sweep(data)?;
+    let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
+        return Ok(Vec::new());
+    };
     let mut all = Vec::new();
-    if !run.exists() {
-        return Ok(all);
-    }
-    for entry in fs::read_dir(run)? {
+    for entry in entries {
         let path = entry?.path();
-        if path.extension() != Some("json".as_ref()) {
-            continue;
-        }
-        match listed(&path) {
-            Some(status) => all.push(status),
-            None => _ = remove_with_record(&socket_of(&path)),
+        if path.extension() == Some("json".as_ref())
+            && let Some(status) = listed(&path)
+        {
+            all.push(status);
         }
     }
     Ok(all)
+}
+
+/// Remove what `gone` finds: a killed server can't remove its own files.
+pub(super) fn sweep(data: &Path) -> io::Result<()> {
+    for path in gone(data)? {
+        let _ = fs::remove_file(path); // another sweep's already
+    }
+    Ok(())
 }
 
 /// The records in the data directory `data` whose servers have gone
@@ -179,13 +184,6 @@ fn pid_start(pid: u32) -> Option<u64> {
     // spaces) in parentheses.
     let (_, fields) = stat.rsplit_once(") ")?;
     fields.split(' ').nth(22 - 3)?.parse().ok()
-}
-
-/// The API socket beside the record `path`: `<name>.snap` if it is
-/// there (a snapshot's), else `<name>.sock`.
-fn socket_of(path: &Path) -> PathBuf {
-    let snap = path.with_extension("snap");
-    if snap.exists() { snap } else { path.with_extension("sock") }
 }
 
 /// Process `pid`'s resident memory (its VmRSS), in bytes; None if there
