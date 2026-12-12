@@ -61,10 +61,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
         let events = u16::from_le_bytes(p[4..6].try_into().unwrap()) as u32;
         let revents = match fd {
             ..0 => 0,
-            _ => match fd::file(fd as u64) {
-                Ok(f) => events & ready(&f.borrow()),
-                Err(_) => POLLNVAL,
-            },
+            _ => fd::file(fd as u64).map_or(POLLNVAL, |f| events & ready(&f.borrow())),
         };
         p[6..].copy_from_slice(&(revents as u16).to_le_bytes());
         if revents != 0 {
@@ -169,9 +166,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
         if n == max as usize {
             break;
         }
-        let Some(f) = interest.file.upgrade() else {
-            continue; // closed
-        };
+        let Some(f) = interest.file.upgrade() else { continue }; // closed
         let now = ready(&f.borrow()) & (interest.events | EPOLLERR | EPOLLHUP);
         let fresh = proc::events() != interest.seen;
         let edge = interest.events & EPOLLET != 0;

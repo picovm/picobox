@@ -429,8 +429,7 @@ pub fn clone(
     ctid: u64,
     tls: u64,
 ) -> Result<u64> {
-    let flags = flags as u32;
-    let thread = flags & CLONE_THREAD != 0;
+    let has = |flag: u32| flags as u32 & flag != 0;
     let procs = PROCS.get();
     let tid = procs.next_tid;
     procs.next_tid += 1;
@@ -441,31 +440,27 @@ pub fn clone(
     }
     let mut cpu = Cpu::default();
     cpu.save();
-    if flags & CLONE_SETTLS != 0 {
+    if has(CLONE_SETTLS) {
         cpu.fs_base = tls;
     }
     let me = cur();
-    let files = if flags & CLONE_FILES != 0 { me.files.clone().unwrap() } else { fd::fork() };
-    let mut t = if thread {
-        Thread::new(tid, me.pid, me.ppid, files, child, cpu)
-    } else {
-        Thread::new(tid, tid, me.pid, files, child, cpu)
-    };
-    t.mm = Some(if flags & CLONE_VM != 0 { me.mm.clone().unwrap() } else { mm::fork() });
-    if flags & CLONE_CHILD_CLEARTID != 0 {
-        t.clear_tid = ctid;
-    }
+    let files = if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() };
+    let (pid, ppid) = if has(CLONE_THREAD) { (me.pid, me.ppid) } else { (tid, me.pid) };
+    let mut t = Thread::new(tid, pid, ppid, files, child, cpu);
+    t.mm = Some(if has(CLONE_VM) { me.mm.clone().unwrap() } else { mm::fork() });
+    t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
+    t.set_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
     t.ids = me.ids.clone();
     t.sigmask = me.sigmask;
-    t.actions =
-        if thread { me.actions.clone() } else { Rc::new(RefCell::new(*me.actions.borrow())) };
-    if flags & CLONE_PARENT_SETTID != 0 {
+    t.actions = if has(CLONE_THREAD) {
+        me.actions.clone()
+    } else {
+        Rc::new(RefCell::new(*me.actions.borrow()))
+    };
+    if has(CLONE_PARENT_SETTID) {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
-    if flags & CLONE_CHILD_SETTID != 0 {
-        t.set_tid = ctid;
-    }
-    if flags & CLONE_VFORK != 0 {
+    if has(CLONE_VFORK) {
         me.vfork_child = Some(tid);
     }
     procs.list.push(t);
@@ -488,14 +483,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     // The process's other threads end (it keeps its pid), letting go of
     // the old space, now that the new one is active.
     let (me, pid) = (cur().tid, cur().pid);
-    let mut gone = Vec::new();
-    for t in PROCS.get().list.iter_mut() {
-        if t.pid == pid && t.tid != me {
-            t.exited = true;
-            gone.push((t.mm.take(), t.files.take()));
-        }
-    }
-    drop(gone); // out of the loop: dropping files may call event()
+    end_threads(|t| t.pid == pid && t.tid != me);
     fd::unshare();
     fd::close_on_exec();
     let t = cur();
@@ -549,6 +537,17 @@ pub fn exit_group(code: u64) -> Result<u64> {
     end_process((code as u32 & 0xff) << 8)
 }
 
+/// The threads `which` picks end, letting go of their memory and files,
+/// dropped after the loop over them (dropping files may call event()).
+fn end_threads(which: impl Fn(&Thread) -> bool) {
+    let mut gone = Vec::new();
+    for t in PROCS.get().list.iter_mut().filter(|t| which(t)) {
+        t.exited = true;
+        gone.push((t.mm.take(), t.files.take()));
+    }
+    drop(gone);
+}
+
 /// The current process ends, all its threads, with wait `status`: an exit
 /// code, or the signal that killed it. When pid 1 ends, the VM does (128 + the signal,
 /// as a shell reports it).
@@ -563,14 +562,7 @@ fn end_process(status: u32) -> Result<u64> {
     // Its memory and files go now, the zombie's too, once off its page
     // tables, and out of the loop: dropping files may call event().
     crate::arch::activate(worldline_abi::PAGE_TABLES);
-    let gone: Vec<_> = (PROCS.get().list.iter_mut())
-        .filter(|t| t.pid == pid)
-        .map(|t| {
-            t.exited = true;
-            (t.mm.take(), t.files.take())
-        })
-        .collect();
-    drop(gone);
+    end_threads(|t| t.pid == pid);
     release_vfork_parent();
     let parent = cur().ppid;
     for t in &mut PROCS.get().list {

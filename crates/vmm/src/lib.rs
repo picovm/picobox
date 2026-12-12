@@ -239,14 +239,10 @@ impl<'a> Vm<'a> {
                         STDERR => host.stderr(&buf[..len])?,
                         LOG => host.log(&buf[..len])?,
                         NET => {
-                            let request = buf[..len].to_vec();
+                            let request = buf[..len].to_vec(); // the answer goes in buf
                             host.net(&request, buf)?;
                         }
-                        RELEASE => {
-                            let (frames, _) = buf[..len].as_chunks::<8>();
-                            let frames = frames.iter().map(|f| u64::from_le_bytes(*f)).collect();
-                            release(&self.ram, frames);
-                        }
+                        RELEASE => release(buf[..len].to_vec(), &self.ram),
                         STDIN => {
                             if !self.read(host, len)? {
                                 return Ok(Exit::Paused);
@@ -291,8 +287,9 @@ impl<'a> Vm<'a> {
 /// lazily: the host takes them when it is short of memory, and until then
 /// the guest's next use costs no fault-in. What they read after is the old
 /// data or zeros, so the guest zeroes a frame it reuses.
-fn release(ram: &Mmap, mut frames: Vec<u64>) {
-    frames.retain(|&f| f % 4096 == 0 && f < ram.len as u64);
+fn release(frames: Vec<u8>, ram: &Mmap) {
+    let frames = frames.as_chunks::<8>().0.iter().map(|f| u64::from_le_bytes(*f));
+    let mut frames: Vec<u64> = frames.filter(|&f| f % 4096 == 0 && f < ram.len as u64).collect();
     frames.sort_unstable();
     let mut runs = frames.chunk_by(|a, b| b - a == 4096);
     for run in &mut runs {

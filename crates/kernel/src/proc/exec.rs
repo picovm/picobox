@@ -65,13 +65,8 @@ pub fn exec(
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries.
-    let (entry, interp_base) = match interp {
-        Some(interp) => {
-            let ld = load_elf(&interp, |span| mm::find_gap(span).unwrap());
-            (ld.entry, ld.base)
-        }
-        None => (program.entry, 0),
-    };
+    let ld = interp.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
+    let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
     crate::mm::set_exe(exe_path(found));
@@ -200,12 +195,8 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let elf = bytes(node);
     let header = header(elf);
     let loads = || program_headers(elf).filter(|ph| ph.p_type == PT_LOAD);
-    let page_range = |ph: elf64_phdr| {
-        let start = ph.p_vaddr;
-        (start & !(frame::PAGE - 1), (start + ph.p_memsz).next_multiple_of(frame::PAGE))
-    };
-    let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
-    let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
+    let lo = loads().map(|ph| ph.p_vaddr).min().unwrap() & !(frame::PAGE - 1);
+    let hi = loads().map(|ph| ph.p_vaddr + ph.p_memsz).max().unwrap().next_multiple_of(frame::PAGE);
     let base = match header.e_type as u32 {
         ET_EXEC => 0,
         ET_DYN => dyn_base(hi - lo) - lo,
@@ -220,16 +211,13 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         let addr = base + ph.p_vaddr;
         let (offset, filesz, memsz) = (ph.p_offset, ph.p_filesz, ph.p_memsz);
         let start = addr & !(frame::PAGE - 1);
-        let file_end = (addr + filesz).next_multiple_of(frame::PAGE);
-        let end = (addr + memsz).next_multiple_of(frame::PAGE);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
-        let file_end = if filesz > 0 {
-            let file = (node.clone(), offset - (addr - start));
-            mm::map_fixed(start, file_end, prot, Some(file));
-            file_end
-        } else {
-            start
-        };
+        let file_end =
+            if filesz > 0 { (addr + filesz).next_multiple_of(frame::PAGE) } else { start };
+        let end = (addr + memsz).next_multiple_of(frame::PAGE);
+        if file_end > start {
+            mm::map_fixed(start, file_end, prot, Some((node.clone(), offset - (addr - start))));
+        }
         if end > file_end {
             mm::map_fixed(file_end, end, prot, None);
         }
@@ -244,10 +232,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     // segment that maps the file from offset 0 has them at e_phoff.
     let phdr = match program_headers(elf).find(|ph| ph.p_type == PT_PHDR) {
         Some(ph) => ph.p_vaddr,
-        None => {
-            let first = loads().find(|ph| ph.p_offset == 0).expect("headers not loaded");
-            first.p_vaddr + header.e_phoff
-        }
+        None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + header.e_phoff,
     };
     Loaded {
         base,

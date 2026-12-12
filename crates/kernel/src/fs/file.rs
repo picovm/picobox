@@ -39,10 +39,7 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
 }
 
 fn start(dirfd: u64) -> Result<NodeRef> {
-    match dirfd as i32 {
-        AT_FDCWD => Ok(cwd()),
-        _ => Ok(file(dirfd)?.borrow().node.clone()),
-    }
+    if dirfd as i32 == AT_FDCWD { Ok(cwd()) } else { Ok(file(dirfd)?.borrow().node.clone()) }
 }
 
 fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, &'static [u8])> {
@@ -172,6 +169,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     if f.flags & O_ACCMODE == O_RDONLY {
         return Err(EBADF);
     }
+    let nonblock = f.flags & O_NONBLOCK != 0;
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
         Kind::File(d) => {
@@ -185,7 +183,6 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             f.pos = (pos + bytes.len()) as u64;
         }
         Kind::Pipe(stream) => {
-            let nonblock = f.flags & O_NONBLOCK != 0;
             let n =
                 stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
             return crate::proc::sigpipe(n.map(|n| n as u64));
@@ -198,12 +195,7 @@ fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Dev(Dev::Stdout) => out(STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => out(STDERR, bytes),
         Kind::Inet(s) => {
-            return crate::proc::sigpipe(crate::net::send(
-                s,
-                bytes,
-                &[],
-                f.flags & O_NONBLOCK != 0,
-            ));
+            return crate::proc::sigpipe(crate::net::send(s, bytes, &[], nonblock));
         }
         _ => {}
     }
@@ -263,11 +255,8 @@ fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     let st = fs::stat(&stat_node(dirfd, path, flags)?);
-    let time = |secs: u64, nsec: u64| statx_timestamp {
-        tv_sec: secs as i64,
-        tv_nsec: nsec as u32,
-        __reserved: 0,
-    };
+    let time =
+        |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     let mut x: statx = unsafe { core::mem::zeroed() };
     x.stx_mask = STATX_BASIC_STATS;
     x.stx_blksize = st.st_blksize as u32;
@@ -278,9 +267,9 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ino = st.st_ino;
     x.stx_size = st.st_size as u64;
     x.stx_blocks = st.st_blocks as u64;
-    x.stx_atime = time(st.st_atime as u64, st.st_atime_nsec as u64);
-    x.stx_ctime = time(st.st_ctime as u64, st.st_ctime_nsec as u64);
-    x.stx_mtime = time(st.st_mtime as u64, st.st_mtime_nsec as u64);
+    x.stx_atime = time(st.st_atime, st.st_atime_nsec);
+    x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
+    x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
     write_struct(buf, &x)
 }
@@ -298,8 +287,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let f = file(fd)?;
     let mut f = f.borrow_mut();
     let dir = f.node.clone();
-    let parent = fs::parent(&dir);
-    let dir_ino = dir.borrow().ino; // before `entries` borrows it
+    // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
+    // `entries` borrows the directory (the root is its own parent).
+    let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
     let entries = fs::entries(&dir)?;
     let from = match &f.cursor {
         Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
@@ -313,20 +303,13 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let out = user_bytes_mut(buf, len as usize);
     let mut used = 0;
     loop {
-        let (node, name): (&NodeRef, &[u8]) = match f.pos {
-            0 => (&dir, b"."),
-            1 => (&parent, b".."),
+        let (ino, mode, name): (u64, u32, &[u8]) = match f.pos {
+            0 => (dir_ino, S_IFDIR, b"."),
+            1 => (parent_ino, S_IFDIR, b".."),
             _ => match rest.next() {
-                Some((name, node)) => (node, name),
+                Some((name, node)) => (node.borrow().ino, node.borrow().mode, name),
                 None => break,
             },
-        };
-        // Not 0 for ".": glibc's readdir skips those, as deleted.
-        let (ino, mode) = if Rc::ptr_eq(node, &dir) {
-            (dir_ino, S_IFDIR)
-        } else {
-            let n = node.borrow();
-            (n.ino, n.mode)
         };
         // The name ends in a NUL, and records are padded to 8 bytes.
         let reclen = (NAME + name.len() + 1).next_multiple_of(8);

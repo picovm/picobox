@@ -95,17 +95,13 @@ pub struct Stream {
 impl Stream {
     /// Read into `out`; None if nothing is there yet but may come.
     pub fn read(&self, out: &mut [u8]) -> Option<usize> {
-        let Some(pipe) = &self.rx else {
-            return Some(0);
-        };
+        let Some(pipe) = &self.rx else { return Some(0) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
             return if pipe.writers > 0 { None } else { Some(0) };
         }
         let n = pipe.buf.len().min(out.len());
-        for (o, b) in out.iter_mut().zip(pipe.buf.drain(..n)) {
-            *o = b;
-        }
+        out.iter_mut().zip(pipe.buf.drain(..n)).for_each(|(o, b)| *o = b);
         crate::proc::event(); // room for a writer
         Some(n)
     }
@@ -322,9 +318,7 @@ pub fn is_dir(node: &NodeRef) -> bool {
 /// A directory's entries, read from the image on first use.
 pub fn entries(dir: &NodeRef) -> Result<RefMut<'_, BTreeMap<Vec<u8>, NodeRef>>> {
     let mut node = dir.borrow_mut();
-    let Kind::Dir { entries, unread } = &mut node.kind else {
-        return Err(ENOTDIR);
-    };
+    let Kind::Dir { entries, unread } = &mut node.kind else { return Err(ENOTDIR) };
     if let Some(index) = unread.take() {
         let img = image();
         for e in img.children(&img.entry(index)) {
