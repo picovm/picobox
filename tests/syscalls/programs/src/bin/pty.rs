@@ -10,8 +10,9 @@
 //! terminal closed the master reads EIO, and with the master closed
 //! the terminal reads end-of-file and writes EIO; what isn't a terminal is
 //! ENOTTY; in packet mode (TIOCPKT) a master's read starts with a status
-//! byte. A master polls readable once there is something to read, and
-//! reads what the terminal wrote before it closed, then EIO. (Only what ours and Linux's do alike: ours have no canonical
+//! byte. A master polls readable once there is something to read, and a write of
+//! its own without echo is no EPOLLET edge for it; it reads what the
+//! terminal wrote before it closed, then EIO. (Only what ours and Linux's do alike: ours have no canonical
 //! mode, a known difference from Linux.)
 
 #![no_std]
@@ -22,7 +23,7 @@ use guest::ioctl::{
     TCGETS, TCSETS, TIOCGPTN, TIOCGWINSZ, TIOCPKT, TIOCSCTTY, TIOCSPTLCK, TIOCSWINSZ,
 };
 use guest::linux::*;
-use guest::{println, syscall3, syscall6};
+use guest::{println, syscall3, syscall4, syscall6};
 
 guest::entry!(main);
 
@@ -97,6 +98,21 @@ fn main() -> u64 {
     ioctl(term, TCSETS, &raw const tio as u64);
     guest::write(master, b"ab");
     println!("without echo: {:?}", read_n(term, &mut buf, 2));
+    // The master's own write, without echo, gives it nothing to read, so
+    // no edge (EPOLLET); the terminal's write does. The terminal's byte is
+    // left unread till then, so the master is readable: an edge would show.
+    let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    let mut event = [0u8; 12];
+    event[..4].copy_from_slice(&(EPOLLIN | EPOLLET).to_le_bytes());
+    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, master, event.as_ptr() as u64);
+    let mut edges = |ms| syscall4(__NR_epoll_pwait, ep, event.as_mut_ptr() as u64, 1, ms);
+    guest::write(term, b"t");
+    let theirs = edges(1000);
+    guest::write(master, b"m");
+    let ours = edges(100);
+    println!("edges: the terminal's write {theirs}, the master's own {ours}");
+    read_n(master, &mut buf, 1);
+    read_n(term, &mut buf, 1);
     // VINTR 0 is disabled: a NUL typed is a NUL read, not ^C (tmux, which
     // Terminus 2 drives, sets c_cc entries so).
     tio.c_cc[VINTR as usize] = 0;

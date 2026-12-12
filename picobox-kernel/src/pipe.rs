@@ -443,14 +443,3 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     sched::wake(pipe.read_side());
     Ok(n)
 }
-
-/// Bytes put in by the kernel, up to `CAPACITY`: a terminal's echo, the
-/// rest dropped, as Linux drops echo with no room (a master nobody reads
-/// filled the VM's memory once).
-pub fn put(pipe: &PipeRef, bytes: &[u8]) {
-    let mut p = pipe.borrow_mut();
-    let room = CAPACITY.saturating_sub(p.buf.len());
-    p.buf.extend(&bytes[..bytes.len().min(room)]);
-    p.writes += 1;
-    sched::wake(p.read_side());
-}

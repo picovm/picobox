@@ -305,7 +305,6 @@ pub fn epoll_pwait(
                 continue;
             };
             let now = f.borrow().ready() & interest.events;
-            let channel = f.borrow().channel();
             let count = f.borrow().events();
             let edge = interest.events & EPOLLET != 0;
             let nothing_new = count == interest.seen;
@@ -320,7 +319,7 @@ pub fn epoll_pwait(
                 }
                 n += 1;
                 next = fd + 1;
-            } else if edge && let Some(id) = channel {
+            } else if edge && let Some(id) = f.borrow().channel() {
                 net::awaits(id, EDGE); // nothing new: until the next edge
             }
         }
@@ -358,11 +357,8 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
         missing!("EFD_SEMAPHORE (a plain counter)");
     }
     let ino = crate::fs::new_ino();
-    fd::install_backing(
-        Backing::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), ino }),
-        O_RDWR,
-        flags,
-    )
+    let eventfd = EventFd { count: Cell::new(initval), writes: Cell::new(0), ino };
+    fd::install_backing(Backing::EventFd(eventfd), O_RDWR, flags)
 }
 
 impl EventFd {

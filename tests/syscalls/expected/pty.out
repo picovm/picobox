@@ -10,6 +10,7 @@ echoed: "hi\r\n"
 then readable: true
 written: "a\r\n"
 without echo: "ab"
+edges: the terminal's write 1, the master's own 0
 a NUL, VINTR off: readable true
 read: "\0"
 the child's: "r"

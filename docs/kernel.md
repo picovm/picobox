@@ -155,7 +155,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. A comment is a claim, not a proof: nothing checks it. 41
+fails the lints. A comment is a claim, not a proof: nothing checks it. 39
 blocks, by what they touch:
 
 - System registers and instructions, 11: `arch.rs` 7 (the boot setup of
@@ -170,8 +170,7 @@ blocks, by what they touch:
 - The hypercall port, 2 (`hypercall.rs`: the call area as `Shared`, and the
   port's `out`; the response's head is read by abi's safe `Response::read`).
 - The statics, 1: `Unchecked::get`.
-- Raw pointers and plain data, 20: `time.rs`'s clock at KERNEL_VIRT, 1;
-  guest memory through the direct map, 8
+- Raw pointers and plain data, 18: guest memory through the direct map, 7
   (`frame.rs`'s free counts and frame tables and `fs.rs`'s vnode table,
   each at its fixed base in the kernel's first GiB, and a frame's bytes; `paging.rs`'s
   page table; `hypercall.rs`'s boot block and `main.rs`'s image

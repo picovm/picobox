@@ -221,7 +221,10 @@ impl PtyEnd {
                 sent.push(b);
             }
         }
-        crate::pipe::put(&p.output, &echo);
+        // Echo with no room is dropped, as Linux drops it (a master nobody
+        // reads filled the VM's memory once); none, as with ECHO off, is no
+        // write, so the master gets no edge from its own typing.
+        let _ = crate::pipe::write(&p.output, &echo, Vec::new(), true);
         self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
         // A ^C typed interrupts the foreground group, if one is set; kill's
         // negative pid names a process group.

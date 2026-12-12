@@ -315,8 +315,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     match &s.state {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        State::Connected { .. } => return Err(EISCONN),
-        State::Fixed(_) => return Err(EISCONN),
+        State::Connected { .. } | State::Fixed(_) => return Err(EISCONN),
         State::Host(Dialed::Connected(..)) => return Err(EISCONN),
         State::Listening { .. } => return Err(EINVAL),
         _ => {}
@@ -614,8 +613,7 @@ pub fn unread(socket: &SocketRef) -> Option<usize> {
 /// limit for any other (a Unix datagram socket sends into others' pipes,
 /// not its own).
 pub fn room(socket: &SocketRef) -> Result<usize> {
-    let s = socket.borrow();
-    match &s.state {
+    match &socket.borrow().state {
         State::Connected { ends, .. } if ends.tx.is_none() => Err(EPIPE),
         State::Connected { ends, .. } => ends.room(),
         _ => Ok(usize::MAX),
@@ -845,8 +843,7 @@ fn connect_inside(
     peer: Addr,
     nonblock: bool,
 ) -> Result<()> {
-    let mut guard = listener.borrow_mut();
-    let l = &mut *guard;
+    let l = &mut *listener.borrow_mut();
     let State::Listening { queue, connections, backlog, cred, .. } = &mut l.state else {
         unreachable!()
     };
@@ -1157,7 +1154,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         let at = buf.len();
         buf.resize(room.min(at + MAX_RECV), 0);
         // Non-blocking: only what is there now.
-        let len = host.recv(&mut buf, true, peek, at)?.len as usize;
+        let len = host.recv(&mut buf, true, false, at)?.len as usize;
         full = len == buf.len();
         buf.truncate(len);
     }
