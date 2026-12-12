@@ -1,7 +1,8 @@
 //! The records of the environments and snapshots, `run/<name>.json` beside
-//! their API sockets, and what lists them (`pbox ps`).
+//! their API sockets, and what lists them (`pbox ps`) and finds a dead
+//! server's (`pbox gc`).
 
-use super::client::name_of;
+use super::client::{name_of, stale};
 use super::server::doing_of;
 use serde_json::{Value, json};
 use std::fs;
@@ -151,6 +152,29 @@ pub fn list(data: &Path) -> io::Result<Vec<Status>> {
         }
     }
     Ok(all)
+}
+
+/// The API sockets in the data directory `data` no server listens on, and
+/// the records whose servers have gone (`listed`): what `pbox gc` removes,
+/// as a server killed (`--end-with`'s) can't remove its own.
+pub(crate) fn gone(data: &Path) -> io::Result<Vec<PathBuf>> {
+    let Some(entries) = crate::store::if_there(fs::read_dir(data.join("run")))? else {
+        return Ok(Vec::new());
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let kind = path.extension().and_then(|kind| kind.to_str());
+        let dead = match kind {
+            Some("sock" | "snap") => stale(&path),
+            Some("json") => listed(&path).is_none(),
+            _ => false,
+        };
+        if dead {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 /// The record at `path`, if its server is there: its pid is a process's

@@ -33,9 +33,8 @@ mod protocol;
 mod server;
 mod start;
 
-pub(crate) use client::stale;
 pub use client::{Env, Snapshot, api_socket, branches, stop};
-pub(crate) use list::listed;
+pub(crate) use list::gone;
 pub use list::{Status, list, read_doing};
 pub use picobox_init::TERMINAL;
 pub use protocol::{COUNTED, Exited, argv};

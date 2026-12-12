@@ -351,24 +351,9 @@ pub fn gc(
             sweep(entries, &dirs, &keeps, &mut gone, &mut locks)?;
         }
     }
-    // Environments' and snapshots' API sockets no server listens on,
-    // and records whose servers have gone (`env::listed`): one killed, as
-    // `--end-with`'s are, can't remove its own.
-    if images.is_empty()
-        && let Some(entries) = if_there(fs::read_dir(data.join("run")))?
-    {
-        for entry in entries {
-            let path = entry?.path();
-            let kind = path.extension().and_then(|kind| kind.to_str());
-            let stale = match kind {
-                Some("sock" | "snap") => crate::env::stale(&path),
-                Some("json") => crate::env::listed(&path).is_none(),
-                _ => false,
-            };
-            if stale {
-                gone.push((path, 0));
-            }
-        }
+    // Environments' and snapshots' files whose servers have gone.
+    if images.is_empty() {
+        gone.extend(crate::env::gone(data)?.into_iter().map(|path| (path, 0)));
     }
     if dry_run {
         return Ok(gone);
