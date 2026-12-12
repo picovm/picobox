@@ -12,9 +12,10 @@ kernel implements the Linux syscall interface, so they run unmodified.
 Priorities, in order:
 
 1. **Determinism.** The system state is a function of the image and the
-   inputs (the agent's commands, network responses). An environment is
-   restored by replaying its inputs, not from stored checkpoints. This
-   serves debugging and RL training.
+   inputs (the agent's commands, network responses). Every environment
+   records its inputs in a journal, uploaded to S3, so anyone can replay it
+   later. A journal is far smaller than a checkpoint. This serves debugging
+   and RL training.
 2. **Cheap fork.** Branch an environment copy-on-write, for search,
    best-of-N, and RL.
 3. **Small attack surface.** Agents run untrusted code; the VMM exposes a
@@ -35,6 +36,16 @@ little memory, fast startup.
   interface, which is both the whole attack surface and the record/replay
   boundary. The network goes through it at the socket level, so there is no
   TCP/IP stack in the guest and no emulated network card.
+- **The journal records answers, not requests.** Replay makes the guest ask
+  the same questions in the same order, so the journal is just the VMM's
+  answers in order (a command, the bytes a `recv` got, whether a poll found
+  data), after a header: image digest, kernel and VMM version, random seed.
+  No timestamps; asynchronous arrival becomes "the Nth poll returned data".
+  Large data (downloads, image layers) goes to content-addressed storage
+  and is referenced by hash, so rollouts fetching the same packages store
+  them once. The journal is append-only and streamed, so a crashed
+  environment still leaves a complete journal, and it carries periodic
+  state hashes so that a diverging replay is caught at once.
 - **Cooperative scheduling.** One vCPU; threads switch only at syscalls,
   which are deterministic points, so no instruction counting (PMU) is
   needed. Time is virtual, and sleeping takes no real time.
@@ -76,6 +87,12 @@ make run     # run the hello world test program in the VM
   There is no parallelism within one environment.
 - **Replay time grows with history.** Replaying a 10-minute `pip install`
   takes 10 minutes, so checkpoints will likely return, as a cache.
+- **Journals hold secrets.** API keys the agent typed, tokens in HTTP
+  responses, private code: a journal anyone can replay exposes all of it.
+  It needs encryption and access control; redacting data breaks replay.
+- **Replaying later needs everything pinned:** the image by digest and
+  mirrored (registries delete old layers), and old kernel and VMM builds
+  kept or reproducible.
 - **Hidden nondeterminism must become input:** CPU features (glibc chooses
   code by them, so pin the ID registers), and the kernel and VMM version.
 - **Fork versus the network.** Open connections can't be duplicated; fork
@@ -100,5 +117,5 @@ make run     # run the hello world test program in the VM
 5. `fork`, `execve`, and pipes, so `bash -c` works.
 6. `python3 -c "print(1)"` from a stock image.
 7. Socket-level networking through the VMM, recorded.
-8. Replay an environment from its inputs.
+8. Record a journal, and replay an environment from it.
 9. Copy-on-write fork.
