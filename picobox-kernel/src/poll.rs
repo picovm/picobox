@@ -94,38 +94,32 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     };
     let below = |&(fd, _): &(usize, _)| fd < n;
     let wanted = |&(fd, _): &(usize, _)| want.iter().any(|s| has(s, fd));
-    // A byte of the sets at a time, as Linux's a word, each wanted fd
-    // looked at once; the first host socket among them asks the host
-    // about all of them (`poll_ready`) before its own look.
+    // Each wanted fd looked at once; the first host socket among them asks
+    // the host about all of them (`poll_ready`) before its own look.
     let mut asked = false;
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let mut found = 0;
-    for byte in 0..n.div_ceil(8) {
-        // The bits past n, in the set's last byte, aren't looked at.
-        let below_n = u8::MAX >> (8 * (byte + 1)).saturating_sub(n);
-        let mut bits = (want[0][byte] | want[1][byte] | want[2][byte]) & below_n;
-        while bits != 0 {
-            let bit = bits.isolate_lowest_one();
-            bits &= !bit;
-            let fd = byte * 8 + bit.trailing_zeros() as usize;
-            let file = fd::file(fd as u64)?;
-            let mut f = file.borrow();
-            if !asked && f.channel().is_some() {
-                drop(f);
-                // Its channels from a walk of the open fds, not a lookup of each.
-                let open = fd::open_fds().take_while(below);
-                net::poll_ready(open.filter(wanted).filter_map(channel));
-                asked = true;
-                f = file.borrow();
-            }
-            let ready = f.ready();
-            // A hangup or an error is ready to read, as Linux's (a pipe's
-            // error is writable already).
-            for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
-                if want[i][byte] & bit != 0 && ready & event != 0 {
-                    got[i][byte] |= bit;
-                    found += 1;
-                }
+    for fd in 0..n {
+        if !want.iter().any(|s| has(s, fd)) {
+            continue;
+        }
+        let file = fd::file(fd as u64)?;
+        let mut f = file.borrow();
+        if !asked && f.channel().is_some() {
+            drop(f);
+            // Its channels from a walk of the open fds, not a lookup of each.
+            let open = fd::open_fds().take_while(below);
+            net::poll_ready(open.filter(wanted).filter_map(channel));
+            asked = true;
+            f = file.borrow();
+        }
+        let ready = f.ready();
+        // A hangup or an error is ready to read, as Linux's (a pipe's
+        // error is writable already).
+        for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
+            if has(&want[i], fd) && ready & event != 0 {
+                got[i][fd / 8] |= 1 << (fd % 8);
+                found += 1;
             }
         }
     }
