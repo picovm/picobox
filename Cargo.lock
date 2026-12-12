@@ -492,8 +492,8 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "worldline-host",
  "worldline-tests",
- "worldline-wl",
 ]
 
 [[package]]
@@ -501,6 +501,21 @@ name = "worldline-guest-tests"
 version = "0.1.0"
 dependencies = [
  "linux-raw-sys",
+]
+
+[[package]]
+name = "worldline-host"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "libc",
+ "ring",
+ "serde_json",
+ "tar",
+ "ureq",
+ "worldline-abi",
+ "worldline-image",
+ "worldline-vmm",
 ]
 
 [[package]]
@@ -525,9 +540,9 @@ dependencies = [
  "serde_json",
  "tar",
  "worldline-guest-tests",
+ "worldline-host",
  "worldline-image",
  "worldline-vmm",
- "worldline-wl",
 ]
 
 [[package]]
@@ -539,21 +554,6 @@ dependencies = [
  "libc",
  "worldline-abi",
  "worldline-kernel",
-]
-
-[[package]]
-name = "worldline-wl"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "libc",
- "ring",
- "serde_json",
- "tar",
- "ureq",
- "worldline-abi",
- "worldline-image",
- "worldline-vmm",
 ]
 
 [[package]]

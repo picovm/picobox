@@ -81,7 +81,7 @@ host faulting pages in.
 
 ```sh
 ./setup.sh                                # what's missing: gcc, curl, rustup
-cargo install --locked --path crates/wl   # wl into ~/.cargo/bin
+cargo install --locked --path crates/host   # wl into ~/.cargo/bin
 wl run busybox:musl echo hello            # pulls the image, runs it: hello
 ```
 
@@ -237,7 +237,7 @@ the related work.
 | `crates/vmm` | the VMM, the whole boundary between guest and host; embeds the kernel | ~800 |
 | `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~100 |
 | `crates/image` | our read-only image format, written on the host, read in place by the kernel | ~450 |
-| `crates/wl` | the `wl` command: images, runs, live environments, journals | ~1,800 |
+| `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~2,100 |
 | `tests/` | testing it: test programs (`tests/guest`) run in the VM and natively, real images (`containers.json`) against what docker prints, forks, memory, the docs' and the core's size checks | ~3,500 |
 
 `./test.sh` runs everything that must pass before a push, the benchmarks measure it; the repository's rules and

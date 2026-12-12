@@ -3,13 +3,13 @@
 //! and running a VM in-process with a host that feeds it input and keeps
 //! its output (`Captured`, `Script`).
 
+use host::store::EARLIEST;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use wl::store::EARLIEST;
 use worldline_vmm::{Exit, Host, Mmap, Net, Vm};
 
 /// How much of `vm`'s guest RAM the host holds now and can't take back, in
@@ -50,9 +50,9 @@ pub fn root() -> PathBuf {
 }
 
 /// The config of `reference`, which must have been pulled.
-pub fn config(reference: &str) -> wl::store::Config {
-    let hex = wl::store::resolve(&wl::store::data_dir(), reference).unwrap().unwrap();
-    wl::store::config(&wl::store::data_dir(), &hex).unwrap()
+pub fn config(reference: &str) -> host::store::Config {
+    let hex = host::store::resolve(&host::store::data_dir(), reference).unwrap().unwrap();
+    host::store::config(&host::store::data_dir(), &hex).unwrap()
 }
 
 /// An image pinned by the digest of its linux/amd64 manifest
@@ -62,14 +62,14 @@ pub fn image(reference: &str) -> &'static Mmap {
     static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        let (_, path) = wl::store::image(&wl::store::data_dir(), reference).unwrap();
+        let (_, path) = host::store::image(&host::store::data_dir(), reference).unwrap();
         Box::leak(Box::new(Mmap::image(&path).unwrap()))
     })
 }
 
 /// The name podman needs, with the registry.
 pub fn qualified(reference: &str) -> String {
-    wl::store::qualified(reference).unwrap()
+    host::store::qualified(reference).unwrap()
 }
 
 #[derive(Debug, PartialEq)]
@@ -116,7 +116,7 @@ pub fn boot<'a>(image: &'a Mmap, cmd: &[&str], env: &[&str], cwd: &str, stdin: b
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
 pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
-    let env = [&format!("PATH={}", wl::store::DEFAULT_PATH)[..]];
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
 }
 

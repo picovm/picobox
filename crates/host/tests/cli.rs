@@ -52,7 +52,7 @@ fn stop_a_busy_environment() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let socket = wl::store::data_dir().join(format!("run/{id}.sock"));
+    let socket = host::store::data_dir().join(format!("run/{id}.sock"));
     assert!(!socket.exists(), "{} is left", socket.display());
     let pattern = format!("--name {name} ");
     let left = Command::new("pgrep").args(["-f", "--", &pattern]).status();

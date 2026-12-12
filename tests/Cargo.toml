@@ -39,7 +39,7 @@ path = "size.rs"
 
 [dependencies]
 serde_json = "1.0.154"
-wl = { package = "worldline-wl", path = "../crates/wl" }
+worldline-host = { path = "../crates/host" }
 worldline-vmm = { path = "../crates/vmm" }
 
 [dev-dependencies]
