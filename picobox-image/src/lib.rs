@@ -56,13 +56,22 @@ pub const S_IFREG: u32 = 0o100000;
 pub const S_IFLNK: u32 = 0o120000;
 pub const S_IFCHR: u32 = 0o020000;
 
-/// The devices the kernel answers, by their numbers (Linux's, `st_rdev`).
-pub const DEV_NULL: u32 = 0x103;
-pub const DEV_ZERO: u32 = 0x105;
-pub const DEV_RANDOM: u32 = 0x108;
-pub const DEV_URANDOM: u32 = 0x109;
-pub const DEV_TTY: u32 = 0x500;
-pub const DEV_PTMX: u32 = 0x502;
+/// A device number's low bits, its minor, under its major (`st_rdev`'s
+/// encoding for small numbers, Linux's).
+pub const MINOR_BITS: u32 = 8;
+
+/// The number of the device `major`:`minor`.
+pub const fn device(major: u32, minor: u32) -> u32 {
+    (major << MINOR_BITS) | minor
+}
+
+/// The devices the kernel answers, by their numbers (Linux's).
+pub const DEV_NULL: u32 = device(1, 3);
+pub const DEV_ZERO: u32 = device(1, 5);
+pub const DEV_RANDOM: u32 = device(1, 8);
+pub const DEV_URANDOM: u32 = device(1, 9);
+pub const DEV_TTY: u32 = device(5, 0);
+pub const DEV_PTMX: u32 = device(5, 2);
 
 /// A layer's directory's mode bits above a mode's: it hides older layers'
 /// entries under it, and the layer has it only as the parent of its

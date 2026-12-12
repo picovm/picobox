@@ -20,12 +20,12 @@ use core::cell::{Cell, RefCell};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
-use picobox_image::{DEV_PTMX, DEV_TTY};
+use picobox_image::{DEV_PTMX, DEV_TTY, device};
 
 // ## A pseudo-terminal and its ends
 
-/// The terminals' device numbers (major << 8 | minor), Linux's: 136:N.
-const TERMINAL_RDEV: u32 = 136 << 8;
+/// The terminals' device numbers, Linux's: 136:N.
+const TERMINAL_RDEV: u32 = device(136, 0);
 
 /// Linux's for a new terminal, as programs read it back.
 const NEW_TERMIOS: termios = termios {
