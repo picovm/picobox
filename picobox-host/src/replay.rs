@@ -1,10 +1,7 @@
-//! Replaying a journal: its run again, offline, given the responses it recorded.
-//! The guest is deterministic, so the same image, command, and
-//! inputs give the same output and calls: replay responds from the
-//! journal, and checks only that the run asks for exactly the responses
-//! recorded, then exits by itself.
-//! Neither output, requests, nor the exit are kept: a replay's exit is
-//! its own result.
+//! Replaying a journal: its run again, offline, given the responses it
+//! recorded. The guest is deterministic, so the same image, command, and
+//! inputs give the same output and calls: replay checks only that the run
+//! asks for exactly the responses recorded, then exits by itself.
 
 use crate::journal::{Event, call_name, diverged, event, field, parse};
 use picobox_abi::*;
@@ -74,14 +71,11 @@ impl<H: HostIo> Responder for Replay<'_, H> {
         self.host.output(channel, bytes)
     }
 
-    /// From the journal, if it responds to this call (its op and channel, in
-    /// the response's head): the VM's sockets are never used (the outside
-    /// world isn't there); its op and channel must be the call's, and it
-    /// must fit the call (`fits`), or the run diverged (or the journal is
-    /// corrupted). A POLL's own timeout's
-    /// event, its channel count, stands for its response: nothing ready on
-    /// so many channels, no host time (a POLL awaiting another count fails
-    /// `fits`; another call, given a POLL's on channel 0, fails as one).
+    /// From the journal: the VM's sockets are never used. The response's op
+    /// and channel must be the call's, and it must fit the call (`fits`),
+    /// or the run diverged. A POLL's own timeout's event, its channel
+    /// count, stands for its response: nothing ready on so many channels,
+    /// no host time.
     fn respond(
         &mut self,
         call: Hypercall,

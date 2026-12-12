@@ -1,18 +1,17 @@
-//! Journals: what a run took in, to replay it. A journal is the abi's
-//! messages to the guest in order, and nothing from it: first a header,
-//! its `Origin` (`frame`), a length (u32) and the bytes: a run's from
-//! boot, `BOOT`, the image's name, NUL-ended, and the boot block the guest
-//! is handed first (abi's bytes: what ran, when, in how much RAM); a
-//! branch's, `BRANCH`, its parent's end (a u64) and name, its image and
-//! run its chain's first journal's; then the events, each
-//! a response from outside (`Responder::respond`'s, all that comes in, stdin
-//! and the network, with the host's time where something came,
-//! `time.md`), as written into the call area, a length (u32) and
-//! those bytes, but a POLL's own timeout, which brings nothing and is held
-//! as its channel count alone, a u32 (`is_timed_out`, `timeout_channels`):
-//! replay makes its response again. A branch's file holds only its own
-//! events: its journal is its parent's up to the end, then them (`read`),
-//! so a journal read starts with its chain's boot header.
+//! Journals: what a run took in, to replay it: the abi's messages to the
+//! guest in order, and nothing from it.
+//!
+//! First a header, its `Origin` (`frame`), a length (u32) and the bytes: a
+//! run from boot's `BOOT`, the image's name, NUL-ended, and the boot block
+//! the guest is handed first; a branch's `BRANCH`, its parent's end (a u64)
+//! and name. Then the events, each a response from outside
+//! (`Responder::respond`'s: stdin, the network, and the host's time where
+//! something came, `time.md`) as written into the call area, a length
+//! (u32) and those bytes; but a POLL's own timeout, which brings nothing,
+//! is held as its channel count alone, a u32 (`is_timed_out`,
+//! `timeout_channels`), and replay makes its response again. A branch's
+//! file holds only its own events: its journal is its parent's up to the
+//! end, then them (`read`).
 
 use crate::Run;
 use picobox_abi::*;
@@ -71,9 +70,8 @@ const BOOT: u8 = 0;
 const BRANCH: u8 = 1;
 
 /// `origin` as a journal's first frame, framed by its length (u32):
-/// `BOOT`, the image, NUL-ended, then the boot block the run hands its
-/// guest first (abi's bytes, `Run::boot_block`), but for the console flag,
-/// which isn't the run's (a replay writes its console as it asks), 0; or
+/// `BOOT`, the image, NUL-ended, then the boot block (`Run::boot_block`),
+/// its console flag 0, as a replay writes its console as it asks; or
 /// `BRANCH`, the parent's end, then its name.
 pub(crate) fn frame(origin: &Origin) -> Vec<u8> {
     let bytes = match origin {
@@ -96,8 +94,7 @@ fn framed(bytes: &[u8]) -> Vec<u8> {
 
 /// The journal at `path` whole, as one file holding it all would: a
 /// branch's is its parent's up to its end (read so in turn), then the
-/// responses in its file. The one reader of a journal's file: replay,
-/// `--at`, a restore, and `pbox journal` take its bytes.
+/// responses in its file. The one reader of a journal's file.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut responses = &bytes[..];
@@ -178,13 +175,11 @@ pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
     })
 }
 
-/// The commands among a journal's events, as a history of them would
-/// show them: each RECV on CONTROL (the kernel's, for init's read) that begins
-/// with an EXEC message, at its index, its host time (ns since 1970),
-/// with its arguments. The server
-/// gives one message at a time, so a RECV starts at one; an EXEC longer
-/// than the kernel's RECV (`MAX_RECV`) spans two, its arguments cut
-/// short: the two are not joined, a known loss.
+/// The commands among a journal's events: each RECV on CONTROL that
+/// begins with an EXEC message, at its index, its host time (ns since
+/// 1970), with its arguments. The server gives one message at a time, so a
+/// RECV starts at one; an EXEC longer than `MAX_RECV` spans two, and its
+/// arguments are cut short.
 pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
     let read = |(at, event): (usize, Event)| match event {
         Event::Response(Response { op: RECV, channel: CONTROL, time, .. }, data)
@@ -200,11 +195,9 @@ pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
 
 /// A journal as a person reads it (`pbox journal`), with no VM: a line
 /// per thing to recognize, each at its index (the events before it,
-/// as `--at` counts): stdin's inputs, a stdin with none yet (where a stop
-/// or a wait was), stdin's end, a DIAL's or LISTEN's result, and each run of reads on
-/// one dialed channel as one line (its bytes counting peeks and a
-/// datagram's sender too); POLLs and other responses with no data left
-/// out. `verbose`: every response instead, a POLL's own timeout (its
+/// as `--at` counts): stdin's inputs, a stdin with none yet, stdin's end,
+/// a DIAL's or LISTEN's result, and each run of reads on one dialed channel
+/// as one line; POLLs and other responses with no data left out. `verbose`: every response instead, a POLL's own timeout (its
 /// channel count, `is_timed_out`) as "timeout".
 pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
     let (_, all) = parse(journal)?;
@@ -628,12 +621,11 @@ mod tests {
         host.respond(STDIN_READ, &mut [0u8; 64], &mut || {}).unwrap();
     }
 
-    /// A live branch's journal (a branch of a branch too) is a file of its
-    /// own responses, its header pointing at its parent's as far as it
-    /// had come: read, it is byte for byte the copy a branch made before
-    /// (the parent's file as it was, then the branch's responses),
-    /// whatever the parent wrote after, its directory moved whole too, and
-    /// replays as the run; one whose parent is gone fails, naming it.
+    /// A live branch's journal (a branch of a branch too) holds its own
+    /// responses, its header pointing at its parent's as far as it had
+    /// come: read, it is the parent's file as it was, then the branch's
+    /// responses, whatever the parent wrote after, its directory moved
+    /// whole too, and replays as the run; one whose parent is gone fails.
     #[test]
     fn a_branch_reads_as_its_copy() {
         let dir = scratch("chain");
@@ -666,11 +658,9 @@ mod tests {
         fs::remove_dir_all(&moved).unwrap();
     }
 
-    /// A branch's file starts with its parent alone, the run not in it:
-    /// read, its journal starts with the parent's boot header, the run
-    /// and image a replay or `pbox journal` finds; that read written out
-    /// is a journal from boot of its own, the
-    /// same events, needing no other file.
+    /// A branch's file starts with its parent alone: read, its journal
+    /// starts with the parent's boot header; that read written out is a
+    /// journal from boot of its own, needing no other file.
     #[test]
     fn a_branch_holds_its_parent_alone() {
         let dir = scratch("origin");

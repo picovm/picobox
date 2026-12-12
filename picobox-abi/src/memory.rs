@@ -21,38 +21,28 @@
 
 use crate::CallArea;
 
-/// The kernel's part, (start, end) of each piece in the order they lie,
-/// each ending at or before the next begins (asserted below). In the first
-/// 2 MiB, above the kernel's one stack (picobox-kernel's `_start`): the
-/// kernel, a flat binary linked at its slot's start
-/// (picobox-kernel/build.rs), all of it and its bss within the slot (the
-/// host asserts it), the boot page tables among it (a PML4 and two PDPTs
-/// in its file, which the kernel extends); and the call area, `CallArea`,
-/// which holds the boot block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
-/// reached through the direct map, so boot maps nothing for them; each
-/// has room for the limits, from the page after the last's end (no two
-/// share a page), and the host backs only the pages written. Then the
-/// kernel heap up to RAM's start, so the two things that grow are at the
-/// ends: the stack down toward page 0, the heap up.
+/// The kernel's part, (start, end) of each piece in the order they lie
+/// (asserted below). In the first 2 MiB, above the kernel's stack: the
+/// kernel, a flat binary linked at its slot's start, with its boot page
+/// tables; and the call area, which holds the boot block at boot. Then,
+/// from 2 MiB, the kernel's tables, each from a page of its own, sized for
+/// the limits (the host backs only the pages written). Then the heap up to
+/// RAM's start, so the stack and the heap grow from the ends.
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
 /// holds them (picobox-kernel's paging.rs).
 pub const BOOT_PAGE_TABLES: (u64, u64) = (KERNEL_SLOT.0 + PAGE_SIZE, KERNEL_SLOT.0 + 4 * PAGE_SIZE);
 pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, HUGE_PAGES.0);
-/// A record for each 2 MiB page of RAM (`HugePage`): its count of the
-/// frames the kernel has allocated, kept as frames are allocated and
-/// freed, and its freed frames' list: a page whose count is 0 is all
-/// free (an untouched one reads so too, as the host gave it),
-/// and the host takes it back while the guest waits idle and before a
-/// branch (picobox-vmm's `give_back`), reading the counts only while the
-/// vCPU is stopped at a call, never inside an allocation. Read as the guest's words, never trusted.
+/// A record for each 2 MiB page of RAM (`HugePage`). A page whose count is
+/// 0 is all free (an untouched one reads so too), and the host takes it
+/// back while the guest waits idle and before a branch, reading the counts
+/// only while the vCPU is stopped at a call. The guest's words, never
+/// trusted.
 pub const HUGE_PAGES: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, HUGE_PAGE_BYTES);
-/// A 2 MiB page of RAM's record (`HUGE_PAGES`): its count and its free
-/// frames' list (picobox-kernel's frame.rs), one record, as taking and
-/// freeing a frame use both. The host reads `allocated`, and of RAM's top
-/// page `head` too, to give its freed frames back (picobox-vmm's
-/// `give_back_top`); the rest is the kernel's. Each link is a place plus one: 0, as the host gave it, is
-/// none.
+/// A 2 MiB page of RAM's record: its count of frames allocated and its
+/// free frames' list, together as taking and freeing a frame use both. The
+/// host reads `allocated`, and of RAM's top page `head` too. Each link is a
+/// place plus one: 0, as the host gave it, is none.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct HugePage {

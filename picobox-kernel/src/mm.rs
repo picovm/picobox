@@ -54,12 +54,10 @@ pub enum Map {
     /// vnode. The mapping keeps these even if the file changes later,
     /// unlike Linux's. With no `extent`, a fault goes through the vnode.
     Private { vnode: VnodeRef, offset: u64, extent: Option<(u32, u32)> },
-    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable, as
-    /// every shared mapping of the file does in any process, so the
+    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), so the
     /// mappings, read(), and write() all see one another's changes at once.
     /// `may_write` is false for a file open only to read, so the mapping
-    /// can't be made writable, at mmap or by mprotect (Linux fails with
-    /// EACCES).
+    /// can't be made writable (EACCES).
     Shared { vnode: VnodeRef, offset: u64, may_write: bool },
 }
 
@@ -74,14 +72,11 @@ impl Map {
     }
 }
 
-// A fork, a split, and an insert copy VMAs, so their size has a ceiling. It
-// is 56 bytes, not 48, because `Map::Private`'s fields leave the enum's tag
-// no spare value.
+// A fork, a split, and an insert copy VMAs, so their size has a ceiling.
 const _: () = assert!(size_of::<Vma>() <= 56);
 
 /// An address space, shared by a process's threads and by processes made
-/// with CLONE_VM (vfork, posix_spawn): each process holds an `Rc` of it,
-/// and the last to let go frees it.
+/// with CLONE_VM (vfork, posix_spawn), each holding an `Rc` of it.
 pub struct Mm {
     pub(crate) pml4: u64,
     /// Its program's file and where exec found it (/proc/self/exe), and
@@ -386,11 +381,10 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// MADV_DONTNEED (and MADV_FREE, which may act the same way) drops the
-/// range's pages, so their frames are free and a private mapping's next
-/// touch reads zeros, or the file, again, as on Linux (allocators count on
-/// it). A shared mapping's pages are the file's, so they stay. Other advice
-/// is only advice.
+/// MADV_DONTNEED (and MADV_FREE) drops the range's pages, so a private
+/// mapping's next touch reads zeros, or the file, again (allocators count
+/// on it). A shared mapping's pages are the file's, so they stay. Other
+/// advice is only advice.
 pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     if !matches!(advice as u32, MADV_DONTNEED | MADV_FREE) {
@@ -488,11 +482,10 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
     let leaf = paging::leaf_table(mm.pml4, page).ok_or(Fault::OutOfMemory)?;
     let e = paging::entry_in(leaf, page);
     if let Some(frame) = paging::entry_frame(*e) {
-        // Already mapped, so this is a write to a read-only page. It is
-        // copy-on-write (after fork, or from the image), or a page to make
-        // writable (a shared mapping's, or one no longer shared), except for
-        // a shared mapping's page of the image, whose file is copied to RAM
-        // below.
+        // Already mapped, so this is a write to a read-only page: a copy on
+        // write, a page to make writable (a shared mapping's, or one no
+        // longer shared), or a shared mapping's image page, whose file is
+        // copied to RAM below.
         if !write {
             return Err(Fault::Segv);
         }
@@ -534,14 +527,12 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             let index = at / PAGE_SIZE;
             let held = vnode.page(index);
             let in_image = held.is_some_and(frame::is_in_image);
-            // A shared mapping maps the file's own pages, but a read of a page in
-            // the image (which is never written) maps it read-only, as a private
-            // mapping does. A write then copies the file to RAM (I1), as a read
-            // past such a file's end does (SIGBUS on Linux).
+            // A read of an image page in a shared mapping maps it read-only;
+            // a write then copies the file to RAM (I1), as a read past such a
+            // file's end does (SIGBUS on Linux).
             if vma.map.is_shared() && (write || !in_image) {
-                // None where RAM can't hold it (a page far past the file's end,
-                // or RAM full). The process gets SIGBUS, as on Linux past a
-                // file's end, and the environment goes on.
+                // None where RAM can't hold it: the process gets SIGBUS, as
+                // on Linux past a file's end, and the environment goes on.
                 let frame = vnode.page_for_write(index).ok_or(Fault::Bus)?;
                 frame::hold(frame);
                 paging::set_entry(e, page, frame, vma.prot);
@@ -559,9 +550,7 @@ pub fn page_fault(addr: u64, write: bool) -> core::result::Result<(), Fault> {
             }
             // A read maps the file's page in place, read-only, with the pages
             // around it that the file has and that aren't mapped yet. A write
-            // then faults, and copies the page or, in a shared mapping, makes it
-            // writable, or copies a file still in the image to RAM (above).
-            // LMbench's lat_pagefault reads a shared mapping.
+            // then faults (above).
             if !write {
                 map_around(leaf, page, vma, *offset, vnode.pages());
             }
@@ -579,8 +568,7 @@ fn page_frame(zero: bool) -> core::result::Result<u64, Fault> {
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned
-/// window around it, as Linux's fault-around does (Linux's 16 pages took
-/// no fewer guest cycles here, and more instructions).
+/// window around it, as Linux's fault-around does.
 const FAULT_AROUND: u64 = 8 * PAGE_SIZE;
 
 /// Map a read fault's page read-only, with the pages of the aligned window

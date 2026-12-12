@@ -34,11 +34,10 @@ struct Named {
     nodump: bool,
 }
 
-/// The changed directories (their paths as a layer's: no leading `/`, the
-/// root `""`) and each one's names, from `dump --changed`'s stderr: records
-/// each ending in a NUL, a directory's path (from `/`) and then a record
-/// per name in it, `<ino> <d|-> <name>`, `d` for NODUMP (as `lsattr` shows
-/// chattr's `d`).
+/// The changed directories (as layer paths, the root `""`) and each one's
+/// names, from `dump --changed`'s stderr: NUL-ended records, a directory's
+/// path (from `/`) and then one per name in it, `<ino> <d|-> <name>`, `d`
+/// for NODUMP.
 fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>> {
     let mut dirs: BTreeMap<String, Vec<Named>> = BTreeMap::new();
     let mut dir = None;
@@ -118,12 +117,11 @@ struct Writer<'a, W: Write> {
 
 impl<W: Write> Writer<'_, W> {
     /// Directory `path` of the run's tree, its inode `ino` (read only if it
-    /// isn't listed: then it is the image's, unchanged), and what the image
-    /// has at `path`, `below` (its inode, if a directory): the image's names
-    /// at `path` it no longer has go (whiteouts), and each image inode now
-    /// at a path the image has another there is copied from the image (a
-    /// rename or a move: NODUMP keeps, so the dump has none of it), a
-    /// directory with what is in it (`todo`).
+    /// isn't listed, so the image's), and the image's inode at `path`,
+    /// `below`, if a directory: the image's names it no longer has are
+    /// whited out, and an image inode moved here is copied from the image
+    /// (NODUMP keeps, so the dump has none of it), a directory with what is
+    /// in it (`todo`).
     fn directory(&mut self, path: &str, ino: u32, below: Option<u32>) -> io::Result<()> {
         let names: Vec<Named> = if let Some(names) = self.changed.get(path) {
             names.clone()
@@ -263,13 +261,11 @@ pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
 }
 
-/// Append to `tar` the host's file or directory `path` (followed,
-/// if a symlink) as `name` (`pbox build`'s COPY), a directory as what is in
-/// it, not itself (its place keeps the image's directory, or is made 0755).
-/// Entries are root's, of their file's mode and time (`mtime`, in ns, in
-/// place of each file's if given: `pbox build`'s cache key, 0), by name;
-/// symlinks under a directory stay symlinks; sockets, fifos and devices are
-/// left out.
+/// Append to `tar` the host's file or directory `path` (followed, if a
+/// symlink) as `name` (`pbox build`'s COPY), a directory as what is in it,
+/// not itself. Entries are root's, of their file's mode and time (or
+/// `mtime`, in ns, if given), by name; symlinks under a directory stay
+/// symlinks; sockets, fifos and devices are left out.
 pub(crate) fn host_files(
     path: &Path,
     name: &str,
@@ -307,11 +303,10 @@ pub(crate) fn host_files(
     Ok(())
 }
 
-/// Write to `out` the layer of a run's changes over `image` (its files, as
-/// `store::layers` maps them), as a tar `import::layer` reads: from the
-/// image, what a rename or move put elsewhere (`Writer::directory`); then
-/// `dump`'s entries, so a file changed in a moved directory is the dump's;
-/// then a whiteout for each of the image's names gone.
+/// Write to `out` the layer of a run's changes over `image`, as a tar
+/// `import::layer` reads: from the image, what a rename or move put
+/// elsewhere (`Writer::directory`); then `dump`'s entries, so a file
+/// changed in a moved directory is the dump's; then the whiteouts.
 pub(crate) fn layer(
     image: &[ImageFile],
     dump: impl Read,
@@ -380,9 +375,8 @@ pub fn changes(
 
 /// A layer, the plain tar `write` writes, stored by its digest, so the
 /// same layer stored twice is one: its hex and size, the tar's. It is kept
-/// converted, its tar removed once read (as a pulled or loaded
-/// layer's is); a tar the converter refuses fails here, kept for nothing: it is
-/// ours (a dump's or the context's), not a registry's.
+/// converted, its tar removed once read; a tar the converter refuses fails
+/// here, as it is ours, not a registry's.
 pub(crate) fn store_tar(
     data: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), Box<dyn Error>>,
@@ -898,10 +892,9 @@ mod tests {
     }
 
     /// A subtree of an image written as another's layer (`image_files`):
-    /// a directory's contents under the new name, each entry's owner,
-    /// mode and time the image's, a hard link within it one inode, a
-    /// symlink as it is, the top directory not written; a file as the name
-    /// itself.
+    /// a directory's contents under the new name, each entry's owner, mode
+    /// and time the image's, a hard link within it one inode, the top
+    /// directory not written; a file as the name itself.
     #[test]
     fn an_image_s_files_copied() {
         let store = Store::new("image-files");

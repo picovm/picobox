@@ -61,13 +61,10 @@ use picobox_abi::*;
 
 // ## What every file shares
 
-/// One of the kernel's two kinds of static, each meaning one thing. This
-/// one holds state that is read and written through `&` alone (`Cell`s, or
-/// a struct of them), so it is safe with no rule to keep; an `Unchecked`
-/// field in such a struct still keeps `Unchecked`'s rule. The other kind is
-/// `Unchecked`.
-/// It is transparent, so a static's address is its `T`'s address: the
-/// host's trace reads `CLOCK` there (picobox-host/src/trace.rs).
+/// One of the kernel's two kinds of static (the other is `Unchecked`): state
+/// read and written through `&` alone (`Cell`s, or a struct of them), so it
+/// is safe with no rule to keep. Transparent, so the host's trace can read
+/// `CLOCK` at the static's address (picobox-host/src/trace.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 
@@ -83,20 +80,14 @@ impl<T> core::ops::Deref for OneCpu<T> {
     }
 }
 
-/// The other of the kernel's two kinds of static (the first is `OneCpu`).
-/// It holds the containers, whose `get` hands out `&mut` under the rule
-/// below, and what is shared behind an `Rc`: a process (shared by its
-/// threads) and its address space (shared with vfork children). Handing
-/// out `&mut` is safe because there is one CPU and no preemption, so
-/// nothing else runs while a syscall uses it, and callers don't hold it
-/// across calls that change what they use: no `&mut` from `get` is held
-/// across a call that may `get` it again. Every `Unchecked::get` relies on
-/// this. It is not a `RefCell`, because a page fault taken while a syscall
-/// writes to the program needs the space the syscall may hold (`mincore`),
-/// which a `RefCell` would refuse.
-/// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
-/// It is transparent, so a static's address is its `T`'s address: the
-/// host's trace reads `TASKS` there (picobox-host/src/trace.rs).
+/// The other of the kernel's two kinds of static (the first is `OneCpu`):
+/// containers, and what is shared behind an `Rc` (a process, an address
+/// space), whose `get` hands out `&mut`. That is safe because there is one
+/// CPU and no preemption, and the rule every `get` keeps: no `&mut` from
+/// `get` is held across a call that may `get` it again. Not a `RefCell`,
+/// because a page fault taken while a syscall writes to the program needs
+/// the space the syscall may hold (`mincore`). Transparent, so the host's
+/// trace can read `TASKS` at the static's address.
 #[repr(transparent)]
 pub struct Unchecked<T>(OneCpu<core::cell::UnsafeCell<T>>);
 
@@ -205,8 +196,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_setsid => task::setsid(),
         __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
-        // checks take its failure to mean a debugger. Tracing another
-        // process isn't supported.
+        // checks take its failure to mean a debugger.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
         __NR_ptrace => Err(missing!(EPERM, "ptrace {a0}")),
         __NR_rseq => Err(missing!(ENOSYS, "rseq")), // glibc copes
@@ -247,9 +237,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
         __NR_setitimer => time::setitimer(task::process().pid, a0, a1, a2),
         __NR_alarm => Ok(time::alarm(task::process().pid, a0)),
-        // The one CPU. Every process has nice 0, which getpriority gives as
-        // 20 - nice, and setting it changes nothing (CPU time isn't
-        // counted).
+        // The one CPU. Every process has nice 0 (getpriority gives 20 -
+        // nice), and setting it changes nothing.
         __NR_sched_getaffinity => sched::sched_getaffinity(a1, a2),
         __NR_sched_getparam => sched::sched_getparam(a1),
         __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),

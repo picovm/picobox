@@ -1,6 +1,5 @@
-//! An image's layers merged, as the OCI image spec merges them, into its
-//! metadata (`write_meta`): once, on the host, when the image is imported, from each
-//! layer's changeset made a layer's metadata (`layer`).
+//! An image's layers merged into its metadata, as the OCI image spec merges
+//! them: once, on the host, when the image is imported.
 
 use crate::builder::{Changeset, Kind, parent};
 use crate::meta::{Inode, Meta, MetaBuilder, NAME_BITS, Perm, ROOT, Stat, fits};
@@ -17,7 +16,7 @@ pub type LayerIno = (usize, u32);
 /// A name in a directory of several layers: its inode in the newest layer
 /// that has it, the inode whose metadata shows (an older layer's if that
 /// one is only implied), and, for a directory, its inode in each layer
-/// whose entries under it show, newest first (`merge` reads them).
+/// whose entries under it show, newest first.
 pub struct Merged {
     pub at: LayerIno,
     pub shown: LayerIno,
@@ -97,11 +96,9 @@ pub fn root(layers: &[Meta]) -> Merged {
     m
 }
 
-/// A directory's entries, its `sources` (`Merged`'s) merged, as the OCI
-/// image spec merges layers: a name is the newest layer's, a whiteout hides
-/// it in the layers below, and a directory's entries are those of every
-/// layer down to one that hides what is below it. `each` gets them in
-/// order of name.
+/// A directory's entries, its `sources` merged: a name is the newest
+/// layer's, a whiteout hides it below, and a directory's entries are those
+/// of every layer down to an opaque one. `each` gets them in order of name.
 pub fn merge<'a>(
     layers: &[Meta<'a>],
     sources: &[LayerIno],
@@ -152,11 +149,10 @@ pub fn merge<'a>(
     }
 }
 
-/// A layer's metadata, made from its `changeset` (lib.rs says how it differs
-/// from an image's), in memory: `MetaBuilder::meta` reads it. Breadth first, so
-/// that each directory's children are contiguous; within a directory they
-/// are sorted by name, since the changeset is sorted by path and they
-/// share the prefix.
+/// A layer's metadata, made from its `changeset` in memory (lib.rs says how
+/// it differs from an image's). Breadth first, so that each directory's
+/// children are contiguous and, as the changeset is sorted by path, sorted
+/// by name.
 pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for path in changeset.keys().filter(|p| !p.is_empty()) {
@@ -209,10 +205,9 @@ pub fn layer_meta(changeset: &Changeset) -> MetaBuilder<'_> {
     t
 }
 
-/// Write the metadata of `layers` (oldest first: each its blocks' length, as
-/// the VMM places them, each from a 2 MiB boundary, and its changeset) to
-/// `out`: the metadata `merge` gives, breadth first, so that each directory's
-/// children are contiguous, in order of name (`merge`'s).
+/// Write the metadata of `layers` (oldest first: each its blocks' length and
+/// its changeset) to `out`, breadth first, so that each directory's
+/// children are contiguous, in order of name.
 pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<()> {
     // Every layer's names and symlink targets, each once, as the names
     // hold them: a dirent's place in them has 24 bits (`Dirent::new`), so
@@ -292,8 +287,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
 }
 
 /// The metadata `t` to `out`, unless it has more inodes than the kernel's
-/// table of them holds (abi's INODES_MAX): one past it is refused as it is
-/// made, not at a run's boot.
+/// table holds (abi's INODES_MAX), refused here rather than at boot.
 fn write_tables(t: &MetaBuilder, mut out: impl Write) -> io::Result<()> {
     let inodes = t.inodes.len();
     if inodes as u64 > picobox_abi::INODES_MAX {

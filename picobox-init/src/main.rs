@@ -1,22 +1,11 @@
-//! Our init, /pbox-init (docs/environments.md, "init"): pid 1, which the
-//! kernel boots with no arguments. Its fds: 0 CONTROL, the host's messages
-//! in and its own out (lib.rs), close-on-exec, which no other process can
-//! open (the kernel's /proc refuses it); 1 and 2 the stdout and stderr
-//! channels. The first message, an EXEC, is the entrypoint: in the
-//! foreground (`pbox run`), init becomes its program, the rest of CONTROL
-//! its stdin; in the background (`pbox run -d`), init starts it as its
-//! child, its stdio /dev/null, and serves until CONTROL ends (a stop):
-//! each EXEC's command runs, one at a time, its variables added to the
-//! entrypoint's, its fds 1 and 2 init's, its stdin a pipe of its own fed
-//! by STDIN messages (so a job a command left reads none of the next
-//! one's), a SIGNAL sent to it, and how it ended said on CONTROL.
-//! Each command runs as its user, the entrypoint's by default (the
-//! image's USER); serving, init stays root. Orphans are reaped. Its
-//! parts: here the start (its user, the directory, then the foreground's
-//! exec or the background's serving), serve.rs the background's loop,
-//! spawn.rs a command's process, user.rs a user's ids, sys.rs the
-//! syscalls, dump.rs the tool a command runs it as (`/pbox-init dump
-//! ...`).
+//! Our init, /pbox-init (docs/environments.md, "init"): pid 1. Its fd 0 is
+//! CONTROL, the host's messages (lib.rs), close-on-exec; 1 and 2 are stdout
+//! and stderr. The first message, an EXEC, is the entrypoint: in the
+//! foreground, init becomes its program, the rest of CONTROL its stdin; in
+//! the background, init starts it and serves until CONTROL ends, running
+//! each EXEC's command in turn (serve.rs), each with a stdin pipe of its
+//! own, so a job a command left reads none of the next one's. Here the
+//! start; spawn.rs a command's process, user.rs its ids, dump.rs the tools.
 
 #![no_std]
 #![no_main]
@@ -43,16 +32,12 @@ use user::User;
 const ROOM: usize = 2 << 20;
 const MOST_STRINGS: usize = ROOM / 9;
 
-/// What init keeps, in its .bss (zeroed by the loader, beside its code:
-/// an mmap of it took two page tables more, each walked and freed at a
-/// foreground entrypoint's exec): the entrypoint's EXEC (its variables
-/// every command's), a later EXEC, a chunk of stdin on the way to a pipe
-/// (or /etc/passwd or /etc/group, read to find a user), the pointer
-/// arrays an exec takes, a stack for a child until its exec, and the
-/// entrypoint's user and a later command's. The fields' order is fixed (`repr(C)`): a foreground
-/// entrypoint's arguments and variables (`argv`, the one array) and its
-/// strings (`entry`) start in the leaf table of init's code, so its exec
-/// frees no other.
+/// What init keeps, in its .bss (beside its code, so no page tables of its
+/// own): the entrypoint's EXEC, a later EXEC, a chunk of stdin on its way
+/// to a pipe (or a passwd or group file), the pointer arrays an exec
+/// takes, a child's stack, and the users. The fields' order is fixed
+/// (`repr(C)`) so a foreground entrypoint's `argv` and `entry` start in the
+/// leaf table of init's code, and its exec frees no other.
 #[repr(C)]
 struct Memory {
     argv: [usize; MOST_STRINGS + DEFAULTS + 2],
@@ -123,10 +108,9 @@ extern "C" fn main(sp: *const usize) -> ! {
     if background {
         serve(memory, home_set)
     }
-    // In the foreground: its program in init's place, as its user, the
-    // rest of CONTROL its stdin, opened again read-only, so a write to it
-    // fails (EBADF) as one to a pipe's read end does, not taken and
-    // dropped by the host.
+    // In the foreground: its program in init's place, the rest of CONTROL
+    // its stdin, opened again read-only, so a write to it fails (EBADF) as
+    // one to a pipe's read end does.
     let path = c"/proc/self/fd/0".as_ptr() as usize;
     let flags = (O_RDONLY | O_CLOEXEC) as usize;
     let stdin = syscall(__NR_open, [path, flags, 0, 0, 0, 0]) as usize;

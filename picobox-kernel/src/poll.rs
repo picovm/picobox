@@ -2,12 +2,9 @@
 //! (what each file is ready for is `OpenFile::ready`, in file.rs).
 //! Readiness is level-triggered except for epoll's EPOLLET entries, which
 //! report what became ready since their last look, or all that is ready if
-//! an event (a write, data arriving) came since. This is as on Linux, where
-//! each new event is an edge, even on a file that is already ready (mio's
-//! waker, an eventfd it never reads, counts on it). Each file counts its
-//! own events (`OpenFile::events`): a host socket counts the edges the VMM
-//! saw (`inet::edges`), and the other files count them where they wake
-//! their readers.
+//! an event came since: each new event is an edge, even on a file already
+//! ready (mio's waker, an eventfd it never reads). Each file counts its own
+//! events (`OpenFile::events`; a host socket's are the VMM's edges).
 
 use crate::fd;
 use crate::file::{Backing, OpenFile, OpenFileRef};
@@ -36,9 +33,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     if count > crate::task::files().nofile as u64 {
         return Err(EINVAL);
     }
-    // The pollfds are read and written in place, not a struct at a time,
-    // because looking up the mappings for each field was once most of a
-    // poll's cost.
+    // The pollfds are read and written in place, not a struct at a time.
     let len = count as usize * size_of::<pollfd>();
     let fds = uaccess::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
     let channel = |p: &[u8; _]| {
@@ -151,10 +146,8 @@ pub fn unmasked(ret: Result<u64>) -> Result<u64> {
 
 /// Return `found` things ready, or with none, block until something
 /// happens or `timeout` ns pass (none means no limit; 0, not at all), then
-/// look again. The wait uses the sigset at `sigmask` (ppoll's, pselect6's,
-/// or epoll_pwait's; 0 for none) as rt_sigsuspend does, so a signal it
-/// lets in ends the wait with EINTR, and the old mask is back after the
-/// handler.
+/// look again. The wait uses the sigset at `sigmask` (0 for none) as
+/// rt_sigsuspend does.
 fn found_or_wait(found: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
     if found == 0 {
         // A poller spinning for another's write lets it run (LMbench's benchmp child).
@@ -235,8 +228,8 @@ impl Epoll {
             return 0;
         }
         // Both events are asked, because a look inside another poll or wait
-        // answers its channels again, and a narrower answer there would lose
-        // what the outer one asked of a socket in both (its POLLOUT, say).
+        // answers its channels again, and a narrower answer would lose what
+        // the outer one asked.
         let both = |a: Await| Await { events: POLLIN | POLLOUT, ..a };
         inet::poll_ready(set.by_fd.values().filter_map(Interest::channel).map(both));
         let mut any = false;
@@ -268,10 +261,8 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     let file = Rc::downgrade(&file);
     let fd = fd as i32;
     // A file closed for good has left the set, as on Linux. Its entry is
-    // removed at an epoll_pwait that comes to it (with every such entry),
-    // or here once its fd, now another file's, is named; either way every
-    // such entry goes, so a set never waited on doesn't keep them, and
-    // registering fresh fds sweeps nothing.
+    // removed at an epoll_pwait that comes to it, or here once its fd, now
+    // another file's, is named, so a set never waited on doesn't keep them.
     if map.get(&fd).is_some_and(|i| i.file.strong_count() == 0) {
         map.retain(|_, i| i.file.strong_count() > 0);
     }
@@ -406,9 +397,8 @@ impl EventFd {
     }
 
     /// Whether a read (POLLIN) would go ahead now; a write (POLLOUT) always
-    /// would. The eventfd is waited on even when readable, because an
-    /// EPOLLET entry that reported it waits for its next write (mio's waker,
-    /// which is never read).
+    /// would. It is waited on even when readable, for an EPOLLET entry's
+    /// next write (mio's waker).
     pub fn ready(&self) -> u32 {
         wait::wait_on(Key::Ino(self.ino));
         let read = if self.count.get() > 0 { POLLIN } else { 0 };

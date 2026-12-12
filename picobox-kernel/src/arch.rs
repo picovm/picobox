@@ -32,17 +32,14 @@ use picobox_abi::*;
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 
-/// The GDT, the table that segment selectors index. It has Linux's layout:
+/// The GDT, the table that segment selectors index, in Linux's layout:
 /// entries 2, 3, 5, and 6 are kernel code, kernel data, user data, and user
-/// code (64-bit); entry 4 is the 32-bit code segment sysret would use for a
-/// 32-bit program, unused but holding its place; entries 8-9 are the TSS,
-/// filled in by `init`; entry 0 must be null. In each descriptor, the base
-/// (0) and the limit (0xfffff in 4 KiB units, meaning all memory, split in
-/// two fields) are ignored in long mode. What matters is the access byte at
-/// bit 40: 0x9a is present, DPL 0, code, readable; 0x92 is the same for
-/// data, writable; 0xfa and 0xf2 are these at DPL 3. The flags nibble at
-/// bit 52 matters too: 0xa is G and L (64-bit code), 0xc is G and DB
-/// (32-bit data).
+/// code (64-bit); entry 4 holds the place of sysret's 32-bit code segment;
+/// entries 8-9 are the TSS, filled in by `init`; entry 0 must be null. Base
+/// and limit are ignored in long mode. The access byte at bit 40: 0x9a is
+/// present, DPL 0, code, readable; 0x92 is data, writable; 0xfa and 0xf2
+/// are these at DPL 3. The flags nibble at bit 52: 0xa is G and L (64-bit
+/// code), 0xc is G and DB (32-bit data).
 static mut GDT: [u64; 10] = [
     0,
     0,
@@ -61,10 +58,9 @@ const TSS_SELECTOR: u64 = TSS_ENTRY as u64 * 8;
 /// The TSS descriptor's access byte: present, DPL 0, an available 64-bit
 /// TSS.
 const TSS_AVAILABLE: u64 = 0x89;
-/// The 64-bit TSS. It was once a task-switching structure; now it holds
-/// only the stacks the CPU switches to, so a fault or interrupt in user
-/// mode pushes its frame on rsp0, never on the program's stack (which may
-/// be bad). Only rsp0 and the I/O map base are used.
+/// The 64-bit TSS: the stacks the CPU switches to, so a fault in user mode
+/// pushes its frame on rsp0, never on the program's stack (which may be
+/// bad). Only rsp0 and the I/O map base are used.
 #[repr(C, packed)]
 struct Tss {
     _reserved: u32 = 0,
@@ -84,9 +80,7 @@ const EXCEPTIONS: usize = 32;
 /// The IDT: for each vector (an exception's or interrupt's number), the
 /// gate to its handler, 16 bytes in long mode, so two words each.
 static mut IDT: [u64; 2 * EXCEPTIONS] = [0; 2 * EXCEPTIONS];
-/// A gate's access byte: present, DPL 0, an interrupt gate (which also
-/// clears IF on entry, though nothing interrupts the guest: no timer, no
-/// devices).
+/// A gate's access byte: present, DPL 0, an interrupt gate.
 const INTERRUPT_GATE: u64 = 0x8e;
 /// The same at DPL 3, for `int3` (a breakpoint), which a program may raise.
 const USER_INTERRUPT_GATE: u64 = 0xee;
@@ -150,9 +144,8 @@ pub fn init() {
             tss = in(reg) TSS_SELECTOR,
         );
 
-        // `syscall`'s entry point, the one MSR the VMM can't know. (The VMM
-        // sets EFER's SCE, STAR, and SFMASK, with CR4 and XCR0, in its
-        // `create_vcpu`.)
+        // `syscall`'s entry point, the one MSR the VMM can't know (it sets
+        // the others in its `create_vcpu`).
         wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
     }
 }
@@ -183,10 +176,8 @@ macro_rules! saved {
 /// The VMM starts the vCPU here, with no stack (build.rs places the .boot
 /// section first, at KERNEL_SLOT's start). The kernel's one stack is the
 /// RAM below its image, down to the second page of the first GiB, so rsp
-/// starts at the image's first byte; stacks grow down. All that room, as
-/// the kernel recurses (a vnode's parents let go, a path's walk): 20,000
-/// nested directories once overflowed a smaller one (tests/syscalls'
-/// deepdirs.rs).
+/// starts at the image's first byte. All that room, as the kernel recurses
+/// (a path's walk; tests/syscalls' deepdirs.rs).
 ///
 /// The naked functions here (`#[unsafe(naked)]`) are asm alone, with no
 /// prologue: each relies on the CPU's state at its entry (said above
@@ -205,11 +196,9 @@ static mut USER_RSP: u64 = 0;
 /// A program's `syscall` lands here (LSTAR, set by `init`) in kernel mode,
 /// but the CPU does little else: it puts the program's rip in rcx and its
 /// rflags in r11, and leaves rsp on the program's stack (an exception would
-/// have switched to TSS rsp0 and pushed the frame itself). With one CPU and
-/// one kernel stack there is no swapgs (Linux's way of reaching per-CPU
-/// data): stacks are switched through a fixed location, USER_RSP. All the
-/// program's registers are saved as a Regs, which is all of a process's
-/// state (switching processes swaps it). A Regs is laid out as an
+/// have switched to TSS rsp0 and pushed the frame itself). With one CPU
+/// there is no swapgs: stacks are switched through a fixed location,
+/// USER_RSP. The program's registers are saved as a Regs, laid out as an
 /// exception's frame, so that a syscall can leave by iret as an exception
 /// does: the CPU's frame (ss, rsp, rflags, cs, rip), a vector and error
 /// code (0 here), then the registers.
@@ -226,10 +215,9 @@ extern "C" fn syscall_entry() -> ! {
         "push 0",
         "push 0",
         saved!(push),
-        // The frame's address is handle_syscall's argument (rdi, the C
-        // ABI's first). 22 words is 176 bytes, a multiple of 16, so rsp is
-        // 16-byte aligned at the call, as the ABI requires (SSE spills
-        // assume it).
+        // The frame's address is handle_syscall's argument (rdi). 22 words
+        // is 176 bytes, a multiple of 16, so rsp is 16-byte aligned at the
+        // call, as the ABI requires.
         "mov rdi, rsp",
         "call {handle_syscall}",
         "jmp {syscall_return}",
@@ -244,13 +232,12 @@ extern "C" fn syscall_entry() -> ! {
 
 /// Return to the program that the Regs at rsp describes. This uses sysret,
 /// which is fast but loads rip from rcx and rflags from r11, so only when
-/// the frame's rcx and r11 hold them (after a plain syscall they do,
-/// because the syscall instruction put them there). Otherwise (back from a
-/// signal handler, or for a new program) it uses iret, which pops rip, cs,
-/// rflags, rsp, and ss from the stack, as from an exception. Linux decides
-/// the same way. rip is always canonical, which sysret needs (else it
-/// faults in the kernel, on the program's stack), because no mapping
-/// passes `TASK_SIZE_MAX` (`mm::mmap`) and `rt_sigreturn` canonicalizes rip.
+/// the frame's rcx and r11 hold them (after a plain syscall). Otherwise
+/// (back from a signal handler, or for a new program) it uses iret, which
+/// pops rip, cs, rflags, rsp, and ss from the stack. rip is always
+/// canonical, which sysret needs (else it faults in the kernel, on the
+/// program's stack), because no mapping passes `TASK_SIZE_MAX`
+/// (`mm::mmap`) and `rt_sigreturn` canonicalizes rip.
 #[unsafe(naked)]
 extern "C" fn syscall_return() -> ! {
     naked_asm!(
@@ -275,13 +262,10 @@ const STUB_SIZE: usize = 16;
 
 /// One stub per CPU exception (vector n at exception_stubs + n * STUB_SIZE,
 /// which `init` puts in the IDT): push an error code if the CPU didn't,
-/// and the vector number, then go on to `exception_entry`. Only some
-/// exceptions come with an error code: double fault (8), the segment and
-/// protection faults (10-14: invalid TSS, segment not present, stack,
-/// general protection, page fault), alignment check (17), control
-/// protection (21), and AMD's 29 and 30; the stubs push a 0 for the rest,
-/// so every frame has the same layout. The first `.balign` aligns the
-/// function's own section too, so stub 0 is at its start.
+/// and the vector number, then go on to `exception_entry`. Vectors 8,
+/// 10-14, 17, 21, 29, and 30 come with an error code; the stubs push a 0
+/// for the rest, so every frame has the same layout. The first `.balign`
+/// aligns the function's own section too, so stub 0 is at its start.
 #[unsafe(naked)]
 extern "C" fn exception_stubs() -> ! {
     naked_asm!(
@@ -440,10 +424,9 @@ impl Regs {
     }
 }
 
-/// A rip the program set, or 0 if it is not canonical, so that the program
-/// faults there (sysret and iret would fault in the kernel, sysret on the
-/// user's stack). An address is canonical when bits 63-48 copy bit 47,
-/// because x86-64 uses 48 address bits (the shifts sign-extend it).
+/// A rip the program set, or 0 if it is not canonical (bits 63-48 copying
+/// bit 47), so that the program faults there, not sysret or iret in the
+/// kernel.
 fn canonical_or_zero(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
@@ -452,8 +435,7 @@ fn canonical_or_zero(rip: u64) -> u64 {
 
 /// A thread's CPU state while it is off the CPU: its registers; the FPU,
 /// SSE, and AVX registers (as xsave saves them; see picobox-abi's XCR0);
-/// the TLS pointer (fs's base); and gs's base, which `arch_prctl` keeps.
-/// Kernel code uses none of the last three.
+/// fs's base (TLS) and gs's base. Kernel code uses none of the last three.
 #[derive(Clone)]
 #[repr(C, align(64))]
 pub struct Context {
@@ -545,12 +527,10 @@ pub const fn phys(p: u64) -> *mut u8 {
 // ## Copying and filling memory
 
 // The kernel's memcpy and memset, each one `rep movsb` or `rep stosb`, as
-// Linux's are on a CPU with ERMS (enhanced rep movsb and stosb), which the
-// guest's CPUID has. compiler_builtins' versions, which these replace
-// (theirs are weak symbols), test only for the `ermsb` feature, which the
-// precompiled core lacks, so they align and copy in three rep
-// instructions; one rep movsb is 6-7% faster on fork's wall time.
-// memmove is left to compiler_builtins, to keep this change small.
+// Linux's are on a CPU with ERMS, which the guest's CPUID has.
+// compiler_builtins' versions (weak symbols, replaced here) test only for
+// the `ermsb` feature, which the precompiled core lacks, so they align and
+// copy in three rep instructions. memmove is left to compiler_builtins.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {

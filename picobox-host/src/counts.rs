@@ -4,8 +4,8 @@
 //! branches (`trace::timed_counter` on the vCPU's thread), and when the run
 //! started, made its VM, first wrote to stdout, and ended. Nothing is read
 //! from guest memory and the guest runs the same: the counters are opened
-//! only under `--stat` (the group's two opens, about 60 us, are some 3%
-//! of a cold start).
+//! only under `--stat`, as opening them is a noticeable part of a cold
+//! start.
 
 use crate::trace::{self, TimedCounter};
 use picobox_abi::*;
@@ -55,8 +55,8 @@ impl Responder for Counting<'_> {
     }
 }
 
-/// When `started` was, in µs since the epoch: where a run's times are on
-/// the clock other processes' logs use (the benchmark harness).
+/// When `started` was, in µs since the epoch: the clock other processes'
+/// logs use.
 fn started_unix_us(started: Instant) -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     (now - started.elapsed()).as_micros() as u64
@@ -131,8 +131,8 @@ impl Stat {
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s).
-    /// A count that can't be read is unavailable (as is one that shared
-    /// the PMU): the run's exit stays the guest's.
+    /// A count that can't be read is unavailable: the run's exit stays the
+    /// guest's.
     pub fn print(self, calls: &Calls) -> io::Result<()> {
         print(self.form, &self.fields(calls))
     }

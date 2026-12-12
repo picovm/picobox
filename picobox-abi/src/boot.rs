@@ -12,20 +12,19 @@
 
 use alloc::vec::Vec;
 
-/// The boot information's fixed part, at HYPERCALL_AREA's start, made by
-/// the CLI (`Run::boot_block`) and copied in by the VMM: below 2 MiB with
-/// the kernel, so that a run touches few of the host's 2 MiB pages, each of
-/// which the host zeroes on first touch.
+/// The boot information's fixed part, at HYPERCALL_AREA's start: below
+/// 2 MiB with the kernel, so that a run touches few of the host's 2 MiB
+/// pages, each of which the host zeroes on first touch.
 #[repr(C, packed)]
 pub struct Boot {
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     /// The length of CONTROL's first message, after it.
     pub control: u32,
-    /// Whether the kernel writes its console on channel CONSOLE (`pbox run --console`):
-    /// only someone reading it asks, so a run nobody watches spends nothing
-    /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
-    /// back from a journal's bytes, where a bool's other values are UB.
+    /// Whether the kernel writes its console on channel CONSOLE, so a run
+    /// nobody watches spends nothing on it. A byte, not a bool, as the host
+    /// reads a boot block back from a journal, where a bool's other values
+    /// are UB.
     pub console: u8,
     /// RAM, in bytes.
     pub ram: u64,

@@ -1,7 +1,7 @@
 //! A Dockerfile as `pbox build` reads it: its instructions, each a logical
 //! line (continuations joined, comments dropped, a RUN's heredocs taken
 //! in), and an instruction's words, quotes removed and variables
-//! substituted, as the Dockerfile reference says, in the forms the
+//! substituted, as the Dockerfile reference says, in the forms agent
 //! benchmarks' Dockerfiles use.
 
 use std::collections::HashMap;
@@ -67,7 +67,7 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
 /// The heredocs a command opens (`<<EOF`, `<<'EOF'`, `<<"EOF"`), in order:
 /// each one's ending word. A here-string (`<<<`) is none, and so is a `<<`
 /// in quotes (`python3 -c "print(1<<8)"`); `<<-`, which strips tabs, is
-/// refused (no benchmark's Dockerfile uses it).
+/// refused (no agent benchmark's Dockerfile uses it).
 fn heredocs(command: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     let mut from = 0;

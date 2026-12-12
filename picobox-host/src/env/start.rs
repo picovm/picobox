@@ -56,11 +56,10 @@ fn listen_at(addr: Addr) -> io::Result<Option<(Ipv4Addr, UdpSocket)>> {
 }
 
 /// `pbox run -d --publish`'s address held for one environment: in 127/8,
-/// not in 127.0.0.0/24 (127.0.0.1, where the host's services are, a
-/// guest's gateway, and systemd-resolved's 127.0.0.53), and no other live
-/// environment's. A UDP socket bound at
-/// its `HOLDING_PORT` holds it, freed when the
-/// environment's process ends: the address and its socket.
+/// not in 127.0.0.0/24 (the host's services, a guest's gateway, and
+/// systemd-resolved's 127.0.0.53), and no other live environment's. A UDP
+/// socket bound at its `HOLDING_PORT` holds it until the environment's
+/// process ends: the address and its socket.
 fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
     let [a, b, c, _] = address.octets();
     if a != 127 || (b, c) == (0, 0) {
@@ -71,9 +70,9 @@ fn hold_address(address: Ipv4Addr) -> io::Result<(Ipv4Addr, UdpSocket)> {
     Ok((address, UdpSocket::bind((address, HOLDING_PORT)).map_err(taken)?))
 }
 
-/// Past the addresses environments are given (beyond it, only `--publish`'s):
-/// a socket on the host holding port 65535 at every address fails a
-/// start after 44,800 tries, not 16 million.
+/// Past the addresses environments are given (beyond it, only
+/// `--publish`'s), so a socket on the host holding port 65535 at every
+/// address fails a start soon.
 const PAST_FREE: Ipv4Addr = Ipv4Addr::new(127, 1, 0, 0);
 
 /// The first address from `FIRST_FREE` up that no live environment
@@ -113,8 +112,7 @@ pub struct Options<'a> {
     pub memory: Option<u64>,
     /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
     pub console: bool,
-    /// The process it ends with, if any (`Server::owner` holds a pidfd of
-    /// it, as its copies' do, which outlive what they were copied from).
+    /// The process it ends with, if any (`Server::owner`).
     pub owner: Option<Owner>,
 }
 
@@ -122,13 +120,11 @@ pub struct Options<'a> {
 #[derive(Clone, Copy)]
 pub enum Owner {
     /// `--end-with`: the starter's pid, this process's parent. This process
-    /// serves the environment itself (no fork), printing its name on stdout
-    /// once it is up and never returning, killed when the starter ends
-    /// (`end_with`): a Python program's environments end with it.
+    /// serves the environment itself (no fork), printing its name once it
+    /// is up, killed when the starter ends (`end_with`).
     Pid(u32),
-    /// This process, which forks the server: a build's RUN, since a
-    /// SIGKILL or ^C to the build doesn't reach the server, a process group
-    /// of its own.
+    /// This process, which forks the server: a build's RUN, since a SIGKILL
+    /// or ^C to the build doesn't reach the server's process group.
     Us,
 }
 
@@ -167,8 +163,7 @@ pub fn plan(
         run.cwd = dir.into();
     }
     if let Some(memory) = opts.memory {
-        // Whole 2 MiB pages, the host's unit of RAM
-        // (`Memory::new`).
+        // Whole 2 MiB pages, the host's unit of RAM (`Memory::new`).
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
     // A journal is never written over, so what points at one (a branch,
@@ -214,9 +209,9 @@ pub fn start(
     let place = listen_at(opts.addr)?;
     let addr = place.as_ref().map(|&(address, _)| address);
     let owner = opts.owner.map(Owner::pidfd).transpose()?;
-    // The environment ready to serve: its VM booted, its socket bound (so
-    // the socket names this process as its peer: `pbox stop` kills it by
-    // that pid if it is too busy to answer), and its recording begun.
+    // The environment ready to serve: its VM booted, its socket bound here
+    // (so `pbox stop` can kill this pid if it is too busy to answer), and
+    // its recording begun.
     let booted = || -> Result<(Vm, Served), Box<dyn Error>> {
         close_inherited()?;
         let out = self::journal(journal.as_deref())?;
@@ -252,13 +247,11 @@ pub fn start(
 }
 
 /// `pbox replay <journal> --at <index>`: a snapshot of the recorded
-/// environment as it was after its first n events (an index:
-/// `journal::events`), whatever the guest was doing (`resume`): from the
-/// nearest checkpoint of the journal at or before there (a file beside it
-/// named `<journal>.<anything>.checkpoint` pointing at this journal),
-/// or a boot, the journal replayed on to there. With an `owner`
-/// (`--end-with`), it and its branches end when that process does;
-/// `kept`, as `resume`'s.
+/// environment as it was after its first n events, whatever the guest was
+/// doing (`resume`): from the nearest checkpoint at or before there
+/// (`<journal>.<anything>.checkpoint` pointing at this journal), or a
+/// boot, the journal replayed on to there. With an `owner` (`--end-with`),
+/// it and its branches end when that process does; `kept`, as `resume`'s.
 pub fn replay(
     data: &Path,
     file: &str,
@@ -298,11 +291,10 @@ fn absolute(path: &str) -> io::Result<String> {
 }
 
 /// `pbox restore <file>`: a snapshot of the checkpoint `file`'s state
-/// (`resume`), in the image it names (which must be in the store: it names
-/// only the digest), at the end of the journal the checkpoint points at
-/// beside it, which must be there (its branches' journals point at it) but
-/// isn't read: the checkpoint holds its index. With `owner` and `kept`,
-/// as `replay`'s.
+/// (`resume`), in the image it names (which must be in the store), at the
+/// end of the journal it points at, which must be beside it (its branches'
+/// journals point at it) but isn't read. With `owner` and `kept`, as
+/// `replay`'s.
 pub fn restore(
     data: &Path,
     file: &str,
@@ -321,13 +313,10 @@ type Opened = (BufReader<File>, Header, Prefix, u64);
 
 /// A snapshot of the recorded environment whose journal is `file` (its
 /// full path) as it was after its first `n` events, in a forked process
-/// that keeps it (`serve_snapshot`), as `pbox snapshot`'s does: from `checkpoint`'s
-/// state, at or before `n`, or a boot, the journal replayed on to `n`.
-/// The journal is read only to replay it or for a boot's run: at a
-/// checkpoint's own index, the checkpoint holds all. Each branch of it
-/// journals to `<file>.<name>`, a branch of the journal there; it opens
-/// none itself. Its owner, if any, is `owner` (a pidfd of it, as
-/// `Server::owner`). `kept`: the snapshot outlives its caller, held for
+/// that keeps it (`serve_snapshot`): from `checkpoint`'s state, at or
+/// before `n`, or a boot, the journal replayed on to `n`. Each branch of it
+/// journals to `<file>.<name>`; it opens none itself. `owner` as
+/// `Server::owner`. `kept`: the snapshot outlives its caller, held for
 /// branching, so a checkpoint's pages are mapped, not read
 /// (`checkpoint::read`).
 fn resume(
@@ -402,9 +391,8 @@ fn resume(
 }
 
 /// In a grandchild process, `ready`, then once it is, `serve` what it made,
-/// never returning, after letting go of our stdout and stderr (a harness
-/// reads them until they close); Ok once it is up, else why not. The
-/// caller must have one thread.
+/// never returning, after letting go of our stdio; Ok once it is up, else
+/// why not. The caller must have one thread.
 fn forked<T>(
     ready: impl FnOnce() -> Result<T, Box<dyn Error>>,
     serve: impl FnOnce(T) -> !,
@@ -456,15 +444,12 @@ fn forked<T>(
     }
 }
 
-/// A server lets go of its starter's terminal as its stdio and its group:
-/// a process group of its own, so a Ctrl-C to the starter's group, or a
-/// shell's SIGHUP to its jobs, doesn't reach it, and stdio /dev/null (a
-/// harness reads its starter's output until it closes). Not a session of
-/// its own (setsid): it never opens a terminal, and with autogroups on
-/// (Linux's sched_autogroup_enabled, most distributions' default) a
-/// session gets a scheduler task group, a cfs_rq and a sched entity for
-/// each host CPU. So the servers one session starts share its autogroup's
-/// CPU share, as its other processes do.
+/// A server lets go of its starter's terminal: a process group of its
+/// own, so a Ctrl-C or a shell's SIGHUP doesn't reach it, and stdio
+/// /dev/null (a harness reads its starter's output until it closes). Not a
+/// session of its own (setsid): with autogroups on, a session gets its own
+/// scheduler group per host CPU, and the servers would no longer share
+/// their starter's session's CPU share.
 fn let_go() -> io::Result<()> {
     // SAFETY: no memory involved; this process's own group.
     unsafe { libc::setpgid(0, 0) };
@@ -501,9 +486,9 @@ fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
-/// The fds our caller left open (a launcher's flock'd build lock was one),
-/// which an environment would otherwise hold for as long as it lives, as
-/// Firecracker's jailer closes them. Inherited fds are the ones without
+/// The fds our caller left open (a flock'd lock, say), which an
+/// environment would otherwise hold for as long as it lives; Firecracker's
+/// jailer closes them too. Inherited fds are the ones without
 /// close-on-exec: every fd we open has it (std's, and KVM's own).
 fn close_inherited() -> io::Result<()> {
     let fds: Vec<i32> = fs::read_dir("/proc/self/fd")?

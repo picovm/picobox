@@ -1,7 +1,6 @@
-//! `pbox-images`: the commands of images, `pbox pull`, `load`, `build`,
-//! `gc` and `cp`, which `pbox` (pbox.rs) execs this binary
-//! for, with its own arguments, and `pbox run` runs for a pull of an image
-//! not here. Apart, so `pbox`, which serves every VM, links none of their
+//! `pbox-images`: the commands of images (`pbox pull`, `load`, `build`,
+//! `gc` and `cp`), which `pbox` execs, and runs for a pull of an image not
+//! here. Apart, so `pbox`, which serves every VM, links none of their
 //! code: TLS, HTTP, archives (running.md).
 
 mod args;

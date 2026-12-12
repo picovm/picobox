@@ -17,12 +17,10 @@ struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
     free: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// For each small class, the next block to cut from the page it is
-    /// cutting up. Blocks are cut one at a time as they are needed;
-    /// threading a fresh page's blocks onto the free list all at once cost
-    /// startup 3.3%. A page-aligned pointer (null at first) means the page
-    /// is all cut and the next block needs a fresh page: pages are aligned
-    /// (`fresh`) and block sizes are powers of two up to a page, so the
-    /// last block ends exactly on the page's end.
+    /// cutting up, one at a time as needed, not all threaded onto the free
+    /// list at once. A page-aligned pointer (null at first) means the page
+    /// is all cut: pages are aligned (`fresh`) and block sizes are powers of
+    /// two up to a page, so the last block ends exactly on the page's end.
     cutting: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// The room's first byte never handed out (a physical address).
     top: Cell<u64> = Cell::new(ROOM.0),
@@ -94,9 +92,7 @@ fn class(layout: Layout) -> usize {
 impl KernelHeap {
     /// `size` bytes (a power of two) of the room never handed out, aligned
     /// to `size`; the run ends once the room is used up. This is kept apart
-    /// from `alloc`, which is inlined at every allocation: inlining this too
-    /// made fork +0.12%, and putting `alloc` itself out of line made rm
-    /// conda +1.63% and startup +1.16%.
+    /// from `alloc`, which is inlined at every allocation.
     #[inline(never)]
     fn fresh(&self, size: u64) -> *mut u8 {
         let block = self.top.get().next_multiple_of(size);

@@ -29,10 +29,9 @@ const ETC: [(&str, &[u8], u32); 14] = [
     // checks they agree); LibreOffice's launcher takes /proc for not
     // mounted without it.
     ("proc/version", b"Linux version 6.8.0 #1 SMP Picobox\n", 0o444),
-    // The system's counters as Linux writes them (fs/proc/stat.c), fixed:
-    // CPU 0 and no time used, booted at the earliest boot time (2026-01-01,
-    // docs/time.md), one process so far. xfce4-about's libgtop aborts
-    // without it.
+    // The system's counters as Linux writes them, fixed: CPU 0 and no time
+    // used, booted at the earliest boot time (docs/time.md), one process so
+    // far. xfce4-about's libgtop aborts without it.
     ("proc/stat", b"cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nintr 0\nctxt 0\n\
         btime 1767225600\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", 0o444),
     // The one CPU, as sysfs lists it: lscpu fails without possible.
@@ -64,11 +63,10 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
     // without it.
     ("proc/filesystems", b"nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tcgroup2\n\
         nodev\tdevpts\nnodev\tmqueue\nnodev\toverlay\n\text4\n", 0o444),
-    // The kernel's one file system at / (statfs's tmpfs, named overlay, as
-    // docker's root; busybox's df hides one named rootfs), and /proc, /dev,
-    // /dev/pts, and /dev/shm, as docker mounts them (each /proc/<pid>/mounts,
-    // the kernel's, links to it): psutil's disk_partitions reads it, mount
-    // and findmnt without mountinfo.
+    // The kernel's one file system at / (named overlay, as docker's root;
+    // busybox's df hides one named rootfs), and /proc, /dev, /dev/pts, and
+    // /dev/shm, as docker mounts them: psutil's disk_partitions reads it,
+    // mount and findmnt without mountinfo.
     ("proc/mounts", b"overlay / tmpfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n\
         tmpfs /dev tmpfs rw,nosuid 0 0\ndevpts /dev/pts devpts rw,nosuid,noexec 0 0\n\
         shm /dev/shm tmpfs rw,nosuid,nodev,noexec 0 0\n", 0o444),
@@ -185,20 +183,18 @@ const FD_LINKS: [(&str, &str); 4] = [
 ];
 
 /// Write `out` the blocks of our layer, which every image gets over its
-/// own, and return its changeset. The kernel's /dev and /proc: /dev's devices the kernel answers
-/// (`DEVICES`), /dev/shm (where glibc keeps POSIX semaphores: Python's
-/// multiprocessing), the links into /proc/self/fd, and /proc (its
-/// constant files in `ETC`), whose other names the kernel answers
-/// (`pseudo.rs`): both opaque, as docker mounts its own over an
-/// image's: what an image has there is never seen. And docker's
-/// /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes them into
-/// every container, whatever the image has (ubuntu's are empty, busybox
-/// has neither): localhost and the hostname resolve (both the guest's),
-/// and names go to docker's fallback resolvers, Google's, which are
-/// public, so the VMM's policy needs no exception for them. And sysfs's
-/// lists of CPUs (`ETC`), beside what an image has under /sys. And our init,
-/// /pbox-init (`INIT`, padded to `INIT_ROOM`), which the kernel boots:
-/// an image's own is hidden by it.
+/// own, and return its changeset:
+/// - the kernel's /dev and /proc, both opaque, as docker mounts its own
+///   over an image's: /dev's devices (`DEVICES`), /dev/shm (glibc's POSIX
+///   semaphores: Python's multiprocessing), the links into /proc/self/fd,
+///   and /proc's constant files (`ETC`; the kernel answers the rest);
+/// - docker's /etc/hosts and /etc/resolv.conf (`ETC`), as docker writes
+///   them into every container: localhost and the hostname resolve, and
+///   names go to docker's fallback resolvers, Google's, which are public,
+///   so the VMM's policy needs no exception for them;
+/// - sysfs's lists of CPUs (`ETC`), beside what an image has under /sys;
+/// - our init, /pbox-init (`INIT`, padded to `INIT_ROOM`), which the
+///   kernel boots, hiding an image's own.
 pub fn ours(out: &mut File) -> io::Result<Changeset> {
     let mut builder = LayerBuilder::new(BufWriter::new(out))?;
     let opaque = Node::new(Kind::Dir { opaque: true, implied: false }, 0o755);
@@ -407,12 +403,10 @@ mod tests {
             (p.mode & !(OPAQUE | IMPLIED), p.uid, p.gid, inode.stat.mtime)
         }
 
-        /// The metadata has `dir` (merged) as inode `ino`, and every directory
-        /// under it: its entries, in order, their metadata and data (on the
-        /// disk: each layer from a 2 MiB boundary; a device's number), a
-        /// directory's link count (2 and one for each directory in it), and
-        /// each layer's inode as one inode of the metadata (a hard link's names
-        /// one inode), both ways.
+        /// The metadata has `dir` (merged) as inode `ino`, and every
+        /// directory under it: its entries in order, their metadata and data,
+        /// a directory's link count, and each layer's inode as one inode of
+        /// the metadata, both ways.
         fn check(&self, dir: &Merged, ino: u32, seen: &mut Seen) {
             let meta = self.meta();
             let at = &meta.inodes[ino as usize];
@@ -509,11 +503,9 @@ mod tests {
         }
     }
 
-    /// A layer's blob in the store (one a load or pull kept) stays once
-    /// converted at a first run, so a conversion version's bump converts
-    /// again from it; with both gone
-    /// (any layer a load or pull converted, at a bump), it says to pull the
-    /// image again.
+    /// A layer's blob in the store stays once converted at a first run, so
+    /// a conversion version's bump converts again from it; with both gone,
+    /// it says to pull the image again.
     #[test]
     fn a_converted_layers_blob_is_kept() {
         let dir = scratch("blob-kept");
@@ -570,9 +562,8 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Runs at once of an image not yet converted (two trials of a new
-    /// image) convert each layer once: each one maps the file the others
-    /// do, none written again after it.
+    /// Runs at once of an image not yet converted convert each layer once:
+    /// each one maps the file the others do, none written again after it.
     #[test]
     fn layers_at_once_convert_once() {
         use std::os::unix::fs::MetadataExt;
@@ -871,9 +862,9 @@ mod tests {
         assert_eq!(meta.inode(a).stat.nlink, 1);
     }
 
-    /// A time past what ns since 1970 hold in an `i64` (2262) fails the
-    /// conversion, saying so, rather than wrapping: tar's base-256 times
-    /// reach 2^64 (a cast to `i64` would read the last as -1 s).
+    /// A time past what ns since 1970 hold in an `i64` fails the
+    /// conversion, saying so, rather than wrapping (tar's base-256 times
+    /// reach 2^64).
     #[test]
     fn mtime_past_2262_fails() {
         for secs in [10_000_000_000, u64::MAX] {
@@ -1014,9 +1005,9 @@ mod tests {
 
     /// What `docker save` writes of an image of one layer (`wrote` in
     /// place of its bytes, to cut it short) of `media_type`: an OCI layout
-    /// as a tar, its manifest's hex beside it; `attested`, as docker 29
-    /// writes one buildx built, saved without `--platform`: its index names
-    /// an index of the manifest and a provenance attestation.
+    /// as a tar, its manifest's hex beside it; `attested`, as docker writes
+    /// one buildx built: its index names an index of the manifest and a
+    /// provenance attestation.
     fn docker_save(
         layer: &[u8],
         wrote: &[u8],
@@ -1064,11 +1055,10 @@ mod tests {
 
     const DIFF_TAR: &str = "application/vnd.docker.image.rootfs.diff.tar";
 
-    /// What `docker save` writes of an image docker built (an OCI layout
-    /// as a tar, its layers tars: `rootfs.diff.tar`), loaded from the
-    /// stream as `pbox load` reads it: named, its layer converted as it
-    /// was read and its blob not kept; and a stream with a blob not
-    /// its digest's (one cut short) loads nothing.
+    /// What `docker save` writes of an image docker built, loaded from the
+    /// stream as `pbox load` reads it: named, its layer converted as it was
+    /// read and its blob not kept; and a stream with a blob cut short loads
+    /// nothing.
     #[test]
     fn a_docker_save_stream_loads() {
         let dir = scratch("load");
@@ -1104,8 +1094,7 @@ mod tests {
 
     /// An image buildx built, saved without `--platform`, loads as its
     /// linux/amd64 manifest: the attestation beside it (first, so the
-    /// choice is by platform) is skipped, as docker's own load skips it
-    /// (its platform is unknown/unknown).
+    /// choice is by platform) is skipped, as docker's own load skips it.
     #[test]
     fn an_attested_docker_save_loads_its_image() {
         let dir = scratch("load-attested");
@@ -1123,9 +1112,8 @@ mod tests {
 
     /// A layer that can't be converted as it is read keeps its blob, and
     /// the load succeeds: one the stream's look doesn't take for a tar (a
-    /// pre-POSIX tar, without ustar's magic) converts from its blob at the
-    /// first run, as its media type says; one the converter refuses (a
-    /// sparse file) fails there, as one did when every blob was kept.
+    /// pre-POSIX tar) converts from its blob at the first run; one the
+    /// converter refuses (a sparse file) fails there.
     #[test]
     fn a_layer_not_converted_on_load_keeps_its_blob() {
         let dir = scratch("load-kept");

@@ -25,8 +25,8 @@ use picobox_abi::*;
 // ## The fd table
 
 /// The most fds a process can have open: Docker's hard RLIMIT_NOFILE
-/// (wineserver holds one for every file its clients have open, 1,592 for
-/// Firefox). The table grows as fds are opened.
+/// (wineserver holds one for every file its clients have open). The table
+/// grows as fds are opened.
 pub const MAX_FDS: usize = 524_288;
 /// Docker's soft RLIMIT_NOFILE, a process's at boot (`Files.nofile`).
 const SOFT_FDS: usize = 1024;
@@ -138,9 +138,8 @@ pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>
 }
 
 /// An fd for a new open file of `backing`, opened for `access`; `flags` may
-/// have O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
-/// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, inotify_init1's
-/// IN_NONBLOCK and IN_CLOEXEC, and epoll_create1's EPOLL_CLOEXEC.
+/// have O_NONBLOCK and O_CLOEXEC (the same bits as SOCK_*, EFD_*, IN_*, and
+/// EPOLL_CLOEXEC).
 pub fn install_backing(backing: Backing, access: u32, flags: u32) -> Result<u64> {
     install(open_file(backing, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
@@ -320,8 +319,7 @@ fn run_of(locks: &[Lock], ino: u64) -> Range<usize> {
 
 /// A close, or an exit's close, lets go of its process's record locks on
 /// the file, and the file's F_SETLKW waiters look again. Every fd is
-/// dropped in its own process (by a close, exec, or the process's end),
-/// because a fork's copy belongs to the child.
+/// dropped in its own process, as a fork's copy belongs to the child.
 impl Drop for Fd {
     fn drop(&mut self) {
         let locks = LOCKS.get();
@@ -339,15 +337,13 @@ impl Drop for Fd {
     }
 }
 
-/// F_GETLK, F_SETLK, and F_SETLKW, of byte ranges as Linux's: SQLite
-/// locks a byte or a range for each of its states, and `wineserver -k`
-/// signals the pid that F_GETLK finds holding its server's lock. Another
-/// process's lock in the way makes F_SETLKW wait until a lock on the file
-/// is let go, by an unlock, a close, or an exit. A process's own locks
+/// F_GETLK, F_SETLK, and F_SETLKW, of byte ranges (SQLite; `wineserver -k`
+/// signals the pid F_GETLK finds). Another process's lock in the way makes
+/// F_SETLKW wait until a lock on the file is let go. A process's own locks
 /// never conflict: a new one replaces what it held of its range. Touching
-/// locks stay apart (Linux joins them), so F_GETLK may report one of
-/// them. A file not of the tree is never locked. A type not one of the
-/// three is EINVAL, as an unlock is to F_GETLK.
+/// locks stay apart (Linux joins them). A file not of the tree is never
+/// locked. A type not one of the three is EINVAL, as an unlock is to
+/// F_GETLK.
 fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     let mut asked: flock = uaccess::read_struct(arg)?;
     let l_type = asked.l_type as u32;
@@ -443,8 +439,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
 
 /// A flock lock: all of file `ino`, held by an open file (`owner`, which
 /// keeps its address while it lives), shared or exclusive. An open file
-/// holds one at most. Linux keeps these apart from record locks, so
-/// neither is ever in the other's way.
+/// holds one at most. These never meet record locks, as on Linux.
 struct WholeLock {
     ino: u64,
     owner: *const OpenFile,
@@ -496,9 +491,8 @@ fn unlock_whole(owner: *const OpenFile) {
 }
 
 /// An open file's flock lock goes with its last reference: its last fd's
-/// close (a dup's or a fork's copy is the same open file), or its last
-/// in-flight SCM_RIGHTS message's. A mapping of the file keeps its vnode,
-/// not the open file, so not the lock either.
+/// close, or its last in-flight SCM_RIGHTS message's. A mapping of the
+/// file keeps its vnode, not the open file, so not the lock either.
 impl Drop for OpenFile {
     fn drop(&mut self) {
         unlock_whole(self);

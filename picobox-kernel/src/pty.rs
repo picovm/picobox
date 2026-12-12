@@ -3,18 +3,13 @@
 //! Opening /dev/ptmx makes one and gives its master end; opening
 //! /dev/pts/N gives its terminal end. A pseudo-terminal is two pipes, what
 //! is typed and what is shown, with the line discipline applied as a write
-//! goes in: `\r` typed is read as `\n` (ICRNL), typing is echoed (ECHO),
-//! ^C interrupts the foreground group (ISIG), and output's `\n` becomes
-//! `\r\n` (ONLCR). Otherwise termios and the window size are only kept for
-//! programs to read back (no SIGWINCH at a resize). In packet mode (TIOCPKT,
-//! VTE's: xfce4-terminal) a master's read starts with a status byte. A
-//! process's controlling terminal is the one it last made so (TIOCSCTTY);
-//! it is inherited and cleared by setsid, and /dev/tty opens it (ssh's
-//! password prompt under expect). Faked: there is no
-//! canonical mode (what is typed is readable at once); there are no
-//! sessions, so TIOCSCTTY is refused to no one and sets the foreground
-//! group; numbers are not reused; and the packet status is always
-//! TIOCPKT_DATA (no flushes or flow control).
+//! goes in: ICRNL, ECHO, ISIG (^C), and ONLCR. Otherwise termios and the
+//! window size are only kept for programs to read back. In packet mode
+//! (TIOCPKT, VTE's) a master's read starts with a status byte, always
+//! TIOCPKT_DATA. A process's controlling terminal is the one it last made
+//! so (TIOCSCTTY), inherited and cleared by setsid; /dev/tty opens it (ssh's
+//! password prompt under expect). Faked: no canonical mode; no sessions,
+//! so TIOCSCTTY is refused to no one; numbers are not reused.
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnds, PipeRef};
@@ -141,8 +136,7 @@ fn path(n: u32) -> Vec<u8> {
 
 /// Walk to /dev/pts/N in the tree itself, not from the caller's root,
 /// because the last end may close as its process exits, when its root is
-/// going. A program may have removed or replaced /dev/pts: the walk fails
-/// then.
+/// going. The walk fails if a program removed or replaced /dev/pts.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::WalkEnd) -> Result<T>) -> Result<T> {
     last(fs::walk_from(fs::tree_root(), &path(n))?)
 }
@@ -194,9 +188,8 @@ impl PtyEnd {
     }
 
     /// Write `bytes` through the line discipline: typed at the master, or
-    /// shown by the terminal. What fits goes in, or else it waits as a
-    /// pipe's write does; with the other end closed, it is EIO (as on Linux,
-    /// not EPIPE).
+    /// shown by the terminal. It waits as a pipe's write does; with the
+    /// other end closed, it is EIO (as on Linux, not EPIPE).
     pub fn write(&self, bytes: &[u8], nonblock: bool) -> Result<usize> {
         let eio = |e| if e == EPIPE { EIO } else { e };
         // With no room, it waits as a pipe's write does; with no reader, the
@@ -229,9 +222,9 @@ impl PtyEnd {
                 sent.push(b);
             }
         }
-        // Echo with no room is dropped, as Linux drops it (a master nobody
-        // read filled the VM's memory once). No echo, as with ECHO off, is no
-        // write, so the master gets no edge from its own typing.
+        // Echo with no room is dropped, as Linux drops it, so a master nobody
+        // reads can't fill memory. No echo, as with ECHO off, is no write, so
+        // the master gets no edge from its own typing.
         let _ = crate::pipe::write(&p.output, &echo, Vec::new(), true);
         self.pipes.send(&sent, Vec::new(), nonblock).map_err(eio)?;
         // A ^C typed interrupts the foreground group, if one is set.
@@ -279,8 +272,7 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         // runs without job control rather than waiting to be foreground);
         // not logged, as nothing is missing.
         TIOCGPGRP => uaccess::write_struct(arg, &p.pgrp.ok_or(ENOTTY)?)?,
-        // A negative group is EINVAL, as on Linux (-1 once made ^C signal
-        // pid 1); 0 sets no group.
+        // A negative group is EINVAL, as on Linux; 0 sets no group.
         TIOCSPGRP => {
             let group: i32 = uaccess::read_struct(arg)?;
             p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);

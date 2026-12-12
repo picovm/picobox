@@ -67,8 +67,8 @@ pub(crate) struct Thread {
     pub(crate) waits: Waits = Waits { .. },
     /// Its last wait's number (`wait::enlist`; 0 means none yet). Its
     /// entries in the waiters' lists that carry another number are stale,
-    /// as are all of them once it waits no more. It is 32 bits so that the
-    /// thread fits in 1,216 bytes (for a wrap, see `wake_some`).
+    /// as are all of them once it waits no more. 32 bits, to keep the thread
+    /// small (for a wrap, see `wake_some`).
     pub(crate) wait_id: u32 = 0,
     /// In the run queue (`sched.rs`'s `Sched.candidates`).
     pub(crate) queued: bool = false,
@@ -170,8 +170,8 @@ pub fn files() -> &'static mut fd::Files {
 /// bits.
 pub const CLONE_LEGACY_FLAGS: u64 = u32::MAX as u64;
 
-/// A wait status: the signal that killed the process in its low bits, or
-/// else its exit code above them.
+/// A wait status: the killing signal in its low bits, or the exit code
+/// above them.
 const TERMSIG: u32 = 0x7f;
 const EXIT_SHIFT: u32 = 8;
 
@@ -187,8 +187,7 @@ pub(crate) struct ChildExit {
 /// Linux's ceiling on pid_max (PID_MAX_LIMIT): every tid is below it.
 const PID_MAX: u32 = 4_194_304;
 /// Where tids start again once they pass it: past the first processes'
-/// tids, because those processes live throughout (any value past them
-/// works).
+/// tids, because those processes live throughout.
 const PID_WRAP: u32 = 300;
 
 /// The next tid no one holds: no live thread, no process (a zombie too),
@@ -371,10 +370,9 @@ pub fn wait4(pid: u64, status: u64, options: u64, usage: u64) -> Result<u64> {
     Ok(child.pid as u64)
 }
 
-/// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED: no
-/// child stops), as asyncio's child watcher waits, with WNOWAIT before it
-/// reaps with waitpid. Linux writes only the fields up to si_status, all
-/// zeros when WNOHANG finds none; so does this.
+/// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED), as
+/// asyncio's child watcher waits. As Linux, only the fields up to
+/// si_status are written, all zeros when WNOHANG finds none.
 pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Result<u64> {
     let pid = match idtype as u32 {
         P_ALL => -1,
@@ -391,9 +389,9 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
 }
 
 /// The process's part of execve, once the new program is loaded: its
-/// other threads end (it keeps its pid, its thread taking it as its tid),
-/// its close-on-exec fds close, its handlers are reset, and the old
-/// program's thread state goes with it; its vfork parent may go on.
+/// other threads end (its thread takes the pid as its tid), its
+/// close-on-exec fds close, its handlers are reset; its vfork parent may
+/// go on.
 pub fn begin_new_exec() {
     // First, because an fd's `Drop` takes the process, so it must come
     // before `t` and `p` are taken.
@@ -449,9 +447,8 @@ pub(crate) fn end_process(status: u32) {
     let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
     wake_some(Key::Vfork(pid), 1);
     // Its children go to pid 1, which is sent SIGCHLD for those ended
-    // already, as on Linux (dumb-init reaps only on the SIGCHLD it waits
-    // for); then its parent hears of it. Each child is reaped now
-    // if its parent ignores SIGCHLD.
+    // already (dumb-init reaps only on SIGCHLD); then its parent hears of
+    // it. Each child is reaped now if its parent ignores SIGCHLD.
     let mut ended = Vec::new(); // allocated only for an ended child
     for c in processes().filter(|c| c.ppid == pid) {
         c.ppid = 1;
@@ -545,10 +542,9 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// setsid: a new session and group, led by this process, with no
-/// controlling terminal. (Only one session is kept, so only the group and
-/// the terminal change.) A group's leader may call it too, where Linux's
-/// is EPERM: its group stays its own.
+/// setsid: a new group, led by this process, with no controlling terminal
+/// (only one session is kept). A group's leader may call it too, where
+/// Linux's is EPERM.
 pub fn setsid() -> Result<u64> {
     setpgid(0, 0)?;
     process().tty = Weak::new();
@@ -589,9 +585,8 @@ pub fn getrusage(usage: u64) -> Result<u64> {
 }
 
 /// prctl: a thread's name is kept; other settings change nothing here (a
-/// signal at the parent's exit, no new privileges, ...) and succeed, as
-/// on Linux for root; what isn't here is EINVAL, as for an option Linux
-/// lacks.
+/// signal at the parent's exit, no new privileges, ...) and succeed; what
+/// isn't here is EINVAL, as for an option Linux lacks.
 pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
         PR_SET_NAME => {
@@ -618,10 +613,9 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
 const ARCH_SET_GS: u32 = 0x1001;
 const ARCH_GET_GS: u32 = 0x1004;
 
-/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
-/// wasm2c sandboxes point it at their memory). Kept in the thread's `context`
-/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
-/// needn't read them back.
+/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's wasm2c
+/// sandboxes). Kept in the thread's `context` too: with CR4.FSGSBASE off,
+/// only this and clone set them, so a switch needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
     // Wine's exception path reads gs's base back, into `addr`.
     if code as u32 == ARCH_GET_GS {
@@ -648,11 +642,9 @@ pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
 /// permitted sets, and the bounding set (/proc/<pid>/status's CapBnd).
 pub const CAPABILITIES: u32 = 0xa80405fb;
 
-/// capget, in libcap's version 3 format, two words a set (iputils' ping
-/// asks before opening its ping socket). Another version is EINVAL, with
-/// the header set to version 3; with no data it is 0 instead, because
-/// libcap asks for the version this way. Every process has the same
-/// capabilities.
+/// capget, in libcap's version 3 format, two words a set (iputils' ping).
+/// Another version is EINVAL, with the header set to version 3; with no
+/// data it is 0 instead, as libcap asks for the version this way.
 pub fn capget(header: u64, data: u64) -> Result<u64> {
     let version: u32 = uaccess::read_struct(header)?;
     if version != _LINUX_CAPABILITY_VERSION_3 {

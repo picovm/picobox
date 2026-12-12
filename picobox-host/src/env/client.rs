@@ -22,11 +22,10 @@ pub struct Env {
     pub socket: PathBuf,
 }
 
-/// A state held read-only, at a point in time, copy-on-write, in memory:
-/// a live environment's (`Env::snapshot`), a checkpoint's (`restore`), or
-/// a recording's (`replay`). It runs nothing, and makes environments in
-/// its state (`branch`) and checkpoints of it until it is stopped. Its
-/// API socket is `<name>.snap`.
+/// A state held read-only in memory, copy-on-write: a live environment's
+/// (`Env::snapshot`), a checkpoint's (`restore`), or a recording's
+/// (`replay`). It runs nothing, and makes environments (`branch`) and
+/// checkpoints until it is stopped. Its API socket is `<name>.snap`.
 pub struct Snapshot {
     pub socket: PathBuf,
 }
@@ -48,15 +47,13 @@ impl Env {
     }
 
     /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
-    /// empty: the environment's), with `env` added to the environment's
-    /// variables, `stdin` its input (none: no input), sent as it is read,
-    /// writing its output to `out` and its errors to `err` as they come;
-    /// returns its exit code, the journal index after it (`Server::at`),
-    /// and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
-    /// instructions and branches (else none). With `TERMINAL`, it runs on a terminal
-    /// (`pbox exec -t`): `stdin` is typed there, and what it shows, its
-    /// output and errors, is `out`'s. Past `deadline`, if any, it fails
-    /// `TimedOut`, hanging up, which kills the command (the server's watch).
+    /// empty: the environment's), with `env` added to its variables, `stdin`
+    /// its input, sent as it is read, its output to `out` and errors to
+    /// `err` as they come; returns its exit code, the journal index after
+    /// it, and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
+    /// counts. With `TERMINAL` (`pbox exec -t`), `stdin` is typed on a
+    /// terminal, and what it shows is `out`'s. Past `deadline`, it fails
+    /// `TimedOut`, hanging up, which kills the command.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
     pub fn exec(
         &self,
@@ -73,8 +70,7 @@ impl Env {
         let mut s = connect(&self.socket)?;
         let mut request = protocol::exec(cwd, user, argv, env, flags)?;
         // No input: its end, an empty STDIN, goes with the request, and the
-        // command runs on this thread alone (a thread cost a warm exec of
-        // `true` a third, on one core).
+        // command runs on this thread alone, as a thread is costly.
         if stdin.is_none() {
             request.extend_from_slice(&head(STDIN, 0));
         }
@@ -167,17 +163,14 @@ impl Snapshot {
         branches(&self.socket, copies)
     }
 
-    /// The snapshot as a checkpoint (`checkpoint`) named `name`, a new
-    /// file beside its journal, `<journal>.<name>.checkpoint`: `pbox
-    /// checkpoint`'s; its path returned. The snapshot's child makes the
-    /// file and writes it, saying `TAKEN` and its path once the file is
-    /// made, and `WRITTEN` once it is whole, or else why not (`STDERR`):
-    /// refused (an unrecorded environment's, a name taken, or no file
-    /// name) or failed. With no `WRITTEN` (failed, or the writer killed)
-    /// the file is removed. Made new (O_EXCL), never into one there, which
-    /// a restore may map (`checkpoint::read`). An error of kind Other (not
-    /// AlreadyExists, which the binding would raise as FileExistsError,
-    /// not picobox.Error).
+    /// The snapshot as a checkpoint named `name`, a new file beside its
+    /// journal, `<journal>.<name>.checkpoint` (`pbox checkpoint`'s); its
+    /// path returned. The snapshot's child says `TAKEN` and the path once
+    /// the file is made, `WRITTEN` once it is whole, or else why not
+    /// (`STDERR`). With no `WRITTEN` the file is removed. Made new (O_EXCL),
+    /// never into one there, which a restore may map. An error of kind
+    /// Other, not AlreadyExists, which the binding would raise as
+    /// FileExistsError, not picobox.Error.
     pub fn checkpoint(&self, name: &str) -> io::Result<PathBuf> {
         let mut reply = Vec::new();
         let asked = ask(&self.socket, request::CHECKPOINT, name.as_bytes());
@@ -205,11 +198,10 @@ impl Snapshot {
     }
 }
 
-/// `copies` new environments from the environment or snapshot at `socket`,
-/// once each has answered with its name, a line (a copy's socket is
-/// `<name>.sock`): the server forks them all at one point. If fewer
-/// answer (a fork or a copy failed), those that did are stopped, and the
-/// branch fails. None asked for is refused before the server pauses.
+/// `copies` new environments from the environment or snapshot at
+/// `socket`, forked at one point, once each has answered with its name, a
+/// line. If fewer answer, those that did are stopped, and the branch
+/// fails. None asked for is refused before the server pauses.
 pub fn branches(socket: &Path, copies: u32) -> io::Result<Vec<Env>> {
     if copies == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "a branch of no copies"));
@@ -267,20 +259,16 @@ fn replies(
 
 /// How long `stop` waits for `TAKEN` before it kills the server: a
 /// healthy one on a loaded host can take seconds, and a kill may cut its
-/// journal short. A command that never ends costs its harness these
-/// seconds once.
+/// journal short.
 const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// End the environment or snapshot at `socket` (`Env::stop`,
 /// `Snapshot::stop`), returning once its journal is whole and its socket
-/// gone (its VM torn down after), or the snapshot's memory freed. An
-/// environment busy with a command that never ends (a harness gave up on
-/// it), or whose journal's reader stalls before the stop's own response
-/// is written, never takes the request: after `TAKEN_WITHIN` without `TAKEN`,
-/// its process is killed, and the stop fails: its journal may be cut
-/// short. One that took it is waited for however long it
-/// takes (its journal's end slow to write), and fails if it ends without
-/// `STOPPED` (that end not written).
+/// gone, or the snapshot's memory freed. One that doesn't take the request
+/// within `TAKEN_WITHIN` (busy with a command that never ends) is killed,
+/// and the stop fails: its journal may be cut short. One that took it is
+/// waited for however long it takes, and fails if it ends without
+/// `STOPPED`.
 pub fn stop(socket: &Path) -> io::Result<()> {
     let mut s = ask(socket, request::STOP, &[])?;
     let server = peer(&s)?;

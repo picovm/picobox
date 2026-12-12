@@ -1,11 +1,10 @@
 //! What init's tool modes give the host (picobox-init/src/dump.rs and
 //! load.rs): `dump [--changed] <path>` writes the path's files to stdout
-//! as the file stream (`picobox_init::Head`), for a RUN's layer of its
-//! changes (`pbox build`'s, by `Env::changes_then_stop`) and a copy of its files out
-//! (`Env::download`, `pbox cp`); `load <dir>` reads one on stdin, for
-//! files in (`Env::upload`). Each is init's own
-//! binary, so an image without a shell, cat or tar takes them; what goes
-//! in is a command's stdin, so the journal keeps it.
+//! as the file stream (`picobox_init::Head`), for a RUN's layer
+//! (`Env::changes_then_stop`) and copies out (`Env::download`); `load
+//! <dir>` reads one on stdin, for copies in (`Env::upload`). Each is
+//! init's own binary, so an image without a shell or tar takes them; what
+//! goes in is a command's stdin, so the journal keeps it.
 
 use super::Env;
 use crate::oci::{self, blob};
@@ -211,15 +210,13 @@ fn none_skipped(skipped: &[String]) -> Result<(), Box<dyn Error>> {
     Err(format!("skipped, not a file, directory or symlink: {}", skipped.join(", ")).into())
 }
 
-/// Unpack `stream`, what `dump <path>` writes (its entries named from
-/// `/`), as `dest`: a file as the file `dest`, a directory's contents into
-/// the directory `dest` (made if missing), each entry of its mode and
-/// mtime (a symlink's but its own), owned by this process's user. A
-/// directory's mode is set once all in it is written, so one without
-/// write permission is filled first. A device or fifo is skipped, an
-/// error naming it once the rest is written. Nothing goes outside
-/// `dest`: a path not under `path`, with `..`, or through a symlink the
-/// stream made fails.
+/// Unpack `stream`, what `dump <path>` writes, as `dest`: a file as the
+/// file `dest`, a directory's contents into the directory `dest` (made if
+/// missing), each entry of its mode and mtime, owned by this process's
+/// user. A directory's mode is set once all in it is written, so one
+/// without write permission is filled first. A device or fifo is skipped,
+/// an error naming it once the rest is written. Nothing goes outside
+/// `dest`: a path not under `path`, with `..`, or through a symlink fails.
 pub(crate) fn unpack(stream: impl Read, path: &str, dest: &Path) -> Result<(), Box<dyn Error>> {
     let source = Path::new(path.trim_start_matches('/'));
     let mut stream = BufReader::new(stream);

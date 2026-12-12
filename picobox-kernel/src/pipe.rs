@@ -46,9 +46,8 @@ pub struct Pipe {
     shape: Shape,
     /// The writes that ever came, and the reads that made room where a
     /// writer may have lacked it: an EPOLLET reader, and writer, report
-    /// again when these move (a writer told it is writable, then filled, is
-    /// told again once a read makes room). There are two counts, so that a
-    /// reader's own reads are not an edge for it.
+    /// again when these move. Two counts, so that a reader's own reads are
+    /// not an edge for it.
     writes: u64,
     reads: u64,
     /// Its number, which its ends' fstat gives (`fs::new_ino`).
@@ -183,12 +182,10 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
 }
 
 /// Open a named pipe: an end of its pipe, as an open's `flags` ask. A new
-/// pipe is made once both ends have opened and all have closed, as on
-/// Linux, but not before, because our open doesn't wait for the other end:
-/// a writer done before the reader opens (`echo hi > p & cat p`) leaves
-/// what it wrote, and the end, for the reader, as Linux's waiting open
-/// would. Opening unblocks no one: a read waits for bytes or for the last
-/// writer to go, a write for room, and a pipe made anew has no one in it.
+/// pipe is made once both ends have opened and all have closed, not
+/// before, because our open doesn't wait for the other end: a writer done
+/// before the reader opens (`echo hi > p & cat p`) leaves what it wrote for
+/// the reader. Opening unblocks no one.
 pub fn open_fifo(pipe: &mut PipeRef, flags: u32) -> PipeEnds {
     if pipe.borrow().has_no_reader() && pipe.borrow().has_no_writer() {
         *pipe = Pipe::new();
@@ -236,8 +233,7 @@ pub struct Received {
 }
 
 /// Copy the first bytes of `buf` into all of `out` (a pipe's read,
-/// stdin's), a slice at a time. Byte by byte, the cost depended on what
-/// the compiler inlined (tar | gzip took 6% more instructions).
+/// stdin's), a slice at a time, not byte by byte.
 pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
     let (front, back) = buf.as_slices();
     let k = front.len().min(out.len());
@@ -271,9 +267,8 @@ impl PipeEnds {
     /// credentials, as on Linux; a packet's read takes one message. A peek
     /// (MSG_PEEK in `flags`) copies what the read would take and leaves it
     /// there, passing nothing. With MSG_TRUNC a packet's read returns its
-    /// whole length, however much was copied, as Linux's datagram sockets
-    /// do (iproute2 sizes its buffer that way). With nothing there yet but
-    /// more to come, it waits, or fails if `nonblock`.
+    /// whole length (iproute2 sizes its buffer that way). With nothing there
+    /// yet but more to come, it waits, or fails if `nonblock`.
     pub fn recv(
         &self,
         out: &mut [u8],
@@ -341,10 +336,9 @@ impl PipeEnds {
         buf.drain(..taken);
         // A write going in whole (up to WHOLE_WRITE) grows the buffer past
         // CAPACITY. A buffer grown past 4 CAPACITY shrinks back once it is
-        // read down under CAPACITY; otherwise a pipe would keep its largest
-        // buffer for good. Below that bar, a pipeline's writes (tar's 10 KiB,
-        // cat's 128 KiB) would grow and shrink it, copying 64 KiB, each time
-        // it fills.
+        // read down under CAPACITY, so a pipe doesn't keep its largest buffer
+        // for good; a lower bar would make a pipeline's writes grow and
+        // shrink it each time it fills.
         if buf.capacity() > 4 * CAPACITY && buf.len() <= CAPACITY {
             buf.shrink_to(CAPACITY);
         }
@@ -391,10 +385,8 @@ impl PipeEnds {
     }
 
     /// Whether a read would find bytes (POLLIN), and a write would go ahead
-    /// (POLLOUT), now.
-    /// Each side is waited on whatever it finds, as an EPOLLET entry that
-    /// reported it waits for its next write (or for room). The end of a
-    /// read is told apart, by `has_ended` (poll's hangup).
+    /// (POLLOUT), now. Each side is waited on whatever it finds, as an
+    /// EPOLLET entry that reported it waits for its next write (or room).
     pub fn ready(&self) -> u32 {
         let has_bytes = self.rx.as_ref().is_some_and(|p| {
             wait::wait_on(p.borrow().read_side());

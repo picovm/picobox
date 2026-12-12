@@ -4,10 +4,7 @@
 //! many threads could deadlock its child on a lock another thread held)
 //! and attaches to the new environment's API socket; everything else
 //! is a request on that socket, in this process, on the caller's thread
-//! (a command's timeout is the socket's: `Env::exec`'s deadline). One
-//! thread is kept for good, the spawner (`spawn`): PR_SET_PDEATHSIG
-//! follows the thread that spawned a server, and Python's calls come
-//! from threads that end, so it must not go.
+//! (a command's timeout is the socket's: `Env::exec`'s deadline).
 
 use picobox_host::counts::Count;
 use picobox_host::env;
@@ -164,10 +161,8 @@ impl Env {
                 .env
                 .exec(&cwd, &user, &argv, &vars, flags, deadline, stdin, &mut out, &mut err);
             match ran {
-                // Past its limit: what the server's threads (if this
-                // process started it) were doing, then the environment
-                // stopped (`pbox stop` kills one too busy to answer),
-                // which ends the command.
+                // Past its limit: what the server's threads were doing,
+                // then the environment stopped, which ends the command.
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                     let threads = self.server_pid().map_or_default(threads);
                     let _ = self.env.stop();
@@ -245,9 +240,8 @@ impl Env {
     }
 
     /// End the environment, its command with it. A stop that fails still
-    /// ends and reaps the server this process started: gone already, killed
-    /// as it didn't take the stop, or failed as it stopped, it has ended or
-    /// is ending; one the request never reached is killed.
+    /// ends and reaps the server this process started, killing it if the
+    /// request never reached it.
     fn stop(&self, py: Python<'_>) -> PyResult<()> {
         let stopped = py.detach(|| self.env.stop());
         if stopped.is_err() {
@@ -341,11 +335,11 @@ impl Snapshot {
 
 /// A new environment of `image` (its command, or `args`), as `pbox run -d`
 /// with those flags makes one (`memory` in bytes, or a size as `-m` takes
-/// it: `8g`; `publish` an address as `--publish` takes it, False for none, as
-/// `--no-publish`, and by default a free one); it ends with this process unless `detach`. Not up within
-/// `timeout` seconds, its `pbox` is killed and `Timeout` raised, saying
-/// what each of its threads was doing (not with `detach`: that `pbox`
-/// forks the server, which the kill would miss).
+/// it: `8g`; `publish` an address as `--publish` takes it, False for
+/// none, and by default a free one); it ends with this process unless
+/// `detach`. Not up within `timeout` seconds, its `pbox` is killed and
+/// `Timeout` raised, saying what its threads were doing (not with
+/// `detach`, whose `pbox` forks the server, which a kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
     image, args=Vec::new(), *, memory=None, publish=None, journal=None,
@@ -524,8 +518,7 @@ fn limit(timeout: Option<f64>) -> PyResult<Option<Duration>> {
 /// What each thread of process `pid` is doing, for a start or a command
 /// stuck past its limit: a line each, after "; its threads:", of its
 /// ids, state, kernel wait, and CPU ticks (Yama lets a user read neither
-/// a stack nor a syscall: for the guest's side, record the start and
-/// `pbox replay --trace` its journal).
+/// a stack nor a syscall).
 fn threads(pid: u32) -> String {
     let mut said = String::from("; its threads:");
     let tasks = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();

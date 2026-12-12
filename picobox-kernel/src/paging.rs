@@ -12,9 +12,8 @@ const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
 /// Set in every entry made, because the kernel never reads the bit, and
-/// the CPU setting it on a first access takes a microcode assist (a machine
-/// clear) per page, which is dearer under EPT. This gives LMbench's
-/// lat_pagefault 61% fewer guest cycles.
+/// the CPU setting it on a first access takes a microcode assist per page,
+/// dearer under EPT (LMbench's lat_pagefault).
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 /// Kept in the TLB across CR3 switches (with CR4.PGE): the kernel's half,
@@ -33,10 +32,9 @@ const TOP: u32 = 3;
 /// The top level's lower half: the program's.
 const USER_ENTRIES: usize = ENTRIES / 2;
 /// Past this many pages, an unmap or mprotect flushes the TLB once (all
-/// but the kernel's global entries) rather than page by page. Linux's
-/// ceiling is 33 (`tlb_single_page_flush_ceiling`), sized for many CPUs;
-/// on our one, 1 to 32 measured alike, and a lower value
-/// would refill the whole TLB after each small mprotect (a JIT's W^X, a GC).
+/// but the kernel's global entries) rather than page by page. A lower
+/// value would refill the whole TLB after each small mprotect (a JIT's W^X,
+/// a GC).
 const FLUSH_ALL_PAST: usize = 32;
 /// The entries in a cache line (64 bytes), passed over together by one OR
 /// when all are 0 (`walk`, `free_user_half`).
@@ -76,12 +74,9 @@ fn pte_flags(prot: u32) -> u64 {
 
 /// The boot page tables, at `BOOT_PAGE_TABLES` in the kernel's file
 /// (build.rs places `.boot_tables` there), so the VMM writes none and VMs
-/// share the pages the kernel never writes. They are a PML4 and two PDPTs
-/// of 1 GiB pages, with no lower levels: the direct map of the first 512
-/// GiB (RAM and the image, so the kernel reaches any physical address at
-/// DIRECT_MAP plus it) and the kernel's 1 GiB at KERNEL_VIRT (where it is
-/// linked). The kernel never writes them: a new space copies their upper
-/// half.
+/// share them. A PML4 and two PDPTs of 1 GiB pages: the direct map of the
+/// first 512 GiB at DIRECT_MAP, and the kernel's 1 GiB at KERNEL_VIRT. The
+/// kernel never writes them: a new space copies their upper half.
 #[used]
 #[unsafe(link_section = ".boot_tables")]
 static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
@@ -126,9 +121,8 @@ pub fn activate(pml4: u64) {
 pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
         // Most entries are empty (0), so eight of them, a cache line, are
-        // passed over with one OR of them and one branch, rather than one
-        // test and branch each as `any` would do (this gave a fork 24% fewer
-        // instructions). 256 and 512 entries are whole lines.
+        // passed over with one OR and one branch, rather than a test and
+        // branch each as `any` would do. 256 and 512 entries are whole lines.
         let (lines, _) = entries.as_chunks::<LINE>();
         for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
             for e in line.iter().filter(|e| **e != 0) {
@@ -164,10 +158,9 @@ pub fn entry_frame(e: u64) -> Option<u64> {
 /// Map `frame` with `prot` in `e`, the entry of `addr`.
 pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     let old = core::mem::replace(e, frame | pte_flags(prot));
-    // The TLB holds only what was mapped. A fault that replaces a present
-    // entry dropped it already, but the CPU may cache the old one again
-    // before this write, and the retried access would then fault once
-    // more on some runs and not others: instruction counts would differ.
+    // A fault that replaces a present entry dropped it already, but the
+    // CPU may cache the old one again before this write, and the retried
+    // access would then fault again on some runs only (not deterministic).
     if old & PRESENT != 0 {
         flush(addr);
     }
@@ -276,9 +269,8 @@ fn entry_cursor(pml4: u64) -> impl FnMut(u64) -> &'static mut u64 {
 /// Call `f` with the address and entry of each page mapped in [start,
 /// end) of the program's half, visiting only the entries in range. `f` is
 /// a type parameter, so it is inlined in each caller's walk rather than
-/// called through a pointer once per page (this gave a fork 1.7% fewer
-/// instructions). `table_frame` is the table at `level` that maps from
-/// `base` up.
+/// called through a pointer once per page. `table_frame` is the table at
+/// `level` that maps from `base` up.
 fn walk(
     table_frame: u64,
     level: u32,
@@ -296,10 +288,9 @@ fn walk(
     let end_line = last.div_ceil(LINE);
     for (line, line_index) in lines[first_line..end_line].iter_mut().zip(first_line..) {
         // A leaf table's entries are mostly empty (the stack's 8 MiB, a
-        // heap's reserve): a line of eight is passed over with one OR of
-        // them, as in `free_user_half` (fork 5% fewer instructions with `f`
-        // inlined). Above the leaves a range covers an entry or two, where
-        // the OR only costs.
+        // heap's reserve): a line of eight is passed over with one OR, as in
+        // `free_user_half`. Above the leaves a range covers an entry or two,
+        // where the OR only costs.
         if level == 0 && line.iter().fold(0, |all, entry| all | entry) == 0 {
             continue;
         }

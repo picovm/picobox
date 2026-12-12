@@ -1,7 +1,7 @@
 //! Build a layer as it is read: its blocks, file contents written as they
 //! arrive, and its changeset, kept in memory and returned once final.
 //! Contents the layer later replaces stay in its blocks, unreferenced, and
-//! so does the padding that page-aligns every file (6% of python:3-slim).
+//! so does the padding that page-aligns every file.
 
 use picobox_abi::PAGE_SIZE;
 use serde::{Deserialize, Serialize};

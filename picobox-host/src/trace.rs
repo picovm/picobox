@@ -62,16 +62,13 @@ pub fn name(nr: u64) -> String {
     named.map_or_else(|| nr.to_string(), str::to_string)
 }
 
-/// A trace under way (`picobox_host::run_with`'s): a line to `out` for each syscall:
-/// the journal's index at its entry (the events before it: its
-/// first response, if it has one, is the journal's at that index, and
-/// `pbox replay --at` it stops just before it), virtual time (ns), the
-/// thread (its slot in the kernel's table: its tid less one until a slot
-/// is reused), the name, the first three arguments, the result (an errno
-/// negative; "wait" if it must wait, as each retry is a line of its own),
-/// and the guest's instructions from entry to there ("ins", perf's
-/// `instructions:G`: the kernel's work for it, and in a switch the next
-/// thread's too, up to `reschedule`).
+/// A trace under way (`picobox_host::run_with`'s): a line to `out` for
+/// each syscall: the journal's index at its entry (`pbox replay --at` it
+/// stops just before it), virtual time (ns), the thread (its slot in the
+/// kernel's table), the name, the first three arguments, the result (an
+/// errno negative; "wait" if it must wait, each retry a line of its own),
+/// and the guest's instructions from entry to there ("ins": the kernel's
+/// work for it, and in a switch the next thread's too).
 ///
 /// A line is written where the syscall is over and its thread goes on
 /// (`handle_syscall`'s return), or, if the kernel switches threads first,
@@ -214,11 +211,10 @@ pub fn timed_counter() -> io::Result<TimedCounter> {
 }
 
 /// What a `timed_counter` counted. Each count is multiplexed if the group
-/// was without the PMU's counters for a while, so its counts are short:
-/// with more events on a CPU than it has counters (a host `perf stat`
-/// beside pbox), the kernel takes turns among them. Not pinned: a pinned
-/// one, once it lost its counters, would read nothing for the rest of the
-/// run. Branches are unavailable where the host has no branch counter.
+/// was without the PMU's counters for a while (more events on a CPU than
+/// it has counters), so its counts are short. Not pinned: a pinned one,
+/// once it lost its counters, would read nothing for the rest of the run.
+/// Branches are unavailable where the host has no branch counter.
 pub fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
     // The group's read, a word each: its members' number, the time it was
     // enabled, the time it ran, then each member's count.
@@ -270,10 +266,9 @@ fn open(event: u64, read_format: u64, leader: Option<&File>) -> io::Result<File>
 
 /// Where the guest is, for a kernel's panic or a run's error: `vm`'s
 /// registers, the kernel function its rip is in, and the word at its
-/// stack's top and where that is (a return address, in a function that
-/// has no frame of its own: compiler_builtins' memcpy), named by the
-/// symbols pbox embeds ("?" outside them). No walk up the stack: the
-/// release kernel has no frame pointers (they cost guest instructions).
+/// stack's top and where that is (a return address, in a function with no
+/// frame of its own), named by the symbols pbox embeds. No walk up the
+/// stack: the release kernel has no frame pointers.
 pub fn report(vm: &Vm) -> io::Result<String> {
     let regs = vm.vcpu.get_regs()?;
     let symbols = kernel_symbols();

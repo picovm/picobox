@@ -161,8 +161,7 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
         application/vnd.oci.image.manifest.v1+json, \
         application/vnd.docker.distribution.manifest.v2+json";
     // A manifest pinned by its digest and here already, with all it names,
-    // needs no registry (Docker Hub limits pulls, and a caller that pins
-    // each image it pulled need not ask it again).
+    // needs no registry (Docker Hub limits pulls).
     if let Version::Digest(hex) = &reference.version
         && is_complete(data, hex)?
     {

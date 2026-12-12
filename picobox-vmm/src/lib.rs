@@ -28,21 +28,15 @@ use std::{mem, ptr, slice};
 
 // ## Policy
 //
-// What the guest may ask is a `Hypercall`, which only abi's
-// `Hypercall::decode` makes; this section checks what needs the VM's
-// facts, and never acts: the port write's length (`request_len`); the
-// run's end, a halt's rax (`end`); the
-// MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's
-// `msr_filter` installs; and the pages the guest's counts of frames allocated say it
-// gives back (`free_ranges`). (A guest's addresses are not checked: they go
-// to the host's sockets as they are, docs/design.md's "Limits" says why.)
-// A security review reads abi's `decode` and this section; the fuzzer's
-// `decode` and `vmm` targets drive them, and `free_ranges`'s test tries
-// every way its counts can be.
+// Only abi's `Hypercall::decode` makes a `Hypercall`; this section checks
+// what needs the VM's facts and never acts: the port write's length, a
+// halt's rax, and the pages the guest says are free. The MSRs the guest may
+// touch are abi's `GUEST_MSRS` (`msr_filter`). Guest addresses go to the
+// host's sockets unchecked (docs/design.md, "Limits", says why). A security
+// review reads abi's `decode` and this section.
 
-/// The request's length, from the hypercall's port write `port`: as the
-/// kernel writes it, 4 bytes, a head and at most the request area. Any
-/// other write (a taken-over kernel's) is refused.
+/// The request's length from the port write: 4 bytes, a head and at most
+/// the request area. Any other write (a taken-over kernel's) is refused.
 fn request_len(port: &[u8]) -> Result<usize, String> {
     let written = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
     let len = written.ok().filter(|len| (REQUEST_HEAD..=REQUEST_HEAD + MAX_SEND).contains(len));
@@ -61,10 +55,9 @@ fn end(rax: u64) -> Exit {
 }
 
 /// The byte ranges, from RAM's start, of adjacent 2 MiB pages whose
-/// counts of frames allocated (the guest's words, a page's record's
-/// `allocated`) are 0: whole pages of RAM, whatever the counts
-/// (`free_ranges_are_whole_pages_of_ram`). By runs, in one pass: RAM never
-/// touched counts 0, so most of a large VM is one run.
+/// counts of frames allocated (the guest's words) are 0: whole pages of
+/// RAM, whatever the counts. RAM never touched counts 0, so most of a large
+/// VM is one run.
 fn free_ranges(allocated: &[u16]) -> Vec<std::ops::Range<usize>> {
     let huge = HUGE_PAGE_SIZE as usize;
     let mut ranges = Vec::new();
@@ -81,21 +74,19 @@ fn free_ranges(allocated: &[u16]) -> Vec<std::ops::Range<usize>> {
 // ## The responder and the run loop
 
 /// What answers the guest's calls while it runs: all of the boundary
-/// after boot. (A journal records a run by wrapping one, and a replay
-/// responds in its place.)
+/// after boot. A journal records a run by wrapping one; a replay responds
+/// in its place.
 pub trait Responder {
     /// What the guest sends out on `channel`, one from boot: the program's
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// A call whose response comes from outside the VM (all but output
-    /// and the end): a live one's (`live::Live`),
-    /// or a replay's from its journal. The response's data goes in
-    /// `data`; returns its head (`Response::to`'s), the data's length, and
+    /// A call whose response comes from outside the VM. The response's
+    /// data goes in `data`; returns its head, the data's length, and
     /// whether the VM stops after it. The VMM writes it as it is: the host
-    /// and its journals are trusted. `give_back` gives the host the guest's free memory
-    /// lazily (`Memory::give_back`): a live one's wait calls it once the
-    /// guest has waited idle a while; a wrapper passes it on.
+    /// and its journals are trusted. `give_back` returns the guest's free
+    /// memory to the host; a live wait calls it once the guest has been
+    /// idle a while.
     fn respond(
         &mut self,
         call: Hypercall,
@@ -104,10 +95,9 @@ pub trait Responder {
     ) -> io::Result<(Response, usize, Then)>;
 }
 
-/// Whether the VM goes on or stops after a `Responder`'s response (for a branch
-/// or a snapshot), which `Responder::respond` gives with the response's length.
-/// A VM stops only after a response, so no call is ever in flight in a
-/// stopped one.
+/// Whether the VM goes on or stops after a response (for a branch or a
+/// snapshot). A VM stops only after a response, so no call is ever in
+/// flight in a stopped one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
     Run,
@@ -115,18 +105,14 @@ pub enum Then {
 }
 
 /// How a run stopped: the guest ended, or the host stopped it after a
-/// response (`run` goes on from there, and `save_cpu` reads it for a branch or
-/// snapshot).
+/// response (`run` goes on from there).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
     Exited(Exit),
     Stopped,
-    /// A debug exception, which KVM sends here once the host armed a probe
-    /// (`picobox_host::trace::probe`): a probe's, the guest about to
-    /// run the instruction at `pc` (a breakpoint's bit in `dr6`), or a
-    /// program's own (its trap flag's), each the host's to handle
-    /// (`trace::debugged`); `run` goes on from there, past a probe's
-    /// only once the host set RF (`Trace::hit`), else at it again.
+    /// A debug exception once the host armed a probe: a breakpoint at `pc`
+    /// (its bit in `dr6`) or the program's own trap flag. `run` goes on
+    /// from there, past a breakpoint only once the host set RF.
     Debug {
         pc: u64,
         dr6: u64,
@@ -142,35 +128,26 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
-    /// The guest broke the contract (a request the kernel never makes, an
-    /// exit no guest of ours makes: a write to the image, an MSR not its
-    /// own, a triple fault): why. (A response that doesn't fit its call is
-    /// the host's error, not this.)
+    /// The guest broke the contract (a request the kernel never makes, a
+    /// write to the image, an MSR not its own, a triple fault): why.
     Violation(String),
 }
 
-/// A VM: its memory (the kernel's part and RAM, the image's metadata and
-/// layers) and one vCPU. With no devices
-/// or interrupts, this and its memory are all of its state.
+/// A VM: its memory and one vCPU. With no devices or interrupts, these are
+/// all of its state.
 pub struct Vm {
-    // Dropped in this order: the vCPU before the memory it maps. The KVM
-    // VM's fd closes once the vCPU is made: the vCPU's fd holds the VM (its
-    // slots and MSR filter), as the VM holds KVM, whose fd `kvm_vm` closes.
-    /// The vCPU: the host's trace (`picobox-host/src/trace.rs`) arms its
-    /// probes and reads its registers where `run` returned.
+    // Dropped in this order: the vCPU before the memory it maps. The vCPU's
+    // fd holds the KVM VM (its slots and MSR filter), whose fd is closed.
+    /// The vCPU, whose registers the host's trace reads and arms.
     pub vcpu: VcpuFd,
-    /// The memory the guest writes (the kernel's part and RAM): the host
-    /// reads the kernel's words in it (a trace's) and
-    /// measures what it holds of it.
+    /// The memory the guest writes: the kernel's part and RAM.
     pub memory: Memory,
 }
 
 impl Vm {
-    /// A fresh VM about to start `image`'s kernel (a flat binary) on its
-    /// file system (picobox-image format, which the VMM doesn't read),
-    /// handing it `boot`, the boot block as abi encodes it (what to run,
-    /// and RAM's size). Neither is checked here: the host checks both fit
-    /// (`picobox_host::boot`).
+    /// A fresh VM about to start `image`'s kernel on its file system (which
+    /// the VMM doesn't read), handing it `boot`, the boot block as abi
+    /// encodes it. The host checks both fit.
     pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let ram = read_boot(boot).0.ram;
         let mut memory = Memory::new(ram, image)?;
@@ -182,25 +159,20 @@ impl Vm {
         Ok(Vm { vcpu, memory })
     }
 
-    /// Where the image's mapping is in this process, for the tests to
-    /// measure what the host holds of it.
+    /// Where the image's mapping is in this process, for the tests.
     pub fn image_place(&self) -> std::ops::Range<*const u8> {
         let image = &self.memory.image;
         image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
     }
 
-    /// Run until the program exits, the kernel panics, `responder` stops the VM,
-    /// a probe is hit, or a signal comes, asking `responder` for what the guest
-    /// needs.
+    /// Run until the guest ends, `responder` stops the VM, a probe is hit,
+    /// or a signal comes.
     pub fn run(&mut self, responder: &mut dyn Responder) -> Result<Ran, Box<dyn Error>> {
         loop {
             let exit = match self.vcpu.run() {
                 Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
-                // KVM can't fault in the image's room no file fills, kept
-                // unreadable (`map_image`): the guest's bad access, refused
-                // as one outside its memory is; or the host can't back guest
-                // memory (out of memory under RAM), which ends the VM all the
-                // same.
+                // The guest touched the image's unmapped room (`map_image`),
+                // or the host can't back guest memory: either ends the VM.
                 Err(e) if e.errno() == libc::EFAULT => {
                     let why = "KVM_RUN's EFAULT: a guest access to the image's unmapped room, or the host unable to back guest memory";
                     return Ok(Ran::Exited(Exit::Violation(why.into())));
@@ -224,26 +196,24 @@ impl Vm {
     }
 }
 
-/// The guest's hypercall, `port` its port write (the request's length),
-/// on its `memory`: responded to (None), or the VM's end (a refused
-/// request among them; the responder's error is its `Err`). A function of the memory alone, so fuzz/ drives one with no KVM.
+/// The guest's hypercall, `port` its port write: responded to (None), or
+/// the VM's end. A function of the memory alone, so fuzz/ drives it with
+/// no KVM.
 pub fn hypercall(
     memory: &mut Memory,
     responder: &mut dyn Responder,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     // SAFETY: the call area is within `memory`'s kernel part (`Memory::from_map`),
-    // mapped read-write (a VM's, or a fuzz target's), and CallArea is bytes
-    // alone; the guest is stopped, and no reference of ours to RAM lives
-    // across this call.
+    // mapped read-write, and CallArea is bytes alone; the guest is stopped,
+    // and no reference of ours to RAM lives across this call.
     let shared = unsafe { &mut *memory.map.ptr.add(HYPERCALL_AREA.0 as usize).cast::<CallArea>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,
         Err(why) => return Ok(Some(Ran::Exited(Exit::Violation(why)))),
     };
-    // Output (a SEND on a channel from boot: `decode` gives it no
-    // address): all taken, nothing from outside.
+    // Output on a channel from boot: all taken, nothing from outside.
     let (response, then) = match call {
         Hypercall::Send { channel, bytes, .. } if !channel.is_dialed() => {
             responder.output(channel, bytes)?;
@@ -264,27 +234,23 @@ pub fn hypercall(
 
 // ## Lifecycle: save, snapshot, resume
 
-/// A stopped VM without a KVM VM: its memory (as `Vm`'s), the
-/// vCPU's state; not its host sockets: in
-/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
-/// process holding one forks to `resume` it, so that it stays for the
-/// next; the host writes one out and reads it back as a checkpoint.
+/// A stopped VM without a KVM VM: its memory and the vCPU's state, not its
+/// host sockets (after `resume`, a call on a channel dialed before is
+/// ECONNRESET). A process forks to `resume` one, so that it stays for the
+/// next; the host saves one as a checkpoint.
 pub struct VmState {
     pub memory: Memory,
     pub cpu: Cpu,
 }
 
 impl Vm {
-    /// The state of this stopped VM's vCPU, read out of KVM here, where its
-    /// KVM VM was made (`restore_cpu` sets it into a new vCPU). As a fork
-    /// (a branch, a snapshot) follows, two jobs come first. The guest's free
-    /// memory is dropped, by MADV_DONTNEED (`Memory::give_back`): shared
-    /// after the fork, a copy's write would copy it, and MADV_FREE later
-    /// skips a page another process maps. And the port write is finished: its
-    /// instruction completes only at the next KVM_RUN (KVM leaves rip on the
-    /// `out` until the VMM has responded), so the vCPU runs once with
-    /// `immediate_exit`, which finishes it and returns before running
-    /// anything more; else a copy would execute the `out` again.
+    /// The state of this stopped VM's vCPU, read out of KVM in the process
+    /// that made the VM. A fork follows, so first the guest's free memory
+    /// is dropped with MADV_DONTNEED (after the fork, a copy's write would
+    /// copy it, and MADV_FREE skips a page another process maps). And the
+    /// port write is finished: KVM leaves rip on the `out` until the next
+    /// KVM_RUN, so the vCPU runs once with `immediate_exit`; else a copy
+    /// would execute the `out` again.
     pub fn save_cpu(&mut self) -> Result<Cpu, Box<dyn Error>> {
         self.memory.give_back(libc::MADV_DONTNEED);
         let vcpu = &mut self.vcpu;
@@ -304,11 +270,9 @@ impl Vm {
         })
     }
 
-    /// This VM in `state` (`save_cpu`'s), its KVM VM let go: in a forked
-    /// process, whose guest memory is the host's copy-on-write copy of
-    /// ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a snapshot. The VM holds no host sockets: the
-    /// CLI's copy lets go of its own (`picobox-host/src/env/server.rs`'s `disown`).
+    /// This VM with `cpu` (`save_cpu`'s), its KVM VM let go, to `resume` in
+    /// a forked process (KVM keeps a VM to the process that made it) or
+    /// keep as a snapshot.
     pub fn into_state(self, cpu: Cpu) -> VmState {
         VmState { memory: self.memory, cpu }
     }
@@ -323,16 +287,9 @@ impl VmState {
     }
 }
 
-/// A vCPU's state: all a copy needs, as the guest has no devices. regs:
-/// the general registers, rip, and rflags; sregs: segments, control
-/// registers, and EFER; xsave: the x87, SSE, and AVX registers;
-/// xcrs: XCR0, which of those sets are on; msrs: the model-specific
-/// registers `syscall` uses (where it enters, the kernel's, and which
-/// rflags bits it clears: `create_vcpu`), which neither of the others
-/// holds.
-/// Plain bytes, with no padding (KVM's structs spell theirs out, and each
-/// is a multiple of 8 bytes long: the assert below), so a checkpoint
-/// holds it as they are (`as_bytes`, `from_bytes`).
+/// A vCPU's state: all a copy needs, as the guest has no devices. msrs are
+/// the ones `syscall` uses, which the other parts don't hold. Plain bytes
+/// with no padding (the assert below), so a checkpoint holds it as is.
 #[repr(C)]
 pub struct Cpu {
     regs: kvm_regs,
@@ -391,21 +348,18 @@ pub struct Mmap {
     len: usize,
 }
 
-/// Guest memory and RAM's size: the writable mapping's first part is the
-/// kernel's (abi's, below `RAM_START`), then RAM, `ram` bytes; the image in a
-/// mapping of its own from META, read-only (`new`). Its
-/// map and ram are private, so every Memory passes `from_map`'s check: both
-/// writable parts are within the mapping, which `give_back`'s madvise,
-/// `guest_bytes_mut`, the KVM slots, and `hypercall`'s call area rely on.
+/// Guest memory: the writable mapping holds the kernel's part (below
+/// `RAM_START`), then `ram` bytes of RAM; the image is a read-only mapping
+/// of its own from META. The fields are private, so every Memory passes
+/// `from_map`'s check that RAM is within the mapping, which the unsafe
+/// code below relies on.
 pub struct Memory {
     map: Mmap,
     ram: u64,
-    /// From META: the image's files (`map_image`), or a fuzz target's or a
-    /// test's page reserved, unreadable.
+    /// From META: the image's files, or a test's reserved page.
     image: Mmap,
-    /// The ranges `map_file` mapped (a restore's), whose pages untouched
-    /// are the file's: a checkpoint reads them in (picobox-host's
-    /// checkpoint.rs).
+    /// The ranges `map_file` mapped, whose untouched pages are still the
+    /// file's: a checkpoint reads them in.
     pub mapped: Vec<Range<usize>>,
 }
 
@@ -420,30 +374,21 @@ pub struct Image {
 
 // SAFETY: the mapping is the Mmap's own, unmapped only by its drop; a
 // layer is mapped read-only, so VMs on several threads can share it, and
-// every write to guest RAM (the guest's in KVM_RUN, `hypercall`'s
-// response, `give_back`'s madvise, the copies through `Memory::guest_bytes_mut`) goes
-// through the `Memory` that owns it, under `&mut`.
+// every write to guest RAM goes through the `Memory` that owns it, under
+// `&mut`.
 unsafe impl Send for Mmap {}
 // SAFETY: as Send's.
 unsafe impl Sync for Mmap {}
 
 impl Memory {
-    /// A VM's memory: the kernel's part and `ram` bytes of RAM, zeroed (but
-    /// the kernel's slot, its file's, copy-on-write), then the image's
-    /// metadata at META and its layers at LAYERS, each file from a 2 MiB
-    /// boundary, read-only: the guest copies a file into RAM before it
-    /// changes it (files.md's I1), so its pages load on first touch, VMs
-    /// share them in the host's page cache (any image with the layer), and
-    /// a guest write to one ends the run (`kvm_vm`'s read-only slot) where
-    /// the host would have copied it. RAM is in 2 MiB host pages where
-    /// possible: shorter EPT walks make memory-heavy programs up to 20%
-    /// faster. Not where an idle environment's few pages are: the kernel's
-    /// part, whose tables are written sparsely and whose heap holds a few
-    /// hundred KB, RAM's top 2 MiB, where program pages start (frames go
-    /// from the top down) and an idle shell holds a few hundred KB, nor
-    /// RAM's first 2 MiB, where files' frames start and a python start
-    /// writes about 24 KB: whole 2 MiB pages there would cost each VM MBs
-    /// for nothing.
+    /// A VM's memory: the kernel's part and `ram` bytes of zeroed RAM (the
+    /// kernel's slot copy-on-write from its file), and the image read-only
+    /// (the guest copies a file into RAM before changing it, files.md's
+    /// I1), so VMs share its pages in the host's page cache. RAM is in
+    /// 2 MiB host pages (shorter EPT walks), except where an idle
+    /// environment's few pages are: the kernel's part, RAM's first 2 MiB
+    /// (files' frames) and its top 2 MiB (program frames). Whole 2 MiB pages
+    /// there would cost each VM MBs for nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
@@ -452,16 +397,14 @@ impl Memory {
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
-        // The rest refuse them outright, else a host whose THP is always
-        // gives them 2 MiB pages: the kernel's part and RAM's first 2 MiB,
-        // and RAM's top 2 MiB.
+        // The rest refuse them, else a host whose THP is "always" gives them
+        // 2 MiB pages.
         for (at, len) in [(0, low), (high, huge)] {
             // SAFETY: as the hint above.
             unsafe { libc::madvise(m.ptr.wrapping_add(at).cast(), len, libc::MADV_NOHUGEPAGE) };
         }
-        // The kernel in its slot, copy-on-write from its file: the guest's
-        // writes (.data, .bss) copy a page, its code never does, and a
-        // start copies none of it. In the kernel's part, one KVM slot with RAM.
+        // The kernel in its slot, copy-on-write from its file: only its
+        // writes (.data, .bss) copy a page.
         let (fd, kernel_len) = image.kernel;
         let slot = m.ptr.wrapping_add(KERNEL_SLOT.0 as usize).cast();
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
@@ -471,9 +414,7 @@ impl Memory {
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
-    /// RAM, and `image` from META: `new`'s, or a fuzz target's mapping of
-    /// those alone, with a page reserved for its image. The one way to make
-    /// a Memory.
+    /// RAM, and `image` from META. The one way to make a Memory.
     pub fn from_map(map: Mmap, ram: u64, image: Mmap) -> Self {
         assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
         Memory { map, ram, image, mapped: Vec::new() }
@@ -484,33 +425,21 @@ impl Memory {
         &self.map[..(RAM_START + self.ram) as usize]
     }
 
-    /// The guest's u16 at `at` in its kernel's part: a 2 MiB page's
-    /// record's field, or a frame's link (`give_back`, `give_back_top`).
+    /// The guest's u16 at `at` in its kernel's part.
     fn guest_u16(&self, at: usize) -> u16 {
         let words = self.guest_bytes();
         u16::from_le_bytes([words[at], words[at + 1]])
     }
 
-    /// Give the host back each 2 MiB page of RAM whose frames are all
-    /// free, by the kernel's counts of frames allocated (abi's `HUGE_PAGES`). Only ever
-    /// with the vCPU stopped at a call, never inside an allocation, so the
-    /// counts are a finished state: `&mut`, which only the run loop (a live
-    /// responder's wait, through `Responder::respond`'s `give_back`) and the host
-    /// holding a stopped VM have. Whole pages only: giving back part of
-    /// one splits it into 4 KiB pages, which the next use pays for in EPT
-    /// faults. The counts are the guest's words: an address is the host's,
-    /// from a count's index, and within RAM, never the kernel's part (the
-    /// call area's request a host's wait still reads). A page given back
-    /// twice, or one the guest still uses (a kernel's bug), is the guest's
-    /// loss alone: it reads zeros, its old data, or a restore's file's
-    /// bytes (`map_file`). `advice` is madvise's:
-    /// MADV_FREE, lazily (the host takes the pages when it is short of
-    /// memory, and until then the guest's next use costs no fault-in, so
-    /// the kernel zeroes a frame it reuses), or MADV_DONTNEED, at once
-    /// (before a branch's fork, which would share the pages, and MADV_FREE
-    /// skips a page another process maps). MADV_FREE takes anonymous
-    /// memory alone, so a range with a restore's file-mapped pages goes at
-    /// once.
+    /// Give the host back each 2 MiB page of RAM whose frames are all free,
+    /// by the kernel's counts (abi's `HUGE_PAGES`), only with the vCPU
+    /// stopped at a call, so the counts are final. Whole pages only:
+    /// part of one would split it into 4 KiB pages. The counts are the
+    /// guest's words, but the addresses are ours and within RAM, so a wrong
+    /// count costs only the guest its data. `advice` is MADV_FREE (lazily;
+    /// the kernel zeroes a frame it reuses) or MADV_DONTNEED (at once, before
+    /// a fork). MADV_FREE refuses a restore's file-mapped pages, which then
+    /// go at once.
     pub fn give_back(&mut self, advice: libc::c_int) {
         let pages = (self.ram / HUGE_PAGE_SIZE) as usize;
         // The first page's count: each page's is a record further.
@@ -529,19 +458,12 @@ impl Memory {
         }
     }
 
-    /// Give the host back the freed frames of RAM's top 2 MiB, which 4 KiB
-    /// host pages back (`new`), one by one, with MADV_DONTNEED (MADV_FREE's
-    /// would stay charged to the host's count of the VM until it reclaims
-    /// them): the idle wait's alone, after `give_back` (before a branch's
-    /// fork a freed frame costs nothing until a copy writes it). They are
-    /// the page's own free list, from its record's `head` through `FRAMES`,
-    /// the guest's words: so the walk takes at most a page's frames and
-    /// ends at a place past the page, and a bad list gives back only frames
-    /// of the guest's own top page.
-    ///
-    /// A frame at a time: about 450 madvise calls an idle wait, 600-760 us,
-    /// once, 1 s after the last command, while nothing waits on the VMM
-    /// (one a run of adjacent frames took 125-179 us, for 5 lines more).
+    /// Give the host back the freed frames of RAM's top 2 MiB (4 KiB host
+    /// pages), one by one, with MADV_DONTNEED (MADV_FREE's would stay
+    /// charged to the VM until the host reclaims them). They are the
+    /// page's free list, the guest's words: the walk takes at most a page's
+    /// frames and stops at a place past the page, so a bad list gives back
+    /// only frames of the guest's own top page.
     fn give_back_top(&mut self) {
         let top = (self.ram / HUGE_PAGE_SIZE) as usize - 1;
         // A u16 of the guest's, or a link's low half: a link is below 513.
@@ -563,8 +485,7 @@ impl Memory {
     }
 
     /// `len` bytes of the file `fd` from `offset` over the kernel's part and
-    /// RAM at `at`, copy-on-write: a checkpoint's pages (the host's
-    /// checkpoint.rs).
+    /// RAM at `at`, copy-on-write: a checkpoint's pages.
     pub fn map_file(&mut self, at: usize, len: usize, fd: RawFd, offset: u64) -> io::Result<()> {
         assert!(at + len <= self.guest_bytes().len(), "within the kernel's part and RAM");
         let to = self.map.ptr.wrapping_add(at).cast();
@@ -578,8 +499,7 @@ impl Memory {
     /// The kernel's part and RAM, to write.
     pub fn guest_bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: the mapping's first part (within it: `from_map`) lives as long
-        // as self and `&mut` borrows it alone; it is mapped read-write
-        // (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
+        // as self, `&mut` borrows it alone, and it is mapped read-write.
         unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM_START + self.ram) as usize) }
     }
 }
@@ -589,21 +509,18 @@ const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
 /// A mapping over part of guest memory, copy-on-write.
 const FIXED: i32 = libc::MAP_PRIVATE | libc::MAP_FIXED;
 
-/// At least `len` bytes of fresh anonymous memory, `prot`, in whole 2 MiB
-/// pages, which Linux (6.7 on) places on a 2 MiB boundary: KVM maps a
-/// 2 MiB host page as one only where guest and host addresses agree
-/// within it.
+/// At least `len` bytes of fresh anonymous memory in whole 2 MiB pages,
+/// which Linux (6.7 on) places on a 2 MiB boundary: KVM maps a 2 MiB host
+/// page as one only where guest and host addresses agree within it.
 fn reserve(len: usize, prot: i32) -> io::Result<Mmap> {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
     Mmap::new(len.next_multiple_of(HUGE_PAGE_SIZE as usize), prot, flags, -1)
 }
 
 /// The image as the guest sees it from META: its metadata, then from
-/// LAYERS its layers, each file from a 2 MiB boundary, so the host and
-/// KVM map the page cache's 2 MiB pieces of each whole. The rest (the
-/// metadata's room past it, the gaps between files) stays reserved,
-/// `PROT_NONE`: no other mapping is placed there, and a guest's access
-/// ends its VM refused (`Vm::run`, on KVM_RUN's EFAULT).
+/// LAYERS its layers, each from a 2 MiB boundary, so the page cache's
+/// 2 MiB pieces map whole. The gaps stay reserved, `PROT_NONE`, and a
+/// guest's access there ends its VM.
 fn map_image(image: &Image) -> io::Result<Mmap> {
     let huge = HUGE_PAGE_SIZE as usize;
     let mut files = vec![(0, image.meta)];
@@ -656,15 +573,13 @@ impl Drop for Mmap {
     }
 }
 
-/// A KVM VM with `memory`: the kernel's part and RAM one memory slot, and
-/// the image another from META, read-only, so that a guest write to it is
-/// an exit (`run`'s unexpected one, `MmioWrite`) where the host would make
-/// a private copy (a slot's cost grows with its size: `docs/vmm.md`).
+/// A KVM VM with `memory`: the kernel's part and RAM one slot, and the
+/// image another, read-only, so that a guest write to it is an exit where
+/// the host would make a private copy (`docs/vmm.md` on a slot's cost).
 fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
-    // First: setting the filter waits out an SRCU grace period, which on
-    // a VM with none yet is expedited (40 us); after the slots' it was a
-    // normal one, 4 ms of every start.
+    // Before the slots: setting the filter waits out an SRCU grace period,
+    // which is expedited only on a VM with no slots yet.
     msr_filter(&vm)?;
     let image = &memory.image;
     for (slot, base, map, flags) in [(0, 0, &memory.map, 0), (1, META, image, KVM_MEM_READONLY)] {
@@ -675,9 +590,8 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
             memory_size: map.len as u64,
             userspace_addr: map.ptr as u64,
         };
-        // SAFETY: `memory` outlives the VM: a VM's are both `Vm`'s, its
-        // vCPU's fd (the VM's last) dropped first, and a teardown child's
-        // forgotten together.
+        // SAFETY: `memory` outlives the VM: both are `Vm`'s, and its vCPU's
+        // fd (the VM's last) is dropped first; a teardown child forgets both.
         unsafe { vm.set_user_memory_region(region) }?;
     }
     Ok(vm)
@@ -692,50 +606,38 @@ fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
 // CPU's setup, its GDT, IDT, and TSS, is the kernel's (its `arch.rs`).
 
 /// The guest's CPU: a fixed CPUID, the same on every host, so that a run
-/// (and its journal's replay) takes the same code paths on any of them:
-/// glibc, OpenSSL, numpy, and OpenBLAS choose by CPUID. A Haswell's user
-/// features, all of which Intel's Core since Haswell and AMD's since Zen 3
-/// have: x86-64-v3 (AVX2, FMA, BMI2), AES, PCLMULQDQ, ERMS, XSAVEOPT. Hosts
-/// are assumed that recent: on an older one a program would fault on an
-/// instruction it was told exists; only the kernel's own are checked
-/// (picobox-host's `host_has_kernel_features`). Not AVX-512 or ADX, which
-/// hosts vary in having (Haswell lacks them); not RDRAND and RDSEED (KVM
-/// then makes them invalid instructions), the hypervisor bit, or KVM's
-/// paravirtual leaves (kvmclock reads host time): inputs the journal
-/// couldn't record.
+/// and its replay take the same code paths anywhere (glibc, OpenSSL,
+/// numpy, and OpenBLAS choose by CPUID). A Haswell's user features, which
+/// Intel since Haswell and AMD since Zen 3 have: x86-64-v3, AES, PCLMULQDQ,
+/// ERMS, XSAVEOPT; on an older host a program would fault on an instruction
+/// it was told exists. Not AVX-512 or ADX, which hosts vary in having; not
+/// RDRAND, RDSEED, the hypervisor bit, or KVM's paravirtual leaves: inputs
+/// the journal couldn't record.
 const PINNED: &[kvm_cpuid_entry2] = &[
-    // Leaf 0: the highest basic leaf there is, and the vendor string in
-    // ebx, edx, ecx: "Genu" "ineI" "ntel", as little-endian ASCII. Past
-    // the highest, KVM answers as Intel's CPUs do, with the highest's
+    // Leaf 0: the highest basic leaf, and the vendor string "GenuineIntel"
+    // in ebx, edx, ecx. Past the highest, KVM answers with the highest's
     // bytes, so it is 0x13, absent from the table, which makes every leaf
-    // past ours zero: 0x15 and 0x16 (the TSC's frequency, which programs
-    // then calibrate; with 0xd they said 832/7 on an 832 Hz crystal), the
-    // hypervisor leaves, and those past 0x8000_0008. Not 0x14 or more: glibc
-    // asks 0x14 (processor trace) when the highest reaches it, one CPUID
-    // exit an exec.
+    // past ours zero (the TSC's frequency, which programs then calibrate;
+    // the hypervisor leaves). Not 0x14: glibc would ask for it every exec.
     leaf(0, 0, [0x13, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
-    // Leaf 1: eax is the CPU's version, ebx bits 8-15 clflush's line in
-    // 8-byte units (8: 64 bytes), ecx and edx the classic feature bits.
-    // Family 6, model 0x3f, stepping 2. ecx: SSE3,
+    // Leaf 1: eax the version (family 6, model 0x3f, stepping 2), ebx
+    // bits 8-15 clflush's line in 8-byte units. ecx: SSE3,
     // PCLMULQDQ, SSSE3, FMA, CMPXCHG16B, SSE4.1, SSE4.2, MOVBE, POPCNT, AES,
     // XSAVE, AVX, F16C (KVM adds OSXSAVE once CR4 has it: `create_vcpu`). edx: FPU,
     // DE, PSE, TSC, MSR, PAE, CX8, SEP, PGE, CMOV, PAT, PSE36, CLFSH, MMX,
     // FXSR, SSE, SSE2.
     leaf(1, 0, [0x0003_06f2, 0x0800, 0x36d8_3203, 0x078b_a97d]),
-    // Leaf 2, the old cache descriptors (the 01: one call gives all): L1
-    // data 0x2c, L1 instruction 0x30, and L2 0x21, the same caches as leaf
-    // 4's, and in ebx L3 0xec, 24 MiB, 24 ways, 64-byte lines (leaf 4's
-    // L3 is that, as no descriptor has a Haswell's 25 MiB and 20 ways).
-    // glibc asks for each cache's size, ways, and line apart (L1 to L4)
-    // and finds them all here: 33 fewer CPUID exits an exec than 0xff
-    // alone ("read leaf 4"), which walks leaf 4 for every one.
+    // Leaf 2, the old cache descriptors: L1 data 0x2c, L1 instruction
+    // 0x30, L2 0x21, and in ebx L3 0xec (24 MiB, 24 ways: no descriptor has
+    // a Haswell's 25 MiB, 20 ways), the same caches as leaf 4's. glibc finds
+    // them all here; 0xff ("read leaf 4") would make it walk leaf 4 for
+    // each, many CPUID exits an exec.
     leaf(2, 0, [0x2130_2c01, 0xec, 0, 0]),
     // Leaf 4, one subleaf per cache: eax its type and level, ebx (ways - 1)
     // << 22 | (line size - 1), ecx sets - 1; size = ways x sets x line.
-    // Unshared (eax's sharing bits 0): one core sees all of each. L1 data
-    // and instruction 32 KiB, 8 ways; L2 256 KiB, 8 ways; L3 24 MiB, 24
-    // ways (leaf 2's); 64-byte lines. oneDNN's xbyak and the like read them, and glibc
-    // for a cache leaf 2 doesn't name, so they must be fixed too.
+    // Unshared: one core sees all of each. L1 data and instruction 32 KiB,
+    // 8 ways; L2 256 KiB, 8 ways; L3 24 MiB, 24 ways; 64-byte lines. oneDNN's
+    // xbyak and the like read them, so they must be fixed too.
     leaf(4, 0, [0x121, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 1, [0x122, 0x01c0_003f, 0x3f, 0]),
     leaf(4, 2, [0x143, 0x01c0_003f, 0x1ff, 0]),
@@ -743,10 +645,9 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     // Leaf 7: the newer feature bits. ebx: BMI1, AVX2, BMI2, ERMS (fast
     // `rep movsb`, which glibc's memcpy then uses).
     leaf(7, 0, [0, 0x328, 0, 0]),
-    // Leaf 0xd, xsave: which register sets the `xsave` instruction can save
-    // (XCR0: x87, SSE, AVX) and the area's size (KVM sets ebx from the
-    // XCR0 `create_vcpu` sets); subleaf 1 its variants; subleaf 2
-    // where AVX's upper halves go in the area (256 bytes at offset 576).
+    // Leaf 0xd: the register sets `xsave` can save (XCR0) and the area's
+    // size; subleaf 1 its variants; subleaf 2 where AVX's upper halves go
+    // (256 bytes at offset 576).
     leaf(XSAVE, 0, [XCR0 as u32, XSAVE_SIZE as u32, XSAVE_SIZE as u32, 0]),
     leaf(XSAVE, 1, [XSAVEOPT, 0, 0, 0]),
     leaf(XSAVE, 2, [0x100, 0x240, 0, 0]),
@@ -759,8 +660,8 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     // L2 again, in the extended leaf: OpenBLAS reads it there, and warns
     // without.
     leaf(EXT + 6, 0, [0, 0, 0x0100_6040, 0]),
-    // 48 bits virtual; physical, enough for RAM and the image (512 GiB), and
-    // as many as the x86-64-v3 CPU with the fewest has (Intel's client CPUs).
+    // 48 bits virtual; physical, enough for RAM and the image, and as many
+    // as the x86-64-v3 CPU with the fewest has.
     leaf(EXT_ADDRESS_SIZES, 0, [48 << 8 | PHYSICAL_BITS, 0, 0, 0]),
 ];
 const XSAVE: u32 = 0xd;
@@ -804,16 +705,13 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     const RFLAGS_NT: u64 = 1 << 14;
     const RFLAGS_AC: u64 = 1 << 18;
     // KVM sets a segment register's hidden descriptor directly, so these
-    // needn't be in a GDT until the kernel loads its own, at the same
-    // selectors (the kernel's arch.rs), which then needn't load any again:
-    // they already hold what its GDT says. A program still starts with null
-    // data segments, as on Linux: its first entry is by `iret` (arch.rs), which
-    // nulls those more privileged than the program (DPL 0, these).
+    // needn't be in a GDT until the kernel loads its own at the same
+    // selectors. A program still starts with null data segments, as `iret`
+    // into it nulls those more privileged than it.
     let code = kvm_segment {
         limit: 0xffff_ffff,
         selector: KERNEL_CS as u16,
-        // Code, readable; "accessed" set in advance, so that the CPU needn't
-        // write the descriptor to set it on first use.
+        // Code, readable, accessed (so the CPU needn't write the descriptor).
         type_: 0xb,
         present: 1,
         s: 1,
@@ -831,32 +729,24 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     // and copies it, as the program's own write does (fork.rs tests it).
     sregs.cr0 = CR0_PE | CR0_NE | CR0_WP | CR0_PG;
     sregs.cr3 = BOOT_PAGE_TABLES.0;
-    // PGE so that the kernel's GLOBAL mappings stay in the TLB across a
-    // switch between processes. OSFXSR says the kernel saves SSE registers
-    // (else SSE instructions are invalid), OSXMMEXCPT that it takes SSE's
-    // float exceptions; OSXSAVE enables `xsave` and `xgetbv`, and with XCR0
-    // below, AVX: the extended state the CPUID has, as Linux does (programs
-    // read XCR0 with xgetbv). TSD (time stamp disable) makes rdtsc in user
-    // mode fault, so that the kernel answers it from virtual time.
+    // PGE keeps the kernel's GLOBAL mappings in the TLB across process
+    // switches. OSFXSR and OSXMMEXCPT enable SSE and its float exceptions;
+    // OSXSAVE enables `xsave` and `xgetbv`, and with XCR0, AVX. TSD makes
+    // rdtsc in user mode fault, so the kernel answers it from virtual time.
     sregs.cr4 = CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD;
-    // The CPU sets LMA itself when paging goes on with LME; the vCPU starts
-    // with paging on, skipping that step, so LMA is set here. SCE turns
-    // `syscall` on.
+    // The vCPU starts with paging on, so LMA, which the CPU would set as
+    // paging goes on, is set here. SCE turns `syscall` on.
     sregs.efer = EFER_SCE | EFER_LME | EFER_LMA;
     vcpu.set_sregs(&sregs)?;
-    // XCR0 (extended control register 0): which register sets `xsave`
-    // saves and the CPU lets programs use.
+    // XCR0: which register sets `xsave` saves and programs may use.
     let mut xcrs = kvm_xcrs { nr_xcrs: 1, ..Default::default() };
     xcrs.xcrs[0].value = XCR0;
     vcpu.set_xcrs(&xcrs)?;
     // `syscall`: STAR's bits 32-47 the kernel's cs (ss is it + 8), bits
     // 48-63 the base of the user selectors sysret sets; SFMASK the rflags
-    // bits it clears on entry, as in Linux: TF (single-step), IF, DF,
-    // IOPL (a program's I/O privilege), NT (a 32-bit task switch's
-    // leftover), and AC (alignment checks); TF as the kernel must not trap
-    // after each instruction, DF as compiled code assumes string
-    // instructions run forwards. Where it enters, LSTAR, is
-    // the kernel's to set (its arch.rs's `init`).
+    // bits it clears on entry, as in Linux (TF so the kernel doesn't trap
+    // after each instruction, DF as compiled code assumes it clear). The
+    // kernel sets LSTAR, where it enters.
     let star = USER32_CS << 48 | KERNEL_CS << 32;
     let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
     let entry = |index, data| kvm_msr_entry { index, data, ..Default::default() };
@@ -869,9 +759,8 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     Ok(vcpu)
 }
 
-/// The guest's MSRs, `GUEST_MSRS` and no other: its rdmsr or wrmsr of
-/// another exits here (`run`'s Violation) where KVM would have answered it,
-/// so a copy's saved state (`Cpu`) is all the guest could have set.
+/// The guest's MSRs, `GUEST_MSRS` and no other: an access to another ends
+/// the VM, so a copy's saved state (`Cpu`) is all the guest could have set.
 fn msr_filter(vm: &VmFd) -> Result<(), Box<dyn Error>> {
     const BASE: u32 = MSR_LSTAR; // the lowest; the bases the highest
     const COUNT: u32 = MSR_GS_BASE - BASE + 1;
@@ -960,12 +849,9 @@ mod tests {
         assert!(request_len(short).is_err() && request_len(&long).is_err());
     }
 
-    /// For every way of 13 pages' counts (an odd number, so no size of
-    /// run divides them) being all free or not (all
-    /// `free_ranges` looks at: a count is 0 or it isn't; the others here
-    /// 1, 511, 512 and u16::MAX in turn), the ranges are each page counted
-    /// free, exactly, as whole 2 MiB pages within RAM, and as few as can
-    /// be (no two adjacent).
+    /// For every way 13 pages can be free or not (taken counts 1, 511, 512
+    /// and u16::MAX in turn), the ranges are exactly the free pages, as
+    /// whole 2 MiB pages within RAM, no two adjacent.
     #[test]
     fn free_ranges_are_whole_pages_of_ram() {
         const PAGES: usize = 13;
@@ -1010,12 +896,9 @@ mod tests {
         assert_eq!(of(3, &[0, 1, 2]), []);
     }
 
-    /// What `give_back` gives back is the 2 MiB pages of RAM with no frame
-    /// counted taken, dropped whole, and nothing else: not a page with
-    /// one, nor one whose count is past any page's (the
-    /// guest's word), whatever its list's links (the kernel's alone, never
-    /// read), nor the kernel's part (the call area's first 2 MiB
-    /// here).
+    /// `give_back` drops whole the 2 MiB pages of RAM counted free, and
+    /// nothing else: not a page with a count, however large, nor the
+    /// kernel's part, whatever the list's links.
     #[test]
     fn give_back_takes_only_pages_counted_all_free() {
         const PAGES: usize = 6;
@@ -1042,9 +925,9 @@ mod tests {
         assert!(given, "a page not given back whole");
     }
 
-    /// A free 2 MiB page a restore mapped from its file (`map_file`), and
-    /// the guest wrote, goes back at an idle wait's MADV_FREE, which file
-    /// mappings refuse: its copy dropped, it reads the file's bytes again.
+    /// A free page a restore mapped from its file, which the guest wrote,
+    /// goes back at MADV_FREE (which file mappings refuse): it reads the
+    /// file's bytes again.
     #[test]
     fn give_back_takes_a_restores_mapped_page() {
         use std::io::Write;
@@ -1064,12 +947,9 @@ mod tests {
         assert!(page.iter().all(|&b| b == 2), "the guest's copy kept");
     }
 
-    /// `give_back_top` gives back the frames on RAM's top 2 MiB page's own
-    /// free list, the guest's words, and only those: from the record's
-    /// `head` through `FRAMES`, a frame of the page on no list kept, the
-    /// other pages untouched; around a cycle no further than a page's
-    /// frames; and no further than a place past the page, the largest a
-    /// link holds.
+    /// `give_back_top` gives back exactly the frames on the top page's free
+    /// list: other pages untouched, a cycle walked no further than a page's
+    /// frames, and nothing past a link outside the page.
     #[test]
     fn give_back_top_walks_its_page_s_list_within_bounds() {
         const PAGES: usize = 3;

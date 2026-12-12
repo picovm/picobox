@@ -10,7 +10,7 @@ use linux_raw_sys::ioctl::TIOCSCTTY;
 use picobox_init::*;
 
 /// How a command's process is made: vfork's, which copies nothing and
-/// runs until its exec, or fork's (both measured; vfork's kept).
+/// runs until its exec, or fork's.
 const SPAWN: u32 = CLONE_VM | CLONE_VFORK | SIGCHLD;
 
 /// What a child starts from: its program's arguments and environment
@@ -45,12 +45,10 @@ pub fn spawn(spawn: &Spawn, stack: &mut [u8]) -> isize {
     unsafe { clone(SPAWN as usize, top, f, arg) }
 }
 
-/// The child: its own session and process group (a SIGNAL's; a session,
-/// as a terminal's needs), its stdio and directory, its user's ids, its
-/// signals unblocked, its program exec'd; or its end with the code Docker's gives
-/// (2: the directory missing, as a shell's `cd`; else exec's). Pid 1 too,
-/// becoming a foreground entrypoint: its group already its own, no
-/// terminal, no signal blocked.
+/// The child: its own session and process group, its stdio, directory and
+/// user, its signals unblocked, its program exec'd; or its end with
+/// Docker's code (2: the directory missing, as a shell's `cd`). Pid 1 too,
+/// becoming a foreground entrypoint.
 pub extern "C" fn child(spawn: &Spawn) -> ! {
     syscall(__NR_setsid, [0, 0, 0, 0, 0, 0]);
     let (stdin, fds) = match spawn.stdio {

@@ -48,9 +48,9 @@ pub(crate) struct ProcessSignals {
     /// takes it.
     pub(crate) pending: u64,
     /// Who sent each signal pending on just one of its threads (`Sender`);
-    /// a signal to the process names no sender, unlike Linux. It is kept
-    /// here, not in `Thread`, which must stay small (task.rs), so when two
-    /// threads have one signal pending from two senders, both show the last.
+    /// a signal to the process names no sender, unlike Linux. Kept here, not
+    /// in the small `Thread`, so two threads with one signal pending from
+    /// two senders both show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
     pub(crate) child_exit: ChildExit,
 }
@@ -178,8 +178,7 @@ pub(crate) fn for_new_process(parent: &ProcessSignals, clear: bool) -> ProcessSi
 
 /// A new thread's signal state: its maker's mask, and its maker's
 /// alternate stack, except for a thread in the same memory (`own_stack`),
-/// whose stack is a new one there. That thread starts with no alternate
-/// stack and sets its own.
+/// which starts with none.
 pub(crate) fn for_new_thread(maker: &ThreadSignals, own_stack: bool) -> ThreadSignals {
     let altstack = if own_stack { AltStack::default() } else { maker.altstack.clone() };
     ThreadSignals { mask: maker.mask, altstack, .. }
@@ -205,10 +204,9 @@ impl Thread {
     }
 
     /// Take `sig`: the thread's own if it is pending there, else its
-    /// process's (Linux's dequeue_signal also takes the thread's queue
-    /// first). Returns the si_code and sender for its siginfo: a signal a
-    /// program sent to the thread alone came from tkill or tgkill, so it is
-    /// SI_TKILL (glibc's pthread_cancel checks it).
+    /// process's. Returns the si_code and sender for its siginfo: SI_TKILL
+    /// for a signal a program sent to the thread alone (glibc's
+    /// pthread_cancel checks it).
     fn take(&mut self, sig: u32) -> (u32, Sender) {
         if self.signals.pending & bit(sig) != 0 {
             self.signals.pending &= !bit(sig);
@@ -407,12 +405,10 @@ const SW_BYTES: usize = 464;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
 const FP_XSTATE_MAGIC2: u32 = 0x4650_5845;
 
-/// Back from a handler: restore the program's registers and mask as the
-/// frame holds them (a handler may change them), and the FPU state too,
-/// from xsave's area at the sigcontext's fpstate (none means the initial
-/// state), whatever its software bytes say. An area that xrstor would
-/// fault on ends the process with SIGSEGV, as on Linux (which takes a
-/// misaligned one too).
+/// Back from a handler: restore the program's registers, mask, and FPU
+/// state as the frame holds them (a handler may change them; no fpstate
+/// means the initial state). An area that xrstor would fault on ends the
+/// process with SIGSEGV, as on Linux.
 pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     let uc = regs.rsp; // the handler returned, so sp is at uc
     let Some(ucontext) = uaccess::read_if_mapped::<[u64; UCONTEXT_SIZE as usize / 8]>(uc) else {
@@ -448,10 +444,10 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(regs: &mut Regs) {
     // A loop, because when a thread is killed (`act_on` looks again) the
-    // next one runs, and its own signal is looked at here, not in a call
-    // inside `kill_current` (a thousand kills in nested calls ran the debug
-    // kernel's stack out: killmany.rs). After a signal that does nothing,
-    // the same thread's next signal is looked at (sigscan.rs).
+    // next one runs, and its own signal is looked at here, not in a nested
+    // call inside `kill_current`, which could run the stack out
+    // (killmany.rs). After a signal that does nothing, the same thread's
+    // next signal is looked at (sigscan.rs).
     loop {
         let t = current();
         // `after_syscall` resets a finished syscall's waits; a thread just

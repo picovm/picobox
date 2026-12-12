@@ -1,19 +1,14 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by seven
-//! calls (docs/vmm.md), each synchronous: the guest's request in
-//! `CallArea::request`, a `Request` head (op, channel, arg, flags: four u32s)
-//! then the op's data; the response in `CallArea::response`, which the VMM
-//! writes, a `Response` head (the request's op and channel; the result, an
-//! i64 count or -errno; the host's time, a u64, only on a response that
-//! brings input) then the op's data. A request is a `Hypercall`: the kernel
-//! writes one only by `encode`, and the VMM reads one only by `decode`,
-//! which refuses any the kernel never makes, so every `Hypercall` is valid.
-//! All little-endian (`Request::read` and `write`, and `Response`'s, read
-//! and write the heads a field at a time). What each call's fields and
-//! data mean, and its response, is docs/vmm.md's table of the calls, the
-//! one reference for them.
+//! The guest and the host exchange bytes on numbered channels by seven
+//! synchronous calls: the guest's request in `CallArea::request`, a
+//! `Request` head then the op's data; the VMM's response in
+//! `CallArea::response`, a `Response` head then the op's data. The kernel
+//! writes a `Hypercall` only by `encode`, and the VMM reads one only by
+//! `decode`, which refuses any the kernel never makes. All little-endian.
+//! docs/vmm.md's table of the calls is the one reference for what each
+//! means.
 
 #![no_std]
 // Each unsafe block with a `// SAFETY:` comment saying why it holds

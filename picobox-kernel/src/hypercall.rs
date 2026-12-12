@@ -38,18 +38,15 @@ macro_rules! missing {
 
 /// The kernel's side of the hypercall: what it keeps between calls.
 pub struct Calls {
-    /// A POLL's pairs, built here and then copied into the request. The
-    /// vector is kept between calls, so a POLL takes nothing from the heap
-    /// once it has room for its pairs.
+    /// A POLL's pairs, built here and then copied into the request; kept
+    /// between calls, so a POLL takes nothing from the heap once warm.
     pairs: Unchecked<Vec<[u8; 8]>> = Unchecked::new(Vec::new()),
     /// Whether the kernel logs (the boot block's `console`).
     pub logging: Cell<bool> = Cell::new(false),
-    /// The hashes of what `missing` has logged. It is a table rather than a
-    /// set of strings, so the log takes nothing from the heap and a run is
-    /// the same at any log level. Two lines with one hash mean that one of
-    /// them is not logged; a line not in the table once it is full is logged
-    /// each time it comes (repeats rather than silence). Nothing else
-    /// depends on it.
+    /// The hashes of what `missing` has logged: a table rather than a set of
+    /// strings, so the log takes nothing from the heap and a run is the same
+    /// at any log level. A hash collision drops a line; past a full table,
+    /// lines repeat rather than go silent.
     logged: [Cell<u64>; 256] = [const { Cell::new(0) }; 256],
 }
 
@@ -84,9 +81,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
 }
 
 /// The boot block, as the VMM wrote it in the call area. It is read before
-/// the first call, which writes over it. No call comes before the heap is
-/// set up, nor before logging is on, so no line logged meanwhile can reach
-/// it.
+/// the first call, which writes over it.
 pub fn boot_block() -> &'static [u8] {
     let (start, end) = HYPERCALL_AREA;
     // SAFETY: the call area is the kernel's part of guest memory, in the
@@ -100,10 +95,10 @@ pub fn boot_block() -> &'static [u8] {
 /// a channel, listed once, and the events it awaits (POLL* and EDGE).
 ///
 /// Returns what each channel is ready for, in the same order, as
-/// little-endian u32s. An error or a hangup counts as ready for whatever
-/// was awaited, so whoever reads or writes finds it. The words are read in
-/// place in the call area, returned as a slice so the caller may still
-/// write to what `channels` borrowed.
+/// little-endian u32s read in place in the call area (a slice, so the
+/// caller may still write to what `channels` borrowed). An error or a
+/// hangup counts as ready for whatever was awaited, so whoever reads or
+/// writes finds it.
 pub fn poll(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
     let pairs = CALLS.pairs.get();
     pairs.clear();

@@ -1,14 +1,12 @@
 //! `pbox build`: an image from a Dockerfile, built in pbox, with no
 //! docker. Each instruction makes the next layer or changes the config:
 //! FROM's image from the store (pulled if missing); a RUN in a new
-//! environment of the image so far, its changes then a layer (`Env::changed`),
-//! cached as docker's are, with its journal, from which a cached RUN's
-//! layer is made again if the store lost it; a COPY's layer made
-//! on the host from the context, or with `--from` from an earlier stage's
-//! image or another image (each FROM starts a stage, the last one
-//! the image). `docs/running.md` has what is supported:
-//! the instructions and forms the benchmarks' Dockerfiles use, the rest
-//! refused with a message.
+//! environment of the image so far, its changes then a layer
+//! (`Env::changed`), cached as docker's are, with its journal to make the
+//! layer again if the store lost it; a COPY's layer made on the host from
+//! the context, or with `--from` from an earlier stage or another image.
+//! `docs/running.md` has what is supported: the instructions and forms
+//! agent benchmarks' Dockerfiles use, the rest refused with a message.
 
 mod dockerfile;
 
@@ -367,12 +365,10 @@ impl Building<'_> {
     }
 
     /// RUN: `args` run in a new environment of the image so far, with
-    /// `vars` (the ARGs and the config's ENV), as the config's USER; what
-    /// it changed the next layer. Its journal is `<line>.journal` in
-    /// the record. Cached as BuildKit caches it: the key is the image so far
-    /// (its every layer and its config), the command and its variables, not
-    /// what the command fetches; a hit runs nothing (`cached`), and only
-    /// for this build of pbox (`store::step_cache`).
+    /// `vars`, as the config's USER; what it changed the next layer, its
+    /// journal `<line>.journal` in the record. Cached as BuildKit caches it:
+    /// by the image so far, the command and its variables, not what the
+    /// command fetches; a hit runs nothing (`cached`).
     fn run(
         &mut self,
         line: usize,
@@ -399,11 +395,10 @@ impl Building<'_> {
         self.push(layer)
     }
 
-    /// The RUN cached at `cached` (`entry`, its journal index, layer hex and
-    /// size, and `journal`): the layer, its journal linked at
+    /// The RUN cached at `cached`: the layer, its journal linked at
     /// `journal`, its layer made again from it (`replay_run`) if the store
-    /// lost it; a replay that fails fails the build (the entry is this
-    /// build's: `store::step_cache`). None if none is cached (or `--no-cache`).
+    /// lost it; a replay that fails fails the build. None if none is cached
+    /// (or `--no-cache`).
     fn cached(
         &mut self,
         cached: &Path,
@@ -515,11 +510,9 @@ impl Building<'_> {
     }
 
     /// Layer path `path` with each symlink on it in the image so far
-    /// followed (an absolute target from the root, a relative one from its
-    /// directory), as docker copies through one (`/bin/` where `/bin` links
-    /// to `usr/bin`, where a Dockerfile copies uv); past the image's names, as
-    /// it is. Not `Meta::walk`, which gives an inode and none past a name
-    /// the image lacks, where a COPY makes the rest.
+    /// followed, as docker copies through one (`/bin/` where `/bin` links to
+    /// `usr/bin`); past the image's names, as it is. Not `Meta::walk`, which
+    /// gives none past a name the image lacks, where a COPY makes the rest.
     fn real(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
         let (_, layers) = self.stored()?;
         let meta = Meta::new(layers.last().unwrap());
@@ -579,9 +572,8 @@ impl Building<'_> {
             files.push((real, target));
         }
         // Cached as BuildKit caches it: by the image so far and the files'
-        // names, modes and contents (their tar with every time 0), not their
-        // times, so a new checkout of the same files is a hit, its layer
-        // the earlier build's, with the times its files had then.
+        // names, modes and contents, not their times, so a new checkout of
+        // the same files is a hit.
         let mut content = tar::Builder::new(oci::Hashing::new());
         context_files(&files, Some(0), &mut content)?;
         let content = content.into_inner()?.hex();
@@ -593,11 +585,9 @@ impl Building<'_> {
     }
 
     /// COPY --from=`from`'s `sources` to `dest`: from an earlier stage's
-    /// image (by name or number), or else the image `from` names
-    /// (`resolved`). Each source a path from the image's root, its
-    /// files, owners and times as they are there (`copied`). Cached by
-    /// the image so far, the source image's manifest digest, and what goes
-    /// where.
+    /// image (by name or number), or else the image `from` names, its
+    /// files, owners and times as they are there. Cached by the image so
+    /// far, the source image's digest, and what goes where.
     fn copy_from(
         &mut self,
         from: &str,
@@ -669,10 +659,9 @@ impl Building<'_> {
     }
 }
 
-/// The layer of the RUN `journal` recorded, made again (the image it ran on
-/// in the store): a snapshot replayed to journal index `at`, the end of its
-/// command (`env::replay`), branched, its changes dumped; an error unless it is
-/// `layer`, the build's.
+/// The layer of the RUN `journal` recorded, made again: a snapshot replayed
+/// to the end of its command, `at`, branched, its changes dumped; an error
+/// unless it is `layer`, the build's.
 fn replay_run(
     data: &Path,
     journal: &Path,
@@ -722,8 +711,7 @@ fn set_env(config: &mut Value, key: &str, value: &str) {
 }
 
 /// Keep a step in the cache at `cached`: its `entry` and a RUN's `journal`,
-/// written aside and renamed, so an entry is whole; one there (another
-/// build's at once, or --no-cache's) stays.
+/// written aside and renamed, so an entry is whole; one there stays.
 fn remember(cached: &Path, entry: &str, journal: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let aside = store::aside(cached);
     fs::create_dir_all(&aside)?;

@@ -1,16 +1,10 @@
-//! Init's tool modes, run as a command: `/pbox-init dump [--changed]
-//! <path>` writes what is under the path to stdout as the file stream
-//! (`picobox_init::Head`), and `load <dir>` reads one into a directory
-//! (load.rs). The dump:
-//! everything, or with `--changed` only what lacks statx's NODUMP (what
-//! the run made or changed), and then each changed directory's names on
-//! stderr, for the host's deletions and renames (docs/running.md, "Files in
-//! and out").
-//! Entries are named by their paths without the leading `/` (the root
-//! none); /proc, /dev and /sys are skipped: files, directories, symlinks,
-//! devices, fifos, and an inode's later names as hard links; sockets are
-//! left out. An error ends the tool, its path and errno on stderr, exit
-//! code 1.
+//! `/pbox-init dump [--changed] <path>` writes what is under the path to
+//! stdout as the file stream (`picobox_init::Head`); `load` (load.rs) reads
+//! one. With `--changed`, only what lacks statx's NODUMP (what the run made
+//! or changed), then each changed directory's names on stderr, for the
+//! host's deletions and renames (docs/running.md, "Files in and out").
+//! /proc, /dev and /sys are skipped, and sockets left out. An error ends
+//! the tool, its path and errno on stderr, exit code 1.
 
 use crate::sys::*;
 use core::mem::offset_of;

@@ -1,9 +1,8 @@
 //! The OCI image format's side of the store: images as their registries
-//! serve them, under the data directory's oci/ (its layout is in `store`'s
-//! module comment), the names and the blobs; a pull (`registry`) or a
-//! `docker save` (`load`) writing them, and the conversion of a layer's
-//! blob to our format (`import`), which `store` keeps beside them. An
-//! image's config, how it says to start, is read here too (`config`).
+//! serve them, under the data directory's oci/ (`store` has the layout),
+//! written by a pull (`registry`) or a `docker save` (`load`); the
+//! conversion of a layer to our format (`import`); and an image's config,
+//! how it says to start (`config`).
 
 mod config;
 pub(crate) mod import;
@@ -50,9 +49,8 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
 }
 
 /// Forget the name `reference`, if it is one, and nothing else: its files
-/// stay until a `pbox gc`, whose sweep a test's cleanup can't run, since
-/// it takes what another's image or pull stored but hasn't named in
-/// `store::GRACE`.
+/// stay until a `pbox gc` (a test's cleanup can't run one, as it would
+/// sweep what other tests stored but haven't named yet).
 pub fn forget(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     let _lock = lock_names(data)?;
@@ -96,16 +94,13 @@ pub(crate) fn write_names(data: &Path, names: &[(String, String)]) -> Result<(),
 }
 
 /// `pbox load`: the image `docker save` writes to `save` (an OCI layout
-/// as a tar, its one manifest the image's, or, without `--platform`, an
-/// index of it and buildx's attestation: `amd64`), its
-/// blobs that aren't here stored as they come (`store_blob`: a layer
-/// converted as it is read), each checked against its digest (a stream
-/// cut short ends in a short entry, not an error), and its manifest named
-/// `reference`, as a pull names it
-/// (a reference with a digest must be what index.json names: the index,
-/// if it names one), once all it names
-/// is here (a `gc` at once may have taken a blob before it was named: then
-/// it fails, to be loaded again).
+/// as a tar, its one manifest the image's, or an index of it and buildx's
+/// attestation: `amd64`), its blobs that aren't here stored as they come
+/// (`store_blob`), each checked against its digest (a stream cut short
+/// ends in a short entry, not an error), and its manifest named
+/// `reference`, as a pull names it (a reference with a digest must be what
+/// index.json names), once all it names is here (a `gc` at once may have
+/// taken a blob: then it fails, to be loaded again).
 pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
     let parsed = Reference::parse(reference)?;
     let reference = parsed.qualified();
@@ -162,11 +157,9 @@ pub(crate) fn amd64(manifest: &Value) -> Result<Option<&str>, Box<dyn Error>> {
 
 /// Blob `hex` into the store from `body`, if it is what its digest says
 /// (else an error: `from` other bytes). One that looks like a layer (gzip,
-/// or a tar: a stream's media type is in a manifest it may come before) is
-/// converted as it is read, and its blob is kept only if the converter
-/// refuses it; anything else (a manifest, a config, a layer of
-/// another kind) is kept as a blob, a layer to convert at its first run
-/// (or, a zstd one, to fail there).
+/// or a tar: its media type may come after it) is converted as it is read,
+/// its blob kept only if the converter refuses it; anything else is kept
+/// as a blob, a layer to convert at its first run.
 pub(crate) fn store_blob(
     data: &Path,
     hex: &str,
@@ -304,8 +297,7 @@ pub fn blob(data: &Path, hex: &str) -> PathBuf {
 }
 
 /// The manifest digest of `reference`, if pulled: its line found in the
-/// names' text, not `names`' pairs made of every line (85 us of a start
-/// with 356 names).
+/// names' text, faster than parsing every line (`names`).
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
     let name = Reference::parse(reference)?.qualified();
     let text = if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default();
@@ -386,8 +378,7 @@ mod tests {
     }
 
     /// A pull pinned to a manifest already stored names it without asking
-    /// the registry (this digest isn't on Docker Hub, so a request would
-    /// fail), as a line of the name and the digest.
+    /// the registry (a request would fail: the digest isn't there).
     #[test]
     fn pinned_and_here_pulls_offline() {
         let data = std::env::temp_dir().join(format!("pbox-pinned-{}", process::id()));

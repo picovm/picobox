@@ -1,14 +1,8 @@
-//! The data directory (`data_dir`): images pulled from their registries,
-//! each file as the registry serves it and named by its digest, and our
-//! layers converted from them (each layer once, whatever images share it),
-//! with each image's metadata, which merges its layers' changesets, made from
-//! them alone (no blob read). A pull or load converts a layer as it reads
-//! it, keeping its blob only if the converter refuses it, and a
-//! build once its tar is written (`store_tar`), so a
-//! `CHANGESET` bump means pulling (or loading) each image again, a
-//! build's RUN layer made again from its journal (a COPY's from the
-//! context); a layer whose blob is still here converts again from
-//! it. A `META` bump needs no blob.
+//! The data directory (`data_dir`): images as their registries serve them,
+//! named by digest; our layers converted from them, each once; and each
+//! image's metadata, merged from its layers' changesets alone. A layer's
+//! blob is kept only if the converter refuses it, so a `CHANGESET` bump
+//! means pulling each image again; a `META` bump needs no blob.
 //!
 //! ```text
 //! oci/
@@ -41,11 +35,10 @@
 //! oci/ is the OCI image format's, kept by `oci`; the rest is ours, here.
 //!
 //! Every `pbox` shares the store, so each file is written aside and linked
-//! into place unless one is there (`install`): no reader, or pull at once,
-//! sees one partly written, nor a file it maps replaced; and
-//! the names, which every pull changes, are changed under a lock
-//! (names.lock), held only for that and for `gc`. A version
-//! is a directory, so `gc` removes an older one's files at once.
+//! into place unless one is there (`install`): no reader sees one partly
+//! written, nor a file it maps replaced. The names change under a lock
+//! (names.lock), held only for that and for `gc`. A version is a
+//! directory, so `gc` removes an older one's files at once.
 
 use crate::ImageFile;
 use crate::oci::{
@@ -115,12 +108,10 @@ pub(crate) fn write_aside(
 }
 
 /// Link the file at `tmp` at `path`, unless one is there, and remove `tmp`.
-/// Every path so written is named by what it holds (a digest, a version),
-/// so one there has these bytes; it stays, as a VM may map it (a rename
-/// over it left that mapping's file deleted), made young as a write makes
-/// it (`GRACE`), before the link, so one a gc takes after the touch is
-/// linked again (one taken by a gc that saw it old is gone, as with a
-/// rename, and `name_stored` says so). `tmp` goes whatever fails.
+/// Every path so written is named by what it holds, so one there has these
+/// bytes; it stays, as a VM may map it, and is touched young (`GRACE`)
+/// before the link, so one a gc takes after the touch is linked again.
+/// `tmp` goes whatever fails.
 pub(crate) fn install(tmp: &Path, path: &Path) -> io::Result<()> {
     let touched = match if_there(File::open(path)) {
         Ok(Some(there)) => there.set_modified(SystemTime::now()),
@@ -201,11 +192,9 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> 
     Ok(converted_layers(data, hex)?.ok_or("a layer converted is gone")?)
 }
 
-/// Our files of the image of manifest `hex`, mapped, as a VM boots from
-/// them: its layers' blocks, oldest first, then ours (`import::ours`), then
-/// its metadata (last, as the VMM lays them out in the guest), ours and
-/// the metadata made unless already there; None if a layer isn't converted
-/// (`layers` converts it).
+/// Our files of the image of manifest `hex`, mapped in the order the VMM
+/// lays them out: its layers' blocks, oldest first, ours (`import::ours`),
+/// then its metadata, made unless there; None if a layer isn't converted.
 fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the versions' directories.
@@ -294,10 +283,9 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
     data.join("kernel").join(crate::KERNEL_DIGEST)
 }
 
-/// Where `pbox build` caches its steps, this build's own, by its
-/// kernel's and init's digests: another kernel or init replays a RUN's
-/// journal otherwise, or can't read it (a change to `Boot`'s layout
-/// panics a replay).
+/// Where `pbox build` caches its steps, by its kernel's and init's
+/// digests: another kernel or init replays a RUN's journal otherwise, or
+/// can't read it.
 pub(crate) fn step_cache(data: &Path) -> PathBuf {
     let build = format!("{}-{:016x}", crate::KERNEL_DIGEST, crate::INIT_DIGEST);
     data.join("builds/cache").join(build)
@@ -316,22 +304,14 @@ pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
     Ok(ImageFile::open(&path)?)
 }
 
-/// `pbox gc`, the one way anything in the store is deleted: first the
-/// names `images` go (none goes, nor anything else, if one isn't there);
-/// then what the names left reach at the current versions stays (their
-/// manifests, configs, and layers as pulled, our layers of them, their
-/// metadata, and our layer); all else in
-/// the current versions' oci/, layers/, and meta/ goes: what no name
-/// reaches (an image forgotten, a pull killed part way), and the files a
-/// killed write left (`write_aside`'s). Older versions'
-/// directories, and tree/ (the metadata's old place), go whole, but only
-/// with no `images`: they are every image's, not those names'; so do other
-/// builds' kernels (`kernel_path`) and step caches (`step_cache`), which
-/// are no image's. Under the names' lock, so nothing gc takes is named
-/// meanwhile (a pull at once fetches again: `pull`); a blob a conversion
-/// holds the lock of (`layer`) stays, and so does what no name reached
-/// before this gc, written within `GRACE`. Returns each path that goes
-/// and its size on disk, removed (and the names forgotten).
+/// `pbox gc`, the one way anything in the store is deleted: the names
+/// `images` go (nothing goes if one isn't there), then all in the current
+/// versions' oci/, layers/, and meta/ that the remaining names don't reach.
+/// With no `images`, older versions' directories, tree/, and other builds'
+/// kernels and step caches go too. Under the names' lock, so nothing gc
+/// takes is named meanwhile; a blob being converted (`layer`) stays, as
+/// does what no name reached before, written within `GRACE`. Returns each
+/// path removed and its size on disk.
 pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
@@ -422,11 +402,10 @@ fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, 
     Ok(reached)
 }
 
-/// Into `gone`, with its size on disk, each of `entries` that isn't one of
-/// `dirs` (which it sweeps in turn), one `keeps` says stays, or a file whose lock
-/// another holds (a layer's blob, while it is converted: `layer`), each
-/// removed, its lock held until then, so a gc of more
-/// files than its fd limit never holds more than one.
+/// Remove each of `entries` that isn't one of `dirs` (swept in turn), one
+/// `keeps` says stays, or a file whose lock another holds (`layer`), into
+/// `gone` with its size. One lock is held at a time, so a gc of more files
+/// than its fd limit works.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
@@ -486,9 +465,8 @@ mod tests {
     }
 
     /// A layer converted is here though its blob is gone: a pinned pull of
-    /// an image whose layers are all ours stays offline (this digest isn't on
-    /// Docker Hub), and one sharing a layer with it fetches only the layer
-    /// neither has (the one not `is_here`).
+    /// an image whose layers are all ours stays offline, and one sharing a
+    /// layer with it fetches only the layer neither has.
     #[test]
     fn converted_layers_need_no_blob() {
         let data = std::env::temp_dir().join(format!("pbox-converted-{}", process::id()));
@@ -575,9 +553,8 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A gc of more files than this process may have open at once (old
-    /// writes left by killed pulls, say) removes them all: in a process of
-    /// its own, the test binary again, its fd limit 64.
+    /// A gc of more files than this process may have open at once removes
+    /// them all: in a process of its own, its fd limit 64.
     #[test]
     fn gc_of_more_files_than_fds() {
         const ALONE: &str = "PBOX_TEST_FEW_FDS";
@@ -606,10 +583,8 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A file written again where one is (two runs storing the kernel at
-    /// once, or a layer or metadata) is left as it is, the same inode, as
-    /// a VM may map it (a rename over it left its mapping's file deleted),
-    /// but young again, as a write makes it; and nothing is left aside.
+    /// A file written again where one is stays the same inode, as a VM may
+    /// map it, but young again; and nothing is left aside.
     #[test]
     fn a_write_keeps_the_file_there() {
         use std::os::unix::fs::MetadataExt;
@@ -747,8 +722,7 @@ mod tests {
     /// removes the rest: an older version's directory, an image no name
     /// has, another build's kernel, and a killed write's file, but not a
     /// live one's nor this build's kernel; a dry run removes nothing.
-    /// Each stays until `GRACE` has passed since it was written: a build's
-    /// layer is stored before its step names it.
+    /// Each stays until `GRACE` has passed since it was written.
     #[test]
     fn gc_keeps_what_the_names_reach() {
         let data = std::env::temp_dir().join(format!("pbox-gc-{}", process::id()));
@@ -824,7 +798,7 @@ mod tests {
             include_str!("../../picobox-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "e318213b0617b638"));
-        assert_eq!((META, digest(&meta).as_str()), (40, "2824c9ffc2e74d83"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "44741b69a192394e"));
+        assert_eq!((META, digest(&meta).as_str()), (40, "4f86ab26d8862612"));
     }
 }

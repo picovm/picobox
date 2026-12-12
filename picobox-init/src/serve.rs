@@ -147,11 +147,8 @@ fn signal_group(pid: isize, signal: usize) {
 }
 
 /// An EXEC's command started, its message `len` long: None if it can't be
-/// (its strings past an exec's room, or more of them than its pointer
-/// arrays hold: E2BIG's 126; a message shorter than its counts, or whose
-/// counts don't hold: 126 too; no process, or no terminal for a
-/// TERMINAL's; its user not found: 1, as docker exec's, its error on
-/// stderr).
+/// (too many strings or a bad message: 126, as E2BIG's; its user not
+/// found: 1, as docker exec's, its error on stderr).
 fn start(
     memory: &mut Memory,
     len: usize,
@@ -259,9 +256,8 @@ fn stdin_pipe() -> Option<[usize; 2]> {
 }
 
 /// A pseudo-terminal, its ends: the master, non-blocking, and the terminal
-/// end, /dev/pts/N; none if either can't be opened. Its size is the
-/// kernel's for a new one, 24x80 (pty.rs), never changed: no workload
-/// resizes it.
+/// end, /dev/pts/N; none if either can't be opened. Its size stays the
+/// kernel's default, 24x80.
 fn open_terminal() -> Option<[usize; 2]> {
     let flags = (O_RDWR | O_NOCTTY | O_CLOEXEC) as usize;
     let ptmx = c"/dev/ptmx".as_ptr() as usize;

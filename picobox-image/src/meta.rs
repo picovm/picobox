@@ -1,7 +1,5 @@
-//! Metadata (lib.rs says what it is: a layer's metadata, or an image's),
-//! read where it is mapped: its parts are views of the bytes as they lie,
-//! one cast each, no field decoded. One build writes and reads it, on
-//! x86-64 (little-endian).
+//! Metadata (a layer's or an image's: lib.rs), read where it is mapped:
+//! its parts are views of the bytes, one cast each, on x86-64.
 //!
 //! ```text
 //! Superblock
@@ -39,17 +37,14 @@ struct Superblock {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Dirent {
-    /// The name's first eight bytes, big-endian, zeros past its end
-    /// (`key`): a search compares them before the name, which it reads
-    /// only on a tie (bbtree's inline keys).
+    /// The name's first eight bytes (`key`): a search compares them
+    /// before the name, which it reads only on a tie.
     pub key: u64,
     /// The name: its place in the names (the low 24 bits) and its length
     /// (the top 8), so that a search reads no name of up to eight bytes.
     name: u32,
-    /// What it names, in the inodes (the low 28 bits: two dirents of one
-    /// inode are hard links), and its inode's type (the top 4, the mode's
-    /// `S_IFMT` bits), so that a listing (getdents' `d_type`) reads
-    /// dirents and names alone.
+    /// Its inode (the low 28 bits) and the inode's type (the top 4), so that
+    /// a listing (getdents' `d_type`) reads dirents and names alone.
     ino_ty: u32,
 }
 
@@ -94,10 +89,8 @@ pub struct Inode {
     /// device's number (`st_rdev`).
     pub off: u32,
     /// A directory's one parent (the root's is itself), by its place in
-    /// the inodes; 0, no inode, for anything else, and in a layer. Unused
-    /// but by `walk`'s `..`, which could keep the directories it passed
-    /// instead, as the kernel's walk does: to go at the format's next
-    /// change (the Inode stays 32 bytes, its alignment's).
+    /// the inodes; 0, no inode, for anything else, and in a layer. Only
+    /// `walk`'s `..` reads it.
     pub parent: u32,
 }
 
@@ -106,9 +99,8 @@ pub struct Inode {
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stat {
-    /// Its mode and owner, by their place in the perms: an image has
-    /// few distinct ones (12 to 40 in the 64 stored on the test host),
-    /// so each is stored once.
+    /// Its mode and owner, by their place in the perms: an image has few
+    /// distinct ones, so each is stored once.
     pub perm_index: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
@@ -208,7 +200,7 @@ impl<'a> Meta<'a> {
     /// would be, by binary search, comparing keys before names.
     pub fn search(&self, children: &[Dirent], name: &[u8]) -> Result<usize, usize> {
         // No children (as every directory a program made has): no key to
-        // make (startup -1.6% of guest instructions).
+        // make, which startup does often.
         if children.is_empty() {
             return Err(0);
         }
@@ -232,12 +224,9 @@ impl<'a> Meta<'a> {
     }
 
     /// The inode `path` names from the directory `dir`, as the kernel's
-    /// `fs::walk` finds it in the image: empty names none; `.` is the
-    /// directory, `..` its parent (the root's is the root); each symlink
-    /// is followed, its target from the root if absolute, else from its
-    /// directory, `MAX_SYMLINKS` in all at most; a name in what is no
-    /// directory, or a trailing slash on what is none, names nothing.
-    /// For the host: `pbox build`'s COPY, which finds its paths in an image.
+    /// `fs::walk` finds it: symlinks followed, `MAX_SYMLINKS` at most; a
+    /// name under a non-directory, or a trailing slash on one, names
+    /// nothing. For the host, to find paths in an image.
     pub fn walk(&self, dir: u32, path: &[u8]) -> Option<u32> {
         self.walk_from(dir, path, &mut 0)
     }
@@ -290,8 +279,7 @@ fn table<'a, T>(bytes: &mut &'a [u8], n: u32) -> &'a [T] {
 /// A name's first eight bytes as a number, in their order: a shorter name
 /// is padded with zeros, which no name holds. A shorter one's bytes are
 /// shifted in one at a time: copying them, a length not known until run
-/// time, was a call to memcpy, the most of a lookup (23% of resolve_depth
-/// on django's walk).
+/// time, would be a call to memcpy, the most of a lookup.
 #[inline]
 pub fn key(name: &[u8]) -> u64 {
     if let Some(first) = name.first_chunk::<8>() {

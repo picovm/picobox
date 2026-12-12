@@ -14,11 +14,9 @@ use linux_raw_sys::general::*;
 /// The waits' own state: the waiters' lists and the wait numbers.
 struct Waiters {
     /// The waiting threads, in lists by a hash of what they wait on
-    /// (`bucket`), each list in the order its threads began to wait. A wake
-    /// looks only at the threads of its own list, because a walk of every
-    /// thread instead cost five idle Chromes (about 390 threads) 13.6% more
-    /// instructions. A list keeps its capacity, so waiting allocates nothing
-    /// once warm.
+    /// (`bucket`), each list in the order its threads began to wait, so a
+    /// wake looks only at its own list, not every thread. A list keeps its
+    /// capacity, so waiting allocates nothing once warm.
     waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
         Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The last wait's number (`Thread.wait_id`).
@@ -39,8 +37,8 @@ pub(crate) fn wakes() -> u64 {
 
 /// Where a thread is in its wait. The scheduler, and whatever wakes a
 /// thread, match on it.
-// It has no `PartialEq` and is tested with `matches!`, because a derived
-// one was an out-of-line call at the end of every syscall (find +1.5%).
+// No `PartialEq`: tested with `matches!`, because a derived one is an
+// out-of-line call at the end of every syscall.
 #[derive(Clone, Copy)]
 pub(crate) enum Run {
     /// Running, or ready to.
@@ -91,22 +89,12 @@ pub(crate) enum Key {
     /// A vfork parent's wait, keyed by the tid of the thread clone made (a
     /// child process's pid, or with CLONE_THREAD the new thread's tid).
     Vfork(u32),
-    /// A file, by its inode number: something to read in it, a change to
-    /// it, or its locks. Keyed by number (`fs::new_ino`) and not address,
-    /// because a new file may take the address while a wait on the freed
-    /// one is live (another thread closed it), and its wake would then
-    /// rouse that wait. Something to read: a pipe's read side, an eventfd,
-    /// a datagram socket with no channel yet, and a listener (a connect
-    /// wakes it), all anon files.
-    /// An epoll's set is one too. A change to it wakes its waiters so they
-    /// look at what they should wait on now (another thread's epoll_ctl, as
-    /// when tokio registers a connection from a worker while its driver
-    /// waits). No file's count moves, so EPOLLET entries see no edge, though
-    /// the epoll's new entries report anyway. A tree file's record and
-    /// flock locks are keyed by its inode number too (fd.rs's `Lock` and
-    /// `WholeLock`), which F_SETLKW and flock wait on until a lock is let
-    /// go. One counter numbers both tree and anon
-    /// files, so no two keys meet.
+    /// A file, by its inode number (`fs::new_ino`, one counter for tree and
+    /// anon files): something to read in it, a change to its epoll set
+    /// (another thread's epoll_ctl, as tokio's), or its locks (F_SETLKW,
+    /// flock). Not by address, because a new file may take a freed one's
+    /// address while a wait on it is live, and its wake would rouse that
+    /// wait.
     Ino(u64),
     /// A pipe's write side, keyed by the pipe's number; or the room in a
     /// listener's queue, keyed by the listener's number (a connect past its
@@ -121,8 +109,8 @@ pub(crate) enum Key {
 }
 
 /// What a thread waits on (`Thread.waits`), except its wait's number and
-/// whether it is queued. Those are kept in `Thread`, because their 5 bytes
-/// in here would pad it past 1,216 bytes.
+/// whether it is queued, which are kept in `Thread` because here they would
+/// pad this struct.
 pub(crate) struct Waits {
     /// The host channels and POLL* events its syscall found not ready,
     /// which, while it waits, are what it waits on (`inet::poll_host`). It is
@@ -245,9 +233,8 @@ pub(crate) fn awaited() -> impl Iterator<Item = inet::Await> {
 
 /// A wait (a poll's, sigtimedwait's, or a sleep's) until `deadline` (`None`
 /// means no limit). It returns `Err(BLOCK)` to wait, and `Ok` once the
-/// deadline has passed (the thread is runnable then). A retry keeps the
-/// first deadline, because the callers compute theirs from now, so it would
-/// be later each time.
+/// deadline has passed. A retry keeps the first deadline, because the
+/// callers compute theirs from now.
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     let t = current();
     let deadline = t.deadline().or(deadline);
@@ -297,10 +284,8 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     count
 }
 
-/// Whether `w` is still its thread's wait. Nothing else marks an entry
-/// stale: a thread's wait number changes only when it waits again, so a
-/// wait that ended (the syscall done, an exit) is told by the thread's
-/// `Run`.
+/// Whether `w` is still its thread's wait: the same wait number, and the
+/// thread still `Waiting`.
 fn is_live(threads: &[Thread], w: &Waiter) -> bool {
     let t = &threads[w.slot];
     t.wait_id == w.wait_id && matches!(t.run, Run::Waiting { .. })
@@ -322,18 +307,15 @@ fn bucket(key: Key) -> usize {
 }
 
 /// How many lists the waiters are in (`Waiters.waiters`). It is a power of
-/// two because `bucket` takes as many of the hash's bits (8). Of the sizes
-/// measured, 16 to 256, 256 was the fastest.
+/// two because `bucket` takes as many of the hash's bits (8).
 const BUCKETS: usize = 256;
 
 /// A signal was sent that the threads `open` names don't block. If the
-/// current thread is running and open, it takes the signal before its mask
-/// can change, as on Linux, where an alarm while a thread runs goes to it
-/// (sigshared). Otherwise each open thread is queued and its wait ends
-/// (`Thread::can_run`). The first to run takes the signal and the rest are
-/// passed over (`next_runnable`), so one that blocks it again first (its
-/// ppoll's mask put back) leaves it to another, without the retargeting at
-/// a mask change that Linux does.
+/// current thread is running and open, it takes the signal, as on Linux.
+/// Otherwise each open thread is queued and its wait ends; the first to run
+/// takes the signal and the rest are passed over (`next_runnable`), so one
+/// that blocks it again first (its ppoll's mask put back) leaves it to
+/// another.
 pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
     let me = current();
     if open(me) && matches!(me.run, Run::Ready) {
@@ -390,10 +372,9 @@ pub(crate) fn switched_to(t: &mut Thread) {
     }
 }
 
-/// Thread `t`, a vfork parent, waits for `child` (the tid clone made) with
-/// no deadline and whatever signals come, until a `wake_some` of it (the
-/// child's exec or exit). Its retry of clone then takes that as its answer
-/// (`vfork_answered`).
+/// Thread `t`, a vfork parent, waits for `child` (the tid clone made),
+/// whatever signals come, until the child's exec or exit wakes it. Its
+/// retry of clone then takes that as its answer (`vfork_answered`).
 pub(crate) fn vfork_wait(t: &mut Thread, child: u32) {
     t.run = Run::Waiting { kind: Wait::Vfork(child), woke: Woke::No };
     t.waits.keys.push(Key::Vfork(child));
@@ -409,9 +390,8 @@ pub(crate) fn vfork_answered() -> Option<u64> {
 }
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
-/// first dropping a list's stale waiters if the list would grow. It is out
-/// of line because, inlined in `after_syscall`, its registers cost the exit
-/// of every syscall.
+/// first dropping a list's stale waiters if the list would grow. Out of
+/// line, so that it costs nothing on the exit of every syscall.
 #[inline(never)]
 pub(crate) fn enlist(threads: &mut [Thread], slot: usize) {
     let wait_id = WAIT.last_wait.get().wrapping_add(1);
@@ -532,8 +512,7 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
 
 /// Wake up to `n` threads waiting on `futex`. The woken, if any, run first
 /// (`sched::yield_now`), because a waker that computes on without syscalls
-/// would otherwise keep them waiting (V8's compiler threads; node ran twice
-/// the instructions).
+/// would otherwise keep them waiting (V8's compiler threads in node).
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
     let woken = wake_some(Key::Futex(futex), n);
     if woken > 0 {

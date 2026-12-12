@@ -1,31 +1,25 @@
 //! Checkpoints: a recorded environment's snapshot (`picobox_vmm::VmState`)
 //! as a file, written in one pass, to take a VM to another machine. In
-//! order: two frames as a journal's header is (`journal::frame`), the
-//! journal so far as a branch of it points at it (`Origin::Branch`: its
-//! end and its file name, the checkpoint being the file
-//! `<journal>.<name>.checkpoint` beside it), then the run as a journal
-//! from boot holds it (`Origin::Boot`: the image's digest and the run's
-//! boot block, RAM's size among it), a branch's too, whose own journal
-//! holds neither, since a restore reads no journal; the index
-//! there (a u64: the events the VM had been given), the vCPU's state
-//! (`Cpu`'s bytes), then how many
-//! extents of guest memory follow (a u64), each its guest physical address
-//! and page count (u64s), then zeros to the next 4 KiB of the file and
-//! the extents' pages, each at a page's offset, so a restore kept for
-//! branching maps them (`read`; and checks the file is long enough for them). The
-//! extents are the present pages of the kernel's first GiB and RAM, and
-//! those a restore mapped (`Memory::mapped`), but
-//! those all zeros (a restored VM's memory starts zeroed) outside the
-//! kernel's slot (which starts as the
-//! kernel's file, `picobox_host::kernel`: its pages never written aren't in it).
-//! The image isn't in it (the guest never writes it, `files.md`'s I1):
-//! the target maps its own copy, by digest; nor its journal, which must
-//! be beside it there (its directory moved whole). A branch of it records
-//! on from that journal, and
-//! `pbox replay <journal> --at` starts from the nearest one at or before
-//! its index.
-//! Nothing checks a checkpoint came from this build: one from another may
-//! misbehave, its untouched kernel pages this build's (no versions
+//! order:
+//! - two frames as a journal's header is (`journal::frame`): the journal so
+//!   far as a branch of it points at it (`Origin::Branch`; the checkpoint
+//!   is the file `<journal>.<name>.checkpoint` beside it), then the run's
+//!   boot origin (`Origin::Boot`: image digest and boot block), a branch's
+//!   too, since a restore reads no journal;
+//! - the index (a u64: the events the VM had been given), the vCPU's state
+//!   (`Cpu`'s bytes), and the count of extents of guest memory (a u64),
+//!   each its guest physical address and page count (u64s);
+//! - zeros to the next 4 KiB, then the extents' pages, page-aligned so a
+//!   restore kept for branching maps them (`read`).
+//!
+//! The extents are the present pages of the kernel's first GiB and RAM,
+//! and those a restore mapped (`Memory::mapped`), but those all zeros
+//! outside the kernel's slot: a restored VM's memory starts zeroed, and
+//! the kernel's slot starts as the kernel's file. The image isn't in it
+//! (the guest never writes it, `files.md`'s I1): the target maps its own
+//! copy, by digest; nor is its journal, which must be beside it. `pbox
+//! replay <journal> --at` starts from the nearest one at or before its
+//! index. Nothing checks a checkpoint came from this build (no versions
 //! between our own components).
 
 use crate::journal::{self, Header, Origin, Prefix};
@@ -87,10 +81,9 @@ pub fn header(input: &mut dyn Read) -> Result<(Header, Prefix, u64), Box<dyn Err
 
 /// The rest of a checkpoint (after its `header`): the snapshot, in fresh
 /// memory over `image`, of the size `header` gives. A snapshot `kept` for
-/// branching has its extents mapped copy-on-write from the file: a page
-/// loads on first touch, its branches sharing it in the page cache. One
-/// that becomes one environment has them read in, its own 2 MiB pages,
-/// which its writes keep whole (no other holder shares them).
+/// branching has its extents mapped copy-on-write from the file, its
+/// branches sharing them in the page cache. One that becomes one
+/// environment has them read into its own 2 MiB pages.
 pub fn read(
     input: &mut BufReader<File>,
     header: &Header,
@@ -165,13 +158,11 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The pages of guest `memory` (in this process: the kernel's first
-/// GiB and RAM, `Memory::writable`) a checkpoint holds, as
-/// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
-/// out, not the shared zero page nor a file's (the kernel's slot's pages
-/// never written, still its file's, which a restore maps again), and
-/// those `mapped` from a restore's file, touched or not; then not those
-/// all zeros, as RAM's 2 MiB pages are mostly.
+/// The pages of guest `memory` (`Memory::writable`) a checkpoint holds,
+/// as ranges of it: by `PAGEMAP_SCAN`, those present or swapped out, not
+/// the shared zero page nor a file's (the kernel's slot's pages never
+/// written, which a restore maps again), and those `mapped` from a
+/// restore's file; then not those all zeros, as most of RAM's are.
 fn extents(memory: &[u8], mapped: &[Range<usize>]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
     let base = memory.as_ptr() as u64;

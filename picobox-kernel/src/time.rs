@@ -1,8 +1,7 @@
 //! Virtual time: the clocks programs read, and the deadlines of waits,
-//! the same every run. (Randomness lives in pseudo.rs, built on `xorshift`
-//! and `GOLDEN`, which are here because this is the lowest layer that uses
-//! them, for rdtsc's noise.) The scheduler advances time when every thread
-//! waits (sched.rs). Two numbers make every clock, and both are virtual:
+//! the same every run. (`xorshift` and `GOLDEN` are here, the lowest layer
+//! that uses them, for rdtsc's noise.) The scheduler advances time when
+//! every thread waits (sched.rs). Two numbers make every clock, both virtual:
 //! time since boot (CLOCK_MONOTONIC), and when the guest booted on the wall
 //! clock; CLOCK_REALTIME is their sum. Real time comes in only through
 //! responses the journal records.
@@ -44,9 +43,9 @@ struct Clock {
     /// (the image's creation); then the host's time in each response that
     /// brings something from outside (a POLL's that found something ready,
     /// a RECV's of stdin or a connection), less the time since boot, moves
-    /// it on, never back. So what comes from outside (certificates, signed
-    /// package lists) is not from the future. Only those responses bring
-    /// real time in, and they are journaled, so runs stay reproducible.
+    /// it on, never back, so what comes from outside (certificates, signed
+    /// package lists) is not from the future. Those responses are journaled,
+    /// so runs stay reproducible.
     boot_time: Cell<u64> = Cell::new(0),
     /// The state of rdtsc's noise (for `xorshift`), kept apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't
@@ -108,12 +107,10 @@ pub fn jump_to(when: u64) {
 /// What every syscall and every emulated rdtsc or rdtscp costs in time
 /// since boot. A program's work takes some virtual time, counted by its
 /// own calls, so it is the same on every replay. Without it, work raced
-/// against a timer always won: Firefox's headless screenshot asked for the
-/// page's size before the parent's size update arrived on a timer tick,
-/// and failed (10 µs lets it arrive; 1 µs did not). Work between syscalls
-/// (pure compute) is still free; a clock of retired branches is the later
-/// option for it. The charge is at least rdtsc's noise (under 1 µs), so
-/// rdtsc still only rises.
+/// against a timer always wins (Firefox's headless screenshot needs a timer
+/// tick to come between its calls). Work between syscalls is still free.
+/// The charge is at least rdtsc's noise (under 1 µs), so rdtsc still only
+/// rises.
 pub const CHARGE: u64 = 10_000;
 
 /// A syscall is done (counted once, however many times it was run again
@@ -194,9 +191,8 @@ fn timeval_ns(t: timeval) -> Result<u64> {
 const NEVER: u64 = u64::MAX / 2;
 
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or, with
-/// `absolute`, the time `ns` on `clock` (the wall clock, or else time since
-/// boot). None if there is no `ns` (no limit) or the end is at or past
-/// `NEVER`.
+/// `absolute`, the time `ns` on `clock`. None if there is no `ns` or the
+/// end is at or past `NEVER`.
 pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     let when = if absolute { ns?.saturating_sub(offset(clock)) } else { now().saturating_add(ns?) };
     (when < NEVER).then_some(when)

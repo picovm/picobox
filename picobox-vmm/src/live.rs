@@ -1,16 +1,11 @@
-//! Responding to a guest's calls live: what comes in
-//! from outside, stdin (a `HostIo`'s) and the network (`Net`, the VM's
-//! host sockets), with the host's time. A journal records these responses
-//! by wrapping a `Live`, and a replay gives them in its place.
+//! Responding to a guest's calls live: stdin, the network, and the host's
+//! time. A journal records these responses by wrapping a `Live`, and a
+//! replay gives them in its place.
 //!
-//! The network, at the socket level: the guest's dialed channels are host
-//! sockets here, which we use on its behalf (the calls: docs/vmm.md's table).
-//! The host's TCP/IP does the protocol, and the host socket's buffers hold
-//! what is sent and what came; the guest keeps the sockets' state as
-//! programs see it. Every address a call names is an internet one (abi's
-//! `decode` made it), passed to the host's calls as a sockaddr again, as
-//! it is: where it goes is the host network's to say (design.md's
-//! "Limits").
+//! The network is at the socket level: the guest's dialed channels are host
+//! sockets (docs/vmm.md's table), and the host's TCP/IP does the protocol.
+//! Addresses go to the host's calls as they are: where they lead is the
+//! host network's to say (design.md's "Limits").
 
 use crate::{Responder, Then};
 use picobox_abi::*;
@@ -20,10 +15,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Instant;
 
-/// The host's time, in ns since 1970: what responses that bring something
-/// from outside carry (a read of stdin's by `HostIo::now`), and what
-/// a live environment's or a run's clock catches up to when input comes
-/// (see the kernel's time.rs, its clocks).
+/// The host's time, in ns since 1970, which responses that bring input
+/// carry: the guest's clock catches up to it.
 fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
@@ -34,11 +27,9 @@ fn host_time() -> u64 {
 /// enough that a command's own short waits don't give back (docs/memory.md).
 const GIVE_BACK_AFTER_MS: i32 = 1_000;
 
-/// Whether a response (its result and data) is a POLL's own timeout: no
-/// error and nothing ready, which a POLL answers only once its timeout
-/// passed (a zero one's look finding nothing too). The guest can predict
-/// it, so it carries no host time, and a journal holds it as its channel
-/// count alone, which a replay makes a response again (`Replay::respond`).
+/// Whether a response is a POLL's own timeout: no error and nothing ready.
+/// The guest can predict it, so it carries no host time, and a journal
+/// holds it as its channel count alone.
 pub fn is_timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     let poll_done = matches!(call, Hypercall::Poll { .. }) && result == 0;
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
@@ -50,8 +41,7 @@ pub enum Input {
     Read(usize),
     /// Nothing yet, which the guest then awaits in a POLL (`stdin_fd`).
     NoneYet,
-    /// Nothing yet, and the VM stops once that response is given
-    /// (`Ran::Stopped`).
+    /// Nothing yet, and the VM stops once that response is given.
     Pause,
 }
 
@@ -59,10 +49,8 @@ pub enum Input {
 pub trait HostIo {
     /// What the guest sends out on `channel` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
-    /// on CONTROL: its end at once for a run with none. A source with an
-    /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
-    /// (a run with no stdin, a test's) responds at once too, never `NoneYet`.
+    /// Read stdin into `buf` for a RECV on CONTROL, at once: `NoneYet` for
+    /// nothing yet only from a source with a `stdin_fd`.
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Input> {
         Ok(Input::Read(0))
     }
@@ -72,25 +60,22 @@ pub trait HostIo {
         None
     }
     /// When the input just read came, in ns since 1970, or 0 for no real
-    /// time: the guest's wall clock catches up to it (a live environment's
-    /// clock moves on between commands, as real time does).
+    /// time: the guest's wall clock catches up to it.
     fn now(&mut self) -> io::Result<u64> {
         Ok(host_time())
     }
-    /// A response is being given (all of them, stdin's or not): a live
-    /// environment counts them, its journal index (`env::Server`).
+    /// A response is being given: a live environment counts them.
     fn responded(&mut self) {}
 }
 
-/// A live responder: `source`'s output and stdin, `net`, the VM's sockets
-/// (none in a new one: in a branch's or a restored VM, a call on a channel
-/// dialed before is ECONNRESET).
+/// A live responder: `source`'s output and stdin, and `net`, the VM's
+/// sockets (none in a new one).
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
-    /// What a RECV on CONTROL reads stdin into, then copies into guest
-    /// memory (a pipe's read straight into it took 9% longer). Kept, not
-    /// made each call: a fresh one is `MAX_RECV` zeroed each time.
+    /// What a RECV on CONTROL reads stdin into before copying it to guest
+    /// memory, which is faster than a pipe's read straight into it. Kept
+    /// across calls, so it is zeroed once.
     stdin: Vec<u8>,
 }
 
@@ -105,10 +90,8 @@ impl<S: HostIo> Responder for Live<S> {
         self.source.output(channel, bytes)
     }
 
-    /// A RECV on CONTROL, read by `stdin` (which may stop the VM), with the
-    /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
-    /// CONTROL, which gives back the guest's free memory once idle a while
-    /// (`Net::poll`).
+    /// A RECV on CONTROL reads `stdin` (which may stop the VM); the rest
+    /// go to `net`.
     fn respond(
         &mut self,
         call: Hypercall,
@@ -123,8 +106,7 @@ impl<S: HostIo> Responder for Live<S> {
                 let stdin = self.source.stdin_fd().unwrap_or(-1);
                 let (result, len) = self.net.respond(call, data, stdin, give_back);
                 // The host's own poll failed (more pollfds than its fd
-                // limit: a POLL our kernel, listing each channel once, never
-                // makes): the host's error, ending the VM.
+                // limit): the host's error, ending the VM.
                 if matches!(call, Hypercall::Poll { .. }) && result < 0 {
                     return Err(io::Error::from_raw_os_error(-result as i32));
                 }
@@ -152,16 +134,13 @@ impl<S: HostIo> Responder for Live<S> {
 pub struct Net {
     channels: BTreeMap<u32, HostSocket>,
     /// Where a guest's listeners are on the host: an address in 127/8, the
-    /// VM's alone (the host holds it: picobox-host's `Held`); or none
-    /// (`--no-publish`, a snapshot, a copy before it has its own), and a
-    /// LISTEN is EACCES, its servers its own.
+    /// VM's alone; or none, and a LISTEN is EACCES.
     pub listen_at: Option<Ipv4Addr>,
 }
 
-/// A dialed channel: its socket; an epoll of it alone, edge-triggered,
-/// readable once something came since a POLL's response last had EDGE for it
-/// (a poll, level-triggered, can't see more bytes come to a socket
-/// readable already); and what it is.
+/// A dialed channel: its socket, what it is, and an edge-triggered epoll
+/// of it alone, readable once something came since a POLL last reported
+/// EDGE for it (a level-triggered poll can't see more bytes arrive).
 struct HostSocket {
     socket: OwnedFd,
     edges: OwnedFd,
@@ -183,11 +162,9 @@ enum SocketKind {
 }
 
 impl Net {
-    /// On `channel`, a socket of `kind`, and its edges' epoll: a TCP
-    /// connection, going on in the background, Nagle off (`NODELAY`); or a
-    /// datagram socket, connected if `kind` has an address (else its sends
-    /// name where to, and the host binds it at its first). Nothing raw: a
-    /// ping socket is its family's ICMP datagram socket.
+    /// On `channel`, a socket of `kind`: a TCP connection, going on in the
+    /// background; or a datagram socket, connected if `kind` has an
+    /// address. A ping socket is an ICMP datagram socket, never a raw one.
     fn dial(&mut self, channel: u32, kind: DialKind) -> Result<(), i64> {
         let (v6, ty, protocol, to) = match kind {
             DialKind::Tcp { to } => (to.is_ipv6(), libc::SOCK_STREAM, 0, Some(to)),
@@ -210,10 +187,9 @@ impl Net {
         self.add_socket(channel, socket, kind)
     }
 
-    /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
-    /// an ACCEPT takes a connection. SO_REUSEADDR, as servers set it, so a
-    /// guest's server listening again binds past its old connections'
-    /// TIME_WAIT.
+    /// On `channel`, a non-blocking TCP listener at `port` on `listen_at`.
+    /// SO_REUSEADDR, as servers set it, so a guest's server listening again
+    /// binds past its old connections' TIME_WAIT.
     pub fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
         let Some(address) = self.listen_at else { return Err(-libc::EACCES as i64) };
         let (at, len) = sockaddr(SocketAddr::new(address.into(), port));
@@ -239,9 +215,9 @@ impl Net {
         self.channels.iter().filter_map(port).collect()
     }
 
-    /// A connection waiting on the listener `fd`, taken on `channel`, Nagle
-    /// off (`NODELAY`): the result (the channel, or -EAGAIN for none yet),
-    /// and the peer's sockaddr in SOCKADDR_IN6_SIZE bytes of `out`.
+    /// A connection waiting on the listener `fd`, taken on `channel`: the
+    /// result (the channel, or -EAGAIN for none yet), and the peer's
+    /// sockaddr in SOCKADDR_IN6_SIZE bytes of `out`.
     fn accept(&mut self, fd: i32, channel: u32, out: &mut [u8]) -> (i64, usize) {
         let mut len = SOCKADDR_IN6_SIZE as libc::socklen_t;
         let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
@@ -270,10 +246,8 @@ impl Net {
         Ok(())
     }
 
-    /// Serve a call on the network, or a POLL (polling `stdin`,
-    /// `HostIo::stdin_fd`, for CONTROL, and calling `give_back` once idle
-    /// a while: `poll`), its response's data in `out`: the result, and
-    /// the data's length.
+    /// Serve a call on the network, or a POLL (`stdin` polled for CONTROL),
+    /// its response's data in `out`: the result, and the data's length.
     pub(crate) fn respond(
         &mut self,
         call: Hypercall,
@@ -332,10 +306,9 @@ impl Net {
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the
-    /// timeout passes: 0, and each one's events. Nothing
-    /// ready `GIVE_BACK_AFTER_MS` into the wait (the host's time), the guest's free memory goes back
-    /// (`give_back`), once, with the vCPU stopped here, and the wait goes
-    /// on for the time left.
+    /// timeout passes: 0, and each one's events. If nothing is ready
+    /// `GIVE_BACK_AFTER_MS` into the wait, `give_back` runs once and the
+    /// wait goes on for the time left.
     fn poll(
         &self,
         timeout: u64,
@@ -365,11 +338,9 @@ impl Net {
                 [pollfd(socket, polled), pollfd(edges, edge)]
             })
             .collect();
-        // Not worked out from the fds (CONTROL's awaiting only an edge are -1
-        // too). CONTROL with no fd to poll, a source's never `NoneYet`, is
-        // answered at once as a channel gone is: ready for what it awaits.
-        // With one, CONTROL awaiting its edge alone (it has none, and the
-        // kernel awaits it with POLLIN only) waits out the timeout.
+        // Not worked out from the fds, which are -1 for an edge alone too.
+        // CONTROL with no fd to poll is answered at once, as a channel gone
+        // is: ready for what it awaits.
         let gone = |entry: &[u8; 8]| match unpair(entry) {
             (CONTROL, _) => stdin < 0,
             (channel, _) => !self.channels.contains_key(&channel),
@@ -400,8 +371,7 @@ impl Net {
                 break n;
             }
         };
-        // Its poll failed (more fds than RLIMIT_NOFILE): -errno, which the
-        // responder makes the host's error (`Live::respond`).
+        // Its poll failed (more fds than RLIMIT_NOFILE): the host's error.
         if n < 0 {
             return (count_or_errno(n as isize), 0);
         }
@@ -433,9 +403,7 @@ impl Net {
     }
 }
 
-/// A new epoll of `fds`, each awaited for `events`: a dialed socket's
-/// edges (`Net::add_socket`), or a live environment's idle wait (`env/server.rs`'s
-/// `waits`).
+/// A new epoll of `fds`, each awaited for `events`.
 pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
     let epoll = ok_or_errno(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
@@ -461,9 +429,9 @@ fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
 }
 
 /// TCP_NODELAY, set on every stream the host makes, as nearly every
-/// program sets it (curl, Go, Node, asyncio, gRPC), whose own setsockopt
-/// never reaches the host's socket: with Nagle on, a request
-/// written in two pieces waited 40 ms for the first's delayed ACK.
+/// program sets it (curl, Go, Node, asyncio, gRPC) and its own setsockopt
+/// never reaches the host's socket: with Nagle on, a request written in
+/// two pieces waits for the first's delayed ACK.
 const NODELAY: (i32, i32) = (libc::IPPROTO_TCP, libc::TCP_NODELAY);
 
 /// Set `fd`'s integer option, at its level and name, to `value`.
@@ -496,12 +464,10 @@ fn connect(fd: i32, at: SocketAddr) -> i64 {
 const TCP_CLOSE: u8 = 7;
 
 /// How `fd`'s connect goes, asked again: the repeated connect's answer,
-/// but for a connection reset since the peer acknowledged its SYN
-/// (TCP_INFO: closed, and bytes acked; a refused one has none), which is
-/// done, its bytes and the reset left for the reads, as a program asking
-/// when it was done would have found it; a connect() again disconnects a
-/// reset socket, dropping what came. A datagram socket (no TCP_INFO) is
-/// connected again, to `at`.
+/// except for a connection reset after it was established (closed, with
+/// bytes acked), which is done, its bytes and the reset left for the reads:
+/// connecting again would drop what came. A datagram socket is connected
+/// again, to `at`.
 fn connect_again(fd: i32, at: SocketAddr) -> i64 {
     // SAFETY: a tcp_info is integers alone, so zeros are one.
     let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
@@ -567,10 +533,9 @@ mod tests {
         }
     }
 
-    /// CONTROL with an fd to poll is no channel gone: awaiting only its edge
-    /// (it has none), a POLL's response for it is nothing, not POLLNVAL|EDGE
-    /// (a gone channel's). With none (its source never `NoneYet`), it is ready at
-    /// once for what it awaits.
+    /// CONTROL with an fd to poll is no channel gone: awaiting only its edge,
+    /// a POLL's response for it is nothing, not POLLNVAL|EDGE. With no fd,
+    /// it is ready at once.
     #[test]
     fn stdin_with_an_fd_is_never_gone() {
         let awaiting = |events| pair((CONTROL, events));
@@ -583,10 +548,8 @@ mod tests {
     }
 
     /// A wait gives back once, `GIVE_BACK_AFTER_MS` into it with nothing
-    /// ready, and goes on to its end: a POLL on stdin with no timeout,
-    /// its input 1.5 s on, gives back once and ends ready then; one of
-    /// 1.4 s gives back once and times out at 1.4 s; one of 0.9 s never
-    /// gives back. The three wait side by side.
+    /// ready, and goes on to its end; one shorter than that never gives
+    /// back.
     #[test]
     fn a_wait_gives_back_once_past_its_delay() {
         let waits = [(FOREVER, true), (1_400_000_000, false), (900_000_000, false)];

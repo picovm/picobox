@@ -1,11 +1,7 @@
 //! Sockets. The guest has no network stack: an internet socket is a host
-//! socket the VMM holds, and the host's TCP/IP does the protocol
-//! (`inet.rs`). A stream's connection to a listener at the guest's own
-//! address stays inside it, as a container's localhost does, and so do
-//! Unix sockets and socketpairs (below): each such connection is a pair
-//! of pipes.
-//! We keep what programs see (the fd, the addresses, readiness), so poll
-//! and epoll work as for any file.
+//! socket the VMM holds (`inet.rs`). A stream to a listener at the guest's
+//! own address stays inside it, as a container's localhost does, and so do
+//! Unix sockets and socketpairs: each such connection is a pair of pipes.
 //!
 //! Sections, in order:
 //! - Sockets: `Socket` and its `State`.
@@ -59,12 +55,9 @@ enum State {
     /// Connections from inside the guest waiting for `accept`, how many
     /// ever came, and listen's backlog (past it a connect waits: see
     /// `connect_inside`); and an internet socket's listener on the host's
-    /// loopback, whose connections `accept` takes once the queue is empty.
-    /// The host listener is none for an environment started with
-    /// `--no-publish`, when the host's port is taken, or when a branch of a
-    /// restored or replayed snapshot lost it. `cred`, the listening
-    /// process's credentials, is what a connection's client reads by
-    /// SO_PEERCRED.
+    /// loopback, whose connections `accept` takes once the queue is empty
+    /// (none with `--no-publish`, a taken port, or in a branch of a
+    /// snapshot). `cred` is what a client reads by SO_PEERCRED.
     Listening {
         queue: VecDeque<SocketRef>,
         connections: u64,
@@ -84,9 +77,8 @@ enum State {
     /// Its write half only says whether it may send.
     Datagram { ends: PipeEnds, peer: Option<Addr> },
     /// A fixed VMM channel (`boot_channel`), written as output is, with all
-    /// bytes taken. It is CONTROL, our init's fd 0 (a run's program's
-    /// stdin), which is also read as a host socket is, its first message
-    /// coming from the boot (`inet::read_control`); or STDOUT or STDERR.
+    /// bytes taken: CONTROL, our init's fd 0, read as a host socket is
+    /// (`inet::read_control`); or STDOUT or STDERR.
     Fixed(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
@@ -239,8 +231,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
 }
 
 /// Flags other than SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL, before the
-/// fd is looked at, as on Linux (stress-ng's sock passes ~0, and blocked a
-/// day).
+/// fd is looked at, as on Linux (stress-ng's sock passes ~0).
 pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     if flags & !((O_NONBLOCK | O_CLOEXEC) as u64) != 0 {
         return Err(EINVAL);
@@ -399,18 +390,15 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 
 /// Options are kept for getsockopt to read back, and change nothing (the
 /// host socket keeps its defaults) except SO_PASSCRED on a Unix socket,
-/// whose reads then come with the sender's credentials (`recv`; Chrome
-/// sets it on a socketpair, and finds a zygote child's pid that way). Each
-/// is logged as missing, once, except those that are harmless to leave.
+/// whose reads then come with the sender's credentials (Chrome finds a
+/// zygote child's pid so). Each is logged as missing, but the harmless.
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let key = (level as u32, name as u32);
     match key {
-        // Harmless: Nagle is off on the host's streams always (live.rs),
-        // a binding is the guest's own whatever SO_REUSEADDR and V6ONLY
-        // say (SO_REUSEPORT's shared port isn't there: logged), the host's
-        // buffers size themselves, IP_TOS only marks, and SO_PASSCRED is
-        // taken (on a Unix socket, its meaning).
+        // Harmless: Nagle is always off on the host's streams, a binding is
+        // the guest's own whatever SO_REUSEADDR and V6ONLY say, the host's
+        // buffers size themselves, and IP_TOS only marks.
         (SOL_SOCKET, SO_REUSEADDR | SO_RCVBUF | SO_SNDBUF | SO_PASSCRED) => {}
         (SOL_TCP, TCP_NODELAY) | (SOL_IPV6, IPV6_V6ONLY) | (SOL_IP, IP_TOS) => {}
         _ => missing!("setsockopt({level}, {name})"),
@@ -471,8 +459,7 @@ pub fn boot_channel(channel: Channel) -> OpenFileRef {
 
 /// Whether /proc/self/fd/N of `socket` opens it again: a VMM channel's
 /// (`/dev/stdin`, `/dev/stdout`, which scripts use); no other socket, as
-/// Linux's. (/proc/<pid>/fd is the caller's alone, so no command reaches
-/// init's CONTROL.)
+/// Linux's.
 pub fn is_reopenable(socket: &SocketRef) -> bool {
     matches!(socket.borrow().state, State::Fixed(_))
 }
@@ -525,8 +512,6 @@ pub fn send(
         // nowhere.
         State::Connected { ends, peer: Addr::Netlink, .. } => {
             // A bound on the heap: an error's answer echoes the request.
-            // Linux's limit is its send buffer's, 208 KiB, and no request
-            // is near.
             if bytes.len() >= MAX_SEND {
                 return Err(EMSGSIZE);
             }
@@ -601,10 +586,9 @@ pub fn room(socket: &SocketRef) -> Result<usize> {
 }
 
 /// Whether `socket` can be read (or accepted from), and written, now, as
-/// POLL bits; and POLLHUP for a stream never connected, which is then writable, as on
-/// Linux (its receive is ENOTCONN, and a host stream's send EPIPE), or a
-/// host socket's error or hangup. A listener whose host channel is lost
-/// lets the channel go.
+/// POLL bits; POLLHUP for a stream never connected, which is then
+/// writable, as on Linux, or a host socket's error or hangup. A listener
+/// whose host channel is lost lets the channel go.
 pub fn ready(socket: &SocketRef) -> u32 {
     let s = &mut *socket.borrow_mut();
     match &mut s.state {
@@ -659,12 +643,10 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 
 // ## Connections inside the guest
 //
-// Connections inside the guest, as a container's own localhost keeps
-// them: a socket bound to a loopback address (or any address) and
-// listening takes stream connections to that port at 127.0.0.1, ::1, or
-// any address; a Unix stream socket is found by its socket file's path;
-// and a socketpair is connected at once. Each connection is a pair of
-// pipes (`PipeEnds`), one each way.
+// A listener bound to a loopback (or any) address takes stream connections
+// to its port at 127.0.0.1, ::1, or any address; a Unix stream socket is
+// found by its file's path; a socketpair is connected at once. Each
+// connection is a pair of pipes (`PipeEnds`), one each way.
 
 /// The guest's sockets bound to a name, each until it drops; a Unix
 /// socket bound at a path is held by its file there instead (`bind_path`).
@@ -711,9 +693,9 @@ const EPHEMERAL: Range<u16> = 32768..61000;
 static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a name
-/// at the path, or an abstract one in `NAMES` (systemd 245's NSS module
-/// binds one as a lock in a group lookup, and glibc aborts useradd if that
-/// bind fails). The name holds the socket (weakly), and connects follow it.
+/// at the path, or an abstract one in `NAMES` (systemd's NSS module binds
+/// one as a lock, and useradd aborts if that fails). The name holds the
+/// socket (weakly), and connects follow it.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
@@ -812,15 +794,13 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
 
 /// Connect `socket` (whose fields are `s`) to `listener`, at `peer`: two
 /// pipes, one each way, with the server's end in the listener's queue for
-/// `accept`. An internet socket not bound is bound at the address it
-/// connects to, as Linux picks the source, and one bound to any address of
-/// the same family is from then on bound to the one it reached (Redis lets
-/// only loopback peers in). A Unix socket's pipes carry messages, as a
-/// socketpair's do, so files pass (Python's multiprocessing forkserver
-/// passes fds this way), and so do credentials once connected with
-/// SO_PASSCRED (`setsockopt`). A full queue (`network.md`) takes no more,
-/// except a non-blocking TCP connect: Linux's is EINPROGRESS until there is
-/// room, a state not kept here.
+/// `accept`. An unbound internet socket is bound at the address it
+/// connects to, and one bound to any address is from then on bound to the
+/// one it reached (Redis lets only loopback peers in). A Unix socket's
+/// pipes carry messages, so files pass (Python's multiprocessing
+/// forkserver) and credentials with SO_PASSCRED. A full queue
+/// (`network.md`) takes no more, except a non-blocking TCP connect, whose
+/// EINPROGRESS-until-room state isn't kept here.
 fn connect_inside(
     socket: &SocketRef,
     s: &mut Socket,
@@ -878,15 +858,13 @@ fn pair(ty: u32) -> [Socket; 2] {
 
 // ## Messages
 //
-// Messages: sendmsg, sendmmsg, and recvmsg, whose struct msghdr gives the
-// buffers (iovecs), the address, and control messages (struct cmsghdr):
-// files passed (SCM_RIGHTS) and the sender's credentials
-// (SCM_CREDENTIALS).
+// sendmsg, sendmmsg, and recvmsg: a struct msghdr gives the buffers, the
+// address, and control messages (SCM_RIGHTS, SCM_CREDENTIALS).
 
 // A send gathers at most what one SEND to the host carries, `MAX_SEND`,
-// from its buffers. That is more than a pipe holds, so that a seqpacket
-// message too large for a pipe is still EMSGSIZE. Gathered whole, a
-// program's 64 MiB buffer was copied onto the heap at each call.
+// from its buffers, rather than copying a huge buffer onto the heap. That
+// is more than a pipe holds, so a seqpacket message too large for a pipe
+// is still EMSGSIZE.
 const _: () = assert!(MAX_SEND > crate::pipe::CAPACITY);
 
 /// A struct cmsghdr's length, level, and type, before its data.
@@ -931,8 +909,7 @@ pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u32) -> Result<u64> {
 /// sender's address and, as control messages, what came with the bytes:
 /// the sender's credentials (SCM_CREDENTIALS, with SO_PASSCRED) and the
 /// files passed (SCM_RIGHTS), each given an fd. What doesn't fit in the
-/// control buffer is dropped, with MSG_CTRUNC. musl's resolver receives
-/// this way, as do Rust's spawning and Chrome's processes from each other.
+/// control buffer is dropped, with MSG_CTRUNC.
 pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let m: msghdr = uaccess::read_struct(msg)?;
@@ -950,11 +927,9 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u32) -> Result<u64> {
     let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
     // A host stream may hold more than the buffer took, so receive more
-    // while each part comes back full, up to all a read would take: an
-    // edge-triggered reader (tokio) takes a short read as the socket
-    // drained, and with bytes left and no edge to come it would wait
-    // forever. A datagram is one RECV's: one of MAX_RECV or more fills the
-    // part, and receiving more would take the next datagram.
+    // while each part comes back full: an edge-triggered reader (tokio)
+    // takes a short read as drained, and would wait forever. A datagram is
+    // one RECV's, and receiving more would take the next one.
     let stream = socket.borrow().ty == SOCK_STREAM;
     let ino = socket.borrow().ino;
     while full && buf.len() < room && !peek && stream {
@@ -1096,10 +1071,9 @@ pub fn is_own_addr(at: SocketAddr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
 }
 
-/// The guest's own address beside loopback: a container's on Docker's
-/// network, its eth0's. The same address is written in
-/// picobox-host/src/oci/import.rs (/etc/hosts, /proc/net/route) and in
-/// the netlink answers in data/*.bin, which change with it.
+/// The guest's own address beside loopback, its eth0's on Docker's network.
+/// picobox-host/src/oci/import.rs and the netlink answers in data/*.bin
+/// write it too.
 pub(crate) const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// Its network's prefix length, Docker's /16, from which eth0's netmask
 /// and broadcast address follow.

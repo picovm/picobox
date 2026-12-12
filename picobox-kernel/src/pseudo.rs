@@ -1,8 +1,5 @@
 //! The kernel's own answers, with no storage behind them: /dev, /proc,
-//! and the system as `uname` and `sysinfo` give it. /dev's urandom shares
-//! the random generator with getrandom and a new program's random bytes,
-//! and a write to it or to /dev/random mixes into that.
-//! /dev and /proc are Linux's pseudo file systems.
+//! and the system as `uname` and `sysinfo` give it.
 
 use crate::file::{Backing, OpenFileRef, as_vnode, is_borrowable};
 use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
@@ -85,13 +82,10 @@ fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
 
 // ## /proc
 //
-// /proc's files that depend on processes, which the kernel makes rather
-// than the image holding them. Our layer names /proc and its constant
-// files (`import::ours`'s), and each other name in /proc is made as it is
-// looked up: `self`, a link to the running process's number, and each
-// process's directory. So a fork or exit pays nothing and nothing goes
-// stale (procps's ps, pgrep, and pkill read /proc/<pid>). Only what
-// programs read is here.
+// /proc's files that depend on processes. Our layer names /proc and its
+// constant files (`import::ours`'s); each other name in /proc (`self`, each
+// process's directory) is made as it is looked up, so a fork or exit pays
+// nothing and nothing goes stale (procps's ps, pgrep, and pkill).
 
 /// A node of /proc (a file or a directory) the kernel answers when used.
 #[derive(Clone, Copy)]
@@ -120,8 +114,8 @@ const PID_NAMES: &[u8] = b"cmdline comm exe fd maps mountinfo mounts stat status
 pub static PROC_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 /// The listing of /proc: its names in the metadata (`image`), self, and
-/// each process's directory. It returns a `Dir`, not a `Result`, because
-/// getdents64's `?` on it cost every directory's listing (rm conda +0.20%).
+/// each process's directory. It returns a `Dir`, not a `Result`, so
+/// getdents64 has no `?` on it for every directory.
 fn proc_entries(image: &'static [Dirent]) -> Dir {
     let pid_name = |pid| format!("{pid}").into_bytes().into();
     let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
@@ -183,9 +177,8 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
 
 /// What /proc's directory `n` lists as it is read (getdents64):
 /// /proc/self/fd's fds; /proc/<pid>'s files, each looked up to be listed
-/// (so its stat's text is made too; with RAM full, a file whose text can't
-/// be made isn't listed); /proc's names in the metadata and its added
-/// ones. None for any other vnode.
+/// (with RAM full, one whose text can't be made isn't listed); /proc's
+/// names. None for any other vnode.
 pub fn listing(n: &Vnode) -> Option<Dir> {
     match &n.body {
         Body::Proc(ProcNode::Fd) => Some(fd_entries()),
@@ -215,9 +208,8 @@ fn fd_entries() -> Dir {
 }
 
 /// Make /proc/self/maps' text at the first read of its open, turning the
-/// vnode into a file of it. Made lazily as Linux makes it as it is read, so
-/// an open that is never read costs nothing (chromedriver's thread that
-/// forks Chrome opens it and closes it unread).
+/// vnode into a file of it, so an open never read costs nothing
+/// (chromedriver opens it and closes it unread).
 pub fn make_maps(file: &VnodeRef) -> Result<()> {
     let Body::Proc(ProcNode::Maps) = file.borrow().body else { return Ok(()) };
     file.borrow_mut().body = Body::EMPTY_FILE;
@@ -342,9 +334,7 @@ fn meminfo() -> Result<VnodeRef> {
 }
 
 /// /proc/uptime, as Linux writes it (seconds to the hundredth): the time
-/// since boot, the clock sysinfo's uptime reads; its idle time 0, as
-/// /proc/stat's. procps' ps exits without it ("/proc must be
-/// mounted"), and takes processes' ages from it.
+/// since boot; its idle time 0. procps' ps exits without it.
 fn uptime() -> Result<VnodeRef> {
     let hundredths = time::now() / (time::SEC / 100);
     text_file(format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
@@ -358,10 +348,8 @@ fn text_file(text: &[u8]) -> Result<VnodeRef> {
 }
 
 /// /proc/self/fd/N where a walk ends without following it (lstat,
-/// readlink, a listing), as on Linux: a link to its file's path, or to
-/// "kind:[ino]" for a nameless file (an anon file's number is its fstat's).
-/// Followed, it is the file itself (a pipe's end is the same end), not its
-/// path walked.
+/// readlink, a listing): a link to its file's path, or to "kind:[ino]" for
+/// a nameless file. Followed, it is the file itself, not its path walked.
 fn fd_link(file: &OpenFileRef) -> VnodeRef {
     let f = file.borrow();
     let nameless = |kind| format!("{kind}:[{}]", f.stat().st_ino).into_bytes();

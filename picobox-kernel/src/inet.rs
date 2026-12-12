@@ -3,11 +3,10 @@
 //! the protocol and its buffers hold the bytes both ways. A socket call is
 //! a call on its channel, responded to at once.
 //!
-//! What a syscall found not ready (a poll, or a receive, send, or connect
-//! that would block) is kept for its thread while it blocks, and when no
-//! thread can run, `poll_host` asks the VMM to wait for what the blocked
-//! threads wait on, so only such channels make time pass for real; with
-//! none, time jumps as usual.
+//! What a syscall found not ready is kept for its thread while it blocks,
+//! and when no thread can run, `poll_host` asks the VMM to wait for what
+//! the blocked threads wait on, so only such channels make time pass for
+//! real; with none, time jumps as usual.
 //!
 //! Sections, in order:
 //! - Channels: those dialed, as the kernel knows them, and dialing one.
@@ -33,18 +32,15 @@ use picobox_abi::{DialKind, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
 /// The channels dialed, and CONTROL, by number. They are dense: `dial`
 /// takes the lowest free number, and None marks a free one. A POLL lists
 /// the channels asked about in this order, each once however many threads
-/// (or a poll's fds) await it, so it never outgrows the request area. One
-/// POLL serves all a poll's channels (or all the blocked threads'), and
-/// each socket's `ready` takes its response, because a POLL is a VM exit,
-/// and one per socket was most of what idle Chromes' VM did (their
-/// epoll_waits retried over ten sockets each).
+/// await it, so it never outgrows the request area. One POLL serves all a
+/// poll's channels (or all the blocked threads'), because a POLL is a VM
+/// exit (idle Chromes' epoll_waits ask about many sockets each).
 static CHANNELS: Unchecked<Vec<Option<Readiness>>> = Unchecked::new(Vec::new());
 
 /// The count of all host channels' edges so far, which numbers each edge.
 /// Because the count is shared, a socket's next channel (a connect after a
 /// refusal, a datagram's lost one dialed again) never repeats a number its
-/// EPOLLET entry saw. A count per channel from 0 would repeat one, and the
-/// entry would take the new channel's edge for no edge.
+/// EPOLLET entry saw.
 static EDGES: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 /// A channel's readiness, as the POLLs found it: what the next POLL asks
@@ -80,7 +76,7 @@ pub struct HostChannel {
 /// What came on CONTROL and isn't read yet: first its first message, from
 /// the boot block; then what each RECV brought, up to `MAX_RECV`, so that
 /// init's reads of a message's head and then its payload don't each need
-/// a RECV (17 µs a RECV).
+/// a RECV.
 static AHEAD: Unchecked<VecDeque<u8>> = Unchecked::new(VecDeque::new());
 
 /// CONTROL's channel, which its reader awaits as a socket's, its first
@@ -91,8 +87,7 @@ pub fn init(first: Vec<u8>) {
 }
 
 /// Read CONTROL into `out`: what is ahead, or else what the host gives.
-/// With nothing yet, it is awaited as a host socket's read is (EAGAIN, or
-/// a wait).
+/// With nothing yet, it is awaited as a host socket's read is.
 pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
     let ahead = AHEAD.get();
     // No bytes asked: 0 at once, as Linux's, not a wait for input.
@@ -119,8 +114,7 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 
 /// Whether CONTROL can be read now: bytes are ahead, or the last POLL's
 /// response said POLLIN and no read has found it empty since. If not, it is
-/// awaited. A poll of CONTROL makes no hypercall of its own, so all it knows
-/// is that last response.
+/// awaited.
 pub fn is_control_ready() -> bool {
     let ready = !AHEAD.get().is_empty() || readiness(Channel::CONTROL).ready & POLLIN != 0;
     if !ready {
@@ -138,9 +132,7 @@ impl HostChannel {
     /// A connection that the host's listener on this channel accepted, on
     /// a new channel, and its peer; EAGAIN (awaiting one) if none waits.
     /// With no channel free for it (`new_channel` logs it), the connection
-    /// is dropped with ENFILE, as one with no fd for it is
-    /// (`socket::accept4`), because if it were left queued, the listener
-    /// would be readable again at once and a server's poll loop would spin.
+    /// is dropped with ENFILE, as in `socket::accept4`.
     pub fn accept(&self) -> Result<(HostChannel, SocketAddr)> {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
@@ -183,9 +175,8 @@ impl Drop for HostChannel {
 /// Dial on a new channel, the lowest free one, as `call` asks (a stream's
 /// connect goes on); an error dials nothing. There are no more channels,
 /// CONTROL's among them, than one POLL carries (`MAX_CHANNELS`), because
-/// one past them could never be waited on (CONTROL's reader awaits CONTROL
-/// beside them). Past that, the dial is refused as a connect is when
-/// Linux's local ports run out.
+/// one past them could never be waited on; past that, the dial is refused
+/// as when Linux's local ports run out.
 fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
     new_channel(|id| hypercall::call(&call(id)).0).map(|(channel, _)| channel)
 }
@@ -231,9 +222,8 @@ pub enum Inet {
     Failed(HostChannel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
-    /// channel its receivers and pollers wait on its socket's number (the
-    /// `ino` its calls are given), and the send (another thread's) that
-    /// dials the channel wakes them.
+    /// channel its receivers and pollers wait on its socket's number, and
+    /// the send that dials the channel wakes them.
     /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
     Datagram {
         channel: Option<HostChannel>,
@@ -292,11 +282,10 @@ impl Inet {
     }
 
     /// A stream's connect goes on in the background: a non-blocking one's
-    /// poll says when it is done, and SO_ERROR how (requests' connect
-    /// timeouts wait this way); a blocking one waits for it. A datagram
-    /// socket's connect names the peer for sends without an address: a UDP
-    /// socket's host socket connects to it at its first send's DIAL, or now,
-    /// dialed again, if it has its channel; a ping socket's never does.
+    /// poll says when it is done, and SO_ERROR how; a blocking one waits
+    /// for it. A datagram socket's connect names the peer for sends without
+    /// an address: a UDP socket's host socket connects to it at its first
+    /// send, or now if it has its channel; a ping socket's never does.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
             Inet::Datagram { channel, peer, ping } => {
@@ -328,9 +317,8 @@ impl Inet {
 
     /// How a connect that went on is going: done, going on, or failed (and
     /// then not connected). It is done if a POLL found it `is_established`,
-    /// reset if a POLL found it gone (POLLNVAL: a branch's copy's, where a
-    /// DIAL would dial anew), and otherwise the host is asked again (a DIAL
-    /// on its channel), as Linux's repeated connect answers it.
+    /// reset if a POLL found it gone (POLLNVAL: a branch's copy's), and
+    /// otherwise the host is asked again (a DIAL on its channel).
     pub fn advance_connect(&mut self) -> Result<bool> {
         let phase = core::mem::replace(self, Inet::Unconnected);
         let Inet::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
@@ -441,10 +429,9 @@ impl Inet {
             },
             _ => None,
         };
-        // The guest's own address is its own, so a datagram to it never goes
-        // to the host, whose sockets would take it to the host's loopback.
-        // Nothing inside takes one, so it fails with EPERM, as when a cgroup
-        // hook refuses it.
+        // A datagram to the guest's own address never goes to the host,
+        // whose loopback it would reach; nothing inside takes one, so it
+        // fails with EPERM, as when a cgroup hook refuses it.
         if to.is_some_and(is_own_addr) {
             return Err(EPERM);
         }
@@ -560,13 +547,11 @@ pub struct Await {
     pub(crate) events: u32,
 }
 
-/// Ask the VMM once what `channels` (a poll's, a channel maybe more than
-/// once, each with the POLL* events its fd asks for) are ready for, of
-/// what their fds ask, for their sockets' `ready` to read. A select for
-/// reading on a writable socket is then a timeout, not an answer
-/// (network.md). For an EPOLLET entry, the POLL asks for its edge too. The
-/// calling thread then awaits, for each fd, what that fd asked and the
-/// channel isn't ready for: what it waits on if it blocks (`poll_host`).
+/// Ask the VMM once what `channels` (a poll's, each with the POLL* events
+/// its fd asks for, and an EPOLLET entry's edge) are ready for, for their
+/// sockets' `ready` to read (network.md). The calling thread then awaits,
+/// for each fd, what it asked and the channel isn't ready for
+/// (`poll_host`).
 pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
     // Asked for neither (an error or hangup alone), the host is asked both.
     let wanted = |events| match events & (POLLIN | POLLOUT) {
@@ -602,9 +587,8 @@ pub enum Waited {
     NothingAwaited,
 }
 
-/// When no thread can run: wait until a channel the blocked threads wait
-/// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass, waking the ready ones' waiters.
+/// When no thread can run: wait until a channel the blocked threads await
+/// is ready, or `timeout` ns pass, waking the ready ones' waiters.
 pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
     for Await { channel: id, events } in awaited {
         // Not asked about: a channel closed since (its slot freed), or one

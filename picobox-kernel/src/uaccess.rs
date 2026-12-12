@@ -186,9 +186,7 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len_at: u64) -> Result<()> {
 struct Absorbed {
     /// Whether a syscall runs (or `on_its_own`): only its faults are absorbed.
     in_syscall: Cell<bool> = Cell::new(false),
-    /// The pages absorbed, each with the entry it had. That is 16 bytes a
-    /// page, so 4 MiB for a 1 GiB bad buffer, which goes back to the heap as
-    /// the pages are put back.
+    /// The pages absorbed, each with the entry it had.
     saved: Unchecked<Vec<(u64, u64)>> = Unchecked::new(Vec::new()),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed whenever its pages are put back (`put_back`).
@@ -227,10 +225,9 @@ fn scratch_frame() -> u64 {
 
 /// Put back the pages absorbed from the `from`th on, and zero the scratch
 /// frame if there were any, so the next absorb reads zeros. Every page
-/// (`from` 0) is put back as a syscall returns, and as its process ends
-/// (`task::end_process`), before its space is let go or handed back to a
-/// vfork parent; `on_its_own`'s pages are put back at once. Returns whether
-/// there were any.
+/// (`from` 0) is put back as a syscall returns, and as its process ends,
+/// before its space is let go or handed back to a vfork parent. Returns
+/// whether there were any.
 pub fn put_back(from: usize) -> bool {
     let saved = fenced_record().saved.get();
     if saved.len() == from {

@@ -335,9 +335,8 @@ pub struct Request {
 impl Request {
     /// The head at `buf`'s start, its fields little-endian in order.
     pub fn read(buf: &[u8]) -> Request {
-        // Byte by byte: Kani's decode proofs then see a request's op as the
-        // constant it is; read through a chunk of the slice (`first_chunk`)
-        // they lost it, walked every op, and took 30 times as long.
+        // Byte by byte, so Kani's decode proofs see a request's op as a
+        // constant; through `first_chunk` they walk every op.
         let word = |i: usize| {
             let at = i * size_of::<u32>();
             u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])

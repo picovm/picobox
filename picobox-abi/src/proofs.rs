@@ -1,6 +1,6 @@
 //! Kani's proofs (`cargo kani -p picobox-abi -Z stubbing`): what
-//! fuzz/decode.rs samples, proved for every request up to a length. Run by
-//! hand; setup.sh installs Kani.
+//! fuzz/decode.rs samples, proved for every request up to a length:
+//! `./test.sh kani`, after `./setup.sh --dev` installs Kani.
 
 use super::*;
 use Hypercall::*;
@@ -13,9 +13,8 @@ fn any_request<const N: usize>(bytes: &[u8; N]) -> &[u8] {
     &bytes[..len]
 }
 
-/// The refusal's message stubbed out: formatting it (core::fmt, all
-/// of it symbolic) is most of a proof's cost, an N = 32 proof from
-/// 109 s to over 18 min, and it formats four integers.
+/// The refusal's message stubbed out: formatting it (core::fmt, all of it
+/// symbolic) is most of a proof's cost.
 fn no_message(_: core::fmt::Arguments) -> alloc::string::String {
     alloc::string::String::new()
 }

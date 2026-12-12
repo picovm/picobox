@@ -40,11 +40,10 @@ const DONE_LEN: usize = NLMSG_HDRLEN + 4;
 /// A route netlink socket's answer to the request sent (a struct nlmsghdr,
 /// then its body): a dump of the interfaces (RTM_GETLINK), or of their
 /// IPv4 addresses (RTM_GETADDR) or routes (RTM_GETROUTE; none for IPv6), or
-/// one interface by its index (`link`). Any other request gets an error,
-/// EOPNOTSUPP, logged as missing. As on Linux, a message whose length is
-/// wrong or that lacks NLM_F_REQUEST gets nothing, and each message
-/// carries the request's sequence number and the socket's own port id, 0,
-/// whatever port id the request put. glibc sends one message at a time, so
+/// one interface by its index (`link`). Any other request gets EOPNOTSUPP,
+/// logged as missing. As on Linux, a message whose length is wrong or that
+/// lacks NLM_F_REQUEST gets nothing, and each answer carries the request's
+/// sequence number and port id 0. glibc sends one message at a time, so
 /// those after it are logged and dropped.
 pub(crate) fn route(sent: &[u8]) -> Vec<u8> {
     let len = sent.get(NLMSG_LEN).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
@@ -112,8 +111,7 @@ fn link(request: &[u8]) -> Option<&'static [u8]> {
 //
 // A socket's ioctls of network devices (<linux/sockios.h>), those the
 // JDK's NetworkInterface asks (Gradle stops without them): canned, for
-// the netlink dumps' two interfaces, lo (127.0.0.1/8, index 1) and eth0
-// (172.17.0.2/16, index 2).
+// the netlink dumps' two interfaces.
 
 /// struct ifreq: a name of IFNAMSIZ bytes (NUL-terminated), then a union
 /// of 24 (an address, the flags, the index; struct ifmap the largest), not

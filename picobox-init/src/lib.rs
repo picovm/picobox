@@ -9,21 +9,15 @@
 /// A message's head: its type and its payload's length.
 pub const HEAD: usize = 5;
 
-/// A command: its flags (a byte: BACKGROUND, the first's alone; TERMINAL,
-/// a later one's), then its payload (`command`). The first, the boot
-/// block's, is the entrypoint, its variables and user the environment
-/// every later command's (its user empty: root); a later one runs in its
-/// directory and as its user, each empty for the environment's, its
-/// variables added to the environment's, its stdin in STDIN.
+/// A command: its flags (a byte), then its payload (`command`). The first
+/// is the entrypoint, whose variables and user every later command's
+/// default to; a later one's stdin comes in STDIN.
 pub const EXEC: u8 = b'x';
-/// The entrypoint's flag: in the background (`pbox run -d`), init's child,
-/// its stdio /dev/null, while init serves the EXECs after it; without it
-/// (`pbox run`), init's own program, exec'd in its place, the rest of
-/// CONTROL its stdin.
+/// The entrypoint's flag: init's child, its stdio /dev/null, while init
+/// serves the EXECs after it; without it, exec'd in init's place.
 pub const BACKGROUND: u8 = 1;
-/// A later command's flag: on a pseudo-terminal of 24x80 (`pbox exec
-/// -t`), its stdio and controlling terminal, its STDIN typed there and
-/// what it shows the command's stdout.
+/// A later command's flag: on a pseudo-terminal, its stdio and controlling
+/// terminal.
 pub const TERMINAL: u8 = 2;
 /// Bytes of stdin for the command running; empty, the end of its input.
 /// Init's, always empty: the host's last STDIN taken (written whole to the
@@ -63,12 +57,10 @@ pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
 /// Docker's.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The stream of files `/pbox-init dump` writes and `load` reads, and the
-/// host's side reads and writes: an entry is its head (`Head`, `ENTRY`
-/// bytes), its path (from the dump's root, no leading `/`), then its
-/// data, `Head::len` bytes: a file's bytes, a symlink's target, a hard
-/// link's first name (an earlier entry's path); a directory's or an
-/// `OTHER`'s none.
+/// The stream of files `/pbox-init dump` writes and `load` reads: an entry
+/// is its head (`ENTRY` bytes), its path (no leading `/`), then its data:
+/// a file's bytes, a symlink's target, a hard link's first name (an
+/// earlier entry's path), or none.
 /// A head of kind `END` ends the stream.
 pub struct Head {
     pub kind: u8,

@@ -1,12 +1,10 @@
-//! Init's tool mode for files in: `/pbox-init load <dir>` reads the file
-//! stream (`picobox_init::Head`) on stdin into the directory, made first
-//! with its parents if missing: files, directories and symlinks, each of
-//! its entry's mode and mtime, owned by who runs it (the exec's user:
-//! root, as docker cp makes them, unless the host names another). A file
-//! or symlink replaces what is at its path; a directory already there
-//! keeps its contents and takes the entry's mode. Any other kind, a path
-//! past 4,096 bytes, a stream cut short, or a failing call ends the load,
-//! as dump's errors end it (dump.rs's `fail`).
+//! `/pbox-init load <dir>` reads the file stream on stdin into the
+//! directory, made with its parents if missing: files, directories and
+//! symlinks, each with its entry's mode and mtime, owned by the exec's user
+//! (root, as docker cp makes them). A file or symlink replaces what is at
+//! its path; a directory already there keeps its contents. Any other kind,
+//! a path past 4,096 bytes, a stream cut short, or a failing call ends the
+//! load, as in dump.rs.
 
 use crate::dump::{PATH_MAX, check, fail, usage, write_or_fail};
 use crate::sys::*;

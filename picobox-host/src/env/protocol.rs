@@ -6,12 +6,11 @@ use crate::counts::{Count, Counts};
 use picobox_init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 
-/// A command's ask: init's EXEC message (the directory and the user spec, each
-/// empty for the environment's; the arguments; the variables to add), which the server
-/// puts through to init as it is, as it does the STDIN messages after it
-/// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty
-/// one last); `flags` its flags, `TERMINAL` (on a terminal) and `COUNTED`
-/// (its guest instructions and branches counted), or 0. A NUL in a string is EINVAL,
+/// A command's ask: init's EXEC message (the directory and the user spec,
+/// each empty for the environment's; the arguments; the variables to add),
+/// which the server puts through to init as it is, as it does the STDIN
+/// messages after it (at most `MOST_STDIN` bytes each, an empty one last);
+/// `flags`, `TERMINAL` and `COUNTED`, or 0. A NUL in a string is EINVAL,
 /// as execve has no way to pass one.
 pub(super) fn exec(
     cwd: &str,
@@ -33,9 +32,7 @@ pub(super) fn exec(
 pub const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
-/// then taken off: init ignores the bit, but without it a counted
-/// command's EXEC, and so its journal, is byte for byte an uncounted
-/// one's.
+/// then taken off, so a counted command's journal is an uncounted one's.
 pub(super) fn uncounted(payload: &mut [u8]) -> bool {
     let Some(flags) = payload.first_mut() else { return false };
     let counted = *flags & COUNTED != 0;
@@ -167,13 +164,11 @@ impl Ask {
 }
 
 /// The server's replies' types: a command's output as it comes, `STDOUT`
-/// or `STDERR`, the bytes, then `EXITED`, an i32 code and a u64 index
-/// (and a counted command's count: `exited`);
-/// a stop's, `TAKEN` once the server has taken it, `STOPPED` once it has
-/// ended, its journal whole; a checkpoint's, `TAKEN` and the file's path
-/// once it is made, `WRITTEN` once it is whole; the rest empty. (A
-/// branch's or a snapshot's reply is each copy's name, a line each, as it
-/// is.)
+/// or `STDERR`, then `EXITED` (`exited`); a stop's, `TAKEN` once the
+/// server has taken it, `STOPPED` once it has ended, its journal whole; a
+/// checkpoint's, `TAKEN` and the file's path once it is made, `WRITTEN`
+/// once it is whole. A branch's or a snapshot's reply is each copy's name,
+/// a line each.
 pub(super) mod reply {
     pub(in crate::env) const STDOUT: u8 = b'o';
     pub(in crate::env) const STDERR: u8 = b'e';

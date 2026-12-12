@@ -18,9 +18,8 @@ use picobox_abi::PAGE_SIZE;
 const MAX_INTERPRETERS: u32 = 4;
 
 /// Linux's limit on the arguments and environment together (each string,
-/// its NUL, and its pointer): a quarter of the stack rlimit. glibc gives it
-/// as ARG_MAX, by which xargs sizes its batches. Past it, the new program's
-/// stack would outgrow its VMA.
+/// its NUL, and its pointer): a quarter of the stack rlimit, glibc's
+/// ARG_MAX (xargs sizes its batches by it).
 const ARG_ROOM: usize = mm::STACK_SIZE as usize / 4;
 
 /// Linux's limit on one of those strings: an agent's command can be a
@@ -75,11 +74,9 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
     let elf = parse(&program.file).ok_or(ENOEXEC)?;
     let interp = |path| parse(&fs::lookup_at(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
-    // Placed before the old space goes. Linux maps past its point of no
-    // return, so a segment it can't map kills the process (SIGSEGV). The
-    // interpreter, a shared object, goes in the highest room under the
-    // stack, above the program and its heap (where `mm::find_gap` would
-    // find room).
+    // Placed before the old space goes. The interpreter, a shared object,
+    // goes in the highest room under the stack, above the program and its
+    // heap (where `mm::find_gap` would find room).
     let Some((base, end)) = load_range(&elf, |_| Some(mm::PIE_BASE)) else { return Ok(None) };
     let room = |span| mm::MMAP_TOP.checked_sub(span).filter(|&start| start >= end);
     let Some((ld_base, _)) = ld.as_ref().map_or(Some((0, 0)), |ld| load_range(ld, room)) else {
@@ -102,8 +99,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
 
 /// Set the ids after execve of `vnode`. A set-user-ID program runs as the
 /// file's owner (sudo checks that it is root), and the saved uid becomes
-/// the effective one, as POSIX's exec has it. A set-group-ID program's
-/// group isn't taken.
+/// the effective one. A set-group-ID program's group isn't taken.
 fn exec_ids(vnode: &Vnode) {
     let perm = vnode.perm();
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
@@ -215,13 +211,10 @@ fn read<T: Copy>(file: &Vnode, offset: u64) -> T {
 
 /// Where `elf` loads, if Linux would map each of its segments: the offset
 /// added to its addresses (for a shared object, what puts its lowest page
-/// at `dyn_at(span)`; for an executable, 0), and its end. A segment's
-/// end as the file gives it must not pass user space (a shared object's
-/// too, as Linux checks), and its end as loaded must not pass the stack's
-/// bottom (Linux maps the stack first and refuses a segment over it). Its
-/// file part must not be longer than the segment nor end past the largest
-/// file, and its offset within a page must equal its address's, as Linux's
-/// mapping asks.
+/// at `dyn_at(span)`; for an executable, 0), and its end. As Linux checks,
+/// a segment must not pass user space nor, as loaded, the stack's bottom;
+/// its file part must not be longer than the segment nor end past the
+/// largest file; and its offset within a page must equal its address's.
 fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
@@ -246,8 +239,7 @@ fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64
 }
 
 /// Map each PT_LOAD segment from the file at its address plus `base`
-/// (`load_range`'s, which checked them; its pages load on first touch), with
-/// zeros for the rest of it (.bss), and its permissions. Returns its entry
+/// (`load_range` checked them), with zeros for .bss. Returns its entry
 /// point and where its program headers are.
 fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
@@ -288,10 +280,9 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
 
 // ## The first stack
 
-/// Linux starts a program with sp at argc, then argv, envp, and auxv, each
-/// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
-/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top,
-/// for `elf`, loaded with its entry at `entry` and program headers at `phdr`.
+/// Build the first stack below its top, as Linux starts a program: sp at
+/// argc, then argv, envp, and auxv, each NULL-terminated, with the strings,
+/// `execfn` (AT_EXECFN), and the 16 AT_RANDOM bytes above them.
 fn build_stack(
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
@@ -334,9 +325,8 @@ fn build_stack(
         (AT_RANDOM, random),
         // uutils' coreutils, one program, picks the utility by its name.
         (AT_EXECFN, execfn_at),
-        // The smallest signal stack (Linux gives it since 5.14). Without it,
-        // glibc's ld.so estimates one from CPUID 0xd.0, a VM exit on
-        // every exec.
+        // The smallest signal stack. Without it, glibc's ld.so estimates one
+        // from CPUID 0xd.0, a VM exit on every exec.
         (AT_MINSIGSTKSZ, crate::signal::MAX_FRAME_SIZE),
         (AT_NULL, 0),
     ];
