@@ -335,10 +335,11 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// Map [start, end) read-write, for the ELF loader.
-pub fn map_fixed(start: u64, end: u64) {
+/// Map [start, end) for the ELF loader: privately from a file at an offset,
+/// or zeroed.
+pub fn map_fixed(start: u64, end: u64, prot: u32, file: Option<(NodeRef, u64)>) {
     unmap(start, end);
-    insert(start, end, RW, None);
+    insert(start, end, prot, file);
 }
 
 /// The brk heap starts at `end`, after the program.

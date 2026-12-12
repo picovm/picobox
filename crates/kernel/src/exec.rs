@@ -48,13 +48,13 @@ pub fn exec(
         .transpose()?;
 
     mm::reset();
-    let program = load_elf(elf, |_| mm::PIE_BASE);
+    let program = load_elf(&node, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries.
     let (entry, interp_base) = match interp {
         Some(interp) => {
-            let ld = load_elf(bytes(&interp), |span| mm::find_gap(span).unwrap());
+            let ld = load_elf(&interp, |span| mm::find_gap(span).unwrap());
             (ld.entry, ld.base)
         }
         None => (program.entry, 0),
@@ -157,7 +157,8 @@ struct Loaded {
 /// Copy each PT_LOAD segment to its address, zero the rest of it (.bss),
 /// and give it its permissions. A position-independent file goes at
 /// `dyn_base(span)`.
-fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
+fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
+    let elf = bytes(node);
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
@@ -181,21 +182,34 @@ fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         3 => dyn_base(hi - lo) - lo, // ET_DYN
         _ => panic!("not an executable"),
     };
-    // Map all segments at once, writable: two may share a page.
-    mm::map_fixed(base + lo, base + hi);
+    // Map each segment from the file, as Linux does: its pages load on
+    // first touch, in place if they are whole image pages. Two segments
+    // sharing a page are not supported.
     for ph in loads() {
-        let (offset, filesz) = (u64_at(ph + 8) as usize, u64_at(ph + 32) as usize);
-        // A .bss-only segment has filesz 0, and its offset may be past EOF.
-        if filesz > 0 {
-            let addr = base + u64_at(ph + 16);
-            user_bytes_mut(addr, filesz).copy_from_slice(&elf[offset..offset + filesz]);
-        }
-    }
-    for ph in loads() {
-        let (start, end) = page_range(ph);
         let flags = u32_at(ph + 4); // PF_X 1, PF_W 2, PF_R 4
         let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
-        mm::mprotect(base + start, end - start, prot as u64).unwrap();
+        let addr = base + u64_at(ph + 16);
+        let (offset, filesz, memsz) = (u64_at(ph + 8), u64_at(ph + 32), u64_at(ph + 40));
+        let start = addr & !(frame::PAGE - 1);
+        let file_end = (addr + filesz).next_multiple_of(frame::PAGE);
+        let end = (addr + memsz).next_multiple_of(frame::PAGE);
+        // A .bss-only segment has filesz 0, and its offset may be past EOF.
+        let file_end = if filesz > 0 {
+            let file = (node.clone(), offset - (addr - start));
+            mm::map_fixed(start, file_end, prot, Some(file));
+            file_end
+        } else {
+            start
+        };
+        if end > file_end {
+            mm::map_fixed(file_end, end, prot, None);
+        }
+        // .bss starting mid-page: the rest of that page is zeros, not what
+        // follows in the file.
+        if memsz > filesz && filesz > 0 {
+            let tail = addr + filesz;
+            user_bytes_mut(tail, (file_end - tail) as usize).fill(0);
+        }
     }
     Loaded {
         base,
