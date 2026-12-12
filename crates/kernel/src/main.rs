@@ -114,7 +114,9 @@ macro_rules! unsupported {
 extern "C" fn kmain() -> ! {
     arch::init();
     // The boot block, as the VMM wrote it, up to the hypercall's buffer.
-    let block = unsafe { core::slice::from_raw_parts(phys(BOOT), (HYPERCALL_BUF - BOOT) as usize) };
+    let block = unsafe {
+        core::slice::from_raw_parts(phys(BOOT_ADDR), (HYPERCALL_BUF_ADDR - BOOT_ADDR) as usize)
+    };
     let (boot, strings) = read_boot(block);
     *vmm::LOGGING.get() = boot.log;
     time::init(boot.boot_time_ns, boot.seed);

@@ -307,7 +307,7 @@ impl Served {
     }
 
     /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
-    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<host::Snapshot>) -> Served {
+    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<host::State>) -> Served {
         let socket = dir.join(format!("{name}.sock"));
         let record =
             dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });

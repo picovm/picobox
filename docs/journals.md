@@ -17,7 +17,7 @@ level, which aren't the run's, as 0), read back by abi's decoder, so the
 journal has no encoding of its own (a checkpoint starts with the same
 record); then each answer from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
-`Host::call`'s, `vmm.md`: stdin's receive's, a connect's, send's,
+`Host::answer`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, frames given back, the calls'
 requests, and the exit aren't recorded. It wraps the `Host`, so it sees

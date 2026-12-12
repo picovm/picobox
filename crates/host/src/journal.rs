@@ -3,7 +3,7 @@
 //! length (u32) and the bytes: the image's name, NUL-ended, then the boot
 //! block the guest is handed first (abi's bytes: what ran, when, with
 //! which seed; `header_record`); then each answer from outside
-//! (`Host::call`'s, all that comes in, stdin and the network, with the
+//! (`Host::answer`'s, all that comes in, stdin and the network, with the
 //! host's time where something came, `time.md`), as written into the
 //! hypercall buffer, a length (u32) and those bytes. The guest is
 //! deterministic, so the same image, command, seed, and inputs give the
@@ -85,13 +85,13 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.host.out(channel, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
     }
 
     /// Every answer, a stop's too.
-    fn call(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply> {
-        let reply = self.host.call(call, answer)?;
+    fn answer(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply> {
+        let reply = self.host.answer(call, answer)?;
         let (Reply::Bytes(n) | Reply::Stop(n)) = reply;
         // One write: an answer is in the file whole or not at all.
         self.out.write_all(&framed(&answer[..n]))?;
@@ -116,9 +116,9 @@ pub fn header(bytes: &[u8]) -> Result<Header, Box<dyn Error>> {
         cmd: take(boot.argc)?,
         env: take(boot.envc)?,
         cwd: take(1)?.concat(),
-        time: boot.boot_time_ns,
+        boot_time_ns: boot.boot_time_ns,
         seed: boot.seed,
-        memory: boot.ram,
+        ram: boot.ram,
     };
     Ok(Header { image: String::from_utf8(bytes[..nul].to_vec())?, run })
 }
@@ -162,8 +162,8 @@ pub fn show(
         header.image,
         run.cmd,
         run.cwd,
-        run.memory >> 20,
-        run.time / 1_000_000_000,
+        run.ram >> 20,
+        run.boot_time_ns / 1_000_000_000,
         run.seed
     );
     let bytes: usize = answers.iter().map(|(_, data)| data.len()).sum();
@@ -182,7 +182,7 @@ pub fn show(
         let Answer { op, channel, result, time } = *answer;
         if verbose {
             let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
-            let call = call(op, channel);
+            let call = call_name(op, channel);
             let head = data[..data.len().min(32)].escape_ascii();
             out += &format!("{at:>8} {t:>10} {call:<14} {result:>8} {:>6} {head}\n", data.len());
             continue;
@@ -247,7 +247,7 @@ pub struct Replay<'a, H> {
 }
 
 /// A call as a person reads it: its op's name, and its channel.
-pub fn call(op: u32, channel: u32) -> String {
+pub fn call_name(op: u32, channel: u32) -> String {
     format!("{} on {channel}", OP_NAMES.get(op as usize).unwrap_or(&"?"))
 }
 
@@ -282,14 +282,14 @@ impl<'a, H: Source> Replay<'a, H> {
 }
 
 impl<H: Source> Host for Replay<'_, H> {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.host.out(channel, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
     }
 
     /// From the journal, if it answers this call (its op and channel, in
     /// the answer's head as the request left them): the VM's sockets are
     /// never used (the outside world isn't there).
-    fn call(&mut self, _: Call, answer: &mut [u8]) -> io::Result<Reply> {
+    fn answer(&mut self, _: Call, answer: &mut [u8]) -> io::Result<Reply> {
         if self.records.is_empty() {
             return Err(diverged("the program asked for input past its end"));
         }
@@ -297,7 +297,7 @@ impl<H: Source> Host for Replay<'_, H> {
         let (asked, got): (Answer, Answer) = (read_head(answer), read_head(bytes));
         if (asked.op, asked.channel) != (got.op, got.channel) {
             let (at, asked, got) =
-                (self.at, call(asked.op, asked.channel), call(got.op, got.channel));
+                (self.at, call_name(asked.op, asked.channel), call_name(got.op, got.channel));
             return Err(diverged(&format!(
                 "position {at}: the run asked {asked}, the recording answered {got}"
             )));
@@ -324,13 +324,13 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
             if channel != LOG {
                 self.output.extend(bytes);
             }
             Ok(())
         }
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
             let input = self.inputs.remove(0);
             buf[..input.len()].copy_from_slice(input);
             Ok(Some(input.len()))
@@ -351,14 +351,14 @@ mod tests {
         loop {
             // The request in the buffer the answer goes to, as the VMM has it.
             buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-            let Reply::Bytes(n) = host.call(Call::Stdin(16), &mut buf)? else {
+            let Reply::Bytes(n) = host.answer(Call::Stdin(16), &mut buf)? else {
                 return Ok(Ran::Paused);
             };
             if n == ANSWER_HEAD {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
-            host.out(STDOUT, b"> ")?;
-            host.out(STDOUT, &buf[ANSWER_HEAD..n])?;
+            host.output(STDOUT, b"> ")?;
+            host.output(STDOUT, &buf[ANSWER_HEAD..n])?;
         }
     }
 
@@ -367,9 +367,9 @@ mod tests {
             cmd: vec!["sh".into()],
             env: vec!["A=b".into()],
             cwd: "/".into(),
-            time: 7,
+            boot_time_ns: 7,
             seed: 3,
-            memory: 1 << 30,
+            ram: 1 << 30,
         };
         Header { image: "ab".into(), run }
     }
@@ -396,7 +396,7 @@ mod tests {
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
         let mut buf = vec![0; size];
         buf[..REQUEST_HEAD].copy_from_slice(&request(RECV, STDIN));
-        replay.call(Call::Stdin(16), &mut buf)
+        replay.answer(Call::Stdin(16), &mut buf)
     }
 
     /// No arguments, one empty one, and several read back as written.
@@ -471,7 +471,7 @@ mod tests {
         ask(&mut replay, 64).unwrap();
         let mut buf = [0; 64];
         buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));
-        let err = replay.call(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
+        let err = replay.answer(Call::Wait { timeout: 0, listed: &[] }, &mut buf).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }

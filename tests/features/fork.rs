@@ -1,4 +1,4 @@
-//! Forking a VM (`Vm::save`, then `Snapshot::resume` in the child): a
+//! Forking a VM (`Vm::save`, then `State::resume` in the child): a
 //! copy in a new process, its guest memory the host's copy-on-write copy.
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.

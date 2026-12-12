@@ -76,7 +76,7 @@ impl Captured {
 }
 
 impl Source for Captured {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         let to = match channel {
             STDOUT => &mut self.output,
             STDERR => &mut self.errors,
@@ -85,7 +85,7 @@ impl Source for Captured {
         to.extend(bytes);
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let Some(next) = self.input.front_mut() else { return Ok(Some(0)) };
         let Some(chunk) = next else {
             self.input.pop_front();
@@ -119,9 +119,9 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
         cmd: strings(cmd),
         env: strings(env),
         cwd: cwd.into(),
-        time: EARLIEST,
+        boot_time_ns: EARLIEST,
         seed: 0,
-        memory: host::RAM_SIZE,
+        ram: host::RAM_SIZE,
     }
 }
 

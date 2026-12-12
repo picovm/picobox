@@ -1,5 +1,5 @@
-//! The VMM, as the kernel sees it: its calls through HYPERCALL_BUF and
-//! HYPERCALL (see kernook-abi), output, stdin, the end of the run, and the
+//! The VMM, as the kernel sees it: its calls through HYPERCALL_BUF_ADDR and
+//! HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
 use crate::{Global, Result, log, net, phys, time};
@@ -55,7 +55,7 @@ fn end(how: u32) -> ! {
 }
 
 /// A call (see kernook-abi): one VM exit. The result, and the answer's
-/// data, in HYPERCALL_BUF until the next call; the wall clock catches up
+/// data, in HYPERCALL_BUF_ADDR until the next call; the wall clock catches up
 /// to the host's time the answer brings.
 pub fn call(
     op: u32,
@@ -82,13 +82,14 @@ fn call_with(
     flags: u32,
     write: impl FnOnce(&mut [u8]) -> usize,
 ) -> (Result<usize>, &'static [u8]) {
-    let buf =
-        unsafe { slice::from_raw_parts_mut(phys(kernook_abi::HYPERCALL_BUF), HYPERCALL_BUF_SIZE) };
+    let buf = unsafe {
+        slice::from_raw_parts_mut(phys(kernook_abi::HYPERCALL_BUF_ADDR), HYPERCALL_BUF_SIZE)
+    };
     kernook_abi::write_head(buf, Request { op, channel, arg, flags });
     let at = REQUEST_HEAD + write(&mut buf[REQUEST_HEAD..]);
     // Not `nomem`: the VMM reads the request and writes the answer.
     unsafe {
-        core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL, in("eax") at as u32,
+        core::arch::asm!("out dx, eax", in("dx") kernook_abi::HYPERCALL_PORT, in("eax") at as u32,
             options(nostack, preserves_flags));
     }
     let Answer { op: answered, channel: on, result, time: now } = kernook_abi::read_head(buf);
@@ -133,7 +134,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'stati
 }
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken (their count returned),
-/// a SEND per HYPERCALL_BUF full.
+/// a SEND per HYPERCALL_BUF_ADDR full.
 pub fn out(channel: u32, bytes: &[u8]) -> usize {
     for chunk in bytes.chunks(MAX_SEND) {
         let _ = call(SEND, channel, 0, 0, &[chunk]);

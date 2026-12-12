@@ -1,6 +1,6 @@
-//! The calls as a live host answers them (`Live`'s `Host::call`): stdin,
+//! The calls as a live host answers them (`Live`'s `Host::answer`): stdin,
 //! and the dialed channels as host sockets (`Net`). A WAIT waits, for time
-//! or a channel (STDIN too); a RECV of stdin is answered by `Source::read` (here
+//! or a channel (STDIN too); a RECV of stdin is answered by `Source::stdin` (here
 //! at once, -EAGAIN for none yet); only answers that bring something from
 //! outside carry the host's time.
 
@@ -18,10 +18,10 @@ mod fuzz;
 struct Input(Vec<&'static [u8]>, usize);
 
 impl Source for Input {
-    fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let chunk = self.0.remove(0);
         let n = chunk.len().min(buf.len());
         buf[..n].copy_from_slice(&chunk[..n]);
@@ -48,7 +48,7 @@ fn call(
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-    let Reply::Bytes(n) = host.call(parse(&request).unwrap(), &mut answer).unwrap() else {
+    let Reply::Bytes(n) = host.answer(parse(&request).unwrap(), &mut answer).unwrap() else {
         panic!()
     };
     let Answer { result, time, .. } = read_head(&answer);
@@ -86,14 +86,14 @@ fn a_recv_reads_stdin() {
 struct Piped(i32);
 
 impl Source for Piped {
-    fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 { Err(io::Error::last_os_error()) } else { Ok(Some(n as usize)) }
     }
-    fn input(&self) -> i32 {
+    fn stdin_fd(&self) -> i32 {
         self.0
     }
 }
@@ -111,7 +111,7 @@ fn stdin_is_waited_for() {
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
         let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
         let call = parse(&request).unwrap();
-        let Reply::Bytes(n) = host.call(call, &mut answer).unwrap() else { panic!() };
+        let Reply::Bytes(n) = host.answer(call, &mut answer).unwrap() else { panic!() };
         let Answer { result, time, .. } = read_head(&answer);
         (result, time, answer[ANSWER_HEAD..n].to_vec())
     };

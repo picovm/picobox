@@ -458,13 +458,13 @@ struct NothingYet {
 }
 
 impl Source for NothingYet {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.captured.out(channel, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.captured.output(channel, bytes)
     }
-    fn read(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
         Err(io::ErrorKind::WouldBlock.into())
     }
-    fn input(&self) -> i32 {
+    fn stdin_fd(&self) -> i32 {
         self.input.as_raw_fd()
     }
     fn now(&mut self) -> io::Result<u64> {

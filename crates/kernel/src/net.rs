@@ -24,7 +24,7 @@ use linux_raw_sys::net::*;
 /// The channels dialed, and STDIN, by number (dense: `dial` takes the
 /// lowest free; None a free one): a WAIT lists those asked
 /// about in this order, each once, however many threads (or a poll's fds)
-/// await it, so it never outgrows HYPERCALL_BUF. One WAIT for all a poll's
+/// await it, so it never outgrows HYPERCALL_BUF_ADDR. One WAIT for all a poll's
 /// channels (or all the blocked threads'), each socket's `ready` taking
 /// its answer: a WAIT is a VM exit, and one per socket was most of what
 /// idle Chromes' VM did (their epoll_waits retried over ten sockets each:

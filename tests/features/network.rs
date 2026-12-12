@@ -100,12 +100,12 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     /// Counts the WAITs a run makes.
     struct Waits<'a>(host::Live<Captured>, &'a mut usize);
     impl host::Host for Waits<'_> {
-        fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.out(channel, bytes)
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.output(channel, bytes)
         }
-        fn call(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+        fn answer(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
             *self.1 += matches!(call, host::Call::Wait { .. }) as usize;
-            self.0.call(call, answer)
+            self.0.answer(call, answer)
         }
     }
     let reference = reference("python");

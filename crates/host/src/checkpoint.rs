@@ -1,4 +1,4 @@
-//! Checkpoints: a snapshot (`kernook_vmm::Snapshot`) as a byte stream,
+//! Checkpoints: a snapshot (`kernook_vmm::State`) as a byte stream,
 //! written in one pass and read in one, so that a file, a pipe, or
 //! anything that holds a stream can take a VM to another machine. In
 //! order: the run's journal header (a journal's first record, a u32
@@ -17,7 +17,7 @@
 
 use crate::journal::{self, Header};
 use kernook_abi::*;
-use kernook_vmm::{Mmap, Snapshot, State};
+use kernook_vmm::{Cpu, Mmap, State};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -31,12 +31,12 @@ pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
 
 /// Write `snapshot`, of a run of `header`, to `out`. The pages are found
 /// before anything is written.
-pub fn write(out: &mut dyn Write, header: &Header, snapshot: &Snapshot) -> io::Result<()> {
+pub fn write(out: &mut dyn Write, header: &Header, snapshot: &State) -> io::Result<()> {
     let ram = &snapshot.memory[..snapshot.ram as usize];
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_record(header))?;
-    out.write_all(&journal::framed(bytes(&snapshot.state)))?;
+    out.write_all(&journal::framed(bytes(&snapshot.cpu)))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
@@ -56,9 +56,9 @@ pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
 /// memory over `image`, of the size `header` gives, read in eagerly
 /// (pages mapped from the stream would split RAM's 2 MiB pages on the
 /// guest's next writes).
-pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<Snapshot> {
-    let ram = header.run.ram();
-    let state = from_bytes(&read_field(input)?);
+pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<State> {
+    let ram = header.run.ram;
+    let cpu = from_bytes(&read_field(input)?);
     let mut memory = Mmap::memory(ram as usize, &crate::image(image))?;
     loop {
         let at = u64_of(input)? as usize;
@@ -68,19 +68,19 @@ pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io
         }
         input.read_exact(&mut memory.as_mut_slice()[at..][..pages * PAGE])?;
     }
-    Ok(Snapshot { memory, ram, state })
+    Ok(State { memory, ram, cpu })
 }
 
 /// The vCPU's state as bytes: plain ones, its fields KVM's structs with
 /// no padding (arch.rs).
-fn bytes(state: &State) -> &[u8] {
-    unsafe { std::slice::from_raw_parts((state as *const State).cast(), size_of::<State>()) }
+fn bytes(cpu: &Cpu) -> &[u8] {
+    unsafe { std::slice::from_raw_parts((cpu as *const Cpu).cast(), size_of::<Cpu>()) }
 }
 
 /// The state `bytes` (`bytes`'s) hold.
-fn from_bytes(bytes: &[u8]) -> State {
-    assert_eq!(bytes.len(), size_of::<State>());
-    unsafe { bytes.as_ptr().cast::<State>().read_unaligned() }
+fn from_bytes(bytes: &[u8]) -> Cpu {
+    assert_eq!(bytes.len(), size_of::<Cpu>());
+    unsafe { bytes.as_ptr().cast::<Cpu>().read_unaligned() }
 }
 
 fn u64_of(input: &mut dyn Read) -> io::Result<u64> {

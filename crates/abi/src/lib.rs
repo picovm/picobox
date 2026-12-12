@@ -7,8 +7,8 @@
 //! 0x00_0000_0000  RAM, Boot::ram bytes
 //!   0x0000_1000    the boot page tables, written by the VMM
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
-//!   0x0018_0000    BOOT: boot information, written by the VMM (up to HYPERCALL_BUF)
-//!   0x001c_0000    HYPERCALL_BUF: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
+//!   0x0018_0000    BOOT_ADDR: boot information, written by the VMM (up to HYPERCALL_BUF_ADDR)
+//!   0x001c_0000    HYPERCALL_BUF_ADDR: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
 //!   0x0020_0000    FRAME_LISTS: the kernel's frame lists, its inode table,
 //!                  then its heap and the rest, the kernel's to lay out
 //!                  (docs/memory.md)
@@ -26,7 +26,7 @@
 //! (`boot_block` writes it, `read_boot` reads it).
 //!
 //! The guest and the host exchange bytes on numbered channels, by seven
-//! calls (docs/vmm.md), each synchronous: the request in HYPERCALL_BUF, a
+//! calls (docs/vmm.md), each synchronous: the request in HYPERCALL_BUF_ADDR, a
 //! `Request` head (op, channel, arg, flags: four u32s) then the op's
 //! data; the answer in the same place, an `Answer` head (the request's op
 //! and channel, kept where they were; the result, an i64 count or -errno;
@@ -158,8 +158,8 @@ pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
 
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
-pub const BOOT: u64 = 0x18_0000;
-/// The boot information's fixed part, at BOOT, written by the VMM.
+pub const BOOT_ADDR: u64 = 0x18_0000;
+/// The boot information's fixed part, at BOOT_ADDR, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
     /// Where in the image its metadata is: after its layers, oldest first,
@@ -199,14 +199,14 @@ pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
 // ## The calls
 
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
-pub const HYPERCALL_BUF: u64 = 0x1c_0000;
+pub const HYPERCALL_BUF_ADDR: u64 = 0x1c_0000;
 pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
 
 /// The hypercall: an I/O port. Writing the length (u32, `out`) of a
-/// request in HYPERCALL_BUF makes the call; when the write completes, any answer
-/// is in HYPERCALL_BUF. A port, not MMIO: KVM hands a port write over
+/// request in HYPERCALL_BUF_ADDR makes the call; when the write completes, any answer
+/// is in HYPERCALL_BUF_ADDR. A port, not MMIO: KVM hands a port write over
 /// without decoding the instruction, a fifth of a call less (the measurements).
-pub const HYPERCALL: u16 = 0x10;
+pub const HYPERCALL_PORT: u16 = 0x10;
 
 /// The calls.
 pub const DIAL: u32 = 1;

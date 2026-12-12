@@ -94,8 +94,8 @@ impl Net {
     /// HANGUP, the answer in `answer`; returns its length. Answers that
     /// bring something from outside (a WAIT, a RECV that isn't -errno)
     /// carry the host's time, the rest 0.
-    /// A WAIT polls `stdin` (`Source::input`) for STDIN.
-    pub(crate) fn call(&mut self, call: Call, answer: &mut [u8], stdin: i32) -> usize {
+    /// A WAIT polls `stdin` (`Source::stdin_fd`) for STDIN.
+    pub(crate) fn answer(&mut self, call: Call, answer: &mut [u8], stdin: i32) -> usize {
         let out = &mut answer[ANSWER_HEAD..];
         let (wait, recv_) = (matches!(call, Call::Wait { .. }), matches!(call, Call::Recv { .. }));
         let reset = (-libc::ECONNRESET as i64, 0);

@@ -22,9 +22,9 @@
 //!
 //! A branch stops the VM between commands (`Ran::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
-//! VM of its own (`Snapshot::resume`) and serves its own socket from then
+//! VM of its own (`State::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
-//! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
+//! `kernook_vmm::State`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, `c` writes it as a
 //! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
 //! it holds to the client and exits.
@@ -206,7 +206,7 @@ impl Server {
 }
 
 impl Source for Server {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.log) {
             (kernook_abi::STDOUT, _) => self.output(bytes),
             (kernook_abi::STDERR, _) => self.errors(bytes),
@@ -216,10 +216,11 @@ impl Source for Server {
     }
 
     /// The server asks for its next command: a client's, if one is
-    /// there; if not, the guest runs on and waits for one (`input`).
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    /// there; if not, the guest runs on and waits for one (`stdin_fd`).
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         while self.request.is_empty() {
-            let mut waiting = libc::pollfd { fd: self.input(), events: libc::POLLIN, revents: 0 };
+            let mut waiting =
+                libc::pollfd { fd: self.stdin_fd(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
@@ -260,7 +261,7 @@ impl Source for Server {
         Ok(Some(n))
     }
 
-    fn input(&self) -> i32 {
+    fn stdin_fd(&self) -> i32 {
         self.listener.as_raw_fd()
     }
 }
@@ -316,7 +317,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 /// with its socket to remove.
 fn answer(
     ask: u8,
-    snapshot: kernook_vmm::Snapshot,
+    snapshot: kernook_vmm::State,
     host: Served,
     from: Option<(String, File, u64)>,
     path: PathBuf,
@@ -354,7 +355,7 @@ fn so_far(record: &Option<String>) -> io::Result<Option<(String, File, u64)>> {
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new
 /// socket, until it is stopped.
 fn copy(
-    snapshot: kernook_vmm::Snapshot,
+    snapshot: kernook_vmm::State,
     mut host: Served,
     from: Option<(String, File, u64)>,
     path: PathBuf,
@@ -419,7 +420,7 @@ fn own(
 /// copy starts its own as that much of it (`own`), so a snapshot costs
 /// the same whatever the journal's size.
 fn keep(
-    snapshot: kernook_vmm::Snapshot,
+    snapshot: kernook_vmm::State,
     mut host: Served,
     from: Option<(String, File, u64)>,
     path: PathBuf,

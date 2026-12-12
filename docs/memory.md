@@ -26,7 +26,7 @@ which Linux places so, and the tail past the image unmapped after
 VM's RAM, in a test process), and smaps counted that as this VM's.
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
-boot block, and `HYPERCALL_BUF`. The kernel gets 512 KiB, which the host checks
+boot block, and `HYPERCALL_BUF_ADDR`. The kernel gets 512 KiB, which the host checks
 as it builds (an assert on `KERNEL`; an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 First come each frame's count and the list of free frames, each with

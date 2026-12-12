@@ -15,7 +15,7 @@ pub mod trace;
 
 pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, Reply, Snapshot, Vm, parse};
+pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, Reply, State, Vm, parse};
 use std::error::Error;
 use std::fs::File;
 use std::io;
@@ -28,7 +28,7 @@ pub const KERNEL: &[u8] = include_bytes!(concat!(env!("KERNOOK_KERNEL_ELF"), ".b
 /// The ELF it was copied from, with its symbols (the profiler).
 pub const KERNEL_ELF: &str = env!("KERNOOK_KERNEL_ELF");
 // The boot block follows the kernel.
-const _: () = assert!(KERNEL.len() <= (BOOT - KERNEL_ADDR) as usize);
+const _: () = assert!(KERNEL.len() <= (BOOT_ADDR - KERNEL_ADDR) as usize);
 
 /// RAM unless a run asks for another size (`nook run -m`). The host
 /// allocates only what the guest touches. Files aren't in it: SWE-bench
@@ -44,30 +44,26 @@ pub struct Run {
     pub env: Vec<String>,
     pub cwd: String,
     /// The wall clock at boot, in ns since 1970.
-    pub time: u64,
+    pub boot_time_ns: u64,
     /// The random stream's seed (the boot block's).
     pub seed: u32,
-    /// RAM, in bytes: 64 MiB at least.
-    pub memory: u64,
+    /// RAM, in bytes, a whole number of pages: 64 MiB at least.
+    pub ram: u64,
 }
 
 impl Run {
     /// The VM's RAM, `memory` rounded up to a page.
-    pub fn ram(&self) -> u64 {
-        self.memory.next_multiple_of(PAGE_SIZE)
-    }
-
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
         let head = Boot {
             meta,
-            boot_time_ns: self.time,
+            boot_time_ns: self.boot_time_ns,
             seed: self.seed,
             argc: self.cmd.len() as u32,
             envc: self.env.len() as u32,
             log,
-            ram: self.ram(),
+            ram: self.ram,
         };
         boot_block(head, self.cmd.iter().chain(&self.env).chain([&self.cwd]))
     }

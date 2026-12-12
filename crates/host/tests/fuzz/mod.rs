@@ -15,10 +15,10 @@ use std::sync::OnceLock;
 struct Stdin(usize);
 
 impl Source for Stdin {
-    fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         self.0 += 1;
         if self.0.is_multiple_of(3) {
             return Ok(None);
@@ -51,7 +51,7 @@ const RAM: usize = 2 << 20;
 /// walk is the host's, `profile::walk`, reading through the VMM's checked
 /// `Vm::kernel_memory`, out of the fuzz's reach), or a hypercall (any other
 /// byte): its port write (a length byte, below 9, and those bytes), then
-/// bytes written at HYPERCALL_BUF (a u16 length, and those bytes; the
+/// bytes written at HYPERCALL_BUF_ADDR (a u16 length, and those bytes; the
 /// rest of the buffer as the last step left it). The VM ends at its
 /// first exit or error; a stop is gone on from, as `Vm::run` does.
 pub fn steps(mut bytes: &[u8]) {
@@ -75,7 +75,7 @@ pub fn steps(mut bytes: &[u8]) {
         let port = take(&mut bytes, port_len).to_vec();
         let written = u16::from_le_bytes(word(&mut bytes)) as usize;
         let written = take(&mut bytes, written);
-        let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
         buf[..written.len()].copy_from_slice(written);
         let Request { op, .. } = read_head(buf);
         let data = &mut buf[REQUEST_HEAD..];
@@ -95,7 +95,7 @@ pub fn steps(mut bytes: &[u8]) {
             Ok(None | Some(Ran::Paused | Ran::Probe(_) | Ran::Signal)) => {}
             Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
-        let Answer { result, .. } = read_head(&memory[HYPERCALL_BUF as usize..]);
+        let Answer { result, .. } = read_head(&memory[HYPERCALL_BUF_ADDR as usize..]);
         assert!(result >= -4095, "{result}");
     }
 }

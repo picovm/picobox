@@ -80,7 +80,7 @@ fn profile_leaves_the_run_unchanged() {
         (out.stdout, out.stderr, counts)
     };
     let kernel = |samples: &[Vec<u64>]| {
-        let image = KERNEL_VIRT + KERNEL_ADDR..KERNEL_VIRT + BOOT;
+        let image = KERNEL_VIRT + KERNEL_ADDR..KERNEL_VIRT + BOOT_ADDR;
         let kernel: Vec<_> = samples.iter().filter(|s| s[0] >= KERNEL_VIRT).collect();
         assert!(kernel.iter().all(|s| image.contains(&s[0]) && (2..=18).contains(&s.len())));
         kernel.len()

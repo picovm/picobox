@@ -420,10 +420,10 @@ fn more_than_a_gib_is_there() {
 struct Idle(host::Live<Captured>, bool);
 
 impl host::Host for Idle {
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.out(channel, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.output(channel, bytes)
     }
-    fn call(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
+    fn answer(&mut self, call: host::Call, answer: &mut [u8]) -> std::io::Result<host::Reply> {
         use kernook_abi::*;
         let pausing = self.0.source.input.front() == Some(&None);
         match call {
@@ -438,7 +438,7 @@ impl host::Host for Idle {
                 write_answer(answer, timeout as i64, 0);
                 Ok(host::Reply::Bytes(ANSWER_HEAD + ready))
             }
-            call => self.0.call(call, answer),
+            call => self.0.answer(call, answer),
         }
     }
 }
@@ -451,7 +451,7 @@ impl host::Host for Idle {
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
-    let run = Run { memory: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = host::boot(busybox, &run, true).unwrap();
     let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
 ";
@@ -618,7 +618,7 @@ fn a_write_to_the_image_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
     code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
-    let run = Run { memory, ..test_run(&[], &[], "/") };
+    let run = Run { ram: memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(0, false); // the code reads no boot block
     let mut vm = Vm::new(&code, &host::image(image(&reference("busybox"))), &boot).unwrap();
     let exit = host::run(&mut vm, &mut host::Live::new(Captured::default()))
@@ -749,7 +749,7 @@ fn the_log_is_no_part_of_a_run() {
     let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
-    let run = Run { memory: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
+    let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
     let header = host::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);

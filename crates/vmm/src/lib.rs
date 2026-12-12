@@ -14,7 +14,7 @@ use std::{ptr, slice};
 
 mod arch;
 
-pub use arch::State;
+pub use arch::Cpu;
 pub use kvm_bindings::kvm_regs;
 
 /// What the guest asks of the host while it runs: all of the boundary
@@ -23,7 +23,7 @@ pub use kvm_bindings::kvm_regs;
 pub trait Host {
     /// What the guest sends out on `channel`: the program's output
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
-    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// A call whose answer comes from outside the VM (all but output,
     /// RELEASE, and EXIT), as `parse` made it: a live host's (the host
     /// crate's `answer`), or a replay's from its journal. The answer goes
@@ -31,7 +31,7 @@ pub trait Host {
     /// head keeps the request's op and channel where they are (and a
     /// host reads them there); returns its length, and whether the VM
     /// stops after it.
-    fn call(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply>;
+    fn answer(&mut self, call: Call, answer: &mut [u8]) -> io::Result<Reply>;
 }
 
 /// What a `Host` gives a call: its answer's length, and whether the VM
@@ -163,8 +163,8 @@ impl Drop for Mmap {
 pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
-    /// Kept open: the vCPU belongs to it.
-    _vm: VmFd,
+    #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
+    kvm: VmFd,
     memory: Mmap,
     /// RAM's size: where the image starts.
     ram: u64,
@@ -184,14 +184,14 @@ impl Vm {
         let mut memory = Mmap::memory(ram as usize, image)?;
         let mem = memory.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
-        if boot.len() > (HYPERCALL_BUF - BOOT) as usize {
+        if boot.len() > (HYPERCALL_BUF_ADDR - BOOT_ADDR) as usize {
             return Err("the command and its environment are too long".into());
         }
-        mem[BOOT as usize..][..boot.len()].copy_from_slice(boot);
+        mem[BOOT_ADDR as usize..][..boot.len()].copy_from_slice(boot);
 
         let vm = kvm_vm(&memory, ram)?;
         let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, memory, ram })
+        Ok(Vm { vcpu, kvm: vm, memory, ram })
     }
 
     /// Where the guest's memory (RAM, then the image) is in this process,
@@ -202,7 +202,7 @@ impl Vm {
 
     /// The state of this stopped VM's vCPU, read here, where its KVM VM
     /// was made.
-    pub fn save(&mut self) -> Result<State, Box<dyn Error>> {
+    pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
         arch::save(&mut self.vcpu)
     }
 
@@ -211,8 +211,8 @@ impl Vm {
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. Its host sockets close here: their
     /// connections stay the original's.
-    pub fn snapshot(self, state: State) -> Snapshot {
-        Snapshot { memory: self.memory, ram: self.ram, state }
+    pub fn snapshot(self, cpu: Cpu) -> State {
+        State { memory: self.memory, ram: self.ram, cpu }
     }
 
     /// Let any signal reach KVM_RUN, which then ends with `Ran::Signal`
@@ -266,7 +266,7 @@ impl Vm {
                 exit => exit?,
             };
             match exit {
-                VcpuExit::IoOut(HYPERCALL, port) => {
+                VcpuExit::IoOut(HYPERCALL_PORT, port) => {
                     if let Some(exit) = hypercall(&mut self.memory, self.ram, host, port)? {
                         return Ok(exit);
                     }
@@ -303,11 +303,11 @@ pub fn hypercall(
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
     let len = request_len(port)?;
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
     let request = &buf[..len];
     // Output, and frames given back: all taken, nothing from outside.
     let taken = match parse(request)? {
-        Call::Output { channel, bytes } => host.out(channel, bytes).map(|_| bytes.len())?,
+        Call::Output { channel, bytes } => host.output(channel, bytes).map(|_| bytes.len())?,
         Call::Release(frames) => {
             let frames = frames.to_vec(); // they are in guest RAM
             release(&frames, memory, ram);
@@ -316,11 +316,11 @@ pub fn hypercall(
         Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
         _ => {
             let request = request.to_vec();
-            let reply = host.call(parse(&request)?, buf)?;
+            let reply = host.answer(parse(&request)?, buf)?;
             return Ok(matches!(reply, Reply::Stop(_)).then_some(Ran::Paused));
         }
     };
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF as usize..];
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..];
     write_answer(buf, taken as i64, 0);
     Ok(None)
 }
@@ -332,7 +332,7 @@ fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
 }
 
 /// A guest's request, parsed, its fields in range: each a thing the VMM
-/// does. The calls a `Host` answers (`Host::call`) are those but output,
+/// does. The calls a `Host` answers (`Host::answer`) are those but output,
 /// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
 /// `Dial` a connect, or a datagram socket, to the sockaddr `at` of
 /// `family`; a `DialAgain` a dialed stream's connect asked again (`at`
@@ -408,18 +408,18 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
-pub struct Snapshot {
+pub struct State {
     pub memory: Mmap,
     pub ram: u64,
-    pub state: State,
+    pub cpu: Cpu,
 }
 
-impl Snapshot {
+impl State {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory, self.ram)?;
-        let vcpu = arch::restore(&vm, &self.state)?;
-        Ok(Vm { vcpu, _vm: vm, memory: self.memory, ram: self.ram })
+        let vcpu = arch::restore(&vm, &self.cpu)?;
+        Ok(Vm { vcpu, kvm: vm, memory: self.memory, ram: self.ram })
     }
 }
 

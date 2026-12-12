@@ -136,7 +136,7 @@ pub fn walk(word: impl Fn(u64) -> Option<u64>, rip: u64, rsp: u64, rbp: u64) -> 
     const FRAMES: usize = 16;
     let mut sample = vec![rip];
     // The kernel's image and its stack below it, a frame's two words within.
-    let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT - 2 * size_of::<u64>() as u64;
+    let kernel = KERNEL_VIRT..KERNEL_VIRT + BOOT_ADDR - 2 * size_of::<u64>() as u64;
     if rip >= KERNEL_VIRT {
         sample.push(if kernel.contains(&rsp) { word(rsp).unwrap_or(0) } else { 0 });
         let mut frame = rbp;
@@ -189,8 +189,8 @@ mod tests {
         let wild = [
             (u64::MAX, u64::MAX, u64::MAX),
             (k(0), k(0), k(0)),
-            (k(0x1000), 0, k(BOOT - 16)),
-            (k(0x1000), k(BOOT), u64::MAX - 7),
+            (k(0x1000), 0, k(BOOT_ADDR - 16)),
+            (k(0x1000), k(BOOT_ADDR), u64::MAX - 7),
             (0, u64::MAX, k(0x1000)),
         ];
         for (rip, rsp, rbp) in wild {

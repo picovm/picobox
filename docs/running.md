@@ -149,7 +149,7 @@ syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
-RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
+RAM and a vCPU in the original's state (`State::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
 `immediate_exit`, which completes the answered RECV's `out` first.
@@ -280,7 +280,7 @@ the guest never writes (`files.md`'s I1). Branching one reads the
 stream eagerly into a fresh VM's memory (`checkpoint::read`; mapping
 the file instead would split RAM's 2 MiB pages into 4 KiB ones on the
 guest's writes), a
-`kernook_vmm::Snapshot`, which resumes as a branch's copy does: host
+`kernook_vmm::State`, which resumes as a branch's copy does: host
 connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
