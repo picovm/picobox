@@ -52,11 +52,12 @@ replay` the trial's. A journal the harness ended (the run killed) looks
 like any other: its replay goes on past its last answer until the guest
 asks for one more, or, if it never does, until the benchmark harness's replay bound.
 
-Nothing else is compared. An answer goes to whichever call comes next,
-whatever its kind or request (an `R` holds the answer alone), and
-output is not compared, so a replay that diverged (another kernel, a
-changed image, a bug) but asks as often and exits as the run did passes,
-and one that fails says when it ran out, not where it went wrong
+Nothing else is compared. An answer goes to the next call only if that
+call is the one it names (its op and channel), and neither the request's
+arguments nor output is compared, so a replay that diverged (another
+kernel, a changed image, a bug) but makes the same calls on the same
+channels passes, and one that makes another call fails at the first,
+not necessarily where it went wrong
 (a known gap; an earlier change removed the hashes that
 compared it).
 
@@ -106,6 +107,26 @@ asks past the journal's end fails, and one that exits first is "no
 answer n"; one that diverged but asks as often reaches the position in
 another state, and the branch starts there unnoticed (a known gap; no
 state ids either).
+
+## Reading a journal
+
+`nook journal FILE` (`journal::show`) reads a journal without a VM:
+the header (image, command, directory, RAM, boot time, seed), the
+totals (answers, the bytes they brought, the span of their host times),
+then a line per thing a person recognizes, each at its position (the
+answers before it, what `--at` takes, so `nook branch FILE --at` that
+number starts just before it): stdin's inputs with their text (a live
+environment's commands), a stdin with none yet (where a stop or a wait
+came), stdin's end ("stdin closed"), a DIAL's result, and each run of
+reads on one dialed channel as one line (count, bytes, time). WAITs and
+other empty answers are left out. The bytes are the answers' data as
+the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
+and a datagram's 28-byte sender before its bytes does too. `-v` shows
+them apart: every answer on its own line (a peek is one, the read after
+it another), with its position, seconds since the first host time (`-`
+for none), its call, its result (a datagram's bytes alone) and its
+length (with the sender), and its first 32 bytes escaped; `--from N --to
+M` keeps positions N to M-1.
 
 ## Design notes
 

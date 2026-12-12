@@ -167,7 +167,8 @@ journal. A recorded environment can also be branched
 after it is gone, from its journal at any answer (`nook branch
 <journal> --at <n>`, `journals.md`): n counts answers, and a harness
 reads its position after a command from the journal's file
-(`journal::answers`).
+(`journal::answers`); `nook journal <journal>` lists each command and
+download with its position, to pick one.
 
 Costs (the benchmarks; the numbers are in the measurements, A
 start, a step, and a branch on Linux 7.0): the original's `fork` copies

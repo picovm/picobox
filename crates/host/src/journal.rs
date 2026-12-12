@@ -128,6 +128,87 @@ pub fn answers(mut records: &[u8]) -> usize {
     n
 }
 
+/// A journal as a person reads it (`nook journal`), with no VM: its
+/// header, its totals, then a line per thing to recognize, each at its
+/// position (the answers before it, as `--at` counts): stdin's inputs, a
+/// stdin with none yet (where a stop or a wait was), stdin's end, a DIAL's
+/// result, and each run of reads on one dialed channel as one line (its
+/// bytes counting peeks and a datagram's sender too); WAITs and other
+/// empty answers left out. `verbose`: every answer instead. Only positions in
+/// `from..to`.
+pub fn show(
+    journal: &[u8],
+    verbose: bool,
+    from: usize,
+    to: usize,
+) -> Result<String, Box<dyn Error>> {
+    let (header, mut records) = parse(journal)?;
+    let mut answers = Vec::new();
+    while let Ok(bytes) = field(&mut records) {
+        answers.push((read_head::<Answer>(bytes), &bytes[ANSWER_HEAD..]));
+    }
+    let times: Vec<u64> = answers.iter().map(|(a, _)| a.time).filter(|&t| t > 0).collect();
+    let first = times.first().copied().unwrap_or(0);
+    let secs = |t: u64| (t.saturating_sub(first)) as f64 / 1e9;
+    let run = &header.run;
+    let mut out = format!(
+        "image   {}\ncommand {:?}\ndir     {}\nmemory  {} MiB\nboot    {} s since 1970\nseed    {}\n",
+        header.image,
+        run.cmd,
+        run.cwd,
+        run.memory >> 20,
+        run.time / 1_000_000_000,
+        run.seed
+    );
+    let bytes: usize = answers.iter().map(|(_, data)| data.len()).sum();
+    let span = secs(times.last().copied().unwrap_or(0));
+    out += &format!("answers {}, {bytes} bytes in, over {span:.3} s\n", answers.len());
+    // A run of reads: its position, channel, count, bytes, and first and last time.
+    let mut reads: Option<(usize, u32, usize, usize, u64, u64)> = None;
+    let flush = |reads: &mut Option<_>, out: &mut String| {
+        if let Some((at, channel, n, bytes, t0, t1)) = reads.take() {
+            let span = secs(t1) - secs(t0);
+            *out += &format!("{at:>8}  RECV on {channel}: {n} reads, {bytes} bytes, {span:.3} s\n");
+        }
+    };
+    for (at, (answer, data)) in answers.iter().enumerate().filter(|(at, _)| (from..to).contains(at))
+    {
+        let Answer { op, channel, result, time } = *answer;
+        if verbose {
+            let t = if time > 0 { format!("{:.3}", secs(time)) } else { "-".into() };
+            let call = call(op, channel);
+            let head = data[..data.len().min(32)].escape_ascii();
+            out += &format!("{at:>8} {t:>10} {call:<14} {result:>8} {:>6} {head}\n", data.len());
+            continue;
+        }
+        let line = match (op, channel) {
+            (RECV, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
+            (RECV, STDIN) if result == -libc::EAGAIN as i64 => {
+                "stdin none yet (a stop, or a wait)".into()
+            }
+            (RECV, STDIN) if result == 0 => "stdin closed".into(),
+            (DIAL, _) => format!("DIAL on {channel}: {result}"),
+            (RECV, _) if result > 0 => {
+                match &mut reads {
+                    Some((_, c, n, b, _, t1)) if *c == channel => {
+                        (*n, *b, *t1) = (*n + 1, *b + data.len(), time)
+                    }
+                    _ => {
+                        flush(&mut reads, &mut out);
+                        reads = Some((at, channel, 1, data.len(), time, time));
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        flush(&mut reads, &mut out);
+        out += &format!("{at:>8}  {line}\n");
+    }
+    flush(&mut reads, &mut out);
+    Ok(out)
+}
+
 /// The next `n` bytes of `records`.
 fn take<'a>(records: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if records.len() < n {
@@ -387,6 +468,50 @@ mod tests {
         let err = replay.call(&mut Net::default(), &request(WAIT, 5), &mut [0; 64]).unwrap_err();
         let want = "position 1: the run asked WAIT on 5, the recording answered RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
+    }
+
+    /// What `nook journal` shows of a journal: the header, the totals,
+    /// and its lines (WAITs left out, two reads on one channel one line);
+    /// with -v, each answer, here from position 2 to 4.
+    #[test]
+    fn a_journal_shows() {
+        let answer = |op, channel, result: i64, time, data: &[u8]| {
+            let mut answer = vec![0; ANSWER_HEAD];
+            write_head(&mut answer, Answer { op, channel, result, time });
+            answer.extend(data);
+            [&(answer.len() as u32).to_le_bytes()[..], &answer].concat()
+        };
+        let s = 1_000_000_000;
+        let journal = [
+            header_record(&header()),
+            answer(RECV, STDIN, 3, s, b"ls\n"),
+            answer(DIAL, 4, 0, 0, b""),
+            answer(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
+            answer(RECV, 4, 5, 2 * s, b"hello"),
+            answer(RECV, 4, 2, 3 * s, b"!!"),
+            answer(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
+            answer(RECV, STDIN, 0, 0, b""),
+        ]
+        .concat();
+        let shown = "image   ab
+command [\"sh\"]
+dir     /
+memory  1024 MiB
+boot    0 s since 1970
+seed    3
+answers 7, 14 bytes in, over 2.000 s
+       0  stdin \"ls\\n\"
+       1  DIAL on 4: 0
+       3  RECV on 4: 2 reads, 7 bytes, 1.000 s
+       5  stdin none yet (a stop, or a wait)
+       6  stdin closed
+";
+        assert_eq!(show(&journal, false, 0, usize::MAX).unwrap(), shown);
+        let head = shown.lines().take(7).map(|l| format!("{l}\n")).collect::<String>();
+        let every = "       2      1.000 WAIT on 0             0      4 \\x01\\x00\\x00\\x00
+       3      1.000 RECV on 4             5      5 hello
+";
+        assert_eq!(show(&journal, true, 2, 4).unwrap(), head + every);
     }
 
     #[test]

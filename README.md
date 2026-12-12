@@ -162,7 +162,8 @@ numbers, in the measurements.
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to branch on another machine; the environment goes on. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
-| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it asks for as many inputs and exits as recorded (not its output). |
+| `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each answered from the journal (not its output). |
+| `nook journal [-v] [--from <n>] [--to <n>] <file>` | Read a journal without running it: what ran, then its inputs (commands, downloads) at their positions; `-v`, every answer. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
@@ -170,7 +171,8 @@ numbers, in the measurements.
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
-the run, 137: `docs/memory.md`), `--entrypoint <cmd>`, `--record <file>`,
+the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
+without: `docs/time.md`), `--entrypoint <cmd>`, `--record <file>`,
 `--profile <file>` (where the kernel's instructions go:
 the measurements), `--rm`
 (accepted; an environment leaves nothing behind).
