@@ -20,7 +20,9 @@ reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are one per layer blob, and once a layer is converted its
 blob is removed (`store::layers`; 2026-11-13: the
-blobs were 74 GB on this host, beside 156 GB of our layers), so our layer is its only copy (a conversion at once of the same layer
+blobs were 74 GB on this host, beside 156 GB of our layers; removing
+the 668 already converted took `oci/blobs` to 3.9 GB, 445 left, mostly
+manifests and configs, and the host's free disk from 102 to 172 GB), so our layer is its only copy (a conversion at once of the same layer
 that finds its blob gone maps the one that finished first); a
 layer counts as here, for a pull or a load, if either is (`store::here`):
 a pull fetches only what neither has, and a load skips a blob already

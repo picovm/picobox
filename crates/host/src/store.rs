@@ -130,10 +130,13 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
 fn named(data: &Path, hex: &str) -> Result<Option<Vec<String>>, Box<dyn Error>> {
     let Some(bytes) = if_there(fs::read(blob(data, hex)))? else { return Ok(None) };
     let manifest: Value = serde_json::from_slice(&bytes)?;
+    Ok(Some(hexes(&manifest)?.into_iter().map(str::to_owned).collect()))
+}
+
+/// The blobs (hex) `manifest` names, its layers and config.
+fn hexes(manifest: &Value) -> Result<Vec<&str>, Box<dyn Error>> {
     let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let descriptors = layers.iter().chain([&manifest["config"]]);
-    let digests = descriptors.map(|d| Ok(sha256_hex(digest(d)?)?.to_owned()));
-    Ok(Some(digests.collect::<Result<_, Box<dyn Error>>>()?))
+    layers.iter().chain([&manifest["config"]]).map(|d| sha256_hex(digest(d)?)).collect()
 }
 
 /// A descriptor's digest, checked: a manifest is the registry's, or a
@@ -308,9 +311,9 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     let missing = missing(data, &manifest)?;
     thread::scope(|s| {
         let fetches: Vec<_> = (missing.into_iter())
-            .map(|(digest, path)| {
+            .map(|hex| {
                 let registry = &registry;
-                s.spawn(move || fetch_blob(registry, digest, &path).map_err(|e| e.to_string()))
+                s.spawn(move || fetch_blob(registry, data, hex).map_err(|e| e.to_string()))
             })
             .collect();
         fetches.into_iter().try_for_each(|f| f.join().unwrap())
@@ -320,28 +323,17 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     Ok(hex)
 }
 
-/// The config and layers `manifest` names that aren't here (`here`), each
-/// a digest and where its blob goes.
-fn missing<'a>(
-    data: &Path,
-    manifest: &'a Value,
-) -> Result<Vec<(&'a str, PathBuf)>, Box<dyn Error>> {
-    let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut missing = Vec::new();
-    for descriptor in layers.iter().chain([&manifest["config"]]) {
-        let digest = digest(descriptor)?;
-        let hex = sha256_hex(digest)?;
-        if !here(data, hex) {
-            missing.push((digest, blob(data, hex)));
-        }
-    }
-    Ok(missing)
+/// The blobs (hex) `manifest` names that aren't here (`here`): a pull's.
+fn missing<'a>(data: &Path, manifest: &'a Value) -> Result<Vec<&'a str>, Box<dyn Error>> {
+    Ok(hexes(manifest)?.into_iter().filter(|hex| !here(data, hex)).collect())
 }
 
-/// Blob `digest` into `path`, if it is what the digest says.
-fn fetch_blob(registry: &Registry, digest: &str, path: &Path) -> Result<(), Box<dyn Error>> {
+/// The blob of sha256 `wanted` (hex) into the store, if it is what its
+/// digest says.
+fn fetch_blob(registry: &Registry, data: &Path, wanted: &str) -> Result<(), Box<dyn Error>> {
+    let digest = format!("sha256:{wanted}");
     let mut body = registry.get(&format!("blobs/{digest}"), "*/*")?.into_body().into_reader();
-    write_aside(path, |f| {
+    write_aside(&blob(data, wanted), |f| {
         let mut hash = Context::new(&SHA256);
         let mut buf = vec![0; 1 << 16];
         loop {
@@ -352,7 +344,7 @@ fn fetch_blob(registry: &Registry, digest: &str, path: &Path) -> Result<(), Box<
             hash.update(&buf[..n]);
             f.write_all(&buf[..n])?;
         }
-        if hex(hash.finish()) != sha256_hex(digest)? {
+        if hex(hash.finish()) != wanted {
             return Err(format!("{digest}: the registry served other bytes").into());
         }
         Ok(())
@@ -542,14 +534,14 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
         let hex = sha256_hex(digest(descriptor)?)?;
         let path = converted(data, hex);
         if !path.exists() {
-            // The blob first: one converted at once removes it after its rename.
+            // A conversion at once removes the blob after its rename: so the
+            // blob is asked after first, and a failure checked against it.
             if !blob(data, hex).exists() && !path.exists() {
                 let error = format!("layer {hex} gone: pull the image again (or load its build)");
                 return Err(error.into());
             }
             eprintln!("nook: converting a layer to our format (once per layer)");
             let written = write_aside(&path, |f| import::layer(data, descriptor, f));
-            // A conversion at once may have won, and removed the blob.
             if !path.exists() {
                 written?;
             }
@@ -718,6 +710,13 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// A manifest of `layers` and `config` (each a blob's hex).
+    fn manifest(layers: &[&str], config: &str) -> Value {
+        let layers: Vec<Value> =
+            layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
+        json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
+    }
+
     /// A layer converted is here though its blob is gone: a pinned pull of
     /// an image whose layers are all ours stays offline (this digest isn't on
     /// Docker Hub), and one sharing a layer with it fetches only the layer
@@ -733,18 +732,12 @@ mod tests {
         for hex in [&shared, &own] {
             fs::write(converted(&data, hex), b"").unwrap();
         }
-        let manifest = |layers: &[&str]| {
-            let layers: Vec<Value> =
-                layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
-            json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
-        };
-        let first = serde_json::to_vec(&manifest(&[&shared, &own])).unwrap();
+        let first = serde_json::to_vec(&manifest(&[&shared, &own], &config)).unwrap();
         let hex = sha256(&first);
         fs::write(blob(&data, &hex), &first).unwrap();
         assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
-        let second = manifest(&[&shared, &other]);
-        let missing: Vec<&str> = missing(&data, &second).unwrap().iter().map(|m| m.0).collect();
-        assert_eq!(missing, [format!("sha256:{other}")]);
+        let second = manifest(&[&shared, &other], &config);
+        assert_eq!(missing(&data, &second).unwrap(), [&other]);
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -764,11 +757,7 @@ mod tests {
         };
         let (shared, own, config) = (store(b"shared"), store(b"own"), store(b"config"));
         let manifest = |layers: &[&str]| {
-            let layers: Vec<Value> =
-                layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
-            let config = json!({ "digest": format!("sha256:{config}") });
-            let hex =
-                store(&serde_json::to_vec(&json!({"layers": layers, "config": config})).unwrap());
+            let hex = store(&serde_json::to_vec(&manifest(layers, &config)).unwrap());
             pull(&data, &format!("busybox@sha256:{hex}")).unwrap(); // here: names it
             hex
         };
