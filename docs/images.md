@@ -44,7 +44,8 @@ bump means pulling, or for an image built here loading, every image
 again (2026-11-17: keep the blob only when a layer can't be
 converted, and a format change means re-pulling); a built layer is
 rebuilt by replaying its step's journal (`pbox build`'s cache, whose
-entry finds its layer gone; a COPY's is made again from the context), and
+entry finds its layer gone; a COPY's is made again from the context, a
+COPY --from's from its source image), and
 a `pbox image` of an environment is gone; a layer whose blob a
 store still holds from before (25.4 GB of the user's on 2026-11-17)
 converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
@@ -261,7 +262,10 @@ file: a known gap).
 
 An image built from a Dockerfile (`pbox build`, `running.md`) is made of
 the same parts: each RUN's layer as `pbox image`'s, each COPY's a tar
-of the context's files the host writes (`oci::host_files`), both stored
+of the context's files the host writes (`oci::host_files`), or with
+`--from` of an image's (an earlier stage's or another's), read from its
+blocks and metadata, each inode as `pbox image` copies a moved one
+(`oci::image_files`), all stored
 by `oci::store_tar` and added by `oci::Manifest`, the config's changes
 with them. Its records and step cache are under `builds/` (`store.rs`'s
 layout).

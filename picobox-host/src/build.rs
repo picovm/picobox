@@ -4,7 +4,9 @@
 //! environment of the image so far, its changes then a layer (`Env::changed`,
 //! an earlier change's), its journal kept as the build's record, from which `replay`
 //! makes the layer again, and cached as docker's are; a COPY's layer made
-//! on the host from the context. `docs/running.md` has what is supported:
+//! on the host from the context, or with `--from` from an earlier stage's
+//! image or another image (each FROM starts a stage, the last one
+//! the image). `docs/running.md` has what is supported:
 //! the instructions and forms the benchmarks' Dockerfiles use, the rest
 //! refused with a message.
 
@@ -20,8 +22,8 @@ use picobox_image::{S_IFDIR, S_IFMT};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -40,12 +42,14 @@ pub struct Ask<'a> {
 
 /// Build the image `ask` describes. Its record, kept in `builds/<manifest
 /// hex>/` of the data directory (a build that fails keeps it in
-/// `builds/failed/<build>/`, a failed RUN's journal among it): `from`,
-/// the FROM's reference and the digest it resolved to; for each RUN its
-/// journal, `<line>.journal`, and the image it ran on, `<line>.manifest`
-/// and `<line>.config` (unnamed, so `pbox gc` may sweep it from the
-/// store); and `runs`, a line a RUN, for `replay`. Returns the image's
-/// manifest digest (hex).
+/// `builds/failed/<build>/`, a failed RUN's journal among it): `from`, a
+/// line for each image a FROM or COPY --from names, its line, reference
+/// and the digest it resolved to; for each RUN its journal,
+/// `<line>.journal`, and the image it ran on, `<line>.manifest` and
+/// `<line>.config` (unnamed, so `pbox gc` may sweep it from the store);
+/// for each COPY --from its source image so, and `<line>.copy`, what it
+/// copied where; and `runs`, a line a RUN or COPY --from, for `replay`.
+/// Returns the image's manifest digest (hex).
 pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     let tag = ask.tag.map(oci::qualified).transpose()?;
     let dockerfile = ask.dockerfile;
@@ -62,10 +66,12 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     }
     let record = store::aside(&data.join("builds/build"));
     fs::create_dir_all(&record)?;
-    // The image so far, named as each step makes it (`Building::push`), so
-    // that no `pbox gc` at once takes it; forgotten as the build ends.
+    // Each stage's image so far, named as each step makes it
+    // (`Building::push`), so that no `pbox gc` at once takes it; forgotten
+    // as the build ends.
     let build = record.file_name().unwrap().to_string_lossy().into_owned();
-    let name = oci::qualified(&format!("localhost/pbox-build/{build}"))?;
+    let name = format!("localhost/pbox-build/{build}");
+    let stages = all.iter().filter(|i| i.keyword == "FROM").count();
     let built = (|| -> Result<String, Box<dyn Error>> {
         let mut all = all.iter().inspect(|i| {
             let first = i.args.lines().next().unwrap_or_default();
@@ -73,27 +79,28 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         });
         let at =
             |i: &Instruction, e: Box<dyn Error>| format!("line {}: {}: {e}", i.line, i.keyword);
-        let mut args = HashMap::new();
-        let from = loop {
+        let mut globals = HashMap::new();
+        let first = loop {
             let i = all.next().ok_or("no FROM")?;
             match i.keyword.as_str() {
                 "ARG" => {
-                    let words = words(&i.args, &args)?;
-                    declare(&mut args, &given, &words)
+                    let words = words(&i.args, &globals)?;
+                    declare(&mut globals, &given, &HashMap::new(), &words)
                 }
                 "FROM" => break i,
                 _ => return Err(at(i, "before FROM".into()).into()),
             }
         };
-        let image = self::from(data, &words(&from.args, &args)?, &record);
-        let image = image.map_err(|e| at(from, e))?;
         let context = fs::canonicalize(ask.context)?;
         let mut b = Building {
             data,
             context,
-            image,
+            image: scratch(),
+            stage: None,
+            stages: Vec::new(),
             given,
-            args,
+            globals,
+            args: HashMap::new(),
             workdirs: Vec::new(),
             record: &record,
             runs: Vec::new(),
@@ -101,8 +108,13 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             memory: ask.memory,
             name: name.clone(),
         };
+        b.from(first.line, &first.args).map_err(|e| at(first, e))?;
         for i in all {
-            b.step(i).map_err(|e| at(i, e))?;
+            let done = match i.keyword.as_str() {
+                "FROM" => b.end().and_then(|()| b.from(i.line, &i.args)),
+                _ => b.step(i),
+            };
+            done.map_err(|e| at(i, e))?;
         }
         let hex = b.image.store(data)?;
         if let Some(tag) = &tag {
@@ -111,7 +123,9 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         fs::write(record.join("runs"), b.runs.concat())?;
         Ok(hex)
     })();
-    let _ = oci::forget(data, &name); // the image tagged, or not wanted
+    for n in 0..stages {
+        let _ = oci::forget(data, &format!("{name}-{n}")); // the image tagged, or not wanted
+    }
     let hex = built.inspect_err(|_| {
         // Kept, a failed RUN's journal among it: its replay is the failure.
         let failed = data.join("builds/failed").join(&build);
@@ -130,27 +144,88 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
     Ok(hex)
 }
 
-/// FROM `words`: the image, from the store (pulled if missing), its
-/// reference and digest in the record's `from`.
-fn from(data: &Path, words: &[String], record: &Path) -> Result<Manifest, Box<dyn Error>> {
-    let [reference] = words else {
-        let why = "multi-stage builds are not supported, nor FROM's flags";
-        return Err(format!("{}: {why}", words.join(" ")).into());
-    };
-    let (hex, _) = store::image(data, reference)?;
-    eprintln!("pbox build: FROM {reference}: sha256:{hex}");
-    fs::write(record.join("from"), format!("{reference} sha256:{hex}\n"))?;
-    Manifest::read(data, &hex)
+/// `FROM scratch`'s image: no layers, an empty config.
+fn scratch() -> Manifest {
+    let media = "application/vnd.oci.image.config.v1+json";
+    let manifest = json!({ "schemaVersion": 2, "config": { "mediaType": media }, "layers": [] });
+    let rootfs = json!({ "type": "layers", "diff_ids": [] });
+    let config = json!({ "architecture": "amd64", "os": "linux", "config": {}, "rootfs": rootfs });
+    Manifest { manifest, config }
 }
 
 /// ARG's `words` into `args`: each `K` or `K=default`, its value
-/// `--build-arg`'s (`given`), else its default, else empty.
-fn declare(args: &mut HashMap<String, String>, given: &HashMap<String, String>, words: &[String]) {
+/// `--build-arg`'s (`given`), else its default, else for `K` alone the
+/// global ARG's (`globals`, those before the first FROM), else empty.
+fn declare(
+    args: &mut HashMap<String, String>,
+    given: &HashMap<String, String>,
+    globals: &HashMap<String, String>,
+    words: &[String],
+) {
     for arg in words {
-        let (name, default) = arg.split_once('=').unwrap_or((arg, ""));
-        let value = given.get(name).map_or(default, String::as_str);
+        let (name, default) = match arg.split_once('=') {
+            Some((name, default)) => (name, Some(default)),
+            None => (arg.as_str(), globals.get(arg).map(String::as_str)),
+        };
+        let value = given.get(name).map(String::as_str).or(default).unwrap_or_default();
         args.insert(name.into(), value.into());
     }
+}
+
+/// Our layer's paths over every image (`import::ours`): a stage's
+/// metadata has them over the image's own, where docker's image has its
+/// own, so a COPY --from through them is refused.
+const OURS: [&str; 6] = ["dev", "proc", "sys", "etc/hosts", "etc/resolv.conf", "pbox-init"];
+
+/// Whether layer path `path` is one of `OURS`, under one, or above one.
+fn through_ours(path: &str) -> bool {
+    let under = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
+    path.is_empty() || OURS.iter().any(|ours| under(path, ours) || under(ours, path))
+}
+
+/// A layer, the tar of what `write` appends, stored (`oci::store_tar`).
+fn store_layer(
+    data: &Path,
+    write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
+) -> Result<(String, u64), Box<dyn Error>> {
+    oci::store_tar(data, |out| {
+        let mut tar = tar::Builder::new(out);
+        write(&mut tar)?;
+        Ok(tar.finish()?)
+    })
+}
+
+/// A COPY --from's files into `tar`: each of `copies`, a path in
+/// `image` (its files as `store::layers` maps them) and its target
+/// (`oci::image_files`).
+fn copy_files(
+    image: &[crate::Layer],
+    copies: &[(String, String)],
+    tar: &mut tar::Builder<impl Write>,
+) -> Result<(), Box<dyn Error>> {
+    for (path, target) in copies {
+        oci::image_files(image, path, target, tar)?;
+    }
+    Ok(())
+}
+
+/// A context COPY's files, each host path to its target, into `tar`
+/// (`oci::host_files`, with `mtime`).
+fn context_files(
+    files: &[(PathBuf, String)],
+    mtime: Option<i64>,
+    tar: &mut tar::Builder<impl Write>,
+) -> Result<(), Box<dyn Error>> {
+    for (real, target) in files {
+        oci::host_files(real, target, mtime, tar)?;
+    }
+    Ok(())
+}
+
+/// A stage ended: its name (`AS`, lowercased) and its image's manifest hex.
+struct Stage {
+    name: Option<String>,
+    hex: String,
 }
 
 /// What a RUN made: the journal index after its command, and its layer
@@ -162,38 +237,104 @@ struct Building<'a> {
     data: &'a Path,
     /// The context, its symlinks resolved.
     context: PathBuf,
-    /// The image so far.
+    /// The stage's image so far.
     image: Manifest,
+    /// The stage's name (`AS`, lowercased).
+    stage: Option<String>,
+    /// The stages ended, numbered from 0.
+    stages: Vec<Stage>,
     /// `--build-arg`s.
     given: HashMap<String, String>,
-    /// The ARGs declared so far, with their values: one scope, before FROM
-    /// and after.
+    /// The ARGs declared before the first FROM, with their values: FROM's
+    /// alone, and a stage's once it declares them.
+    globals: HashMap<String, String>,
+    /// The ARGs the stage declared so far, with their values.
     args: HashMap<String, String>,
-    /// The WORKDIRs given (layer paths), directories though no RUN made them.
+    /// The stage's WORKDIRs (layer paths), directories though no RUN made them.
     workdirs: Vec<String>,
     /// Where the RUNs' journals go until the image is made.
     record: &'a Path,
-    /// The record's `runs`, a line a RUN: the journal index after its
-    /// command, its layer's hex, and its journal's name.
+    /// The record's `runs`, a line a RUN (the journal index after its
+    /// command, its layer's hex, and its journal's name) or COPY --from
+    /// (`copy`, its layer's hex, and its line).
     runs: Vec<String>,
     /// `--no-cache`: every step is made again (and cached for the next build).
     no_cache: bool,
     /// `-m`: each RUN's RAM.
     memory: Option<u64>,
-    /// The image so far's name until the build ends (`push`).
+    /// `localhost/pbox-build/<build>`, whose `-<n>` names stage `n`'s
+    /// image so far until the build ends (`stage_name`).
     name: String,
 }
 
 impl Building<'_> {
+    /// FROM `args`, a stage begun: its base an earlier stage's image (by
+    /// name), none (`scratch`), or an image from the store, pulled if
+    /// missing (`resolved`). Its words see the global ARGs alone.
+    fn from(&mut self, line: usize, args: &str) -> Result<(), Box<dyn Error>> {
+        let words = words(args, &self.globals)?;
+        let (reference, stage) = match &words[..] {
+            [reference] => (reference, None),
+            [reference, as_, name] if as_.eq_ignore_ascii_case("as") => {
+                (reference, Some(name.to_lowercase()))
+            }
+            _ => return Err(format!("{}: FROM's flags are not supported", words.join(" ")).into()),
+        };
+        if stage.is_some() && self.stages.iter().any(|s| s.name == stage) {
+            return Err(format!("{}: a duplicate stage name", words[2]).into());
+        }
+        let earlier = self.stages.iter().find(|s| s.name == Some(reference.to_lowercase()));
+        self.image = match earlier {
+            Some(earlier) => Manifest::read(self.data, &earlier.hex)?,
+            None if reference == "scratch" => scratch(),
+            None => {
+                let image = Manifest::read(self.data, &self.resolved(line, reference)?)?;
+                let onbuild = image.config["config"]["OnBuild"].as_array();
+                if onbuild.is_some_and(|triggers| !triggers.is_empty()) {
+                    return Err(format!("{reference}: ONBUILD triggers are not supported").into());
+                }
+                image
+            }
+        };
+        self.stage = stage;
+        self.args.clear();
+        self.workdirs.clear();
+        Ok(())
+    }
+
+    /// The stage ended at the next FROM: its image stored, converted and
+    /// named, for a later FROM or COPY --from.
+    fn end(&mut self) -> Result<(), Box<dyn Error>> {
+        let hex = self.image.store(self.data)?;
+        oci::name_stored(self.data, &self.stage_name()?, &hex)?;
+        self.stages.push(Stage { name: self.stage.take(), hex });
+        Ok(())
+    }
+
+    /// The name of this stage's image so far, `<name>-<n>`.
+    fn stage_name(&self) -> Result<String, Box<dyn Error>> {
+        oci::qualified(&format!("{}-{}", self.name, self.stages.len()))
+    }
+
+    /// The image `reference` names, from the store (pulled if missing):
+    /// its manifest hex, in the record's `from` with `line`.
+    fn resolved(&self, line: usize, reference: &str) -> Result<String, Box<dyn Error>> {
+        let (hex, _) = store::image(self.data, reference)?;
+        eprintln!("pbox build: {reference}: sha256:{hex}");
+        let mut from =
+            fs::OpenOptions::new().create(true).append(true).open(self.record.join("from"))?;
+        from.write_all(format!("{line} {reference} sha256:{hex}\n").as_bytes())?;
+        Ok(hex)
+    }
+
     fn step(&mut self, i: &Instruction) -> Result<(), Box<dyn Error>> {
         let args = i.args.as_str();
         let vars = self.vars();
         let config = &mut self.image.config["config"];
         match i.keyword.as_str() {
-            "FROM" => return Err("a second FROM: multi-stage builds are not supported".into()),
-            "ARG" => declare(&mut self.args, &self.given, &words(args, &vars)?),
+            "ARG" => declare(&mut self.args, &self.given, &self.globals, &words(args, &vars)?),
             "RUN" => return self.run(i.line, args, vars),
-            "COPY" => return self.copy(&words(args, &vars)?),
+            "COPY" => return self.copy(i.line, &words(args, &vars)?),
             "ENV" => {
                 for word in words(args, &vars)? {
                     let (key, value) = word.split_once('=').ok_or(format!("{word}: not K=V"))?;
@@ -241,12 +382,12 @@ impl Building<'_> {
     }
 
     /// The image with `layer` more (converted as `oci::store_tar` stored
-    /// it), its manifest and config stored and named
-    /// `localhost/pbox-build/<build>`, so that a `pbox gc` at once keeps them.
+    /// it), its manifest and config stored and named as the stage's
+    /// (`stage_name`), so that a `pbox gc` at once keeps them.
     fn push(&mut self, layer: (String, u64)) -> Result<(), Box<dyn Error>> {
         self.image.push(layer)?;
         let hex = self.image.put(self.data)?;
-        oci::name_stored(self.data, &self.name, &hex)
+        oci::name_stored(self.data, &self.stage_name()?, &hex)
     }
 
     /// RUN: `args` run in a new environment of the image so far, with
@@ -354,55 +495,157 @@ impl Building<'_> {
         Ok((at, env.changes_then_stop(&hex)?))
     }
 
-    /// COPY `<src> <dest>`, from the context into a layer the host makes
-    /// (`oci::host_files`). A directory's contents go into `dest`; a file
-    /// goes to `dest`, or into it if it ends in `/` or `.`, or is a WORKDIR
-    /// or a directory of the image. A relative `dest` is from WORKDIR.
-    fn copy(&mut self, words: &[String]) -> Result<(), Box<dyn Error>> {
-        if words.iter().any(|w| w.starts_with("--")) {
-            return Err("COPY's flags (--from: multi-stage builds) are not supported".into());
-        }
-        let [src, dest] = words else {
-            return Err("more than one source is not supported".into());
+    /// COPY `[--from=<source>] <src>... <dest>`, into a layer the host
+    /// makes: from the context, or from `<source>`'s image (`copy_from`).
+    /// More than one `<src>` needs a `<dest>` ending in `/`, as docker's.
+    fn copy(&mut self, line: usize, words: &[String]) -> Result<(), Box<dyn Error>> {
+        let (from, words) = match words.split_first() {
+            Some((flag, rest)) if flag.starts_with("--from=") => {
+                (Some(&flag["--from=".len()..]), rest)
+            }
+            _ => (None, words),
         };
-        let path = self.context.join(src.trim_start_matches('/'));
-        let real = fs::canonicalize(&path).map_err(|e| format!("{src}: {e}"))?;
-        if !real.starts_with(&self.context) {
-            return Err(format!("{src}: outside the context").into());
+        if words.iter().any(|w| w.starts_with("--")) {
+            return Err(
+                "COPY's flags but --from (--chown, --chmod, --link, ...) are not supported".into(),
+            );
         }
+        let Some((dest, sources)) = words.split_last() else { return Err("no destination".into()) };
+        if sources.is_empty() {
+            return Err("no source".into());
+        }
+        if sources.len() > 1 && !dest.ends_with('/') {
+            return Err("more than one source needs a destination ending in /".into());
+        }
+        if sources.iter().any(|s| s.contains(['*', '?', '['])) {
+            return Err("wildcards in a source are not supported".into());
+        }
+        match from {
+            Some(from) => self.copy_from(line, from, sources, dest),
+            None => self.copy_context(sources, dest),
+        }
+    }
+
+    /// Where COPY puts a source named `name` (a directory if `dir`) given
+    /// `dest`: a directory's contents go into `dest`; a file goes to
+    /// `dest`, or into it if it ends in `/` or `.`, or is a WORKDIR or a
+    /// directory of the image. A relative `dest` is from WORKDIR.
+    fn target(&mut self, dest: &str, name: &str, dir: bool) -> Result<String, Box<dyn Error>> {
         let at = layer_path(&self.image.config["config"], dest);
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
-        let is_file = !real.is_dir();
-        let into = is_file && (named_dir || self.is_dir(&at)?);
-        // A symlink copied by its own name, not its target's.
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let target = if into { join(&at, &name) } else { at };
+        let into = !dir && (named_dir || self.is_dir(&at)?);
+        Ok(if into { join(&at, name) } else { at })
+    }
+
+    /// COPY's `sources` from the context to `dest` (`oci::host_files`).
+    fn copy_context(&mut self, sources: &[String], dest: &str) -> Result<(), Box<dyn Error>> {
+        let mut files = Vec::new();
+        for src in sources {
+            let path = self.context.join(src.trim_start_matches('/'));
+            let real = fs::canonicalize(&path).map_err(|e| format!("{src}: {e}"))?;
+            if !real.starts_with(&self.context) {
+                return Err(format!("{src}: outside the context").into());
+            }
+            // A symlink copied by its own name, not its target's.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let target = self.target(dest, &name, real.is_dir())?;
+            files.push((real, target));
+        }
         // Cached as BuildKit caches it: by the image so far and the files'
         // names, modes and contents (their tar with every time 0), not their
         // times, so a new checkout of the same files is a hit, its layer
         // the earlier build's, with the times its files had then.
         let mut content = tar::Builder::new(oci::Hashing::new());
-        oci::host_files(&real, &target, Some(0), &mut content)?;
+        context_files(&files, Some(0), &mut content)?;
         let content = content.into_inner()?.hex();
-        let key = oci::sha256(format!("{}\n{target}\n{content}", self.image.hex()?).as_bytes());
-        let cached = self.data.join("builds/cache").join(&key);
+        let targets: Vec<&str> = files.iter().map(|(_, target)| target.as_str()).collect();
+        let key = format!("{}\n{}\n{content}", self.image.hex()?, targets.join("\n"));
+        let key = oci::sha256(key.as_bytes());
+        let layer = self.layer_cached(&key, |tar| context_files(&files, None, tar))?;
+        self.push(layer)
+    }
+
+    /// COPY --from=`from`'s `sources` to `dest`: from an earlier stage's
+    /// image (by name or number), or else the image `from` names
+    /// (`resolved`). Each source a path from the image's root, its
+    /// files, owners and times as they are there (`copied`). Cached by
+    /// the image so far, the source image's manifest digest, and what goes
+    /// where. Its source image goes in the record as a RUN's does, with
+    /// `<line>.copy`, what it copied where, for `replay_copy`.
+    fn copy_from(
+        &mut self,
+        line: usize,
+        from: &str,
+        sources: &[String],
+        dest: &str,
+    ) -> Result<(), Box<dyn Error>> {
+        if sources.iter().any(|src| src.split('/').any(|part| part == "..")) {
+            return Err("a source with `..` is not supported".into());
+        }
+        let paths: Vec<String> = sources.iter().map(|src| layer_path(&Value::Null, src)).collect();
+        if let Some(path) = paths.iter().find(|path| through_ours(path)) {
+            return Err(format!("/{path}: through pbox's own files, not supported").into());
+        }
+        let hex = match from.parse::<usize>() {
+            Ok(n) => {
+                let stage =
+                    self.stages.get(n).ok_or(format!("--from={n}: not an earlier stage"))?;
+                stage.hex.clone()
+            }
+            Err(_) => {
+                let named = self.stages.iter().find(|s| s.name == Some(from.to_lowercase()));
+                match named {
+                    Some(stage) => stage.hex.clone(),
+                    None => self.resolved(line, from)?,
+                }
+            }
+        };
+        let image = store::layers(self.data, &hex)?;
+        let meta = Meta::new(image.last().unwrap());
+        let mut copies = Vec::new();
+        for path in paths {
+            let ino = meta.walk(ROOT, path.as_bytes()).ok_or(format!("/{path}: not found"))?;
+            let dir = meta.mode(ino) & S_IFMT == S_IFDIR;
+            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+            let target = self.target(dest, &name, dir)?;
+            copies.push((path, target));
+        }
+        let beside = |extension: &str| self.record.join(format!("{line}.{extension}"));
+        let manifest = fs::read(oci::blob(self.data, &hex))?;
+        let parsed: Value = serde_json::from_slice(&manifest)?;
+        let config = oci::sha256_hex(oci::digest(&parsed["config"])?)?;
+        fs::copy(oci::blob(self.data, config), beside("config"))?;
+        fs::write(beside("manifest"), &manifest)?;
+        fs::write(beside("copy"), serde_json::to_vec(&copies)?)?;
+        let key = format!("{}\nfrom {hex}\n{copies:?}", self.image.hex()?);
+        let key = oci::sha256(key.as_bytes());
+        let layer = self.layer_cached(&key, |tar| copy_files(&image, &copies, tar))?;
+        self.runs.push(format!("copy {} {line}\n", layer.0));
+        self.push(layer)
+    }
+
+    /// The COPY layer cached at `key`, or else the tar of what `write`
+    /// appends stored and cached there: its `entry` the layer's hex and
+    /// size; one whose layer has left the store is made again.
+    fn layer_cached(
+        &mut self,
+        key: &str,
+        write: impl FnOnce(&mut tar::Builder<&mut BufWriter<File>>) -> Result<(), Box<dyn Error>>,
+    ) -> Result<(String, u64), Box<dyn Error>> {
+        let cached = self.data.join("builds/cache").join(key);
         let entry = self.entry(&cached);
         let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
         if let Some((hex, size)) = hit.filter(|(hex, _)| oci::here(self.data, hex)) {
             eprintln!("pbox build: cached, sha256:{hex}");
-            return self.push((hex.to_owned(), size.parse()?));
+            return Ok((hex.to_owned(), size.parse()?));
         }
-        let layer = oci::store_tar(self.data, |out| {
-            let mut tar = tar::Builder::new(out);
-            oci::host_files(&real, &target, None, &mut tar)?;
-            Ok(tar.finish()?)
-        })?;
+        let layer = store_layer(self.data, write)?;
         if entry.is_some() {
             let _ = fs::remove_dir_all(&cached); // its layer gone from the store
         }
         remember(&cached, &format!("{} {}", layer.0, layer.1), None)?;
-        self.push(layer)
+        Ok(layer)
     }
 
     /// Whether the image so far has a directory at `path` (a layer path).
@@ -415,17 +658,58 @@ impl Building<'_> {
 }
 
 /// `pbox build --replay`: each RUN of the build of manifest `hex` made again
-/// from its journal (`replay_run`) and checked to give the layer the build
-/// made. So a build is reproduced exactly, its file times too, whatever its
+/// from its journal (`replay_run`), and each COPY --from from its source
+/// image (`replay_copy`), in the file's order, so a stage's RUNs come
+/// before a COPY from it; each checked to give the layer the build made.
+/// So a build is reproduced exactly, its file times too, whatever its
 /// commands fetched.
 pub fn replay(data: &Path, hex: &str) -> Result<(), Box<dyn Error>> {
     let record = data.join("builds").join(hex);
     let runs = fs::read_to_string(record.join("runs"))?;
     for run in runs.lines() {
         let fields: Vec<&str> = run.split(' ').collect();
-        let [at, layer, name] = fields[..] else { return Err(format!("runs: {run:?}").into()) };
-        replay_run(data, &record.join(name), at.parse()?, layer)?;
-        eprintln!("pbox build: {name}: the same layer, sha256:{layer}");
+        match fields[..] {
+            ["copy", layer, line] => {
+                replay_copy(data, &record.join(line), layer)?;
+                eprintln!("pbox build: line {line}'s COPY: the same layer, sha256:{layer}");
+            }
+            [at, layer, name] => {
+                replay_run(data, &record.join(name), at.parse()?, layer)?;
+                eprintln!("pbox build: {name}: the same layer, sha256:{layer}");
+            }
+            _ => return Err(format!("runs: {run:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+/// The image a step ran on or copied from, put back in the store from
+/// the record (`step`'s `.manifest` and `.config`, `step` a line's path
+/// in it): its manifest's hex.
+fn put_back(data: &Path, step: &Path) -> Result<String, Box<dyn Error>> {
+    let mut hex = String::new();
+    for extension in ["config", "manifest"] {
+        let bytes = fs::read(step.with_extension(extension))?;
+        hex = oci::sha256(&bytes);
+        store::write_aside(&oci::blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
+    }
+    Ok(hex)
+}
+
+/// The layer of the COPY --from at `step` (its line's path in the
+/// record) made again: its source image put back in the store, its
+/// files copied as `<line>.copy` says; an error unless it is `layer`.
+fn replay_copy(data: &Path, step: &Path, layer: &str) -> Result<(), Box<dyn Error>> {
+    let hex = put_back(data, step)?;
+    let copies: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(step.with_extension("copy"))?)?;
+    let image = store::layers(data, &hex)?;
+    let again = store_layer(data, |tar| copy_files(&image, &copies, tar))?;
+    if again.0 != layer {
+        let step = step.display();
+        return Err(
+            format!("{step}: copied again, its layer is {}, the build's {layer}", again.0).into()
+        );
     }
     Ok(())
 }
@@ -441,11 +725,7 @@ fn replay_run(
     at: usize,
     layer: &str,
 ) -> Result<(String, u64), Box<dyn Error>> {
-    for extension in ["config", "manifest"] {
-        let bytes = fs::read(journal.with_extension(extension))?;
-        let blob = oci::blob(data, &oci::sha256(&bytes));
-        store::write_aside(&blob, |f| Ok(f.write_all(&bytes)?))?;
-    }
+    put_back(data, journal)?;
     let (header, _) = journal::parse(&journal::read(journal)?)?;
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     one_thread()?;
@@ -466,8 +746,8 @@ fn replay_run(
     Ok(again)
 }
 
-/// `dest` as a layer's path: from a config's WORKDIR if relative, `.` and
-/// `..` resolved, without the root's slash.
+/// `dest` as a layer's path: from a config's WORKDIR if relative, `.` parts
+/// dropped (`..` kept: `Path::components` keeps it), without the root's slash.
 fn layer_path(config: &Value, dest: &str) -> String {
     let workdir = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     let path: PathBuf = Path::new(workdir).join(dest).components().collect();
@@ -527,7 +807,10 @@ mod tests {
             data: Path::new("/nowhere"),
             context: context.to_owned(),
             image: Manifest { manifest: json!({}), config },
+            stage: None,
+            stages: Vec::new(),
             given: HashMap::from([("V".into(), "given".into())]),
+            globals: HashMap::from([("G".into(), "global".into())]),
             args: HashMap::new(),
             workdirs: Vec::new(),
             record: Path::new("/nowhere"),
@@ -564,6 +847,25 @@ mod tests {
         assert!(steps(&mut b, "ENV A=1 B\n").unwrap_err().contains("B: not K=V"));
     }
 
+    /// A stage's ARGs, docker's scope: a global ARG (before the first
+    /// FROM) is seen only once the stage declares it, given its value
+    /// there, a default of its own over it; `--build-arg` over both. A
+    /// FROM begins a stage with none, nor its WORKDIRs; `scratch` has no
+    /// layers.
+    #[test]
+    fn a_stage_s_args() {
+        let mut b = building(Path::new("/nowhere"));
+        let text = "ENV A=[$G]\nARG G\nENV B=$G\nARG G=own V=default\nENV C=$G D=$V\nWORKDIR /w\n";
+        steps(&mut b, text).unwrap();
+        let env = &b.image.config["config"]["Env"];
+        assert_eq!(*env, json!(["PATH=/bin", "A=[]", "B=global", "C=own", "D=given"]));
+        b.from(7, "scratch AS Next").unwrap();
+        assert_eq!(b.stage.as_deref(), Some("next"), "a stage's name, lowercased");
+        assert!(b.args.is_empty() && b.workdirs.is_empty());
+        assert_eq!(b.image.manifest["layers"], json!([]));
+        assert_eq!(b.image.config["rootfs"]["diff_ids"], json!([]));
+    }
+
     /// Each instruction or form pbox build doesn't support ends the build
     /// with a message naming it, before it reaches the store.
     #[test]
@@ -576,10 +878,18 @@ mod tests {
         std::os::unix::fs::symlink("..", context.join("up")).unwrap();
         fs::write(context.join("f"), b"f").unwrap();
         let refused = [
-            ("FROM busybox", "a second FROM: multi-stage builds"),
             ("RUN --mount=type=cache,target=/c true", "RUN's flags (--mount)"),
-            ("COPY --from=build /a /b", "COPY's flags (--from: multi-stage builds)"),
-            ("COPY f g /x/", "more than one source"),
+            ("COPY --chown=1 f /x/", "COPY's flags but --from"),
+            ("COPY --from=build --chmod=644 /a /b", "COPY's flags but --from"),
+            ("COPY f g /x", "more than one source needs a destination ending in /"),
+            ("COPY f", "no source"),
+            ("COPY f* /x/", "wildcards in a source"),
+            ("COPY --from=0 /a /b", "--from=0: not an earlier stage"),
+            ("COPY --from=build /etc/hosts /h", "/etc/hosts: through pbox's own files"),
+            ("COPY --from=build / /", "/: through pbox's own files"),
+            ("COPY --from=build /etc /etc/", "/etc: through pbox's own files"),
+            ("COPY --from=build /tmp/.. /x/", "a source with `..`"),
+            ("COPY --from=build /sys/x /x", "/sys/x: through pbox's own files"),
             ("COPY ../outside /x/", "outside the context"),
             ("COPY up/outside /x/", "outside the context"),
             ("COPY missing /x/", "missing: No such file"),
@@ -607,7 +917,8 @@ mod tests {
             build(&base, &ask).unwrap_err().to_string()
         };
         let before = [
-            ("FROM busybox AS build\n", "multi-stage builds are not supported"),
+            ("FROM --platform=linux/amd64 busybox\n", "FROM's flags are not supported"),
+            ("FROM busybox AS\n", "FROM's flags are not supported"),
             ("ENV A=1\nFROM busybox\n", "line 1: ENV: before FROM"),
             ("ARG A\n", "no FROM"),
         ];

@@ -217,7 +217,6 @@ fn entry(
 /// layer path, its symlinks followed) as `name` (`pbox build`'s COPY
 /// --from): a directory as what is in it, not itself (as `host_files`),
 /// each entry as `entry` writes it, a hard link within the subtree a link.
-#[allow(dead_code)] // until a later step (`pbox build`'s COPY --from)
 pub(crate) fn image_files(
     image: &[Layer],
     path: &str,

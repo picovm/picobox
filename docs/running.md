@@ -934,8 +934,8 @@ build` does, in pbox, with no docker. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
 gives one; the Dockerfile is the context's unless `-f` names one. It
 takes the instructions and forms the benchmarks' Dockerfiles use (all
-345 of Aider Polyglot's and TUA-Bench's parse, the 4 multi-stage ones
-refused) and refuses the rest with a message. `build/dockerfile.rs`
+345 of Aider Polyglot's and TUA-Bench's parse; multi-stage ones too)
+and refuses the rest with a message. `build/dockerfile.rs`
 reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
@@ -943,9 +943,21 @@ the ARGs, the config's ENV over them); a RUN's heredocs after its
 command (`cat > f <<'EOF'`) go to the shell with it (`<<-`, which
 strips tabs, is refused: none of them uses it). In order:
 
-- `FROM <image>` (only ARGs before it): from the store, pulled if
-  missing (as `pbox run` finds one); the reference and the digest it
-  resolved to go in the record (`from`).
+- `FROM <image> [AS <name>]` (only ARGs before the first; a name used
+  twice is refused, as BuildKit's): each FROM
+  starts a stage, numbered from 0, a build of its own (its image so
+  far, ARGs and WORKDIRs), the last one the image. `<image>` is an
+  earlier stage's name (`AS` in any case, a name compared lowercased, as
+  docker's), whose image is the base; `scratch`, no layers and an empty
+  config; or else an image from the store, pulled if missing (as `pbox
+  run` finds one), whose line, reference and resolved digest go in the
+  record (`from`), refused if its config has ONBUILD triggers (docker
+  runs them). At the next FROM a stage's image is stored and converted;
+  each stage's image so far is named `localhost/pbox-build/<build>-<n>`
+  (below) until the build ends, so only `-t` names an image the build
+  made. Every stage is built, as docker's legacy builder does (BuildKit
+  skips those the last doesn't need); `--target` and BuildKit's platform
+  ARGs (`TARGETARCH`, ...) wait for a task that needs them.
 - `RUN <command>` (the shell form by `/bin/sh -c`, or the exec form):
   the image so far is stored and converted (as a pull's) and started as
   an environment, the command run in it by an exec with the ARGs and the
@@ -983,41 +995,78 @@ strips tabs, is refused: none of them uses it). In order:
   then, as docker's; its `entry` is the layer's digest and size alone, and
   one whose layer has left the store is made again from the context. So
   Dockerfiles that share a prefix build it once.
-- `COPY <src> <dest>`: a layer the host makes from the context
-  (`oci::host_files`), no guest. A directory's contents go into `<dest>`;
+- `COPY <src>... <dest>`: a layer the host makes from the context
+  (`oci::host_files`), no guest; more than one `<src>` needs a `<dest>`
+  ending in `/`, as docker's. A directory's contents go into `<dest>`;
   a file goes to `<dest>`, or into it if it ends in `/` or `.`, or is a
   WORKDIR or a directory of the image. A relative `<dest>` is from
   WORKDIR; directories made for it are 0755, root's. Entries are root's,
   keep their file's mode and time, and go in name order; symlinks under
   a directory stay symlinks, and a source must resolve inside the
   context (a symlink is copied by its own name).
+- `COPY --from=<source> <src>... <dest>`: the same, from `<source>`'s
+  image: an earlier stage, by name or number (a number that is none is
+  an error, as docker's), its image as the stage ended; or else, as
+  docker treats a name that is no stage, an image from the store,
+  pulled if missing, in the record's `from`. Each `<src>` is a path from
+  the image's root (not its WORKDIR), its symlinks followed; the layer
+  is a tar the host writes from the image's blocks and metadata
+  (`oci::image_files`), each entry keeping its owner, mode and time
+  there, hard links within it links, symlinks under a directory
+  symlinks. A source through our layer's files (`/dev`, `/proc`, `/sys`,
+  `/etc/hosts`, `/etc/resolv.conf`, `/pbox-init`, or a directory holding
+  one, `/etc` or `/`) is refused, and so is one with a `..`:
+  a stage's metadata has ours over the image's, where docker's has the
+  image's own. Cached by the image so far, the source image's manifest
+  digest (every layer of it) and what goes where, not the files'
+  contents (BuildKit's key, which would read the tree twice every
+  build: the digest is the same whenever the stage was itself a hit);
+  its `entry` as a COPY's, its layer made again from the source image if
+  the store lost it.
 - `ENV K=V...`, `ARG K[=V]...` (`--build-arg`'s value, else its default,
-  else empty; one scope, before FROM and after), `WORKDIR`, `USER`,
+  else empty; docker's scope: an ARG before the first FROM is global,
+  seen on FROM lines, and in a stage only once it declares the name,
+  given the global's value unless it has a default of its own; a
+  stage's ARGs end with it), `WORKDIR`, `USER`,
   `ENTRYPOINT` (which drops the base image's CMD, as docker's does): the
   config.
-- Refused with a message: multi-stage (a second FROM, `AS`, `COPY
-  --from`), any COPY flag, more than one COPY source, RUN's flags
+- Refused with a message: FROM's flags (`--platform`), COPY's flags
+  but `--from` (`--chown`, `--chmod`, `--link`, `--parents`,
+  `--exclude`), wildcards in a COPY source, RUN's flags
   (`--mount`), a heredoc alone or outside RUN, `${NAME:-word}` and other
   `${...}` forms, a `.dockerignore`, and every other instruction (`ADD`,
   `CMD`, `LABEL`, `HEALTHCHECK`, ...).
 
-As each step adds a layer, the image so far (its config and manifest,
-its layers not yet converted) is named `localhost/pbox-build/<build>`,
-so that no `pbox gc` at once takes what the build has made; the name is
-forgotten as the build ends. The config's `created` stays the base's; no
+As each step adds a layer, the stage's image so far (its config and
+manifest, its layers not yet converted) is named
+`localhost/pbox-build/<build>-<n>`, `<n>` the stage's number, so that no
+`pbox gc` at once takes what the build has made; every such name is
+forgotten as the build ends (the stages' manifests stay in the store,
+unnamed, until a gc). The config's `created` stays the base's; no
 history is written. The
 record ends in `builds/<manifest hex>/` in the data directory (a build of
-the same image replaces it; one that fails, `builds/failed/<build>/`), with `runs`, a
-line a RUN: the journal index after its command, its layer's digest, and
-its journal, `<line>.journal`, beside the image it ran on
+the same image replaces it; one that fails, `builds/failed/<build>/`):
+`from`, a line for each image a FROM or COPY --from pulled or found
+(`<line> <reference> sha256:<hex>`); and `runs`, every stage's steps
+that `--replay` makes again, in the file's order, a line each: for a
+RUN the journal index after its command, its layer's digest, and its
+journal, `<line>.journal`, beside the image it ran on
 (`<line>.manifest`, `<line>.config`: unnamed in the store, so `pbox gc`
-may take them). A build is reproduced exactly by replaying them,
+may take them); for a COPY --from `copy`, its layer's digest, and its
+line, beside its source image the same way and `<line>.copy`, a JSON
+list of each source's path in that image and its target (layer paths,
+without the root's `/`). Line numbers are unique across stages, so the
+names don't collide. A build is reproduced exactly by replaying them,
 whatever its commands fetched and whenever they ran: `pbox build
---replay sha256:<hex>` (`build::replay`, each RUN by `replay_run`) puts
-each RUN's image back in the store, starts its environment from its
+--replay sha256:<hex>` (`build::replay`) puts each step's image back in
+the store; for a RUN (`replay_run`) starts its environment from its
 journal replayed to the end of the command (`env::replay`, as `pbox
-replay --at`), dumps its changes again, and checks each layer's digest
-is the build's (`a_dockerfile_builds_and_replays`, `builds_share_their_steps`). Two builds of one
+replay --at`) and dumps its changes again; for a COPY --from
+(`replay_copy`) copies its files again from the source image, whose
+own RUNs' layers the lines before made again; and checks each layer's
+digest is the build's (`a_dockerfile_builds_and_replays`,
+`builds_share_their_steps`, `a_multi_stage_build`). A layer from the
+context or a base image must still be in the store. Two builds of one
 Dockerfile differ in their RUNs' file times, as docker's do. `pbox gc`
 neither reads nor removes `builds/` (a known gap).
 
