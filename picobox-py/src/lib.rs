@@ -181,14 +181,14 @@ impl Env {
             }
         });
         let failed = match ran {
-            Ok((code, index, count)) => {
+            Ok((code, index, counts)) => {
                 return Ok(Ran {
                     stdout: PyBytes::new(py, &out).unbind(),
                     stderr: PyBytes::new(py, &err).unbind(),
                     // Its low byte, as `pbox exec`'s exit leaves it.
                     exit_code: code & 0xFF,
                     index,
-                    instructions: match count {
+                    instructions: match counts.map(|c| c.instructions) {
                         Some(Count::Counted(n)) => Some(n),
                         _ => None,
                     },

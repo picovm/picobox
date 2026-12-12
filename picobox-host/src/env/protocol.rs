@@ -2,7 +2,7 @@
 //! are (picobox-init: a type byte, a u32 length, then the payload,
 //! little-endian), a request's type one of `request`'s, a reply's one of `reply`'s.
 
-use crate::counts::Count;
+use crate::counts::{Count, Counts};
 use picobox_init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 
@@ -11,7 +11,7 @@ use std::io::{self, Read};
 /// puts through to init as it is, as it does the STDIN messages after it
 /// on the connection (its stdin, at most `MOST_STDIN` bytes each, an empty
 /// one last); `flags` its flags, `TERMINAL` (on a terminal) and `COUNTED`
-/// (its guest instructions counted), or 0. A NUL in a string is EINVAL,
+/// (its guest instructions and branches counted), or 0. A NUL in a string is EINVAL,
 /// as execve has no way to pass one.
 pub(super) fn exec(
     cwd: &str,
@@ -28,8 +28,8 @@ pub(super) fn exec(
 }
 
 /// An EXEC's flag for the server alone (`pbox exec --stat`): the
-/// command's guest instructions, counted until it exits, follow its
-/// `EXITED`.
+/// command's guest instructions and branches, counted until it exits,
+/// follow its `EXITED`.
 pub const COUNTED: u8 = 1 << 7;
 
 /// Whether the EXEC whose payload is `payload` is counted, `COUNTED`
@@ -44,40 +44,59 @@ pub(super) fn uncounted(payload: &mut [u8]) -> bool {
 }
 
 /// What an `EXITED` says: the command's exit code, the journal index
-/// after it, and its count, if it was counted.
-pub type Exited = (i32, u64, Option<Count>);
+/// after it, and its counts, if it was counted.
+pub type Exited = (i32, u64, Option<Counts>);
 
-/// An `EXITED`'s count's tags, after its index (none: not counted).
+/// An `EXITED`'s counts' tags, after its index (none: not counted).
 const COUNTED_TAG: u8 = 0;
 const UNAVAILABLE_TAG: u8 = 1;
 const MULTIPLEXED_TAG: u8 = 2;
 
 /// `EXITED`'s payload: `code`, init's (an i32, the guest's bytes), the
-/// index, and the count, if the command was counted: its tag, then a
-/// count's u64.
-pub(super) fn exited(code: &[u8], index: u64, count: Option<Count>) -> Vec<u8> {
-    let count = match count {
-        None => vec![],
-        Some(Count::Counted(n)) => [&[COUNTED_TAG][..], &n.to_le_bytes()].concat(),
-        Some(Count::Unavailable) => vec![UNAVAILABLE_TAG],
-        Some(Count::Multiplexed) => vec![MULTIPLEXED_TAG],
+/// index, and the counts, if the command was counted: its instructions'
+/// then its branches', each its tag, then a counted one's u64.
+pub(super) fn exited(code: &[u8], index: u64, counts: Option<Counts>) -> Vec<u8> {
+    let tagged = |count| match count {
+        Count::Counted(n) => [&[COUNTED_TAG][..], &n.to_le_bytes()].concat(),
+        Count::Unavailable => vec![UNAVAILABLE_TAG],
+        Count::Multiplexed => vec![MULTIPLEXED_TAG],
     };
-    [code, &index.to_le_bytes(), &count].concat()
+    let counts = match counts {
+        None => vec![],
+        Some(c) => [tagged(c.instructions), tagged(c.branches)].concat(),
+    };
+    [code, &index.to_le_bytes(), &counts].concat()
 }
 
-/// An `EXITED`'s code, index, and count (`exited`); None if it is cut
+/// An `EXITED`'s code, index, and counts (`exited`); None if it is cut
 /// short.
 pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
     let (code, rest) = payload.split_first_chunk()?;
     let (index, rest) = rest.split_first_chunk()?;
-    let count = match rest.split_first() {
-        None => None,
-        Some((&COUNTED_TAG, n)) => Some(Count::Counted(u64::from_le_bytes(n.try_into().ok()?))),
-        Some((&UNAVAILABLE_TAG, _)) => Some(Count::Unavailable),
-        Some((&MULTIPLEXED_TAG, _)) => Some(Count::Multiplexed),
-        Some(_) => return None,
+    let counts = if rest.is_empty() {
+        None
+    } else {
+        let (instructions, rest) = read_count(rest)?;
+        let (branches, rest) = read_count(rest)?;
+        if !rest.is_empty() {
+            return None;
+        }
+        Some(Counts { instructions, branches })
     };
-    Some((i32::from_le_bytes(*code), u64::from_le_bytes(*index), count))
+    Some((i32::from_le_bytes(*code), u64::from_le_bytes(*index), counts))
+}
+
+/// The count at the front of `bytes` (`exited`'s), and what follows it.
+fn read_count(bytes: &[u8]) -> Option<(Count, &[u8])> {
+    match bytes.split_first()? {
+        (&COUNTED_TAG, rest) => {
+            let (n, rest) = rest.split_first_chunk()?;
+            Some((Count::Counted(u64::from_le_bytes(*n)), rest))
+        }
+        (&UNAVAILABLE_TAG, rest) => Some((Count::Unavailable, rest)),
+        (&MULTIPLEXED_TAG, rest) => Some((Count::Multiplexed, rest)),
+        _ => None,
+    }
 }
 
 /// The most bytes a client's STDIN message carries: the server reads each
@@ -173,17 +192,19 @@ mod tests {
     #[test]
     fn exited_reads_back() {
         let code = 3i32.to_le_bytes();
-        let counts = [
+        let counts = |instructions, branches| Some(Counts { instructions, branches });
+        let all = [
             None,
-            Some(Count::Counted(1 << 40)),
-            Some(Count::Unavailable),
-            Some(Count::Multiplexed),
+            counts(Count::Counted(1 << 40), Count::Counted(5)),
+            counts(Count::Counted(9), Count::Unavailable),
+            counts(Count::Unavailable, Count::Unavailable),
+            counts(Count::Multiplexed, Count::Multiplexed),
         ];
-        for count in counts {
+        for count in all {
             let payload = exited(&code, 7, count);
             assert_eq!(read_exited(&payload), Some((3, 7, count)));
         }
-        let counted = exited(&code, 7, Some(Count::Counted(5)));
+        let counted = exited(&code, 7, counts(Count::Counted(5), Count::Counted(2)));
         assert_eq!(read_exited(&counted[..counted.len() - 1]), None);
         assert_eq!(read_exited(&counted[..11]), None);
         let unknown = [&exited(&code, 7, None)[..], &[3]].concat();

@@ -53,7 +53,7 @@ impl Env {
     /// writing its output to `out` and its errors to `err` as they come;
     /// returns its exit code, the journal index after it (`Server::at`),
     /// and with `COUNTED` among `flags` (`pbox exec --stat`) its guest
-    /// instructions (else none). With `TERMINAL`, it runs on a terminal
+    /// instructions and branches (else none). With `TERMINAL`, it runs on a terminal
     /// (`pbox exec -t`): `stdin` is typed there, and what it shows, its
     /// output and errors, is `out`'s. Past `deadline`, if any, it fails
     /// `TimedOut`, hanging up, which kills the command (the server's watch).

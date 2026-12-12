@@ -6,9 +6,9 @@ use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, reque
 use super::start::{free_address, random_hex};
 use super::{doing_of, is_readable, name_of, private_file};
 use crate::checkpoint;
-use crate::counts::Count;
+use crate::counts::Counts;
 use crate::record::Recorder;
-use crate::trace;
+use crate::trace::{self, TimedCounter};
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
@@ -192,8 +192,8 @@ impl Server {
             self.note(json!({"code": exit, "ended": now(), "after": self.index}));
         }
         if let Command::For { mut client, counter, .. } = command {
-            let count = counter.map(|counter| Count::read(&counter));
-            let reply = protocol::exited(code, self.index, count);
+            let counts = counter.map(|counter| Counts::read(&counter));
+            let reply = protocol::exited(code, self.index, counts);
             let _ = client.write_all(&message(reply::EXITED, &reply));
         }
     }
@@ -242,7 +242,7 @@ impl Server {
                     // Init ignores the flag; it goes so that a counted EXEC's
                     // journal is byte for byte an uncounted one's.
                     let counted = protocol::uncounted(&mut payload);
-                    // This thread is the vCPU's: the guest's instructions
+                    // This thread is the vCPU's: the guest's counts
                     // from here until its EXITED.
                     let open = || trace::timed_counter().ok();
                     let counter = counted.then(open);
@@ -395,13 +395,13 @@ enum Command {
     Idle,
     /// Running, for `client`; `feeding`: init holds a STDIN of its client's
     /// not yet taken, and its next waits (init's flow control).
-    /// `counter`: with `pbox exec --stat`, the guest instructions' counter
+    /// `counter`: with `pbox exec --stat`, the guest's counters
     /// (none inside: this host has none), read at its end.
     For {
         client: UnixStream,
         writing: bool,
         feeding: bool,
-        counter: Option<Option<File>>,
+        counter: Option<Option<TimedCounter>>,
     },
     /// Its client gone: SIGKILL is the guest's next read.
     Gone,

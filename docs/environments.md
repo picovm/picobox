@@ -281,7 +281,7 @@ message, then reads the reply until the server closes:
 
 | Request | Messages | Reply |
 |---|---|---|
-| exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the count: a tag byte, 0 then the instructions (u64), 1 unavailable, 2 multiplexed |
+| exec | init's `EXEC` (`x`), then `STDIN` messages (`i`), at most `MOST_STDIN` (64 KiB) each, an empty one last, and any `SIGNAL` (`k`) | messages `o` (output) or `e` (errors), the bytes, in the order the command wrote them; then `x`, the exit code (i32) and the journal index (u64), and with `--stat` (the EXEC's flag `COUNTED`) the counts, the instructions' then the branches': each a tag byte, 0 then the count (u64), 1 unavailable, 2 multiplexed |
 | branch | `b`, how many branches (u32) | each branch's name, a line each, once all have answered (a branch's socket `<name>.sock`); fewer if a fork or a branch failed |
 | snapshot | `k` | the snapshot's name, a line (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c`, the checkpoint's name (a file name) | `t` and the path of the file once the snapshot's child has made it, `<journal>.<name>.checkpoint` beside the journal (its owner's alone); then `w` once it has written the checkpoint (`checkpoint.rs`) into it; else `e` and why: refused (unrecorded, the name taken, or no file name) or failed (the client removes the file `t` named whenever no `w` comes) |

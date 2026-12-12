@@ -1,15 +1,15 @@
 //! A run's counts, from the host alone (`pbox run --stat`, `pbox replay
-//! --stat`, and a command's instructions alone, `pbox exec --stat`'s, its
-//! server's; docs/running.md, "A run's counts"): the guest's instructions
-//! (`trace::timed_counter` on the vCPU's thread), and when the run
+//! --stat`, and a command's counts alone, `pbox exec --stat`'s, its
+//! server's; docs/running.md, "A run's counts"): the guest's instructions and
+//! branches (`trace::timed_counter` on the vCPU's thread), and when the run
 //! started, made its VM, first wrote to stdout, and ended. Nothing is read
-//! from guest memory and the guest runs the same: the counter is opened
-//! only under `--stat` (its 28 us is 1.6% of a cold start).
+//! from guest memory and the guest runs the same: the counters are opened
+//! only under `--stat` (the group's two opens, about 60 us, are some 3%
+//! of a cold start).
 
-use crate::trace;
+use crate::trace::{self, TimedCounter};
 use picobox_abi::*;
 use picobox_vmm::{Responder, Then};
-use std::fs::File;
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -71,14 +71,19 @@ pub enum Count {
     Multiplexed,
 }
 
-impl Count {
+/// A counted run's or command's guest counts (`trace::TimedCounter`'s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counts {
+    pub instructions: Count,
+    pub branches: Count,
+}
+
+impl Counts {
     /// What `counter` (a `timed_counter`, if this host has one) counted.
-    pub fn read(counter: &Option<File>) -> Count {
-        match counter.as_ref().map(trace::timed_count) {
-            Some(Ok(Some(count))) => Count::Counted(count),
-            Some(Ok(None)) => Count::Multiplexed,
-            _ => Count::Unavailable,
-        }
+    pub fn read(counter: &Option<TimedCounter>) -> Counts {
+        let unavailable = Counts { instructions: Count::Unavailable, branches: Count::Unavailable };
+        let read = counter.as_ref().and_then(|counter| trace::timed_count(counter).ok());
+        read.unwrap_or(unavailable)
     }
 }
 
@@ -106,13 +111,13 @@ pub fn print(form: Form, fields: &[(&'static str, Count)]) -> io::Result<()> {
 }
 
 /// A run being counted (`--stat`): since `started`, its guest
-/// instructions by the counter, if this host has one.
+/// instructions and branches by the counter, if this host has one.
 pub struct Stat {
     form: Form,
     started: Instant,
     /// When the VM was made (before its counter is opened).
     made: Instant,
-    instructions: Option<File>,
+    counter: Option<TimedCounter>,
 }
 
 impl Stat {
@@ -121,8 +126,8 @@ impl Stat {
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(form: Form, started: Instant) -> Stat {
         let made = Instant::now();
-        let instructions = trace::timed_counter().ok();
-        Stat { form, started, made, instructions }
+        let counter = trace::timed_counter().ok();
+        Stat { form, started, made, counter }
     }
 
     /// The run is over: its fields to stderr, from `calls` (`Counting`'s).
@@ -135,8 +140,9 @@ impl Stat {
     /// The fields, in their order: why there is no value where there is
     /// none (a guest counter this host lacks, or one that shared the PMU).
     fn fields(&self, calls: &Calls) -> Vec<(&'static str, Count)> {
+        let counts = Counts::read(&self.counter);
         let mut fields = vec![
-            ("instructions", Count::read(&self.instructions)),
+            ("instructions", counts.instructions),
             ("wall_us", Count::Counted(self.started.elapsed().as_micros() as u64)),
             ("started_unix_us", Count::Counted(started_unix_us(self.started))),
             ("vm_us", Count::Counted((self.made - self.started).as_micros() as u64)),
@@ -146,6 +152,7 @@ impl Stat {
             let us = (first - self.started).as_micros() as u64;
             fields.push(("first_output_us", Count::Counted(us)));
         }
+        fields.push(("branches", counts.branches));
         fields
     }
 }

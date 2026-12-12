@@ -78,8 +78,9 @@ part in it. The fields, in order:
   gives). Where it can't be opened
   (`kernel.perf_event_paranoid` above 1, no PMU, a container without
   perf events) the run is the same and it reads `unavailable` (JSON
-  `null`). It is neither pinned nor grouped, and its read gives the
-  time it was enabled and the time it had a PMU counter: with more
+  `null`). It leads a perf group whose one read gives `branches` too,
+  and the time the group was enabled and the time it had the PMU's
+  counters; it is not pinned: with more
   events on a CPU than it has counters (a host `perf stat` beside pbox)
   the kernel takes turns among them, and a count that lost its counter
   for a while reads `multiplexed` (JSON `null`, so a measurement
@@ -96,6 +97,9 @@ part in it. The fields, in order:
   journal opened, before the counter is opened.
 - `first_output_us`: from the start to the guest's first write to
   stdout (`counts::Counting`, around the host), left out if it wrote none.
+- `branches`: the guest's retired branch instructions, the group's member
+  (perf's `branches:G`); `unavailable` where the host has no such counter,
+  and `multiplexed` with `instructions`.
 
 Guest virtual time isn't among them: the host doesn't hold the guest's
 clock. A replay counts the instructions as its run did, to about 1 ppm
@@ -103,14 +107,14 @@ clock. A replay counts the instructions as its run did, to about 1 ppm
 its parent's prefix too for a branch's journal, which it replays from
 boot. `pbox
 run -d` refuses `--stat`; `pbox exec --stat[=json]` prints the
-`instructions` line alone, as above: the environment's server opens the
-counter on its thread, the vCPU's, as it takes a counted EXEC (a flag
+`instructions` and `branches` lines alone, as above: the environment's
+server opens the counters on its thread, the vCPU's, as it takes a counted EXEC (a flag
 of the API socket's, `COUNTED`; init ignores it, and it is taken off
 before the guest is given the EXEC, so a counted command's journal is
-byte for byte an uncounted one's), and reads it once it has taken the
-EXITED, sending it after the journal index in `EXITED`; an uncounted
-exec opens none and its `EXITED` has no count. It is the vCPU's guest
-instructions from just before the EXEC is handed to the guest to once
+byte for byte an uncounted one's), and reads them once it has taken the
+EXITED, sending them after the journal index in `EXITED`; an uncounted
+exec opens none and its `EXITED` has no counts. They are the vCPU's guest
+instructions and branches from just before the EXEC is handed to the guest to once
 the host has taken the EXITED: everything the guest runs meanwhile, its
 kernel's own instructions too (init, the entrypoint, any background
 process), not the command's alone, and not the host's.

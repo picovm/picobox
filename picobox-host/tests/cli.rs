@@ -295,7 +295,8 @@ fn stat_counts_a_run_from_the_host() {
     let mut names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
     names.sort();
     assert_eq!(keys, names, "{text}{json}");
-    let all = ["first_output_us", "instructions", "started_unix_us", "vm_us", "wall_us"];
+    let all =
+        ["branches", "first_output_us", "instructions", "started_unix_us", "vm_us", "wall_us"];
     assert_eq!(keys, all, "its fields");
     let calls = |name: &str| recorded[name].as_u64().unwrap();
     // The VM made within the run, which started a moment ago.
@@ -326,13 +327,45 @@ fn stat_counts_a_run_from_the_host() {
     assert!(calls("instructions") > 0, "{json}");
     assert_eq!(field("instructions"), Some(&instructions.to_string()[..]), "{text}{json}");
     assert_eq!(replayed["instructions"], *instructions);
+    // Branches, where the host counts them: fewer than the instructions,
+    // and the replay's the run's.
+    if let Some(branches) = recorded["branches"].as_u64() {
+        assert!(0 < branches && branches < calls("instructions"), "{json}");
+        assert_eq!(replayed["branches"], recorded["branches"]);
+    }
+}
+
+/// `--stat`'s `branches`, the guest's retired branch instructions: two runs
+/// of one program count the same, and a loop that runs once more
+/// counts more. Where the host has no counter, or no branch counter, it is
+/// unavailable (null).
+#[test]
+fn stat_counts_a_runs_branches() {
+    let image = pinned("busybox");
+    let branches = |iterations: u32| {
+        let script = format!("i=0; while [ $i -lt {iterations} ]; do i=$((i+1)); done");
+        let run = ["run", "--stat=json", &image, "sh", "-c", &script];
+        let out = pbox_command().args(run).output().unwrap();
+        assert!(out.status.success(), "{script}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let stat: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert!(stat.get("branches").is_some(), "{stderr}");
+        stat["branches"].as_u64()
+    };
+    let [first, again, longer] = [100, 100, 101].map(branches);
+    if first.is_none() {
+        assert_eq!([again, longer], [None; 2], "the host has no branch counter");
+        return;
+    }
+    assert_eq!(first, again, "one program's");
+    assert!(longer > first, "{longer:?} after {first:?}");
 }
 
 /// `pbox exec --stat[=json]` prints, on stderr, the guest's instructions
-/// from the EXEC to the EXITED: a busy loop's more than `true`'s, before
-/// it and after (a counter that ran from the server's start would count
-/// the second `true` past the loop), and `--stat` the same field as a
-/// line. Where `pbox run --stat` counts, so does exec; where it doesn't
+/// and branches from the EXEC to the EXITED: a busy loop's more than
+/// `true`'s, before it and after (a counter that ran from the server's
+/// start would count the second `true` past the loop), and `--stat` the
+/// same fields as lines. Where `pbox run --stat` counts, so does exec; where it doesn't
 /// (the host has no counter), each is unavailable (null). A plain exec
 /// prints no stat.
 #[test]
@@ -343,25 +376,32 @@ fn exec_stat_counts_a_command() {
         assert!(out.status.success(), "{args:?}");
         String::from_utf8(out.stderr).unwrap()
     };
-    let instructions = |script| {
+    let counts = |script| {
         let json = stderr(&["--stat=json", &env, "sh", "-c", script]);
         let stat: serde_json::Value = serde_json::from_str(&json).expect("one JSON line");
-        assert_eq!(stat.as_object().unwrap().len(), 1, "{json}");
-        stat["instructions"].as_u64()
+        assert_eq!(stat.as_object().unwrap().len(), 2, "{json}");
+        [stat["instructions"].as_u64(), stat["branches"].as_u64()]
     };
     let busy_loop = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done";
-    let counts = ["true", busy_loop, "true"].map(instructions);
+    let counts = ["true", busy_loop, "true"].map(counts);
     let text = stderr(&["--stat", &env, "true"]);
-    let line = text.strip_prefix("pbox stat:\n").expect(&text).trim_start();
-    let (value, name) = line.split_once("  ").expect(&text);
-    assert_eq!(name, "instructions\n");
+    let block = text.strip_prefix("pbox stat:\n").expect(&text);
+    let lines: Vec<(&str, &str)> =
+        block.lines().map(|line| line.trim_start().split_once("  ").expect(&text)).collect();
+    let names: Vec<&str> = lines.iter().map(|(_, name)| *name).collect();
+    assert_eq!(names, ["instructions", "branches"], "{text}");
+    let value = lines[0].0;
     assert_eq!(stderr(&[&env, "true"]), "", "a plain exec's");
     if !can_count() {
-        assert_eq!((counts, value), ([None; 3], "unavailable"), "the host has no counter");
+        assert_eq!((counts, value), ([[None; 2]; 3], "unavailable"), "the host has no counter");
         return;
     }
-    let [before, busy, after] = counts.map(|count| count.expect("counted, as a run is"));
+    let [before, busy, after] = counts.map(|[instructions, _]| instructions.expect("counted"));
     assert!(before < busy && after < busy, "{counts:?}");
+    // Where the host counts branches too.
+    if let [[_, Some(before)], [_, Some(busy)], [_, Some(after)]] = counts {
+        assert!(before < busy && after < busy, "{counts:?}");
+    }
     assert!(value.parse::<u64>().is_ok(), "{text}");
 }
 
