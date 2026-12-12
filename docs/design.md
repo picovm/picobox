@@ -234,7 +234,7 @@ private networks, or cloud metadata.
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |
-| `rl.md` | Worldline as an RL environment: reset, step, branch, density | |
+| `rl.md` | Worldline as an RL environment: reset, step, branch, density, best-of-N search | |
 
 ## Limits
 
