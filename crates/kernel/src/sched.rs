@@ -179,6 +179,7 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
                 t.run = Run::Ready; // a retry that ended
             }
             regs.set_result(ret);
+            t.reset_waits();
         }
     }
     let alarm = tasks.next_alarm.is_some_and(|w| w <= time::monotonic());

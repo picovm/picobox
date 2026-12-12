@@ -172,6 +172,7 @@ fn fpstate(arch: &ArchState) -> [u8; FPSTATE_SIZE] {
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(regs: &mut Regs) {
     let t = current();
+    t.reset_waits(); // `syscall_done` did, but for a thread that ran again
     let ready = t.pending & !t.sigmask;
     // Just switched to, at a syscall that blocked: it runs again first, as
     // Linux checks again before it gives EINTR (a child's exit both ends

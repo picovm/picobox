@@ -64,7 +64,8 @@ pub(crate) struct Thread {
     pub(crate) saved_sigmask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
     /// while it is blocked, what it waits on (`net::wait`). Cleared
-    /// as each try of a syscall starts, so it keeps its room.
+    /// (`reset_waits`) as it goes back to the program, so it keeps its
+    /// room.
     pub(crate) awaits: Vec<(u32, u32)>,
     /// The bits of the objects its syscall found not ready (`sched::wake_bit`),
     /// cleared with `awaits`: while it is blocked, what it waits on (0:
@@ -80,6 +81,14 @@ const TERMSIG: u32 = 0x7f;
 const EXIT_SHIFT: u32 = 8;
 
 impl Thread {
+    /// What its syscall's try found not ready, forgotten as it goes back to
+    /// the program (its syscall ended, or it runs again: the next try finds
+    /// anew), not while it waits.
+    pub(crate) fn reset_waits(&mut self) {
+        self.awaits.clear();
+        self.wake_mask = 0;
+    }
+
     fn new(tid: u32, process: ProcessRef) -> Thread {
         Thread {
             tid,
@@ -147,14 +156,6 @@ pub fn init(files: fd::Files) {
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
     tasks.threads.push(Thread::new(1, first));
-}
-
-/// A new try of the current thread's syscall, which finds anew what isn't
-/// ready.
-pub fn reset_waits() {
-    let t = current();
-    t.awaits.clear();
-    t.wake_mask = 0;
 }
 
 /// The running thread.

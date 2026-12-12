@@ -188,6 +188,19 @@ fn a_change_wakes_its_waiters() {
     assert_eq!((tries("0"), tries("35")), (2, 2), "{lines:#?}"); // read, nanosleep
 }
 
+/// What a try found not ready is forgotten once the try is over, run
+/// again (`signal::deliver` resets it) or ended (`sched::syscall_done`):
+/// staleawait.rs's epoll_wait and two polls, each waking only for what
+/// it waits on.
+#[test]
+fn a_try_over_forgets_its_waits() {
+    let Some(lines) = marked("staleawait") else { return };
+    let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("1"));
+    let waits = others.filter(|l| matches!(l.split(' ').nth(2), Some("232" | "7"))).count();
+    // A's write, C's; the first poll; the second, F's
+    assert_eq!(waits, 5, "{lines:#?}");
+}
+
 /// A futex wait an ignored signal made look again, ending in EAGAIN, is
 /// over: a wake after it finds no waiter, where it would end the syscall
 /// (its registers past it) a second time.
