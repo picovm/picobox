@@ -11,7 +11,7 @@
 #![no_std]
 #![no_main]
 
-use guest::errno::{EAGAIN, EINTR, EPIPE, ESRCH};
+use guest::errno::{EAGAIN, EINTR, EINVAL, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
 
@@ -229,6 +229,14 @@ fn main() -> u64 {
     println!("kill, handled: status {:#x}", status(pid));
     let gone = syscall6(__NR_kill, pid, 0, 0, 0, 0, 0);
     println!("kill of a reaped child: ESRCH {}", -gone == ESRCH as i64);
+    // A signal past 64: EINVAL, to a process or a thread.
+    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
+    let bad = [
+        syscall6(__NR_kill, me, 65, 0, 0, 0, 0),
+        syscall6(__NR_tkill, me, 65, 0, 0, 0, 0),
+        syscall6(__NR_tgkill, me, me, 65, 0, 0, 0),
+    ];
+    println!("signal 65: EINVAL {}", bad.iter().all(|&r| -r == EINVAL as i64));
 
     // A process of two threads, killed: once its first has exited, and
     // through its second while the first sleeps with the signal blocked.

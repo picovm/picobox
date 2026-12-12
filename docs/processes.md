@@ -143,9 +143,10 @@ handler, into one, or a new program. A rip the program sets that isn't
 canonical becomes 0, where it faults.
 
 `kill` sends a signal to a process or a group (`ESRCH` when none is
-there; signal 0 only checks), `tgkill` and `tkill` to a thread
-(glibc's `raise` and `abort`). It goes to the current thread if that is
-one of the process's and doesn't block it, else to one that doesn't, and
+there; signal 0 only checks; one past 64 is `EINVAL`), `tgkill` and
+`tkill` to a thread (glibc's `raise` and `abort`). It goes to the
+current thread if that is one of the process's and doesn't block it,
+else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid

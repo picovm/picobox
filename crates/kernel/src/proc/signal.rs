@@ -469,12 +469,10 @@ pub(super) fn next_timer() -> Option<u64> {
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
 /// -pid; every process (-1) is logged as missing. Signal 0 only
-/// checks the target is there (a zombie still is, as a process).
+/// checks the target is there (a zombie still is, as a process); one past
+/// 64 is EINVAL once a target is found (a known difference from Linux).
 pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let (pid, me) = (pid as i32, cur());
-    if sig > 64 {
-        return Err(EINVAL);
-    }
     let leaders = THREADS.get().all.iter().filter(|t| t.tid == t.pid);
     let pids: Vec<u32> = match pid {
         1.. => leaders.filter(|t| t.pid as i32 == pid).map(|t| t.pid).collect(),
