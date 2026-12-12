@@ -1,5 +1,5 @@
 [unstable]
-# crates/host and tests depend on the kernel and the guest programs as
+# kernook-host and tests depend on the kernel and the guest programs as
 # binaries built for bare metal, so cargo tracks them as any other unit.
 bindeps = true
 

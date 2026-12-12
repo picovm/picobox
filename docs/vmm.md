@@ -1,27 +1,27 @@
 # The VMM: the boundary
 
-`crates/vmm` turns KVM into the smallest machine our kernel needs: one
+`kernook-vmm` turns KVM into the smallest machine our kernel needs: one
 vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
-hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
+hypercall. Only `kernook-host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Call`, `parse`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
 boundary's interface is the one `host` sees. Responding to the guest's calls
-live, stdin and the network, is the host's (`crates/host/src/respond`),
+live, stdin and the network, is the host's (`kernook-host/src/respond`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `guest_memory`), and the `State` a branch or snapshot copies |
-| `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy) |
-| `crates/host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
-| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Response`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
+| `kernook-vmm/src/lib.rs` | `Vm`: guest RAM, the image, the boot block, the run loop that hands the guest's calls to a `Host` (output to its `output`, the rest to its `respond`) and returns on a probe or a signal for the host to look (`regs`, `guest_memory`), and the `State` a branch or snapshot copies |
+| `kernook-vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
+| `kernook-host/src/respond/mod.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a RECV of stdin itself and the rest by `Net` (a WAIT cut short by the policy) |
+| `kernook-host/src/respond/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
+| `kernook-abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Response`), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
 
-The VMM (`crates/vmm`) is the security boundary; the guest kernel
-(`crates/kernel`) is not. The kernel trusts the program: syscall pointers
+The VMM (`kernook-vmm`) is the security boundary; the guest kernel
+(`kernook-kernel`) is not. The kernel trusts the program: syscall pointers
 are used unchecked, a bad one's fault absorbed for EFAULT (`kernel.md`), and the program could take over the kernel. That is safe
 for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
@@ -49,7 +49,7 @@ stdin (with `nook run -i`, and in a live environment, where stdin carries
 the commands; the host responds with the end at once for a run with none), uses the network, and gives freed memory back.
 
 That is the VMM's whole interface: one hypercall, an `out` to the I/O
-port `HYPERCALL_PORT` (`crates/abi`). The guest puts a request in
+port `HYPERCALL_PORT` (`kernook-abi`). The guest puts a request in
 `HYPERCALL_BUF_ADDR` (64 KiB of guest RAM) and writes its length to the port:
 one VM exit, and when the write completes, any response is in
 `HYPERCALL_BUF_ADDR`. A port, not an MMIO address: KVM hands a port write to
@@ -90,7 +90,7 @@ syscall trace is two or three of them (`running.md`). The guest numbers the conn
 from 4 (`FIRST_DIALED`) it isn't using, so a DIAL's response carries no
 number, and a replay, which dials nothing, numbers them the same.
 
-What each call's request and response hold is stated once, in `crates/abi`'s
+What each call's request and response hold is stated once, in `kernook-abi`'s
 module doc, beside the heads and constants both sides compile against:
 a table here was a second copy, which drifted. Why these calls: the
 network is at the socket level (`design.md`), so DIAL, SEND, RECV, WAIT,
@@ -161,10 +161,10 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 | `release` (RELEASE) | each 2 MiB page's address | aligned, and a whole page below RAM's end, each before runs are made |
 | the host's `kernel_word` (the profiler's `walk`, the trace) | an address in the kernel's half | within `Vm::guest_memory`, or None |
 
-`crates/vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
+`kernook-vmm/fuzz` is a cargo-fuzz target (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:
-`cargo fuzz run calls` in crates/vmm) that makes bytes all a guest hands the
-VMM and a live host but the exit's kind, with no KVM (`crates/host/tests/fuzz`,
+`cargo fuzz run calls` in kernook-vmm) that makes bytes all a guest hands the
+VMM and a live host but the exit's kind, with no KVM (`kernook-host/tests/fuzz`,
 and the host's `src/respond` included by path, since the fuzz cannot
 depend on the host crate, whose build.rs refuses the sanitizer's
 RUSTFLAGS): a
@@ -176,7 +176,7 @@ walk is the host's now, through `kernel_word`). Every sockaddr points
 at its own loopback peers, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 response is checked, and the VM's sockets are all closed after. What it
-found is kept in `crates/host/tests/found` (the inputs that panicked the
+found is kept in `kernook-host/tests/found` (the inputs that panicked the
 VMM before the check that is now `parse`, and a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; `lib.rs`'s unit tests release every short run of 2 MiB pages around
@@ -196,7 +196,7 @@ program's own, which the host's Linux checks as it would the program's
 (a Unix socket's path is `EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on
 an IPv6 one).
 
-The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
+The VMM's state is one struct, `Vm` (`kernook-vmm/src/lib.rs`): the vCPU,
 the KVM VM, and guest memory (RAM and the image) with RAM's size; a
 hypercall is a function of the memory alone (`hypercall`), so the fuzzer
 drives one with no vCPU (the guest's dialed channels are a live host's,
@@ -283,7 +283,7 @@ the guest gets it, as it would have: slower, and the same every run.
 ## Profiling
 
 The sampling profiler (`nook run --profile`; the measurements, "How it's
-measured", says how to use it) is the host's (`crates/host/src/profile.rs`),
+measured", says how to use it) is the host's (`kernook-host/src/profile.rs`),
 the VMM's part two calls: `Vm::signal_mask` lets a signal reach KVM_RUN,
 which then returns `EINTR` and `run` with `Ran::Signal`, and `regs` and
 `guest_memory` let the host look (its `kernel_word`). What sends the signal is a perf
@@ -310,12 +310,12 @@ alone.
 The guest can't see a sample: the exit and the register read change
 nothing in it, and no host time reaches it, so a profiled run's output,
 trace, and guest instruction and branch counts are an unprofiled run's
-(`crates/host/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
+(`kernook-host/tests/cli.rs`' `profile_leaves_the_run_unchanged`). A
 sample costs a return to the VMM, about a call's cost (the measurements).
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`) is RAM at 0, then the image, right
+Guest physical memory (`kernook-abi`) is RAM at 0, then the image, right
 after it: one host mapping (`Mmap::memory`), anonymous and
 `MAP_NORESERVE`, with the image's layers' files and its metadata mapped
 private and read-only over the range past RAM, one after another. The

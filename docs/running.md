@@ -21,7 +21,7 @@ fork copied guest RAM's page tables, 2 ms), and `nook` closes its stdio
 before making it, so a harness reading the output until it closes
 doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 
-## Live environments (`crates/host/src/env.rs`)
+## Live environments (`kernook-host/src/env.rs`)
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments

@@ -1080,7 +1080,7 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// A route netlink socket's dumps, as a container on Docker's network has
 /// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and eth0
 /// (172.17.0.2/16, index 2), each dump's messages then NLMSG_DONE.
-/// Captured by running, in crates/kernel/src, inside the first
+/// Captured by running, in kernook-kernel/src, inside the first
 /// container on docker0 (the one given 172.17.0.2):
 ///
 /// ```sh

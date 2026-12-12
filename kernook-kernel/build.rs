@@ -6,7 +6,7 @@ use kernook_abi::*;
 
 fn main() {
     let addr = KERNEL_VIRT + KERNEL_ADDR;
-    // An ELF (crates/host/build.rs copies the flat binary from it), at
+    // An ELF (kernook-host/build.rs copies the flat binary from it), at
     // page size 1: lld otherwise starts each segment on a page of its own,
     // padding the copy (its code 8 KiB further on than `--oformat=binary`).
     for arg in [

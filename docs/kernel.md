@@ -1,10 +1,10 @@
 # The kernel
 
-`crates/kernel` is a small Linux-compatible kernel, `no_std` Rust, that
+`kernook-kernel` is a small Linux-compatible kernel, `no_std` Rust, that
 runs unmodified Linux programs: it implements the syscalls real programs
 use, as they use them, and nothing else. It trusts the program (it is not
 the boundary: see `vmm.md`), which keeps it simple. Its files, in
-`crates/kernel/src`, each with its job and the document that explains it:
+`kernook-kernel/src`, each with its job and the document that explains it:
 
 | File | Job | Document |
 |---|---|---|

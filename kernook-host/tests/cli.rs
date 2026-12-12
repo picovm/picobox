@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 /// `nook`, run from the repository.
 fn nook_command() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_nook"));
-    c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
     c
 }
 
@@ -17,7 +17,7 @@ fn nook(args: &[&str]) -> String {
 /// An image, pinned as the tests pin it.
 fn pinned(name: &str) -> String {
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/commands/commands.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/commands/commands.json")).unwrap();
     spec[name]["image"].as_str().unwrap().into()
 }
 

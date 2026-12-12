@@ -393,7 +393,7 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     assert_eq!(call(RECV, 64, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
-/// What fuzzing found (crates/vmm/fuzz's cargo-fuzz target), kept in
+/// What fuzzing found (kernook-vmm/fuzz's cargo-fuzz target), kept in
 /// tests/found: the inputs that panicked the VMM before `parse`, and
 /// a corpus that covers what the target reached, as a guest's steps
 /// (tests/fuzz), each responded to or the VM's end with an error, never a

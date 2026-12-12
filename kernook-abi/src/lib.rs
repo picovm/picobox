@@ -159,7 +159,7 @@ pub const WRITABLE: u64 = 1 << 1;
 /// the same in every address space.
 pub const GLOBAL: u64 = 1 << 8;
 pub const TABLE_ENTRIES: usize = 512;
-/// The kernel's link address (see crates/kernel/build.rs).
+/// The kernel's link address (see kernook-kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;
 
 /// RAM and the image together: the 512 GiB the kernel's direct map covers.

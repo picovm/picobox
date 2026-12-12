@@ -15,10 +15,10 @@ use std::process::{Command, Stdio};
 #[test]
 fn output_ends_with_nook() {
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/commands/commands.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/commands/commands.json")).unwrap();
     let busybox = spec["busybox"]["image"].as_str().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nook"))
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["run", busybox, "echo", "hi"])
         .stdout(Stdio::piped())
         .spawn()

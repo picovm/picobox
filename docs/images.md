@@ -87,7 +87,7 @@ docker's mounts hide them; and docker's `/etc/hosts` and
 `/etc/resolv.conf` (`network.md`), in place of the image's
 (`import::ours`, kept under `META`'s version too, as only metadata
 reads its records). An image's own
-devices (and FIFOs) aren't converted. The VMM never parses a layer, nor metadata. The format (`crates/image/src/lib.rs`, which describes its bytes)
+devices (and FIFOs) aren't converted. The VMM never parses a layer, nor metadata. The format (`kernook-image/src/lib.rs`, which describes its bytes)
 is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into
@@ -119,7 +119,7 @@ metadata, so a layer adding to /tmp leaves it 1777. A hard link to a
 lower layer's file fails the conversion (docker writes none: its layers'
 links are within the layer). The metadata is the merged tree, breadth
 first, with no whiteouts or flags, in the format
-`crates/image/src/meta.rs` describes, which the kernel reads where it
+`kernook-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `meta::Dentry`) apart
 from inodes, a dentry 16 bytes (a page holds 256,

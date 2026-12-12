@@ -1,6 +1,6 @@
 # The VMM's fuzz target (cargo-fuzz, on the tree's pinned nightly), outside
-# the workspace: `cargo fuzz run calls` from crates/vmm. What it finds is kept in
-# crates/host/tests/found and replayed by the host's calls.rs's `found_by_fuzzing`.
+# the workspace: `cargo fuzz run calls` from kernook-vmm. What it finds is kept in
+# kernook-host/tests/found and replayed by the host's calls.rs's `found_by_fuzzing`.
 [package]
 name = "kernook-fuzz"
 version = "0.0.0"
@@ -12,7 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-kernook-abi = { path = "../../abi" }
+kernook-abi = { path = "../../kernook-abi" }
 libc = "0.2"
 kernook-vmm = { path = ".." }
 

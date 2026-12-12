@@ -1,5 +1,5 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
-//! fuzz target, crates/vmm/fuzz) and replaying what it found (calls.rs's
+//! fuzz target, kernook-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
 //! (`crate::respond`, the host's, which the fuzz target includes by path)
 //! respond or end the VM with an error, never a panic.

@@ -841,18 +841,18 @@ mod tests {
     fn a_format_change_bumps_its_version() {
         let digest = |sources: &[&str]| sha256(sources.concat().as_bytes())[..16].to_owned();
         let layer = [
-            include_str!("../../image/src/lib.rs"),
-            include_str!("../../image/src/builder.rs"),
-            include_str!("../../image/src/meta.rs"),
+            include_str!("../../kernook-image/src/lib.rs"),
+            include_str!("../../kernook-image/src/builder.rs"),
+            include_str!("../../kernook-image/src/meta.rs"),
             include_str!("import.rs"),
         ];
         // import.rs too: our layer is kept under META (`ours`).
         let meta = [
-            include_str!("../../image/src/meta.rs"),
-            include_str!("../../image/src/merge.rs"),
+            include_str!("../../kernook-image/src/meta.rs"),
+            include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (12, "cc25b8cbc8eba8a5"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (12, "b69c8218af082c80"));
         assert_eq!((META, digest(&meta).as_str()), (26, "3c1e48e0c225be23"));
     }
 }

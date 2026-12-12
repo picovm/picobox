@@ -18,7 +18,7 @@
 //! ```
 //!
 //! The format has no magic or version: the host's cache names it
-//! (crates/host/src/store.rs), and only this build writes and reads it.
+//! (kernook-host/src/store.rs), and only this build writes and reads it.
 //!
 //! The tree comes last so that a writer can stream file data out as the
 //! layer is read and add the tree once it is final; its place goes at the

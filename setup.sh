@@ -2,7 +2,7 @@
 # It changes the host (sudo): agents run it only with the user's yes.
 # Install what's missing to build, run, test, and measure nook (Ubuntu host
 # with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
-# `cargo install --locked --path crates/host` installs it. What only the
+# `cargo install --locked --path kernook-host` installs it. What only the
 # benchmarks need (docker and the other runtimes, Harbor) is in the benchmarks' own setup.
 set -e
 cd "$(dirname "$0")"

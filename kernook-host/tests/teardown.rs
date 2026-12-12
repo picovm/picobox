@@ -10,10 +10,10 @@ use std::process::{Command, Stdio};
 fn the_teardown_child_runs_idle() {
     assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0);
     let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/commands/commands.json")).unwrap();
+        serde_json::from_str(include_str!("../../tests/commands/commands.json")).unwrap();
     let busybox = spec["busybox"]["image"].as_str().unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_nook"))
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
         .args(["run", busybox, "true"])
         .stdout(Stdio::null())
         .status()

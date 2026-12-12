@@ -9,7 +9,7 @@ does, as a container does, and in an environment started with `--addr
 too, as `docker run -p 127.x.y.z:P:P` would make it for each
 port; without `--addr`, none.
 
-## How it works (`socket.rs`, `net.rs`; the host's `crates/host/src/respond/net.rs`)
+## How it works (`socket.rs`, `net.rs`; the host's `kernook-host/src/respond/net.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -308,7 +308,7 @@ Netlink is route sockets alone (`socket.rs`'s `route`), enough for
 pipe of its own, a message per send. The answers are canned: an
 RTM_GETLINK dump, and an RTM_GETADDR and an RTM_GETROUTE dump of IPv4,
 each ended by NLMSG_DONE, are bytes captured once from a container on
-Docker's network (crates/kernel/src's `rtm_getlink.bin`,
+Docker's network (kernook-kernel/src's `rtm_getlink.bin`,
 `rtm_getaddr.bin`, and `rtm_getroute.bin`; the comment above them gives
 the command that captures them again); only each message's sequence number
 is set, the request's, and its port id, the socket's own, 0 (as `bind`

@@ -2,7 +2,7 @@
 //! syscall MSRs, CR4, XCR0), and entering and leaving the kernel (the
 //! entry points, the program's saved state, and exceptions). The VMM
 //! enters `_start` here in 64-bit mode, in the higher half (its side is
-//! crates/vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
+//! kernook-vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
 //! segment selectors so that programs see the same cs and ss.
 
 use core::arch::{asm, naked_asm};
@@ -149,7 +149,7 @@ pub fn init() {
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
         // Load the tables and the TSS. The segment registers stay as the
-        // VMM set them (crates/vmm/src/arch.rs): they already hold what this
+        // VMM set them (kernook-vmm/src/arch.rs): they already hold what this
         // GDT's entries say. A program starts with null data segments
         // anyway: iret into user mode nulls the kernel's.
         asm!(

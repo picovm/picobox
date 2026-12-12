@@ -4,9 +4,9 @@
 //! the sanitizer's), its sockets all closed once the VM is gone.
 #![no_main]
 
-#[path = "../../host/src/respond/mod.rs"]
+#[path = "../../kernook-host/src/respond/mod.rs"]
 mod respond;
-#[path = "../../host/tests/fuzz/mod.rs"]
+#[path = "../../kernook-host/tests/fuzz/mod.rs"]
 mod fuzz;
 
 fn fds() -> usize {
