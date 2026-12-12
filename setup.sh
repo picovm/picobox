@@ -17,9 +17,8 @@ if ! command -v rustup >/dev/null; then
 	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 	. "$HOME/.cargo/env"
 fi
-# The toolchain pinned in rust-toolchain.toml, plus bare-metal targets.
+# The toolchain pinned in rust-toolchain.toml, with its target.
 cd "$(dirname "$0")"
 rustup toolchain install
-rustup target add x86_64-unknown-none
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm  # until the next reboot
