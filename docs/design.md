@@ -177,8 +177,9 @@ point POSIX's place to act on a cancel, and a safepoint the JVM's place
 to stop a thread. So a stopped VM has nothing in flight: its whole state is guest RAM and the vCPU's
 registers. Three things follow. A branch is a `fork(2)` of the VMM
 process and a checkpoint a copy of RAM and registers, with nothing to
-quiesce or serialize first (Firecracker, Kata, and gVisor must drain
-their virtio queues or goroutines). A journal needs only the responses,
+quiesce or serialize first (Firecracker and Kata pause the VM and
+serialize its devices' state, virtio queues included; gVisor stops every
+task and saves its Sentry's kernel objects). A journal needs only the responses,
 since each input arrives as the answer to a call at a known point. And
 a replay can stop, or a branch start, after any response; a live
 environment stops after a read of stdin that found nothing yet
