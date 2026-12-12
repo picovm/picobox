@@ -16,7 +16,7 @@ use crate::{Host, Then};
 use picobox_abi::*;
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Instant;
 
@@ -146,22 +146,11 @@ impl<S: Source> Host for Live<S> {
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Dialed>,
-    pub listen_at: ListenAt,
-}
-
-/// Where a guest's listeners are on the host (`Net::listen_at`).
-#[derive(Default)]
-pub enum ListenAt {
-    /// Nowhere (`--no-publish`): its servers are its own, a LISTEN's EACCES.
-    #[default]
-    Nowhere,
-    /// At an address in 127/8, held for this VM alone by the socket
-    /// (`env/start.rs`'s `hold_address`).
-    At(Ipv4Addr, UdpSocket),
-    /// Not yet: a snapshot's, or a copy's until it has an address of its
-    /// own, where it listens again on each of these channels at its port,
-    /// as its original did (`env/server.rs`'s `listen_again`).
-    Copied(Vec<(u32, u16)>),
+    /// Where a guest's listeners are on the host: an address in 127/8, the
+    /// VM's alone (the host holds it: picobox-host's `Held`); or none
+    /// (`--no-publish`, a snapshot, a copy before it has its own), and a
+    /// LISTEN is EACCES, its servers its own.
+    pub listen_at: Option<Ipv4Addr>,
 }
 
 /// A dialed channel: its socket; an epoll of it alone, edge-triggered,
@@ -221,7 +210,7 @@ impl Net {
     /// guest's server listening again binds past its old connections'
     /// TIME_WAIT.
     pub fn listen(&mut self, channel: u32, port: u16) -> Result<(), i64> {
-        let ListenAt::At(address, _) = self.listen_at else { return Err(-libc::EACCES as i64) };
+        let Some(address) = self.listen_at else { return Err(-libc::EACCES as i64) };
         let (at, len) = sockaddr(SocketAddr::new(address.into(), port));
         if self.listeners().len() == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
@@ -556,9 +545,7 @@ mod tests {
     /// its listener accepts (here, that dial's other end).
     #[test]
     fn streams_have_nagle_off() {
-        let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut net =
-            Net { listen_at: ListenAt::At(Ipv4Addr::LOCALHOST, held), ..Default::default() };
+        let mut net = Net { listen_at: Some(Ipv4Addr::LOCALHOST), ..Default::default() };
         net.listen(1, 0).unwrap();
         let listener = TcpListener::from(net.channels[&1].socket.try_clone().unwrap());
         net.dial(2, Kind::Tcp { to: listener.local_addr().unwrap() }).unwrap();

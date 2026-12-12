@@ -875,8 +875,7 @@ impl Served {
                     Server::new(listener, socket, Some(log), None, digest).unwrap(),
                 );
                 if listening {
-                    let held = std::net::UdpSocket::bind((LISTEN_AT, 0)).unwrap();
-                    env.net.listen_at = picobox_host::ListenAt::At(LISTEN_AT, held);
+                    env.net.listen_at = Some(LISTEN_AT);
                 }
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();

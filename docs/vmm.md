@@ -7,7 +7,7 @@ boundary: whatever the guest does, it reaches the host only through that
 hypercall, the first of the three interfaces (`design.md`): **the
 hypercalls**, the kernel to the VMM; the VM API and the exec protocol
 above them are `running.md`'s. Only `picobox-host` uses it, its files naming what they take from it, and its root re-exporting what `pbox`,
-the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Frozen`; respond.rs's `Live`, `Net`, `Source`, `Input`, `ListenAt`), so the
+the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `Frozen`; respond.rs's `Live`, `Net`, `Source`, `Input`), so the
 boundary's interface is the one `picobox-host` sees. Responding to the guest's calls
 live, stdin and the network, is the VMM's too (`picobox-vmm/src/respond.rs`), what a
 `Source` of the host's gives it aside. Its code:

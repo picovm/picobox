@@ -262,8 +262,7 @@ pub fn record(
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let mut live = Live::new(host);
-    let held = std::net::UdpSocket::bind((LISTEN_AT, 0)).unwrap();
-    live.net.listen_at = picobox_host::ListenAt::At(LISTEN_AT, held);
+    live.net.listen_at = Some(LISTEN_AT);
     let record = Record::new(live, &mut journal, header).unwrap();
     let finish = |record: Record<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
     (run_on(image, &header.run, console, record, finish), journal)

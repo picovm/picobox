@@ -274,10 +274,10 @@ there, so a server in the guest is reached from the host (a GUI through
 noVNC, a dev server, Jupyter):
 `listen` LISTENs on a channel at the guest's port (the port alone
 crosses, whatever address the guest bound), and the host binds that
-port at the environment's address (`Net`'s `listen_at`,
-`ListenAt::At`; loopback
+port at the environment's address (`Net`'s `listen_at`, held for it
+alone by the env server's `Held::Address`; loopback
 only: nothing beyond the host reaches in), with SO_REUSEADDR, and
-listens, non-blocking. With `--no-publish` (`ListenAt::Nowhere`) the host
+listens, non-blocking. With `--no-publish` (`listen_at` none) the host
 answers `EACCES` and the listener is the guest's alone, unlogged:
 benchmark runs on a shared host stay apart. Otherwise an environment's
 servers are on the host's loopback, where any local user reaches them: a server
@@ -285,7 +285,7 @@ in the guest without authentication of its own is open to all of them,
 so on a shared machine an environment is started with `--no-publish`; a harness reaching its guest
 through exec needs no listener published. A branch's copy has an address of its own: the original's
 listeners (`Net::listeners`, a channel and port each) are kept
-(`ListenAt::Copied`, a snapshot's too), and the copy, before its VM
+(`Held::Copied`, a snapshot's too), and the copy, before its VM
 resumes, takes a free address and listens on each again, on its
 channel at its port (`env/server.rs`'s `listen_again`), so the guest
 sees no change and no POLLNVAL, and its server answers there as the

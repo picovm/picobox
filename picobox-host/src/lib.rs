@@ -21,7 +21,7 @@ pub mod store;
 mod symbols;
 
 use picobox_abi::*;
-pub use picobox_vmm::respond::{Input, ListenAt, Live, Net, Source};
+pub use picobox_vmm::respond::{Input, Live, Net, Source};
 pub use picobox_vmm::{Exit, Frozen, Host, Ran, Then, Vm};
 use picobox_vmm::{Image, Mmap};
 pub use profile::Tracing;

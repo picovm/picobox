@@ -4,7 +4,7 @@
 
 use super::client::{Env, Snapshot};
 use super::list::{listed, published, unpublish};
-use super::server::{Served, Server, exit, hold, serve};
+use super::server::{Held, Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header};
 use crate::oci;
@@ -13,7 +13,7 @@ use crate::replay::Replay;
 use crate::store;
 use crate::{Frozen, Layer};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
-use picobox_vmm::respond::{ListenAt, Live, Source};
+use picobox_vmm::respond::{Live, Source};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -53,21 +53,13 @@ const FIRST_FREE: Ipv4Addr = Ipv4Addr::new(127, 0, 81, 1);
 const HOLDING_PORT: u16 = 65535;
 
 /// Where `addr` says the environment's listeners are, the address held.
-fn listen_at(addr: Addr) -> io::Result<ListenAt> {
-    let (address, held) = match addr {
+fn listen_at(addr: Addr) -> io::Result<(Option<Ipv4Addr>, Held)> {
+    let (address, socket) = match addr {
         Addr::Free => free_address()?,
         Addr::At(address) => hold_address(address)?,
-        Addr::Nowhere => return Ok(ListenAt::Nowhere),
+        Addr::Nowhere => return Ok((None, Held::Nothing)),
     };
-    Ok(ListenAt::At(address, held))
-}
-
-/// `listen_at`'s address, if it has one (in the environment's record).
-pub(super) fn address(listen_at: &ListenAt) -> Option<Ipv4Addr> {
-    match listen_at {
-        ListenAt::At(address, _) => Some(*address),
-        _ => None,
-    }
+    Ok((Some(address), Held::Address(socket)))
 }
 
 /// `pbox run -d --publish`'s address held for one environment: in 127/8,
@@ -201,8 +193,7 @@ pub fn start(
     }
     let journal = opts.journal.map(full).transpose()?;
     // Held here, so a taken address fails before the fork; the child keeps it.
-    let listen_at = listen_at(opts.addr)?;
-    let addr = address(&listen_at);
+    let (addr, held) = listen_at(opts.addr)?;
     // The environment ready to serve: its VM booted, its socket bound (so
     // the socket names this process as its peer: `pbox stop` kills it by
     // that pid if it is too busy to answer), and its recording begun.
@@ -218,7 +209,8 @@ pub fn start(
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
         let mut env = Live::new(server);
-        env.net.listen_at = listen_at;
+        env.net.listen_at = addr;
+        env.source.held = held;
         let vm = crate::boot(image, &header.run, opts.console)?;
         Ok((vm, Record::new(env, out, &header)?))
     };
@@ -341,7 +333,7 @@ fn snapshot_at(
         kept.source.at = n as u64; // its responses so far, replayed
         // Its branches listen at addresses of their own; the guest's
         // listeners so far, never the host's here, are lost.
-        kept.net.listen_at = ListenAt::Copied(Vec::new());
+        kept.source.held = Held::Copied(Vec::new());
         let (mut vm, at) = match state {
             Some((state, at)) => (state.resume()?, at),
             None => (crate::boot(image, &header.run, false)?, 0),

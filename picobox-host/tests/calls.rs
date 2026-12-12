@@ -378,8 +378,7 @@ fn a_listener_accepts_onto_a_new_channel() {
     // No address (`--no-publish`): the guest's listeners are its own.
     assert_eq!(call(&mut host, listen).0, -libc::EACCES as i64);
     let address = std::net::Ipv4Addr::new(127, 0, 9, 10);
-    host.net.listen_at =
-        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
+    host.net.listen_at = Some(address);
     assert_eq!(call(&mut host, listen), (0, 0, vec![]));
     let accept = Hypercall::Accept { listener: ch(5), into: ch(6) };
     assert_eq!(call(&mut host, accept), (-libc::EAGAIN as i64, 0, vec![]));
@@ -404,8 +403,7 @@ fn a_listener_accepts_onto_a_new_channel() {
 fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
     let mut host = Live::new(Input(vec![], 0));
     let address = std::net::Ipv4Addr::new(127, 0, 9, 12);
-    host.net.listen_at =
-        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
+    host.net.listen_at = Some(address);
     // `call`, its response's data over a response area of `stale` bytes.
     let mut over = |call: Hypercall, stale: u8| {
         let mut data = vec![stale; MAX_RECV + SOCKADDR_IN6_SIZE];
@@ -442,8 +440,7 @@ fn an_ipv4_peer_is_answered_the_same_over_any_bytes() {
 fn at_most_64_listeners() {
     let mut host = Live::new(Input(vec![], 0));
     let address = std::net::Ipv4Addr::new(127, 0, 9, 11);
-    host.net.listen_at =
-        picobox_host::ListenAt::At(address, UdpSocket::bind((address, 0)).unwrap());
+    host.net.listen_at = Some(address);
     let mut listen = |n| call(&mut host, Hypercall::Listen { channel: ch(n), port: 0 }).0;
     let past = FIRST_DIALED + respond::MAX_LISTENERS as u32;
     assert!((FIRST_DIALED..past).all(|channel| listen(channel) == 0));
