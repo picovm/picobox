@@ -501,6 +501,8 @@ environments.
 | `GET /fonts/<file>` | its two faces, IBM Plex Sans and JetBrains Mono, vendored in `picobox-ui/src/fonts/` (OFL) and embedded, so the page works offline |
 | `GET /api/envs` | `pbox ps --json`'s records as an array, by start, each with `cpu` (its process's user and system time, seconds), `rss_anon` and `rss_file` (bytes, `/proc/<pid>/status`), `journal_bytes` (its `doing`'s journal's size, or null), `snapshot` (its socket is `<name>.snap`), and `screen` (the host listens at its address's port 5900, read from `/proc/net/tcp`: a connect would wake the guest into its journal) |
 | `GET /api/history` | `{"host", "data", "now", "envs", "lanes"}`: the host's name, the data directory, the time (seconds since 1970), `/api/envs`'s records, and a lane for each environment (not a snapshot) and each recording with no live environment (a `recordings/*.doing` whose journal, a regular file, is still there: a FIFO's bytes are its reader's). A lane is `{"name", "live", "running", "journal", "parent", "image", "start", "end", "steps", "copies"}`, and if its journal is read, `"events"` and `"branched"` (the index a copy's own file begins at, its parent's part's end). Its steps are its own commands, from its journal (`journal::commands`, from `branched` on), each `{"argv", "at", "after", "time", "code", "ended"}`: the EXEC's index; the next one's, or for the last its end as `doing` noted it (none while it runs: a live journal's count grows), or a recording's events' count; its host time; and its exit code and end from `doing` (matched by its arguments and the server's index, one on: it counts the read that brings the command). Not recorded (or its journal unreadable), its steps are `doing`'s alone, the server's indexes, and its `journal` null: nothing to replay. Its copies are the live branches and snapshots taken from it, each `{"name", "at"}`, the index it was taken at; a live lane's `end` is null. The journals read are kept in memory by length and time, read again once they change |
+| `GET /api/env?name=<name>` | the environment view's, of a live environment: `{"record", "connections", "ram", "journal"}`, its record (`/api/envs`'s), its connections as the host sees them from `/proc` alone (`/proc/<pid>/fd`'s sockets and `/proc/net/tcp`; a connect would wake the guest), each `{"kind", "local", "remote", "state"}`, a listener at its address (`listen`), or a TCP socket of its own (IPv4 or IPv6, in any state but listening: open, or opening or closing), `accepted` (on a listener's port) or `dialed`; and if recorded, its RAM (`-m`, from the journal's header) and its journal by kind: `{"file", "events", "calls", "network", "rest", "growth", "commands"}`, its own events' count, each call's count by name (a POLL's own timeout a POLL), the bytes RECVs and ACCEPTs on channels but CONTROL brought and the rest, the bytes so far at about 200 times, and its commands, each `{"time", "argv"}`; 500 for no such environment |
+| `GET /api/journal?name=<name>` | the journal of a live environment or a recording, its file as it is, to download (a FIFO's refused: its bytes are its reader's). A query's values are %-decoded, as a name can be anything `--name` was given |
 | `POST /api/exec` | `{"name", "command"}`: the command in `sh -c`, by `Env::exec` with no input; `{"code", "at", "stdout", "stderr"}` once it ends, its output held whole |
 | `POST /api/branch`, `/api/snapshot` | `{"name"}`: the request `pbox branch` (of an environment or a snapshot) or `pbox snapshot` makes; `{"name"}` of the copy |
 | `POST /api/stop` | `{"name"}`: `pbox stop`'s request, of an environment or a snapshot; `{}` |
@@ -537,14 +539,25 @@ live end, and its stop. Beside "Take screen": "Taking a screen adds
 three reads with no input (~90 B) to the journal; replay is unchanged"
 (a known gap); a frame replayed from a journal adds nothing to it, and
 interacting through noVNC is input, so journaled. The page polls only
-while it is shown.
+while it is shown. A live lane's name opens its environment view
+(`#env=<name>`): "Now", its screen (taken on demand; "Open the live
+screen here" embeds noVNC) or the command it runs; "Machine", its
+private memory, shared pages, CPU (its process's, all its threads', the
+rate between two reads) and limit; "Connections", as the host sees them; and
+"Journal", its size against its memory, the network's bytes against the
+rest, its events by kind in words, its growth over the session with its
+commands marked, "Replay to a moment" (back to the history, its last
+step picked) and "Download journal"; with "Branch now", "Snapshot now",
+"Write checkpoint" and "Stop".
 The handshake's SHA-1 is
 ring's and its base64 the base64 crate's, each already in the build
 (ring the host's, base64 ureq's). Tests: `the_ui_draws_history` (a
 recorded environment's lane, its steps and exit codes; a branch's lane,
 its own steps alone and where it branched; a snapshot a copy and no
 lane; a recording once stopped; a snapshot and a checkpoint at a step;
-the library served), `the_ui_lists_and_acts` (the
+the library served), `the_ui_shows_an_environment` (its RAM, its
+listener on 5900, its journal's calls and commands, the download, the
+token), `the_ui_lists_and_acts` (the
 page without the token, the list refused without it or with a wrong
 one, an exec through the page's POST and its record in the list, a
 branch under its source, a snapshot branched, a checkpoint beside the

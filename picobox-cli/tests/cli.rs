@@ -3169,3 +3169,59 @@ fn the_ui_draws_history() {
     std::fs::remove_file(recordings.join(format!("{}.doing", &*branch))).unwrap();
     std::fs::remove_file(branch_journal).unwrap();
 }
+
+/// `pbox ui`'s environment view: a live environment's record, its RAM
+/// from its journal, its listener on 5900 as the host sees it, and its
+/// journal by kind with its commands; the journal downloaded whole; with
+/// no token, or of no such environment, none.
+#[test]
+fn the_ui_shows_an_environment() {
+    use serde_json::{Value, json};
+    let _alone = sweeps_alone();
+    let image = pinned("busybox");
+    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/shown.pbox"));
+    let env = Stopping::run(&["--journal", journal, "-m", "96m", &image]);
+    let listen = "(sleep 60 | nc -l -p 5900) > /dev/null 2>&1 &";
+    pbox(&["exec", &env, "sh", "-c", listen]);
+    pbox(&["exec", &env, "echo", "hi"]);
+    let (_ui, addr, token) = ui(None);
+    let path = format!("/api/env?name={}", &*env);
+    assert_eq!(http(&addr, &path, None, None).0, 403);
+    assert_eq!(http(&addr, "/api/env?name=no-such-env", Some(&token), None).0, 500);
+    let shown = || -> Value {
+        let (status, shown) = http(&addr, &path, Some(&token), None);
+        assert_eq!(status, 200);
+        serde_json::from_slice(&shown).unwrap()
+    };
+    let started = std::time::Instant::now();
+    let listens = |shown: &Value| {
+        let connections = shown["connections"].as_array().unwrap();
+        connections
+            .iter()
+            .any(|c| c["kind"] == "listen" && c["local"].as_str().unwrap().ends_with(":5900"))
+    };
+    while !listens(&shown()) && started.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ours = shown();
+    assert!(listens(&ours), "{ours}");
+    let at = format!("{}:5900", ours["record"]["addr"].as_str().unwrap());
+    let connections = ours["connections"].as_array().unwrap();
+    assert!(connections.iter().any(|c| c["local"] == at.as_str()), "{ours}");
+    assert_eq!(ours["record"]["name"], *env);
+    assert_eq!(ours["ram"], 96 << 20);
+    let recorded = &ours["journal"];
+    let commands: Vec<&Value> =
+        recorded["commands"].as_array().unwrap().iter().map(|c| &c["argv"]).collect();
+    assert_eq!(commands, [&json!(["sh", "-c", listen]), &json!(["echo", "hi"])], "{recorded}");
+    let calls = recorded["calls"].as_array().unwrap();
+    assert!(calls.iter().any(|c| c[0] == "RECV" && c[1].as_u64().unwrap() > 0), "{recorded}");
+    assert!(recorded["events"].as_u64().unwrap() > 0 && recorded["rest"].as_u64().unwrap() > 0);
+    assert!(!recorded["growth"].as_array().unwrap().is_empty(), "{recorded}");
+    assert_eq!(http(&addr, &format!("/api/journal?name={}", &*env), None, None).0, 403);
+    let download = format!("/api/journal?name={}&token={token}", &*env);
+    let (status, bytes) = http(&addr, &download, None, None);
+    // As far as it was then: a live journal grows.
+    let file = std::fs::read(journal).unwrap();
+    assert!(status == 200 && !bytes.is_empty() && file.starts_with(&bytes), "{status}");
+}
