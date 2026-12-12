@@ -191,8 +191,21 @@ remove the parent's on its way out. With `--log`, each copy (of an
 environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log`; a snapshot runs nothing, so it logs nothing.
 
-Costs: a snapshot's and a branch's of it were measured on the old host
-only, to measure again here.
+Costs: a branch of a snapshot was measured on the old host only, to
+measure again here. A snapshot (`nook snapshot`, from the command line)
+of a Terminal-Bench image's environment, 4 GiB, takes 5 to 9 ms
+(2026-11-12), 120 kB of its own when taken, then what the environment
+rewrites after it. The first request to a new environment, whatever it
+is, takes longer when the image's files are cold in the host's page
+cache: the guest is still booting into its command server, reading the
+image's pages from disk (it is mapped in place). fix-git's 12 mapped
+files (317 MB) evicted (`posix_fadvise` DONTNEED), a new environment's
+first snapshot took 444, 858, and 960 ms, and 5 ms warm right after, in
+three alternations; a first `nook exec true` behaves the same (231 ms
+cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
+(0.27 to 1.06 s) was this. A fix would be `nook run -d` returning only
+once the server waits for its first command, which moves the cost into
+the start, where it belongs, but doesn't remove it.
 
 ## Checkpoint (`Env::checkpoint`, `nook checkpoint`, `nook branch <file>`)
 
