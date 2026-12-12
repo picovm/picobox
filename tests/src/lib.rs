@@ -395,29 +395,33 @@ fn images() -> PathBuf {
 
 /// A layer of `files` (each its path, and what it is), its blocks at
 /// target/images/<BUILD>/<name>.layer (mapped as `pbox run` maps a layer)
-/// and its changeset beside them, as the store keeps them.
+/// and its changeset beside them, written as the store writes a layer:
+/// copies of a test binary running at once make the same layer, and one
+/// written in place would change under another's VM mapping it.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
-    let mut builder = Builder::new(fs::File::create(&path).unwrap()).unwrap();
-    for (at, content) in files {
-        let node = match content {
-            Content::File(data, mode) => Node::new(builder.file(*data).unwrap(), *mode),
-            Content::Symlink(target) => Node::new(Kind::Symlink(target.to_string()), 0o777),
-            Content::Dir(mode) => Node::dir(*mode),
-            Content::Link(target) => builder.get(target).unwrap().clone(),
-            Content::Whiteout => {
-                builder.whiteout(at);
-                continue;
-            }
-            Content::Opaque => {
-                builder.opaque(at);
-                continue;
-            }
-        };
-        builder.insert(at, node);
-    }
-    let changeset = serde_json::to_vec(&builder.finish().unwrap()).unwrap();
-    fs::write(picobox_host::store::changeset(&path), changeset).unwrap();
+    let write = |out: &mut fs::File| -> Result<Changeset, Box<dyn std::error::Error>> {
+        let mut builder = Builder::new(out)?;
+        for (at, content) in files {
+            let node = match content {
+                Content::File(data, mode) => Node::new(builder.file(*data)?, *mode),
+                Content::Symlink(target) => Node::new(Kind::Symlink(target.to_string()), 0o777),
+                Content::Dir(mode) => Node::dir(*mode),
+                Content::Link(target) => builder.get(target).unwrap().clone(),
+                Content::Whiteout => {
+                    builder.whiteout(at);
+                    continue;
+                }
+                Content::Opaque => {
+                    builder.opaque(at);
+                    continue;
+                }
+            };
+            builder.insert(at, node);
+        }
+        Ok(builder.finish()?)
+    };
+    picobox_host::store::convert(&path, write).unwrap();
     Layer::open(&path).unwrap()
 }
 

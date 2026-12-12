@@ -250,6 +250,19 @@ fn directories_list_by_name() {
     assert!(lists[2].contains(&"0new") && lists[3].len() == 4, "{}", out.output);
 }
 
+/// A test's layer made again under its name, as copies of one test binary
+/// running at once make each of theirs, leaves the one made before as it
+/// was: written in place, it changed (or, truncated, was gone) under a VM
+/// mapping it, whose next read of it there was KVM_RUN's EFAULT.
+#[test]
+fn a_layer_made_again_leaves_the_mapped_one() {
+    use picobox_tests::{Content::*, layer_of};
+    let first = layer_of("made-again", &[("f", File(b"first", 0o644))]);
+    let bytes = first.to_vec();
+    layer_of("made-again", &[("f", File(b"other", 0o644))]);
+    assert!(*first == *bytes, "the mapped layer changed");
+}
+
 /// The kernel's files, from our layer over the image's: /dev's devices and
 /// links and /dev/shm, an image's own name there hidden (here /dev/zero,
 /// still the device); /proc's, its text files made as they are

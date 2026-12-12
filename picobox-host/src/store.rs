@@ -220,7 +220,7 @@ pub fn write_meta(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
 /// Write the layer `write` writes, its blocks to `blocks` and its
 /// changeset beside them, the changeset first: blocks there are a layer
 /// converted.
-pub(crate) fn convert(
+pub fn convert(
     blocks: &Path,
     write: impl FnOnce(&mut File) -> Result<Changeset, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {

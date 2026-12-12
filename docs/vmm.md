@@ -127,7 +127,7 @@ only through that `Vm`'s `&mut` (`Mmap`'s Send and Sync); no host
 reference into it lives across a run (the call area's
 `Shared` is taken after the exit, its use ends before the next run); a
 layer's file is never written once a VM can map it (the store writes
-each aside and renames it into place), so its read-only slice doesn't change
+each aside and renames it into place, the tests' layers too), so its read-only slice doesn't change
 under us. No place known to break either;
 the guest's side has its own list (`kernel.md`, "unsafe").
 
