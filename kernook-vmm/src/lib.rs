@@ -845,7 +845,7 @@ mod tests {
         assert!(fits(read, 10, 1, 10) && !fits(read, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
         assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
-        let poll = Hypercall::Poll { timeout: 0, free_frames: 0, interests: &pairs };
+        let poll = Hypercall::Poll { timeout: 0, interests: &pairs };
         assert!(fits(poll, 0, 1, 8) && !fits(poll, 0, 1, 4) && !fits(poll, -1, 1, 8));
         let hangup = Hypercall::Hangup { channel: into, how: How::All };
         assert!(fits(hangup, 0, 0, 0) && !fits(hangup, 0, 1, 0));

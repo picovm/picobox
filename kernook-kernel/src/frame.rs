@@ -373,12 +373,14 @@ fn heap_frame() -> u64 {
 
 // ## Giving frames back
 
-/// The frames freed since the last give-back, less those taken again
-/// since: what a give-back now could return that the last didn't, which
-/// each POLL tells the host (its policy decides when: docs/memory.md).
-/// Only the kernel sees a frame reused between two POLLs.
-pub fn freed() -> usize {
-    FRAMES.get().free.freed
+/// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
+/// cost an idle VM one.
+const KEEP: usize = 8192;
+
+/// Whether a give-back now would be worth one: at least `KEEP` frames
+/// freed since the last, less those taken again since (docs/memory.md).
+pub fn enough_freed() -> bool {
+    FRAMES.get().free.freed >= KEEP
 }
 
 /// The frames in one of the host's 2 MiB pages, what give-back gives

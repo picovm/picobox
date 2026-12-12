@@ -71,8 +71,6 @@ pub fn steps(mut bytes: &[u8]) {
     let guard = memory.ram_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));
-    // Giving back within a POLL's millisecond (below), so it is reached.
-    host.give_back = std::time::Duration::from_micros(500);
     while let [_] = take(&mut bytes, 1) {
         let port_len = take(&mut bytes, 1).first().map_or(0, |n| *n as usize % 9);
         let port = take(&mut bytes, port_len).to_vec();

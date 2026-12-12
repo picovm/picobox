@@ -2,7 +2,7 @@
 //! and HYPERCALL_PORT (see kernook-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, paging, time};
+use crate::{Global, Result, paging, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
@@ -100,14 +100,13 @@ pub fn boot_block() -> &'static [u8] {
 /// error or a hangup counts as what it awaits, for whoever reads or writes
 /// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed); and the ns
-/// that passed, short of `timeout` with none ready if the host wants memory
-/// back (its policy weighs `free_frames`, `frame::freed`).
+/// that passed: none ready, `timeout`, but after a branch, when the host
+/// answers at once for memory back (docs/memory.md).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
     let interests = &mut PORT.get().interests;
     interests.clear();
     interests.extend(channels.map(kernook_abi::pair));
-    let free_frames = frame::freed() as u32;
-    let (waited, response) = call(&Hypercall::Poll { timeout, free_frames, interests });
+    let (waited, response) = call(&Hypercall::Poll { timeout, interests });
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 

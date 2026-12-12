@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The host's time, in ns since 1970: what responses that bring something
 /// from outside carry (a read of stdin's by `Source::now`), and what
@@ -69,14 +69,10 @@ pub trait Source {
 
 /// A live host: `source`'s output and stdin, `net`, the VM's sockets
 /// (none in a new one: in a branch's or a restored VM, a call on a channel
-/// dialed before is ECONNRESET), and `give_back`, how long a POLL idles
-/// before the host cuts it short for the guest's free memory
-/// (`Duration::MAX`: never; docs/memory.md), and `after_branch`, a
-/// branch's give-back.
+/// dialed before is ECONNRESET), and `after_branch`, a branch's give-back.
 pub struct Live<S> {
     pub source: S,
     pub net: Net,
-    pub give_back: Duration,
     pub after_branch: AfterBranch,
 }
 
@@ -93,19 +89,9 @@ pub enum AfterBranch {
     Dropping,
 }
 
-/// Frames (32 MiB) a give-back waits for: a step that frees less doesn't
-/// cost an idle VM one.
-pub const KEEP: u32 = 8192;
-
 impl<S> Live<S> {
-    /// Giving back after 10 s idle, the least the design allows: a model's turn
-    /// is seconds (Crab's median 3.34 s), so the next command finds its
-    /// pages whole (giving back splits the host's 2 MiB pages: a 300 MiB
-    /// toucher after 3 s idle took 275 ms, 147 with none), and memory still
-    /// goes back soonest (the same 34 MB held after).
     pub fn new(source: S) -> Self {
-        let give_back = Duration::from_secs(10);
-        Live { source, net: Net::default(), give_back, after_branch: AfterBranch::No }
+        Live { source, net: Net::default(), after_branch: AfterBranch::No }
     }
 }
 
@@ -116,19 +102,14 @@ impl<S: Source> Host for Live<S> {
 
     /// A READ on CONTROL, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a POLL polling `stdin_fd` for
-    /// CONTROL, cut short to `give_back` once at least `KEEP` frames were
-    /// freed: if nothing came by then, the guest gives back; after a
-    /// branch, at once (`AfterBranch`).
-    fn respond(
-        &mut self,
-        mut call: Hypercall,
-        data: &mut [u8],
-    ) -> io::Result<(Response, usize, Then)> {
+    /// CONTROL; after a branch, the next POLL with a timeout at once
+    /// (`AfterBranch`).
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         self.source.responded();
         if self.after_branch == AfterBranch::Dropping {
             self.after_branch = AfterBranch::No;
         }
-        if let Hypercall::Poll { timeout, interests, .. } = call
+        if let Hypercall::Poll { timeout, interests } = call
             && timeout > 0
             && self.after_branch == AfterBranch::Cut
         {
@@ -136,12 +117,6 @@ impl<S: Source> Host for Live<S> {
             let len = interests.len() * size_of::<u32>();
             data[..len].fill(0);
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
-        }
-        if let Hypercall::Poll { timeout, free_frames, .. } = &mut call
-            && *free_frames >= KEEP
-            && Duration::from_nanos(*timeout) > self.give_back
-        {
-            *timeout = self.give_back.as_nanos() as u64;
         }
         let most = match call {
             Hypercall::Read { channel, most, .. } if channel.number() == CONTROL => most,
@@ -380,7 +355,8 @@ impl Net {
         let start = Instant::now();
         let all = fds.as_flattened_mut();
         // A signal to the host (EINTR) waits again for the time left: an
-        // answer early with nothing ready is the guest's cue to give back.
+        // answer early with nothing ready is the guest's cue to give back,
+        // and one at the timeout its own (if it capped it).
         let n = loop {
             let passed = start.elapsed().as_millis().min(i32::MAX as u128) as i32;
             let left = if ms < 0 { ms } else { (ms - passed).max(0) };
@@ -543,7 +519,7 @@ mod tests {
         net.dial(2, Kind::Tcp { to: listener.local_addr().unwrap() }).unwrap();
         let mut out = [0; SOCKADDR_IN6_SIZE];
         while net.accept(listener.as_raw_fd(), 3, &mut out).0 == -libc::EAGAIN as i64 {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         for channel in [2, 3] {
             let stream = TcpStream::from(net.channels[&channel].socket.try_clone().unwrap());

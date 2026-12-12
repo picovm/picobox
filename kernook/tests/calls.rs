@@ -56,7 +56,7 @@ fn pair(channel: u32, events: i16) -> [[u8; 8]; 1] {
 /// so a test's calls share one lifetime).
 fn wait(channel: u32, events: i16) -> Hypercall<'static> {
     let interests = Box::leak(Box::new(pair(channel, events)));
-    Hypercall::Poll { timeout: FOREVER, free_frames: 0, interests }
+    Hypercall::Poll { timeout: FOREVER, interests }
 }
 
 fn addr(at: &str) -> SocketAddr {
@@ -117,50 +117,17 @@ fn stdin_is_waited_for() {
     writer.join().unwrap();
 }
 
-/// A POLL for CONTROL up to `timeout`, telling the host `freed` frames
-/// went free: its result, and the pair's events.
-fn wait_freed(host: &mut Live<Piped>, timeout: u64, freed: u32) -> (i64, Vec<u8>) {
+/// A POLL for CONTROL up to `timeout`: its result, and the pair's events.
+fn wait_up_to(host: &mut Live<Piped>, timeout: u64) -> (i64, Vec<u8>) {
     let interests = &pair(CONTROL, libc::POLLIN);
-    let (result, _, events) =
-        call(host, Hypercall::Poll { timeout, free_frames: freed, interests });
+    let (result, _, events) = call(host, Hypercall::Poll { timeout, interests });
     (result, events)
 }
 
-/// When the guest gives memory back is the host's call: a POLL
-/// longer than its policy's idle time, with `KEEP` frames freed, is cut
-/// short to it: nothing come by then, it answers before its timeout, for
-/// the guest to give back. A shorter POLL, fewer frames, or a policy of
-/// never waits as any does.
-#[test]
-fn the_host_asks_for_memory_back() {
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
-    let mut host = Live::new(Piped(fds[0]));
-    let ms = 1_000_000;
-    host.give_back = std::time::Duration::from_millis(50);
-    assert_eq!(wait_freed(&mut host, FOREVER, respond::KEEP), (50 * ms as i64, vec![0; 4]));
-    assert_eq!(wait_freed(&mut host, 20 * ms, respond::KEEP), (20 * ms as i64, vec![0; 4]));
-    // Then a byte comes, 100 ms on, for each of the rest.
-    let pollin = (libc::POLLIN as u32).to_le_bytes().to_vec();
-    let came = |host: &mut Live<Piped>, freed| {
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            assert_eq!(unsafe { libc::write(fds[1], b"x".as_ptr().cast(), 1) }, 1);
-        });
-        let (_, events) = wait_freed(host, FOREVER, freed);
-        writer.join().unwrap();
-        assert_eq!(unsafe { libc::read(fds[0], [0u8; 1].as_mut_ptr().cast(), 1) }, 1);
-        events
-    };
-    // Answered once the byte came (cut short at 50 ms, it would have none).
-    assert_eq!(came(&mut host, respond::KEEP - 1), pollin);
-    host.give_back = std::time::Duration::MAX;
-    assert_eq!(came(&mut host, respond::KEEP), pollin);
-}
-
 /// A signal to the host mid-POLL (SIGWINCH, its handler a no-op, so the
-/// poll is interrupted) is no answer: the POLL waits out its time, as an
-/// early one with nothing ready would have the guest give back.
+/// poll is interrupted) is no answer: the POLL waits out its time, as the
+/// guest reads one with nothing ready as its timeout passed (and may give
+/// memory back).
 #[test]
 fn a_signal_mid_wait_is_no_answer() {
     extern "C" fn nothing(_: i32) {}
@@ -176,7 +143,7 @@ fn a_signal_mid_wait_is_no_answer() {
         assert_eq!(unsafe { libc::pthread_kill(me as libc::pthread_t, libc::SIGWINCH) }, 0);
     });
     let ms = 1_000_000;
-    assert_eq!(wait_freed(&mut host, 100 * ms, 0), (100 * ms as i64, vec![0; 4]));
+    assert_eq!(wait_up_to(&mut host, 100 * ms), (100 * ms as i64, vec![0; 4]));
     signal.join().unwrap();
 }
 

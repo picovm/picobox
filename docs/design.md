@@ -169,8 +169,8 @@ interception.
   its run's seed; secrets a guest needs come in from the host.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
-  readiness, the host's time, and when the host wants memory back (a
-  POLL answered early: `memory.md`). Only one call waits (POLL), for time
+  readiness, the host's time (when the guest gives memory back follows from
+  them), and a branch (a POLL answered early: `memory.md`). Only one call waits (POLL), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
   asks the host for the next input (a READ on CONTROL; `nook run -i`'s
   host responds when input comes, the VM waiting); with none yet in a

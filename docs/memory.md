@@ -223,27 +223,32 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 (`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the VM has been idle a while (a live
-environment between commands), when the host says: the
-host knows what the kernel can't (its own memory pressure, whether a
-command is coming). When no thread can run, the scheduler POLLs for the
-host channels its threads await, stdin among them, until its soonest
-timer, with no timeout of its own; the POLL tells the host the frames
-freed since the last give-back, less those taken again since
-(`frame::freed`: only the kernel sees a frame reused between two POLLs).
-The host may cut that POLL short: answered before its timeout with
-nothing ready, the kernel gives back. Its policy (`Live::give_back`, `Duration::MAX`
-for never) cuts a POLL longer than 10 s to 10 s once at least 32 MiB
-(`respond::KEEP`) were freed, so a timer sooner, or a yielding thread's
-1 ms, never gives back; the kernel then sends the 2 MiB pages whose
-frames are all free and POLLs again (a signal to the host, its poll
-interrupted, is no early answer: it polls again for the time left). The answer is a response like any,
-so a journal records it and a replay gives back at the same point.
+environment between commands), when the guest decides (as
+free page reporting in Linux's virtio-balloon): its own state says when,
+so a replay gives back where the run did with nothing journaled for it;
+after a branch, when the host says (below).
+When no thread can run, the scheduler POLLs for the host channels its
+threads await, stdin among them, until its soonest timer
+(`net::wait`). With at least 32 MiB (`frame::KEEP`) freed since the last
+give-back, less those taken again since (only the kernel sees a frame
+reused between two POLLs: `frame::enough_freed`), and no timer sooner
+than 10 s (`net::GIVE_BACK_AFTER`), that POLL waits 10 s at most; if
+nothing is ready by then, the kernel sends the 2 MiB pages whose frames
+are all free and POLLs again for the time left. So a timer sooner, or a
+yielding thread's 1 ms, never gives back. The delay is the guest's
+time, which the POLL's response brings (its timeout passed, nothing
+ready): a journal records it as it records every POLL, and a replay
+gives back at the same point; the host answers that POLL as any, after
+its timeout (a signal to the host, its poll interrupted, is no early
+answer: it polls again for the time left). Ten seconds is the least
+It allows: a model's turn is seconds (Crab's median 3.34 s), so the
+next command finds its pages whole (a 300 MiB toucher after 3 s idle
+took 275 ms, 147 with none), and memory still goes back soonest.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it (a
 300 MiB toucher's second run 70,000 of them, 352 ms against 167,
-the measurements); a page given back whole costs one. Not at once
-either: an agent's next command, seconds away, finds its memory as it
-left it. A run whose stdin is a terminal or a file
+the measurements); a page given back whole costs one. A run whose stdin
+is a terminal or a file
 (`nook run -i`, a one-shot run) waits for its input in the host, not
 in a POLL, so it never gives back: left idle it keeps its memory
 (`nook run -d` for a long-lived one; a known gap). The kernel sends the pages (RELEASE, a
@@ -262,7 +267,9 @@ reuses (but copy-on-write's copy, which overwrites it whole:
 `frame::alloc_to_overwrite`), which keeps runs the same either way. So
 an environment holds what it uses and the rest of the 2 MiB pages that
 holds, not the most it ever used (the tests' `resident` counts what the
-host can't take back: resident less `LazyFree`). Files' pages are at the
+host can't take back: resident less `LazyFree`; their host answers the
+capped POLL at once as timed out, the guest's time passing in no real
+time). Files' pages are at the
 other end from programs', so a long-lived file keeps no program's 2 MiB
 page partial (`resident.rs`'s `a_file_written_beside_a_program_keeps_none_of_its_memory`;
 pip's did). Asking for memory needs no request: the host gives a
@@ -271,18 +278,22 @@ page the first time the guest touches it.
 A branch gives back at once, in each copy: fork shares the free
 frames, and a lazily freed page another process maps stays (MADV_FREE
 skips it), so each copy's first write to one copied it, 4 KiB at a time,
-splitting the host's 2 MiB page. So `env::serve` marks the host
+splitting the host's 2 MiB page, and a give-back later freed none of them.
+The guest can't see a branch, so the host says: `env::serve` marks it
 (`respond::AfterBranch`) before it forks for a branch or a snapshot
 (not a checkpoint, whose child exits); in each copy, the original too,
 the next POLL with a timeout is answered at once, unpolled, with nothing
-ready and no time passed: the kernel gives back every whole free 2 MiB
-page, before its next command unless a thread still runs (it reads stdin
-only after a POLL says so; a busy guest's polls, timeout 0, aren't cut),
-and until the next call the VMM drops them (`Host::drop_released`:
-`MADV_DONTNEED`), so the copy's next touch is a fresh page, one fault,
-not a copy. A replay's host never drops (the recorded answer still makes
-the kernel give back, lazily). A snapshot and a checkpoint still hold
-the free frames: the drop is after the fork.
+ready and no time passed. An answer before its timeout with nothing
+ready is the kernel's other cue (`net::wait`): it gives back every whole
+free 2 MiB page, however few were freed, before its next command unless
+a thread still runs (it reads stdin only after a POLL says so; a busy
+guest's polls, timeout 0, aren't cut), and until the next call the VMM
+drops them (`Host::drop_released`: `MADV_DONTNEED`), so the copy's next
+touch is a fresh page, one fault, not a copy. The answer is a response
+like any, so a journal records it and a replay gives back at the same
+point; a replay's host never drops (the kernel gives back, lazily). A
+snapshot and a checkpoint still hold the free frames: the drop is after
+the fork.
 
 ## Virtual memory (`mm.rs`, `paging.rs`)
 

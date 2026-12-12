@@ -5,12 +5,13 @@
 
 use kernook::journal::{self, Header, Record, Replay};
 use kernook::respond::AfterBranch;
-use kernook::{Exit, Input, Live, Ran, Run, Source, Vm};
+use kernook::{Exit, Host, Live, Ran, Run, Then, Vm};
+use kernook_abi::{CONTROL, Hypercall, Response};
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
+use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::Duration;
+use std::io;
+use std::os::fd::AsRawFd;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which where the kernel and its heap start, or at the top of
@@ -34,58 +35,63 @@ fn an_idle_shell_is_small() {
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
 }
 
-/// A test's stdin that, before its pause (or its end), waits idle once, as
-/// a live environment's does between commands: that read finds nothing
-/// yet, and stdin is a pipe a byte comes on `IDLE` after, so the POLL for
-/// it meets the host's give-back policy (`Live::give_back`, `POLICY` here)
-/// on the way.
-/// (`Captured`'s stdin alone is always there: it never waits.)
-struct Idle {
-    lines: Captured,
-    pipe: [OwnedFd; 2],
-    idled: bool,
-}
+/// A test's host that waits idle once, as a live environment does between
+/// commands, in no real time: before its pause (or its end), a read of
+/// stdin finds nothing yet, and the guest waits for it in a POLL. The
+/// guest caps that POLL at `GIVE_BACK_AFTER` only to give back
+/// (`net::wait`), and the host answers it at once as timed out with
+/// nothing ready (the guest's time is the responses'), counting it in
+/// `capped`; or, `early`, as stdin come before it.
+/// The kernel's `net::GIVE_BACK_AFTER`: 10 s.
+const GIVE_BACK_AFTER: u64 = 10_000_000_000;
 
-/// How long `Idle`'s stdin waits for its byte, and the policy the tests
-/// give back under: the POLL starts at once, the margin is for load.
-const IDLE: Duration = Duration::from_secs(3);
-const POLICY: Duration = Duration::from_secs(1);
+struct Idle {
+    live: Live<Captured>,
+    early: bool,
+    idled: bool,
+    capped: usize,
+}
 
 impl Idle {
-    fn lines(lines: &[&str], give_back: Duration) -> Live<Idle> {
-        let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
-        let pipe = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        let mut host = Live::new(Idle { lines: Captured::lines(lines).source, pipe, idled: false });
-        host.give_back = give_back;
-        host
+    fn lines(lines: &[&str]) -> Idle {
+        Idle { live: Captured::lines(lines), early: false, idled: false, capped: 0 }
+    }
+
+    fn input(&self) -> &VecDeque<Option<Vec<u8>>> {
+        &self.live.source.input
+    }
+
+    fn printed(&self) -> String {
+        String::from_utf8_lossy(&self.live.source.output).into_owned()
     }
 }
 
-impl Source for Idle {
+impl Host for Idle {
     fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.lines.output(channel, bytes)
+        self.live.output(channel, bytes)
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
-        let pausing = self.lines.input.front().is_none_or(Option::is_none);
-        if pausing && !std::mem::replace(&mut self.idled, true) {
-            let mut writer = File::from(self.pipe[1].try_clone()?);
-            std::thread::spawn(move || {
-                std::thread::sleep(IDLE);
-                let _ = writer.write_all(b"x");
-            });
-            return Ok(Input::NoneYet);
+    fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
+        match call {
+            Hypercall::Read { channel, .. } if channel.number() == CONTROL => {
+                let pausing = self.input().front().is_none_or(Option::is_none);
+                if pausing && !std::mem::replace(&mut self.idled, true) {
+                    return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));
+                }
+            }
+            Hypercall::Poll { timeout, interests } if timeout == GIVE_BACK_AFTER => {
+                self.capped += 1;
+                if !self.early {
+                    let len = interests.len() * size_of::<u32>();
+                    data[..len].fill(0);
+                    return Ok((Response::to(&call, timeout as i64, 0), len, Then::Run));
+                }
+            }
+            _ => {}
         }
-        self.lines.stdin(buf)
+        self.live.respond(call, data)
     }
-    /// Until it idles, always there, as `Captured`'s (a VM paused by
-    /// another host goes on to wait for its stdin at once).
-    fn stdin_fd(&self) -> Option<i32> {
-        self.idled.then(|| self.pipe[0].as_raw_fd())
-    }
-    /// No real time, as `Captured`'s.
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(0)
+    fn drop_released(&self) -> bool {
+        self.live.drop_released()
     }
 }
 
@@ -99,8 +105,7 @@ fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = kernook::boot(busybox, &run, true).unwrap();
-    let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
-";
+    let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file\n";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.source.input.is_empty() {
@@ -108,34 +113,48 @@ fn files_are_in_ram() {
     }
     assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
-    let mut host = Idle::lines(&["rm /f\n", program], POLICY);
-    while !host.source.lines.input.is_empty() {
+    let mut host = Idle::lines(&["rm /f\n", program]);
+    while !host.input().is_empty() {
         assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
-    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n");
+    assert_eq!(host.printed(), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
 }
 
-/// A program of 150 MiB ends, the shell waits idle past the host's policy
-/// (1 s here), and its memory goes back to the host: what the host holds
-/// and can't take back (`resident`) is under 64 MiB. That what goes back
-/// is whole 2 MiB pages is the VMM's to say
+/// A program of 150 MiB ends, the shell waits idle past the guest's
+/// `GIVE_BACK_AFTER`, and its memory goes back to the host: what the host
+/// holds and can't take back (`resident`) is under 64 MiB. That what goes
+/// back is whole 2 MiB pages is the VMM's to say
 /// (`release_only_whole_2_mib_pages`); whether the host keeps them huge
 /// after is the host's (its memory pressure, khugepaged), which made a
 /// check of AnonHugePages here fail under load.
 #[test]
 fn an_ended_programs_memory_goes_back() {
-    let vm = give_back_in(256 << 20, POLICY);
+    let (vm, capped) = give_back_in(256 << 20, false);
+    assert_eq!(capped, 1);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// When to give back is the host's call: one whose policy is never
-/// keeps the ended program's 150 MiB, idle as long.
+/// A guest gives back only once its idle POLL times out: stdin
+/// come before then, it keeps the ended program's 150 MiB.
 #[test]
-fn a_host_that_never_asks_keeps_the_memory() {
-    let vm = give_back_in(256 << 20, Duration::MAX);
+fn a_command_before_the_delay_keeps_the_memory() {
+    let (vm, capped) = give_back_in(256 << 20, true);
+    assert_eq!(capped, 1);
+    let held = resident(&vm) >> 20;
+    assert!(held > 150, "the host holds {held} MiB");
+}
+
+/// A timer sooner than `GIVE_BACK_AFTER` (a sleep left running) keeps the
+/// idle POLL to its own deadline: no POLL is capped, and the memory stays.
+#[test]
+fn a_sooner_timer_waits_as_any() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = kernook::boot(busybox, &run, true).unwrap();
+    assert_eq!(run_and_idle(&mut vm, &format!("{}; sleep 3 & true", dd(150)), false), 0);
     let held = resident(&vm) >> 20;
     assert!(held > 150, "the host holds {held} MiB");
 }
@@ -146,113 +165,91 @@ fn a_host_that_never_asks_keeps_the_memory() {
 /// (`frame::ROOM_SUFFICES`).
 #[test]
 fn a_large_vm_gives_back() {
-    let vm = give_back_in(256 << 30, POLICY);
+    let (vm, _) = give_back_in(256 << 30, false);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
 /// Each give-back counts from the last, the frames reused since too
-/// (`frame::freed`): a second program of 150 MiB takes again the frames
-/// the first's gave back, and its memory goes back too, though the free
-/// count ends where the last give-back left it.
+/// (`frame::enough_freed`): a second program of 150 MiB takes again the
+/// frames the first's gave back, and its memory goes back too, though the
+/// free count ends where the last give-back left it.
 #[test]
 fn a_second_programs_memory_goes_back_too() {
-    let mut vm = give_back_in(256 << 20, POLICY);
-    run_and_idle(&mut vm, POLICY);
+    let (mut vm, _) = give_back_in(256 << 20, false);
+    assert_eq!(run_and_idle(&mut vm, &dd(150), false), 1);
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
-/// A give-back is a response the journal records (a POLL answered before
-/// its timeout), so a recorded one replays at the same point: the same output, every
-/// response taken, and the memory given back in the replay too.
+/// A give-back follows from a POLL's response the journal records (its
+/// timeout passed, nothing ready), so a recorded one replays at the same
+/// point: the same output, every response taken, and the memory given back
+/// in the replay too.
 #[test]
 fn a_recorded_give_back_replays() {
     let busybox = image(&reference("busybox"));
     let run = test_run(&["sh"], &["PATH=/bin"], "/");
     let header = Header { image: String::new(), run: run.clone() };
     let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
-    let mut live = Idle::lines(&[program], POLICY);
-    live.source.lines.input.pop_back(); // the end, not a pause: sh exits
+    let mut live = Idle::lines(&[program]);
+    live.live.source.input.pop_back(); // the end, not a pause: sh exits
     let mut journal = Vec::new();
     let mut record = Record::new(live, &mut journal, &header).unwrap();
     let mut vm = kernook::boot(busybox, &run, true).unwrap();
     assert_eq!(kernook::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
-    let first = record.finish().unwrap().source.lines.output;
-    assert_eq!(String::from_utf8_lossy(&first), "0\n");
+    let idle = record.finish().unwrap();
+    assert_eq!((idle.printed().as_str(), idle.capped), ("0\n", 1));
     let (header, _) = journal::parse(&journal).unwrap();
     let mut replay = Replay::new(Captured::default(), &journal).unwrap();
     let mut vm = kernook::boot(busybox, &header.run, true).unwrap();
     assert_eq!(kernook::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
-    assert_eq!(replay.finish().unwrap().output, first);
+    assert_eq!(String::from_utf8_lossy(&replay.finish().unwrap().output), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the replay's host holds {held} MiB");
 }
 
-/// What each POLL tells the host it could get back (`frame::freed`): the
-/// frames freed since the last give-back, less those taken again. A
-/// program of 150 MiB, then one of 100 MiB taking its frames again, leave
-/// about 150 MiB freed (the first's buffer, a few frames more), not 250
-/// (a take not counted), 100 (one counted twice), or none, under a host
-/// that never asks (so no give-back starts the count again). The host's
-/// view alone: it measures no memory.
+/// What a give-back waits for is `KEEP` frames (32 MiB) freed since the
+/// last, less those taken again (`frame::enough_freed`): two programs of
+/// 20 MiB, the second taking the first's frames again, leave about 20 MiB
+/// freed, and the idle POLL waits as any (40, a take not counted, would
+/// give back); one of 40 MiB after leaves about 40, and it gives back.
+/// The guest's POLLs alone: it measures no memory.
 #[test]
 fn the_freed_count_takes_off_frames_taken_again() {
-    use kernook::{Host, Then};
-    use kernook_abi::{Hypercall, Response};
-    /// The most frames any POLL said were freed.
-    struct MostFreed(Live<Idle>, u32);
-    impl Host for MostFreed {
-        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-            self.0.output(channel, bytes)
-        }
-        fn respond(
-            &mut self,
-            call: Hypercall,
-            data: &mut [u8],
-        ) -> io::Result<(Response, usize, Then)> {
-            if let Hypercall::Poll { free_frames, .. } = call {
-                self.1 = self.1.max(free_frames);
-            }
-            self.0.respond(call, data)
-        }
-        fn drop_released(&self) -> bool {
-            self.0.drop_released()
-        }
-    }
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = kernook::boot(busybox, &run, true).unwrap();
-    let dd = |mib| format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null");
-    let programs = format!("{}; {}; echo $?\n", dd(150), dd(100));
-    let mut host = MostFreed(Idle::lines(&[&programs, "echo $?\n"], Duration::MAX), 0);
-    while !host.0.source.lines.input.is_empty() {
-        assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
-    }
-    assert_eq!(String::from_utf8_lossy(&host.0.source.lines.output), "0\n0\n");
-    let freed = (host.1 as u64 * 4096) >> 20;
-    assert!((140..200).contains(&freed), "{freed} MiB freed");
+    assert_eq!(run_and_idle(&mut vm, &format!("{}; {}", dd(20), dd(20)), false), 0);
+    assert_eq!(run_and_idle(&mut vm, &dd(40), false), 1);
 }
 
 /// A shell on busybox with `ram` runs a program of 150 MiB, then waits
-/// idle (`Idle`) under the host's policy `give_back`: the VM after.
-fn give_back_in(ram: u64, give_back: Duration) -> Vm {
+/// idle (`Idle`, `early` or not): the VM after, and the POLLs capped.
+fn give_back_in(ram: u64, early: bool) -> (Vm, usize) {
     let busybox = image(&reference("busybox"));
     let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
     let mut vm = kernook::boot(busybox, &run, true).unwrap();
-    run_and_idle(&mut vm, give_back);
-    vm
+    let capped = run_and_idle(&mut vm, &dd(150), early);
+    (vm, capped)
 }
 
-/// The shell in `vm` runs a program of 150 MiB, then waits idle (`Idle`)
-/// under the host's policy `give_back`.
-fn run_and_idle(vm: &mut Vm, give_back: Duration) {
-    let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
-    let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
-    while !host.source.lines.input.is_empty() {
+/// A program of `mib` MiB, run once.
+fn dd(mib: u32) -> String {
+    format!("dd if=/dev/zero of=/dev/null bs={mib}M count=1 2>/dev/null")
+}
+
+/// The shell in `vm` runs `programs`, then waits idle (`Idle`, `early` or
+/// not): the POLLs capped.
+fn run_and_idle(vm: &mut Vm, programs: &str, early: bool) -> usize {
+    let program = format!("{programs}; echo $?\n");
+    let mut host = Idle::lines(&[&program, "echo $?\n"]);
+    host.early = early;
+    while !host.input().is_empty() {
         assert_eq!(kernook::run(vm, &mut host).unwrap(), Ran::Stopped);
     }
-    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
+    assert_eq!(host.printed(), "0\n0\n");
+    host.capped
 }
 
 /// Each of the image's files starts on a 2 MiB boundary of guest memory,
@@ -304,28 +301,29 @@ fn a_file_written_beside_a_program_keeps_none_of_its_memory() {
     let mut vm = kernook::boot(busybox, &run, true).unwrap();
     let program = "awk 'BEGIN { for (i = 0; i < 20000; i++) \
         { kept[i] = sprintf(\"%4000s\", i); printf \"%4096s\", i > \"/f\" } }'; echo $?\n";
-    let mut host = Idle::lines(&[program, "echo $?\n"], POLICY);
-    while !host.source.lines.input.is_empty() {
+    let mut host = Idle::lines(&[program, "echo $?\n"]);
+    while !host.input().is_empty() {
         assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
-    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
+    assert_eq!(host.printed(), "0\n0\n");
     // The file's 78 MiB, and what the program and the shell left.
     let held = resident(&vm) >> 20;
     assert!(held < 78 + 32, "the host holds {held} MiB:\n{}", smaps(&vm));
 }
 
 /// A branch's copy drops the free memory it shares with its original
-/// rather than copy it as it writes: a step frees 64 MiB, the VM
-/// forks as `env::serve` forks it (marked `AfterBranch::Cut`), and once
-/// the copy has run `true` the host holds at least 48 MiB less of it than
-/// of the original before the fork. (Lazily given back, the shared pages
+/// rather than copy it as it writes: a step frees 24 MiB, under
+/// what the guest's own give-back waits for (`frame::KEEP`), the VM forks
+/// as `env::serve` forks it (marked `AfterBranch::Cut`), and once the copy
+/// has run `true` the host holds at least 16 MiB less of it than of the
+/// original before the fork: the host's early answer alone gives back. (Lazily given back, the shared pages
 /// stay: MADV_FREE skips a page another process maps.) It forks with no
 /// other test running: test.sh runs resident's cases one at a time.
 #[test]
 fn a_branchs_copy_drops_its_free_memory() {
     let busybox = image(&reference("busybox"));
     let mut vm = kernook::boot(busybox, &test_run(&["sh"], &["PATH=/bin"], "/"), true).unwrap();
-    let program = "dd if=/dev/zero of=/dev/null bs=64M count=1 2>/dev/null; echo $?\n";
+    let program = "dd if=/dev/zero of=/dev/null bs=24M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[program]);
     assert_eq!(kernook::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     assert_eq!(String::from_utf8_lossy(&host.source.output), "0\n");
@@ -353,5 +351,5 @@ fn a_branchs_copy_drops_its_free_memory() {
     let read = unsafe { libc::read(fds[0], (&raw mut held).cast(), size_of::<usize>()) };
     assert_eq!(read, size_of::<usize>() as isize, "the copy said nothing");
     assert_ne!(held, usize::MAX, "the copy failed");
-    assert!(held + 48 <= before, "the copy holds {held} MiB, the original {before} MiB");
+    assert!(held + 16 <= before, "the copy holds {held} MiB, the original {before} MiB");
 }

@@ -156,11 +156,11 @@ enum Fixed {
 /// connection on a channel of the guest's choice; a `Write` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
 /// `Hangup` ends a direction or the channel; a `Poll` lists (channel,
-/// events) pairs, u32s, each channel once, and the `free_frames` since the
-/// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
-/// by address. A READ and a WRITE take a fixed channel as a dialed
-/// one, by `decode`'s rule of which takes which; every other call, a
-/// dialed one alone. `Panic` is an EXIT whose code is `KERNEL_PANIC`.
+/// events) pairs, u32s, each channel once, and its timeout; `Release`
+/// gives back 2 MiB pages, by address. A READ and a WRITE take a fixed
+/// channel as a dialed one, by `decode`'s rule of which takes which;
+/// every other call, a dialed one alone. `Panic` is an EXIT whose code
+/// is `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Dial { channel: Channel, kind: Kind },
@@ -169,7 +169,7 @@ pub enum Hypercall<'a> {
     Read { channel: Channel, most: usize, peek: bool },
     Write { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
-    Poll { timeout: u64, free_frames: u32, interests: &'a [[u8; PAIR_SIZE]] },
+    Poll { timeout: u64, interests: &'a [[u8; PAIR_SIZE]] },
     Release { pages: &'a [[u8; 8]] },
     Exit { code: u8 },
     Panic,
@@ -224,8 +224,8 @@ impl Hypercall<'_> {
                 (WRITE, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
             }
             Hangup { channel, how } => (HANGUP, channel.0, 0, how as u32, Fixed::None, none),
-            Poll { timeout, free_frames, interests } => {
-                (POLL, 0, free_frames, 0, Fixed::Timeout(timeout), interests.as_flattened())
+            Poll { timeout, interests } => {
+                (POLL, 0, 0, 0, Fixed::Timeout(timeout), interests.as_flattened())
             }
             Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
             Exit { code } => (EXIT, 0, code.into(), 0, Fixed::None, none),
@@ -295,7 +295,7 @@ impl Hypercall<'_> {
                         return None;
                     }
                     let timeout = u64::from_le_bytes(*timeout);
-                    Poll { timeout, free_frames: arg, interests }
+                    Poll { timeout, interests }
                 }
                 RELEASE => {
                     let (pages, []) = data.as_chunks() else { return None };
@@ -453,7 +453,7 @@ mod tests {
             Write { channel: Channel::CONSOLE, to: None, bytes: b"log" },
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
-            Poll { timeout: FOREVER, free_frames: 9, interests: &pairs },
+            Poll { timeout: FOREVER, interests: &pairs },
             Release { pages: &pages },
             Exit { code: 255 },
             Panic,
@@ -529,8 +529,8 @@ mod tests {
         let want = [words(&[WRITE, FIRST_DIALED, 0, TO]), address, b"q".to_vec()].concat();
         assert_eq!(&buf[..len], &want[..]);
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0]];
-        let len = Poll { timeout: 7, free_frames: 3, interests: &pairs }.encode(&mut buf);
-        let want = [words(&[POLL, 0, 3, 0, 7, 0, CONTROL, 1])].concat();
+        let len = Poll { timeout: 7, interests: &pairs }.encode(&mut buf);
+        let want = [words(&[POLL, 0, 0, 0, 7, 0, CONTROL, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let stderr = Channel::STDERR;
         let len = Write { channel: stderr, to: None, bytes: b"e" }.encode(&mut buf);

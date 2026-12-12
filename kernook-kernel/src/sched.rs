@@ -450,7 +450,7 @@ fn next_runnable() -> Option<usize> {
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the earliest timeout or timer (time passes as long as that
 /// took), or else jump to it. True when the yielder goes on, false to look
-/// again (the host may respond early for memory back, `net::wait`). A
+/// again (a channel ready, or memory given back: `net::wait`). A
 /// yielding thread lets `YIELD_WAIT` pass at most (or less, to the soonest
 /// deadline), waiting on the channels if any are awaited, and goes on unless
 /// one is ready: a jump to the deadline would time out a read whose bytes
@@ -484,8 +484,8 @@ fn idle(yielded: bool) -> bool {
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
-/// threads await, waking those ready: whether any was, or None if nothing
-/// was awaited (no POLL made).
+/// threads await, waking those ready: whether any was, or memory went
+/// back (`net::wait`); None if nothing was awaited (no POLL made).
 fn look(wait: Option<u64>) -> Option<bool> {
     SCHED.get().syscalls = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));

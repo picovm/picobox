@@ -544,11 +544,20 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
     wait_for(0, false);
 }
 
+/// How long an idle guest with `frame::enough_freed` waits before it gives
+/// back: past a model's turn, so the next command finds its memory as it
+/// left it (docs/memory.md).
+const GIVE_BACK_AFTER: u64 = 10_000_000_000;
+
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
-/// pass, waking the ready ones' waiters: whether any was, or the host
-/// responded early for memory back, given back (look again); None if no
-/// channel was awaited (no POLL made).
+/// pass, waking the ready ones' waiters: whether any was, or memory went
+/// back (look again, for the time left); None if no channel was awaited
+/// (no POLL made). With enough freed and no deadline sooner, the POLL
+/// waits `GIVE_BACK_AFTER` at most, and nothing ready by then, the free
+/// memory goes back; after a branch too, when the host answers at once
+/// with nothing ready. The POLL's response decides, so a replay
+/// gives back where the run did.
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Option<bool> {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
@@ -557,14 +566,24 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
             channel.asked |= events;
         }
     }
-    wait_for(timeout.unwrap_or(FOREVER), true)
+    let timeout = timeout.unwrap_or(FOREVER);
+    let giving_back = timeout > GIVE_BACK_AFTER && frame::enough_freed();
+    let capped = if giving_back { GIVE_BACK_AFTER } else { timeout };
+    let (waited, ready) = wait_for(capped, true)?;
+    let early = waited < capped;
+    let give_back = !ready && (giving_back || early);
+    // Only now, the responses read: RELEASE writes where they are.
+    if give_back {
+        frame::give_back();
+    }
+    Some(ready || give_back)
 }
 
 /// One POLL for the channels asked about, each for the events asked; their
 /// responses kept, and the ready ones' waiters woken if `wake` (those of an
-/// edge whatever it is). Whether any was ready, or memory went back; None
-/// if none was asked about (no POLL made).
-fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
+/// edge whatever it is). The ns that passed, and whether any was ready;
+/// None if none was asked about (no POLL made).
+fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
@@ -592,14 +611,7 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         }
         ready |= events != 0;
     }
-    // Nothing came, and the host cut the wait short: it wants memory back
-    // (docs/memory.md). Only now, the responses read: RELEASE writes where
-    // they are.
-    let cut_short = !ready && waited < timeout;
-    if cut_short {
-        frame::give_back();
-    }
-    Some(ready || cut_short)
+    Some((waited, ready))
 }
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket

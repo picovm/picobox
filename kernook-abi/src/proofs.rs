@@ -106,7 +106,7 @@ fn hypercalls_round_trip() {
             let how = [How::Read, How::Write, How::Both, How::All];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }
         }
-        10 => Poll { timeout: kani::any(), free_frames: kani::any(), interests },
+        10 => Poll { timeout: kani::any(), interests },
         11 => Release { pages },
         12 => Exit { code: kani::any() },
         _ => Panic,

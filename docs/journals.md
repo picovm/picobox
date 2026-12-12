@@ -22,9 +22,10 @@ hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::respond`'s, `vmm.md`: a READ's (on CONTROL or a dialed channel), a
 DIAL's, LISTEN's, ACCEPT's, WRITE's, POLL's, or HANGUP's result and bytes, and the host's time, 0
 where nothing came, `time.md`). Output, pages given back (RELEASE), the calls'
-requests, and the exit aren't recorded; a POLL the host answered early
-for memory back (`memory.md`) is a response as any, so a replay gives
-back where the run did. It wraps the `Host`, so it sees
+requests, and the exit aren't recorded; a give-back follows from a POLL's
+response (its timeout passed, or the host's early answer after a
+branch, nothing ready: `memory.md`), so a replay gives back where the
+run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input
 records only its header, a few hundred bytes however much it prints.

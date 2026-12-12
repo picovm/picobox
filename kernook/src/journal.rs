@@ -753,7 +753,7 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let wait = Hypercall::Poll { timeout: 0, free_frames: 0, interests: &[] };
+        let wait = Hypercall::Poll { timeout: 0, interests: &[] };
         let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
         let want = "position 1: the run asked POLL on 0, the recording's response was READ on 0";
         assert!(err.to_string().ends_with(want), "{err}");
