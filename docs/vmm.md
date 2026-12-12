@@ -384,7 +384,7 @@ with no sockets; so only the journals know of journals, and only a live
 host holds sockets (a branch's copy drops the original's: `env/server.rs`'s
 `disown`). A `Responder` can
 stop the VM after any response it gives (`Then::Stop`, and `run` returns
-`Ran::Stopped`, not an `Exit`; a `stdin` read's `None`, a response of
+`Ran::Stopped`, not an `Exit`; a `stdin` read's `Input::Pause`, a response of
 -EAGAIN, as nothing yet); the next `run` goes on from there, the guest
 finding that response as any, so a stopped VM is its memory and vCPU and
 nothing else. A branch or snapshot copies a stopped VM:

@@ -322,7 +322,7 @@ impl Hypercall<'_> {
 
 /// A request's head; the op's data follows. Each field is one kind of
 /// thing, an op's own (`Hypercall::encode`), 0 where it has none: `channel`
-/// the channel; `arg` a number (a count, a port, a channel, an exit code);
+/// the channel; `arg` a number (a count, a port, a channel);
 /// `flags` an enum or bits (a dial's kind, a read's peek, a write's TO, a
 /// hangup's how).
 pub struct Request {
