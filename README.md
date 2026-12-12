@@ -43,7 +43,7 @@ wl run busybox:musl echo hello  # pulls the image, runs it: hello
 
 `setup.sh` puts `wl` in `~/.local/bin` (a link to the build, so a rebuild
 is what runs). Images go in `~/.local/share/worldline`, pulled on first
-use.
+use; `data` in the checkout links there.
 
 ## Examples
 
