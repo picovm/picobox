@@ -1,8 +1,8 @@
 //! Journals: what a run took in, to replay it. A journal is the abi's
 //! messages to the guest in order, and nothing from it: first a header, a
 //! length (u32) and the bytes: the image's name, NUL-ended, then the boot
-//! block the guest is handed first (abi's bytes: what ran, when, with
-//! which seed), then the parent's name, NUL-ended, and its end (a u64):
+//! block the guest is handed first (abi's bytes: what ran, when, in how
+//! much RAM), then the parent's name, NUL-ended, and its end (a u64):
 //! empty and 0 but for a branch's (`header_frame`), then the event its
 //! branches were counted by (a u64, 0 if none); then the events, each
 //! a response from outside (`Host::respond`'s, all that comes in, stdin
@@ -14,7 +14,7 @@
 //! run was preempted, `PREEMPTION` then its `Stop` (`preempt.rs`), which a
 //! replay lands on. A branch's file holds only its own
 //! events: its journal is its parent's up to the end, then them (`read`).
-//! The guest is deterministic, so the same image, command, seed, and
+//! The guest is deterministic, so the same image, command, and
 //! inputs give the same output and calls: replay responds from the
 //! journal, and checks only that the run asks for exactly the responses
 //! recorded, then exits by itself.
@@ -299,7 +299,6 @@ pub(crate) fn header(bytes: &[u8]) -> Result<(Header, Option<Parent>), Box<dyn E
         cwd,
         user,
         boot_time_ns: boot.boot_time_ns,
-        seed: boot.seed,
         ram: boot.ram,
         serve: flags & picobox_init::BACKGROUND != 0,
     };
@@ -731,7 +730,6 @@ mod tests {
             cwd: "/".into(),
             user: "agent".into(),
             boot_time_ns: 7,
-            seed: 3,
             ram: 1 << 30,
             serve: true,
         };

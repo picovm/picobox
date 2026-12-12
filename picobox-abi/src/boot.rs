@@ -23,9 +23,6 @@ pub struct Boot {
     pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
-    /// The random stream's seed (`pbox run --seed`); 0, the default,
-    /// leaves the kernel's fixed state as it is.
-    pub seed: u32,
     /// The length of CONTROL's first message, after it.
     pub control: u32,
     /// Whether the kernel writes its console on channel CONSOLE (`pbox run --console`):
@@ -129,12 +126,11 @@ mod tests {
     /// message.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, control: 2, console: 1, ram: 5 };
+        let head = Boot { meta: 1, boot_time_ns: 2, control: 2, console: 1, ram: 5 };
         let block = boot_block(head, b"rx");
         let (boot, control) = read_boot(&block);
-        let (meta, time, seed, console, ram) =
-            (boot.meta, boot.boot_time_ns, boot.seed, boot.console, boot.ram);
-        assert_eq!((meta, time, seed, console, ram), (1, 2, 3, 1, 5));
+        let (meta, time, console, ram) = (boot.meta, boot.boot_time_ns, boot.console, boot.ram);
+        assert_eq!((meta, time, console, ram), (1, 2, 1, 5));
         assert_eq!(control, b"rx");
     }
 }

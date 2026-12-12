@@ -560,20 +560,6 @@ fn replay_console() {
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
-/// `--seed` reaches the guest's random bytes, and a journal recorded with
-/// it replays them without it (the seed is in its header).
-#[test]
-fn a_seed_replays() {
-    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/seed.pbox"));
-    let urandom = |seed: &[&str]| {
-        let cmd = [&pinned("busybox"), "sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
-        pbox(&[&["run"], seed, &cmd].concat())
-    };
-    let seeded = urandom(&["--seed", "5", "--journal", journal]);
-    assert_ne!(seeded, urandom(&[]));
-    assert_eq!(pbox(&["replay", journal]), seeded);
-}
-
 /// A journal recorded with `--console` replays without it, the header holding
 /// no level: the console takes no heap, so it can't move where a run runs out
 /// of memory (when it kept each missing path, this one replayed without it

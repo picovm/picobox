@@ -93,7 +93,6 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
     time::init_clock(boot.boot_time_ns);
-    pseudo::seed(boot.seed);
     // SAFETY: the image's metadata is where the boot block says, whole,
     // and never written while the run lasts.
     let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(boot.ram + boot.meta)) };

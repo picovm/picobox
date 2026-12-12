@@ -44,7 +44,7 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
     for &b in chunks.take_while(|_| !user::absorbed()).flatten() {
         *state = (*state ^ b as u64).wrapping_mul(GOLDEN);
     }
-    // Not xorshift's fixed point, 0, which a mix can land on (`seed`'s can't).
+    // Not xorshift's fixed point, 0, which a mix can land on.
     *state = (*state).max(1);
     bytes.len() as u64
 }
@@ -54,20 +54,13 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
 /// The generator's state (rdtsc's noise has its own: `time::Clock`).
 static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
-/// The boot block's seed, `random`'s start.
-pub fn seed(seed: u32) {
-    // Nearby seeds spread over every bit; no u32 makes the state 0, where
-    // xorshift would stay.
-    *RANDOM.get() ^= (seed as u64).wrapping_mul(GOLDEN);
-}
-
 /// getrandom: its flags change nothing here (the stream never blocks).
 pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
     random(user::bytes_mut(buf, len as usize)?);
     Ok(len)
 }
 
-/// The same bytes every run of one seed (`seed`), for getrandom,
+/// The same bytes every run (but for writes, `dev_write`), for getrandom,
 /// /dev/urandom, and AT_RANDOM, a page at a time (`pages`).
 pub fn random(out: &mut [u8]) {
     for page in pages(out) {

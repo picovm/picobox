@@ -38,7 +38,7 @@ the data directory by `oci::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
 the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are
-not in it), the random seed (0, or `--seed N`: `time.md`), preemption (off, or
+not in it), preemption (off, or
 `--preempt`: `processes.md`; refused on a CPU whose branch counter
 isn't known, and with `--trace`, whose breakpoints both would take), the
 environment (the image's, each `-e K=V` setting K; init adds Docker's
@@ -725,7 +725,7 @@ Without `--at`, `pbox replay` runs the journal offline instead
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `pbox` is, no protocol of its own:
 
-- `picobox.run(image, args=[], *, memory=, publish=, seed=, journal=, cwd=,
+- `picobox.run(image, args=[], *, memory=, publish=, journal=, cwd=,
   name=, entrypoint=, console=, preempt=False, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
   `publish` a free address by default, an address as `--publish` takes
@@ -1040,9 +1040,9 @@ it: x11vnc's `-localhost` keeps it to the guest's loopback, but that
 listen is the host's too, so its 5900 is reached there beside noVNC's
 6080. So the VNC server takes a password, which the host writes into the guest's `/root/vnc-password`
 (`pbox exec -i`); x11vnc starts once it is there. A guest's randomness
-comes from its run's seed (`time.md`), so a secret made inside a guest
-(a key, a token, a password) is predictable to whoever knows or guesses
-the seed: secrets a guest needs come in from the host. What comes in
+is one stream from a fixed state (`time.md`), so a secret made inside a guest
+(a key, a token, a password) is predictable to whoever knows the image
+and the run's inputs: secrets a guest needs come in from the host. What comes in
 is input, kept in the journal, so `pbox` creates journals and
 checkpoints for their owner alone (0600, whatever the umask).
 The window manager is for Wine: without one, winex11 waits up to 2 s

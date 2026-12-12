@@ -296,7 +296,7 @@ impl Snapshot {
 /// forks the server, which the kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
-    image, args=Vec::new(), *, memory=None, publish=None, seed=None, journal=None,
+    image, args=Vec::new(), *, memory=None, publish=None, journal=None,
     cwd=None, name=None, entrypoint=None, console=false, preempt=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `pbox run`'s flags
@@ -306,7 +306,6 @@ fn run(
     args: Vec<String>,
     memory: Option<Bound<'_, PyAny>>,
     publish: Option<Bound<'_, PyAny>>,
-    seed: Option<u32>,
     journal: Option<PathBuf>,
     cwd: Option<String>,
     name: Option<String>,
@@ -333,7 +332,6 @@ fn run(
     let options = [
         ("-m", memory),
         ("--publish", addr),
-        ("--seed", seed.map(|seed| seed.to_string())),
         ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
         ("-w", cwd),
         ("--name", name),

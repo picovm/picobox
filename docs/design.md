@@ -30,7 +30,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 Linux-compatible kernel written for this (its size held by
 `tests/repo/size.rs`), behind a VMM whose whole interface to the guest is eight
 hypercalls, each a write to one I/O port: bytes on numbered channels, each call synchronous. Inside, a run is deterministic: one vCPU, threads switching
-only at syscalls, virtual time, seeded randomness. Everything the run
+only at syscalls, virtual time, randomness from a fixed state. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
 those calls' responses, so a journal of them, its events, replays the run
 exactly. What `pbox run` starts is an environment, the VM and its
@@ -166,11 +166,11 @@ interception.
   describes a fixed x86-64-v3 CPU, not the host's, so programs that pick
   code by it (glibc, numpy) pick the same on any host; it has no
   `RDRAND` or `RDSEED` (which trap on Intel); `getrandom`,
-  `/dev/urandom`, and `AT_RANDOM` give the same bytes every run of one seed; there is
+  `/dev/urandom`, and `AT_RANDOM` give the same bytes every run; there is
   no address randomization; inode numbers, directory order, and page
   frames are allocated in a fixed order. So a secret made inside a guest
-  (a key, a token, a password) is predictable to whoever knows or guesses
-  its run's seed; secrets a guest needs come in from the host.
+  (a key, a token, a password) is predictable to whoever knows the
+  image and the run's inputs; secrets a guest needs come in from the host.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (POLL), for time
@@ -275,7 +275,7 @@ events into a running machine and must). The code says request and
 response; an input is what a response brings from outside.
 
 A journal is the abi's messages to the guest, in order: the header (the
-image digest, then the boot block, abi's bytes: start time, seed, and
+image digest, then the boot block, abi's bytes: start time, RAM's size, and
 init's first message, the entrypoint's EXEC: the command, environment, and directory), then each
 response from outside (stdin and the network: all that comes in), as the
 guest got it; nothing from the guest, not even its exit. Output is not

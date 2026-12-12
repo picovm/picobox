@@ -39,7 +39,7 @@ rest, shared by a branch's fork, its touched pages in a checkpoint
 (the rest mapped from the file again when it is read),
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
 reading but for RAM's size (the host's `Run`, the command, its
-environment and directory, the wall clock at boot, the random seed, and
+environment and directory, the wall clock at boot,
 RAM's size, and whether the kernel writes its console, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then
 CONTROL's first message, the entrypoint's EXEC (its flags, then the

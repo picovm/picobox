@@ -3,7 +3,7 @@
 Time inside the VM is virtual, so runs repeat; real time enters only
 with the network's responses and stdin, where it is needed (certificates,
 signed package lists), and is journaled with them, so replays repeat
-too. Randomness is seeded. Why it is done this way, and what it costs:
+too. Randomness is one stream from a fixed state. Why it is done this way, and what it costs:
 `design.md`.
 
 ## How time works
@@ -77,17 +77,14 @@ a clock of retired branches is the later option for it). There is no vDSO, so li
 ## Randomness
 
 Every source a program can draw on gives the same values every run of
-one seed:
+the same inputs:
 
 - `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
-  (`pseudo::random`, beside the devices it answers) from a fixed state XORed with the boot block's seed
-  (`pbox run --seed N`, a u32, 0 by default) times the golden ratio, so
-  nearby seeds give unrelated streams and none gives xorshift's stuck
-  state 0. The journal's header records the seed, so a replay draws the
-  same stream. A write to `/dev/random` or `/dev/urandom` mixes its
-  bytes into the state, as Linux's does (`pseudo::dev_write`: each byte
-  XORed in, then a multiply by the golden ratio; a state left at 0 is
-  set to 1), so writing a number there gives a running
+  (`pseudo::random`, beside the devices it answers) from a fixed state,
+  so every run, and its replay, draws the same stream. A write to
+  `/dev/random` or `/dev/urandom` mixes its bytes into the state, as
+  Linux's does (`pseudo::dev_write`: each byte XORed in, then a multiply
+  by the golden ratio; a state left at 0 is set to 1), so writing a number there gives a running
   environment a stream of its own; the write is a program's like any
   other, so a replay mixes the same bytes.
 - `AT_RANDOM`, the 16 bytes glibc takes its stack canary and pointer
@@ -95,8 +92,8 @@ one seed:
   (`exec.rs`).
 - `rdtsc` and `rdtscp`: virtual time plus noise from a second state
   (`time::tsc`), kept apart so that how often a program reads the clock
-  doesn't change what `getrandom` gives. The seed doesn't reach it: its
-  noise is the same under every seed.
+  doesn't change what `getrandom` gives. A write to `/dev/urandom`
+  doesn't reach it: its noise is the same in every run.
 - `RDRAND` and `RDSEED` are absent from the pinned CPUID (`vmm.md`), and
   there is no address randomization.
 
@@ -110,19 +107,18 @@ first difference, so every second difference is zero, and aws-lc gave up
 on its only entropy source and aborted, silently: hf_xet's downloads
 (Terminal-Bench's reshard-c4-data) died with it. A step that varies by a
 simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
-later, so the steps need noise that looks random. Seeded noise keeps
+later, so the steps need noise that looks random. Noise from a fixed state keeps
 runs repeating (its state is in guest memory, so a branch and a replay go
 on with it), and it stays under the 10 µs each read adds, so `rdtsc`
 still only rises. The entropy is not real, and need not be: nothing in
 the VM is unpredictable to someone holding the image and the inputs,
 which is what makes a run repeat.
 
-The cost: every environment of one seed draws the same stream, so N
-branches from one point make the same random choices unless their inputs
-differ (a branch goes on with its parent's state; the seed is taken only
-at boot). N seeds give N runs, each the same every time; a write to
-`/dev/urandom` in each branch (`pbox exec <copy> sh -c 'echo N
->/dev/urandom'`) gives N branches N streams. One stream
+The cost: every environment draws the same stream, so N runs, or N
+branches from one point, make the same random choices unless their
+inputs differ (a branch goes on with its parent's state). A write to
+`/dev/urandom`, by a run's command or in each branch (`pbox exec <copy>
+sh -c 'echo N >/dev/urandom'`), gives each a stream of its own. One stream
 shared by every process is no source of reward noise on the tasks
 measured: shifting it by a byte changed no reward on 17 SWE-bench pytest
 tasks.

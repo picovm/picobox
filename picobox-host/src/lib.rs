@@ -88,8 +88,6 @@ pub struct Run {
     pub user: String,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
-    /// The random stream's seed (the boot block's).
-    pub seed: u32,
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
     /// A live environment's (`pbox run -d`): our init runs `cmd` in the
@@ -108,7 +106,6 @@ impl Run {
         let head = Boot {
             meta,
             boot_time_ns: self.boot_time_ns,
-            seed: self.seed,
             control: entry.len() as u32,
             console: console as u8,
             ram: self.ram,

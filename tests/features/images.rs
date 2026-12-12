@@ -497,27 +497,6 @@ fn python_stdin(script: &str) -> Outcome {
     vm_console(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
 
-/// A seed per run (`pbox run --seed`): the same seed gives the same run
-/// and replays, from the journal's header alone; another gives other
-/// random bytes; and the default's are pinned (the bytes below: the
-/// stream before `--seed`).
-#[test]
-fn a_seed_per_run() {
-    let urandom = |seed| {
-        let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
-        let path = format!("PATH={}", picobox_host::oci::DEFAULT_PATH);
-        let run = picobox_host::Run { seed, ..picobox_tests::test_run(&cmd, &[&path], "/") };
-        let header = picobox_host::journal::Header { image: String::new(), run, counter: None };
-        let (first, journal) = picobox_tests::record(busybox(), &header, Default::default(), true);
-        assert_eq!(picobox_tests::replay(busybox(), &journal, true), first, "a replay differs");
-        first.0.output
-    };
-    assert_eq!(urandom(0), " 66 d4 6d 1b 8f a2 a9 88\n"); // after init's exec drew its AT_RANDOM
-    assert_eq!(urandom(1), urandom(1));
-    assert_ne!(urandom(1), urandom(0));
-    assert_ne!(urandom(2), urandom(1));
-}
-
 /// A write to /dev/urandom mixes into the stream: getrandom's bytes after
 /// it differ from a run without it, are the same every run with it, and
 /// replay (nearby writes giving unrelated bytes).
@@ -534,6 +513,7 @@ fn a_write_to_urandom_reseeds() {
         first.0.output
     };
     let unwritten = urandom("");
+    assert_eq!(unwritten, " 66 d4 6d 1b 8f a2 a9 88\n"); // after init's exec drew its AT_RANDOM
     let written = urandom("echo 1 >/dev/urandom;");
     assert_ne!(written, unwritten);
     assert_eq!(urandom("echo 1 >/dev/urandom;"), written);

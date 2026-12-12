@@ -46,7 +46,7 @@ impl Config {
     /// with the usual RAM.
     pub fn run(self, cmd: Vec<String>) -> Run {
         let Config { env, cwd, user, created, .. } = self;
-        Run { cmd, env, cwd, user, boot_time_ns: created, seed: 0, ram: RAM_SIZE, serve: false }
+        Run { cmd, env, cwd, user, boot_time_ns: created, ram: RAM_SIZE, serve: false }
     }
 }
 

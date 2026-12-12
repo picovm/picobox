@@ -124,8 +124,6 @@ pub struct Options<'a> {
     pub workdir: Option<&'a str>,
     /// `-m`: RAM's size, in bytes.
     pub memory: Option<u64>,
-    /// `--seed`: the random stream's seed (`time.md`), 0 by default.
-    pub seed: u32,
     /// `--console`: the kernel's console, in `run/<name>.console` (a run's: on stderr).
     pub console: bool,
     /// `--preempt`: a thread that runs on without a syscall is preempted
@@ -167,7 +165,6 @@ pub fn plan(
         // boundaries of guest memory (`Memory::new`).
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
-    run.seed = opts.seed;
     // A journal is never written over, so what points at one (a branch,
     // a checkpoint anywhere) finds its prefix as it was. A FIFO holds
     // nothing to point at.
