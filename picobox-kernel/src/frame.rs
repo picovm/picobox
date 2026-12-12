@@ -40,12 +40,12 @@ pub fn page_start(addr: u64) -> u64 {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pool {
     /// A program's pages and its page tables, which go with them: the top.
-    Programs,
+    Program,
     /// What outlives a program: files' pages and the kernel's page tables
     /// (the heap's large blocks', a few: taken from the kernel's runs, fork
     /// took 0.5% more guest instructions): the bottom. The heap's frames
     /// come from the bottom too, but in runs of their own (`kernel`).
-    Kept,
+    Lasting,
 }
 
 /// The kernel's first run, at RAM's start: an idle shell's few frames,
@@ -130,7 +130,7 @@ impl Frames {
 
     /// The free count of the 2 MiB page `frame` is in. Unchecked, as it
     /// is on the paths that take and free every frame (fork, exit): a
-    /// frame on the lists is RAM's (the image's are never freed: `put`),
+    /// frame on the lists is RAM's (the image's are never freed: `release`),
     /// whose pages `counts` covers.
     fn count(&mut self, frame: u64) -> &mut u16 {
         let page = ((frame - RAM_START) / HUGE_PAGE_SIZE) as usize;
@@ -206,7 +206,7 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
     if cfg!(debug_assertions) {
         FRAMES_TAKEN.update(|n| n + 1);
     }
-    let end = if pool == Pool::Programs { TOP } else { BOTTOM };
+    let end = if pool == Pool::Program { TOP } else { BOTTOM };
     // Its count is 0 (one holder) either way: never written, or its link
     // set back as it is taken.
     FRAMES.get().pop(end, zero).or_else(|| fresh(end, zero))
@@ -237,7 +237,7 @@ pub fn kernel() -> u64 {
         unused.start = end;
     }
     if kernel.is_empty() {
-        return alloc(Pool::Kept, true);
+        return alloc(Pool::Lasting, true);
     }
     kernel.end -= PAGE;
     kernel.end
@@ -259,7 +259,7 @@ fn unused(end: usize) -> Option<u64> {
 }
 
 /// One more mapping of `frame`.
-pub fn get(frame: u64) {
+pub fn hold(frame: u64) {
     *refs(frame) += 1;
 }
 
@@ -269,7 +269,7 @@ pub fn held_elsewhere(frame: u64) -> bool {
 }
 
 /// One holder of `frame` fewer; the last frees it.
-pub fn put(frame: u64) {
+pub fn release(frame: u64) {
     let count = refs(frame);
     // Subtract in place, then branch on the wrap (the free list's link
     // takes the count's place, set back to 0 as it is taken): testing for

@@ -106,7 +106,7 @@ const fn boot_tables() -> [[u64; ENTRIES]; 3] {
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::frame::alloc(crate::frame::Pool::Programs, true);
+    let pml4 = crate::frame::alloc(crate::frame::Pool::Program, true);
     let boot = table(BOOT_PAGE_TABLES.0);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
@@ -134,7 +134,7 @@ pub fn free_user_half(pml4: u64) {
                 if level > 0 {
                     free_level(table(e & ADDR_MASK), level - 1);
                 }
-                crate::frame::put(e & ADDR_MASK);
+                crate::frame::release(e & ADDR_MASK);
             }
         }
     }
@@ -203,7 +203,7 @@ pub fn translate(pml4: u64, addr: u64) -> Option<u64> {
 fn walk_to_leaf(pml4: u64, addr: u64, create: bool) -> Option<u64> {
     use crate::frame::Pool;
     // The kernel's tables (the heap's large blocks') live as long as the heap.
-    let pool = if pml4 == BOOT_PAGE_TABLES.0 { Pool::Kept } else { Pool::Programs };
+    let pool = if pml4 == BOOT_PAGE_TABLES.0 { Pool::Lasting } else { Pool::Program };
     let mut t = pml4;
     for level in (1..=TOP).rev() {
         let e = &mut table(t)[index(addr, level)];
@@ -239,7 +239,7 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
         if !writable {
             *e &= !WRITABLE;
         }
-        crate::frame::get(*e & ADDR_MASK);
+        crate::frame::hold(*e & ADDR_MASK);
         *entry(addr) = *e;
     });
 }

@@ -436,7 +436,7 @@ impl Drop for Inode {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
         if let Body::File(Pages::Upper(frames)) = &self.body {
-            frames.iter().flatten().for_each(|f| frame::put(f.get()));
+            frames.iter().flatten().for_each(|f| frame::release(f.get()));
         }
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
@@ -539,7 +539,7 @@ impl Inode {
                 return None;
             }
             let copy = |index| {
-                let frame = frame::alloc(frame::Pool::Kept, false);
+                let frame = frame::alloc(frame::Pool::Lasting, false);
                 frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
                 NonZeroU64::new(frame)
             };
@@ -567,7 +567,7 @@ impl Inode {
                 frame::bytes(frame).fill(0);
             } else {
                 *slot = None;
-                frame::put(frame);
+                frame::release(frame);
             }
         }
         self.stat.size = len;
@@ -596,7 +596,7 @@ impl Inode {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept, true));
+            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Lasting, true));
         }
         frames[index].map(NonZeroU64::get)
     }

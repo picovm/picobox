@@ -101,7 +101,7 @@ impl Drop for Mm {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
         paging::free_user_half(self.pml4);
-        frame::put(self.pml4);
+        frame::release(self.pml4);
     }
 }
 
@@ -187,7 +187,7 @@ impl Mm {
         self.split(start, end);
         let gone = overlapping(&self.vmas, start, end);
         for v in self.vmas.drain(gone) {
-            paging::unmap(self.pml4, v.start, v.end, &mut |_, frame| frame::put(frame));
+            paging::unmap(self.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
         }
     }
 
@@ -391,7 +391,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let range = overlapping(&mm.vmas, addr, end);
     for v in mm.vmas[range].iter().filter(|v| !v.map.is_shared()) {
         let (start, end) = (v.start.max(addr), v.end.min(end));
-        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::put(frame));
+        paging::unmap(mm.pml4, start, end, &mut |_, frame| frame::release(frame));
     }
     Ok(0)
 }
@@ -508,7 +508,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             let copy = page_frame(false)?;
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set_entry(e, page, copy, v.prot);
-            frame::put(frame);
+            frame::release(frame);
             return Ok(());
         }
         if !frame::in_image(frame) {
@@ -518,7 +518,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         // Unmapped as it is let go, so that a copy-up that fails (SIGBUS)
         // leaves no entry to the page.
         paging::clear_entry(e, page);
-        frame::put(frame);
+        frame::release(frame);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
         let image =
@@ -550,7 +550,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             // or RAM full): the process's SIGBUS, as Linux's past the end,
             // not the environment's end.
             let frame = inode.page_for_write(index).ok_or(SIGBUS)?;
-            frame::get(frame);
+            frame::hold(frame);
             paging::set_entry(e, page, frame, v.prot);
         } else if !write && held.is_none() && at < inode.stat.size {
             // A private read of a hole: the file's page, made now and
@@ -582,7 +582,7 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
 /// faulter ends, as SIGKILL ends it: no victim is looked for, so
 /// a hog asleep lives and a newcomer touching a page dies.
 fn page_frame(zero: bool) -> Result<u64> {
-    frame::take(frame::Pool::Programs, zero).ok_or(SIGKILL)
+    frame::take(frame::Pool::Program, zero).ok_or(SIGKILL)
 }
 
 /// A read fault in a file mapping maps the file's pages in this aligned
@@ -608,7 +608,7 @@ fn map_around(
             && let Some(frame) = page_of((offset + p - v.start) / PAGE)
         {
             paging::set_entry(e, p, frame, v.prot & !PROT_WRITE);
-            frame::get(frame);
+            frame::hold(frame);
         }
     }
 }
