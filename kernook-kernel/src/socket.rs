@@ -79,12 +79,11 @@ enum State {
     /// A route netlink socket: its answers (`route`) wait in a pipe of its
     /// own, each request's one message.
     Netlink(PipeEnd),
-    /// The VMM's CONTROL, our init's fd 0 (a run's program's stdin): read
+    /// A fixed VMM channel (`boot_channel`), written as output is, all
+    /// taken: CONTROL, our init's fd 0 (a run's program's stdin), also read
     /// as a host socket is, its first message the boot's
-    /// (`net::read_control`), and written as output is (init's messages).
-    Control,
-    /// The VMM's STDOUT or STDERR: written, all taken.
-    Output(Channel),
+    /// (`net::read_control`); STDOUT or STDERR.
+    Fixed(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -109,7 +108,7 @@ impl Socket {
             State::Connected { peer, .. } => Some(peer.clone()),
             State::Datagram { peer, .. } => peer.clone(),
             State::Netlink(_) => Some(Addr::Netlink),
-            State::Control | State::Output(_) => Some(Addr::Unnamed),
+            State::Fixed(_) => Some(Addr::Unnamed),
             State::Host(Outbound::Connecting(_, peer) | Outbound::Connected(_, peer)) => {
                 Some(Addr::Inet(*peer))
             }
@@ -309,7 +308,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
         State::Connected { .. } | State::Netlink(_) => return Err(EISCONN),
-        State::Control | State::Output(_) => return Err(EISCONN),
+        State::Fixed(_) => return Err(EISCONN),
         State::Host(Outbound::Connected(..)) => return Err(EISCONN),
         State::Listening { .. } => return Err(EINVAL),
         _ => {}
@@ -454,10 +453,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 /// An open file of the VMM's `channel` from boot, a Unix stream socket's
 /// (CONTROL, STDOUT, or STDERR: pid 1's, `fd::init`).
 pub fn boot_channel(channel: u32) -> OpenFileRef {
-    let state = match channel {
-        CONTROL => State::Control,
-        _ => State::Output(Channel::new(channel).unwrap()),
-    };
+    let state = State::Fixed(Channel::new(channel).unwrap());
     let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::file::object_ino());
     crate::file::open_file(Target::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
 }
@@ -467,7 +463,7 @@ pub fn boot_channel(channel: u32) -> OpenFileRef {
 /// Linux's. (/proc/<pid>/fd is the caller's alone, so no command reaches
 /// init's CONTROL.)
 pub fn reopens(socket: &SocketRef) -> bool {
-    matches!(socket.borrow().state, State::Control | State::Output(_))
+    matches!(socket.borrow().state, State::Fixed(_))
 }
 
 /// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
@@ -542,8 +538,7 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock),
-        State::Control => output(Channel::CONTROL, bytes),
-        State::Output(channel) => output(*channel, bytes),
+        State::Fixed(channel) => output(*channel, bytes),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
@@ -575,7 +570,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         State::Datagram { ends, .. } => (ends, Vec::new()),
         State::Netlink(ends) => (ends, Addr::Netlink.bytes()),
         State::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
-        State::Control => {
+        State::Fixed(Channel::CONTROL) => {
             let len = net::read_control(out, nonblock)? as u64;
             return Ok(Received { len, ..Default::default() });
         }
@@ -634,8 +629,8 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         }
         State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
-        State::Control => ((net::control_ready(), true), 0),
-        State::Output(_) => ((false, true), 0),
+        State::Fixed(Channel::CONTROL) => ((net::control_ready(), true), 0),
+        State::Fixed(_) => ((false, true), 0),
     }
 }
 
