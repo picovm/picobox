@@ -426,19 +426,26 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// block, run its handler. The frame, with the FPU state, goes on the
 /// program's stack, below its red zone, as Linux lays it out.
 pub fn deliver(regs: &mut Regs) {
-    let t = current();
-    t.reset_waits(); // `syscall_done` did, but for a thread that ran again
-    let ready = t.pending() & !t.signals.mask;
-    // Just switched to, at a syscall that blocked: it runs again first, as
-    // Linux checks again before it gives EINTR (a child's exit both ends
-    // wait4 and sends SIGCHLD); blocking again, it gets the signal then
-    // (one whose deadline passed, a sleep, returns 0 first).
-    if ready == 0 || matches!(t.run, Run::Blocked { woken: true, .. }) {
-        return;
+    // A loop: a thread killed (`act_on`'s true), the next one runs and its
+    // own signal is looked at here, not in a call inside `killed` (a
+    // thousand killed so ran the debug kernel's stack out: killmany.rs).
+    loop {
+        let t = current();
+        t.reset_waits(); // `syscall_done` did, but for a thread that ran again
+        let ready = t.pending() & !t.signals.mask;
+        // Just switched to, at a syscall that blocked: it runs again first, as
+        // Linux checks again before it gives EINTR (a child's exit both ends
+        // wait4 and sends SIGCHLD); blocking again, it gets the signal then
+        // (one whose deadline passed, a sleep, returns 0 first).
+        if ready == 0 || matches!(t.run, Run::Blocked { woken: true, .. }) {
+            return;
+        }
+        let sig = ready.trailing_zeros() + 1;
+        let (code, from) = t.take(sig);
+        if !act_on(regs, sig, code, from) {
+            return;
+        }
     }
-    let sig = ready.trailing_zeros() + 1;
-    let (code, from) = t.take(sig);
-    act_on(regs, sig, code, from);
 }
 
 /// A fault in the program: its handler runs if it has one and doesn't
@@ -446,17 +453,20 @@ pub fn deliver(regs: &mut Regs) {
 /// forces the default action so).
 pub fn fault(sig: u32, code: u32, addr: u64, regs: &mut Regs) {
     let handler = process().signals.actions.get(sig).handler;
-    if handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0 {
-        return killed(regs, sig); // pid 1 too
+    let dies = handler == SIG_DFL || handler == SIG_IGN || current().signals.mask & bit(sig) != 0;
+    // pid 1 too; a handler whose frame can't be written kills too.
+    let ended = if dies { killed(regs, sig) } else { act_on(regs, sig, code, addr) };
+    if ended {
+        deliver(regs); // the next thread's signal
     }
-    act_on(regs, sig, code, addr);
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
 /// process if that is the default. `code` and `addr` are its siginfo's
 /// si_code and third word: a fault's si_addr, or a sent signal's sender
-/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL.
-fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
+/// (si_pid and si_uid, `Sender`) with `take`'s SI_USER or SI_TKILL. True
+/// if it killed the thread: the next one runs, its signal the caller's.
+fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
     let t = current();
     let Action { handler, flags, restorer, mask } = *process().signals.actions.get(sig);
     if handler == SIG_DFL && kills(process().pid, sig) {
@@ -465,7 +475,8 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     if handler == SIG_DFL || handler == SIG_IGN {
         // SIG_DFL (one that does nothing) or SIG_IGN; a wait's mask goes,
         // and a futex wait runs again (`futex`).
-        return unmask();
+        unmask();
+        return false;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
     // unless the handler asks it restarted (SA_RESTART) and it restarts: a
@@ -528,6 +539,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     t.arch.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
+    false
 }
 
 /// `sig`'s siginfo, its first four words, for a handler's frame and for
@@ -540,12 +552,12 @@ fn siginfo(sig: u32, code: u32, addr: u64) -> [u64; 4] {
     }
 }
 
-/// Killed by `sig`: the process ends, and the next thread runs (and maybe
-/// gets a signal of its own).
-fn killed(regs: &mut Regs, sig: u32) {
+/// Killed by `sig`: the process ends, and the next thread runs (its own
+/// signal, if any, its caller's to deliver: `deliver`'s loop).
+fn killed(regs: &mut Regs, sig: u32) -> bool {
     let _ = end_process(sig);
     reschedule(regs);
-    deliver(regs);
+    true
 }
 
 fn fpstate(arch: &Context) -> [u8; FPSTATE_SIZE] {

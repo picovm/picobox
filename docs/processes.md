@@ -153,7 +153,9 @@ nothing is due, and the exit path (`sched::syscall_done`, the thread
 found once) sees that in a few tests (the thread ready, no signal it
 doesn't block pending, no alarm due, no yield, the slice not up);
 otherwise it calls `reschedule`, kept out of line so the common case
-needs none of its frame, and then `signal::deliver`. A thread that
+needs none of its frame, and then `signal::deliver`, which goes on to
+the next thread whenever a signal kills the current one, in a loop. A
+thread that
 wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
