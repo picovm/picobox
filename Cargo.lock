@@ -349,6 +349,7 @@ name = "picobox-bench"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "libc",
  "picobox",
  "picobox-abi",
