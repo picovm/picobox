@@ -335,7 +335,7 @@ pub fn perm(at: u32) -> Perm {
 }
 
 /// The index of `perm` in `Fs.perms`, added if new: a scan, as there are few.
-pub fn perm_at(perm: Perm) -> u32 {
+pub fn perm_index(perm: Perm) -> u32 {
     let perms = &mut FS.get().perms;
     let at = perms.iter().position(|&p| p == perm).unwrap_or_else(|| {
         perms.push(perm);
@@ -381,7 +381,7 @@ impl Inode {
 
     /// Its mode and owner now `perm` (an inode to change: `change`'s).
     pub fn set_perm(&mut self, perm: Perm) {
-        self.stat.perm = perm_at(perm);
+        self.stat.perm = perm_index(perm);
     }
 
     /// An image inode at its first change from the image's stat or data:
@@ -481,7 +481,7 @@ fn new_owned(perm: Perm, body: Body) -> InodeRef {
     *next_ino += 1;
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
-    let perm = perm_at(perm);
+    let perm = perm_index(perm);
     let mtime = crate::sched::realtime_ns();
     let stat = Stat { perm, nlink, mtime, size };
     Rc::new(RefCell::new(Inode { ino, stat, name: Name::None, kept: false, body }))

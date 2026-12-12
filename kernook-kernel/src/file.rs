@@ -147,7 +147,7 @@ impl OpenFile {
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
         // Root's, as its index in the perms.
-        let perm = fs::perm_at(Perm { mode, uid: 0, gid: 0 });
+        let perm = fs::perm_index(Perm { mode, uid: 0, gid: 0 });
         (ino, Stat { perm, nlink: 1, ..Stat::default() }, rdev)
     }
 

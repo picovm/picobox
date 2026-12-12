@@ -65,7 +65,7 @@ are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (13 to 27 the benchmark images': metadata -10 to
 -11%). One table for the lower and the upper (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
-or new inode makes that isn't there, appended (`fs::perm_at`, a scan;
+or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
 `Inode::perm`, `set_perm`), so a lower dinode and an upper one are one
 type. A walk takes an unheld lower name's type from its dentry
 (`Found::Lower`'s `ty`; a parent's is a directory), not through its
