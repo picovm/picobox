@@ -78,7 +78,13 @@ pub const fn small_pages(ram: u64) -> u64 {
     HEAP_START + frame_lists + HUGE_PAGE_SIZE
 }
 
+/// The boot page tables, which the VMM writes and the kernel extends: the
+/// format of their entries is shared too.
 pub const PAGE_TABLES: u64 = 0x1000;
+/// A page-table entry's bits, and the entries in a table.
+pub const PRESENT: u64 = 1 << 0;
+pub const WRITABLE: u64 = 1 << 1;
+pub const TABLE_ENTRIES: usize = 512;
 /// The kernel's link address (see crates/kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
@@ -163,6 +169,9 @@ pub const DISK_SIZE: u64 = 128 << 30;
 /// the vCPU in them, and the kernel's GDT has them.
 pub const KERNEL_CS: u64 = 0x10;
 pub const KERNEL_DS: u64 = 0x18;
+/// rflags' bit 1, always set: the VMM starts the vCPU with it, the kernel
+/// a program.
+pub const RFLAGS_RESERVED: u64 = 1 << 1;
 
 /// The MSRs that syscall uses, which the kernel sets.
 pub const MSR_STAR: u32 = 0xc000_0081;

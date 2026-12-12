@@ -4,17 +4,16 @@
 use alloc::vec::Vec;
 use core::arch::asm;
 use linux_raw_sys::general::*;
+use worldline_abi::{PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 
-const PRESENT: u64 = 1;
-const WRITABLE: u64 = 1 << 1;
+/// A page-table entry's bit (with worldline-abi's).
 const USER: u64 = 1 << 2;
 /// The frame or table an entry points to.
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 
 const PAGE_SHIFT: u32 = 12;
 /// Each level's index is 9 bits of the address.
-const LEVEL_BITS: u32 = 9;
-const ENTRIES: usize = 1 << LEVEL_BITS;
+const LEVEL_BITS: u32 = ENTRIES.ilog2();
 /// The top level, the PML4's; level 0 maps pages.
 const TOP: u32 = 3;
 /// The top level's lower half: the program's.
@@ -33,7 +32,7 @@ fn index(addr: u64, level: u32) -> usize {
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
     let pml4 = crate::frame::alloc();
-    let boot = table(worldline_abi::PAGE_TABLES);
+    let boot = table(PAGE_TABLES);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
 }

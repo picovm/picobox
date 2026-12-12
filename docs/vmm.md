@@ -11,7 +11,7 @@ register. About 600 lines of code:
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls, and `fork` |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a fork |
 | `crates/vmm/src/net.rs` | `Net`: the guest's sockets as host sockets, and where they may reach |
-| `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets |
+| `crates/abi` | what both sides share: the memory map, the boot block, the calls' byte layout, the MSRs the kernel sets, the boot page tables' entries |
 
 ## The boundary
 

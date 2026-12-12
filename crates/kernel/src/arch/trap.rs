@@ -1,11 +1,12 @@
 //! Entering and leaving the kernel: the entry points, the program's saved
 //! state, and exceptions.
 
-use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, RFLAGS_RESERVED, wrmsr};
+use super::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, wrmsr};
 use core::arch::{asm, global_asm};
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGKILL, SIGSEGV,
 };
+use worldline_abi::RFLAGS_RESERVED;
 
 global_asm!(
     r#"
