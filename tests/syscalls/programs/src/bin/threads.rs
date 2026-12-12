@@ -13,7 +13,8 @@
 //! another thread runs on, not before, though that thread's pipe writes
 //! make it look again; an absolute sleep ends at its time, at once if
 //! that has passed; and one for i64::MAX seconds (`sleep infinity`'s)
-//! still sleeps when the process ends.
+//! still sleeps when the process ends. A negative time to wait, or
+//! nanoseconds past a second, is EINVAL.
 
 #![no_std]
 #![no_main]
@@ -202,6 +203,17 @@ fn main() -> u64 {
     let target = realtime() + 1_000_000;
     let on_time = until(CLOCK_REALTIME, target) == 0 && realtime() >= target;
     println!("absolute sleeps: a past one returns {past}, a wall-clock one at its time {on_time}");
+
+    // select's microseconds past a second are seconds on Linux.
+    let einval = |r: i64| -r == EINVAL as i64;
+    let all = [([-1i64 as u64, 0], true), ([0, 1_000_000_000], false)].iter().all(|(t, tv)| {
+        let t = t.as_ptr() as u64;
+        einval(guest::syscall6(__NR_nanosleep, t, 0, 0, 0, 0, 0))
+            && einval(futex(&word, FUTEX_WAIT, 0, t))
+            && einval(guest::syscall6(__NR_ppoll, 0, 0, t, 0, 8, 0))
+            && (!tv || einval(guest::syscall6(__NR_select, 0, 0, 0, 0, t, 0)))
+    });
+    println!("negative times, or past a second's ns, EINVAL: {all}");
 
     guest::thread(&raw mut STACK3, forever);
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);

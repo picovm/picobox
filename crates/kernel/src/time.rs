@@ -5,6 +5,7 @@
 //! comes in only through answers the journal records.
 
 use crate::{Global, Result, user};
+use linux_raw_sys::errno::EINVAL;
 use linux_raw_sys::general::*;
 
 pub const SEC: u64 = 1_000_000_000;
@@ -66,11 +67,22 @@ pub fn realtime_ns() -> i64 {
     (read_clock() + *BOOT_TIME_NS.get()) as i64
 }
 
-/// A timespec at `addr`, in nanoseconds: at most u64's (`sleep
-/// infinity` asks for i64::MAX seconds).
+/// A timespec at `addr`, in nanoseconds (`nanos`).
 pub fn timespec(addr: u64) -> Result<u64> {
     let t: timespec = user::read_struct(addr)?;
-    Ok((t.tv_sec as u64).saturating_mul(SEC).saturating_add(t.tv_nsec as u64))
+    if t.tv_nsec >= SEC as i64 {
+        return Err(EINVAL);
+    }
+    nanos(t.tv_sec, t.tv_nsec)
+}
+
+/// `secs` and `ns` in nanoseconds, at most u64's (`sleep infinity` asks
+/// for i64::MAX seconds); EINVAL if either is negative, as on Linux.
+fn nanos(secs: i64, ns: i64) -> Result<u64> {
+    if secs < 0 || ns < 0 {
+        return Err(EINVAL);
+    }
+    Ok((secs as u64).saturating_mul(SEC).saturating_add(ns as u64))
 }
 
 /// A timeout in ms, negative for none (poll's, epoll_wait's), in ns.
@@ -87,9 +99,9 @@ pub fn timeout(addr: u64) -> Result<Option<u64>> {
 /// select's timeval (seconds, microseconds) at `addr`, in nanoseconds, or
 /// none (NULL: wait for good).
 pub fn timeval(addr: u64) -> Result<Option<u64>> {
-    let ns =
-        |t: timeval| (t.tv_sec as u64).saturating_mul(SEC).saturating_add(t.tv_usec as u64 * 1000);
-    (addr != 0).then(|| user::read_struct(addr).map(ns)).transpose()
+    // Microseconds past a second are seconds, as on Linux.
+    let ns = |t: timeval| nanos(t.tv_sec, t.tv_usec.saturating_mul(1000));
+    (addr != 0).then(|| user::read_struct(addr).and_then(ns)).transpose()
 }
 
 /// A deadline from here on never comes (292 years of virtual time): a
