@@ -59,11 +59,14 @@ impl Pool {
         Pool { free: Vec::new(), released: 0 }
     }
 
-    /// A freed frame, zeroed: given back or not, it may hold old data.
-    fn pop(&mut self) -> Option<u64> {
+    /// A freed frame, zeroed if `zero`: given back or not, it may hold
+    /// old data.
+    fn pop(&mut self, zero: bool) -> Option<u64> {
         let frame = self.free.pop()?;
         self.released = self.released.min(self.free.len());
-        bytes(frame).fill(0);
+        if zero {
+            bytes(frame).fill(0);
+        }
         Some(frame)
     }
 }
@@ -159,7 +162,7 @@ unsafe impl GlobalAlloc for KernelHeap {
 /// next from the bottom.
 fn map_heap(addr: u64, len: u64) {
     paging::map_kernel(addr, len / PAGE, &mut || {
-        FREE.get().pop().unwrap_or_else(|| {
+        FREE.get().pop(true).unwrap_or_else(|| {
             let bottom = BOTTOM.get();
             if *bottom == *NEXT.get() {
                 out_of_memory();
@@ -212,9 +215,19 @@ pub fn free_bytes() -> u64 {
 
 /// A zeroed frame, for the kernel or a program.
 pub fn alloc() -> u64 {
+    take(true)
+}
+
+/// A frame its caller writes whole (copy-on-write's copy), so one reused
+/// isn't zeroed first.
+pub fn alloc_to_overwrite() -> u64 {
+    take(false)
+}
+
+fn take(zero: bool) -> u64 {
     // Or one never used, so still zero, as the host gave it. Its count is
     // 0 (one holder) either way: never written, or set back when freed.
-    FREE.get().pop().unwrap_or_else(|| {
+    FREE.get().pop(zero).unwrap_or_else(|| {
         let next = NEXT.get();
         if *next == *BOTTOM.get() {
             out_of_memory();

@@ -232,7 +232,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if v.shared() || !frame::needs_copy(frame) {
             paging::set(e, page, frame, v.prot);
         } else {
-            let copy = frame::alloc();
+            let copy = frame::alloc_to_overwrite();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
             paging::set(e, page, copy, v.prot);
             frame::release(frame);
