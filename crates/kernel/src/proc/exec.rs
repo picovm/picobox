@@ -11,8 +11,7 @@ use linux_raw_sys::elf_uapi::{elf64_hdr, elf64_phdr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// Scripts' interpreters that may be scripts in turn, as Linux's
-/// BINPRM_MAX_RECURSION.
+/// How many #! lines exec follows (Linux's BINPRM_MAX_RECURSION).
 const MAX_INTERPRETERS: u32 = 4;
 
 /// Replace the current program with `path` (searched on PATH if asked

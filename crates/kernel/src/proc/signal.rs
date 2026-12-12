@@ -204,7 +204,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
     if let Some(cpu) = t.handler_cpus.pop() {
         cpu.restore();
     }
-    Ok(frame.rax) // the syscall's return sets rax: to the frame's
+    Ok(frame.rax) // the syscall's result becomes rax: keep the restored one
 }
 
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {

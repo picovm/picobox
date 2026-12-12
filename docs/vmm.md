@@ -69,7 +69,7 @@ and the first 512 GiB of physical memory (RAM, MMIO, the image) at
 `DIRECT_MAP`, in 1 GiB pages, and starts the vCPU in 64-bit mode at the kernel's entry.
 The lower half of every address space belongs to the program.
 
-The kernel (`main.rs`) installs its GDT, TSS, and IDT, enables `syscall`,
+The kernel (`arch/mod.rs`) installs its GDT, TSS, and IDT, enables `syscall`,
 sets up the heap, physical frames, the file tree, pid 1, and runs the
 command from the boot block. `CR4.TSD` makes `rdtsc` and `rdtscp` fault
 in user mode; the kernel emulates them from virtual time.

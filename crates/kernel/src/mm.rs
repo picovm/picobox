@@ -190,7 +190,9 @@ fn unmap(start: u64, end: u64) {
 
 /// Free the frames of a shared mapping's file that no mapping maps now.
 fn uncache(v: &Vma) {
-    if let Some((node, _)) = v.file.as_ref().filter(|_| v.shared) {
+    if v.shared
+        && let Some((node, _)) = &v.file
+    {
         node.borrow_mut().pages.retain(|_, &mut f| {
             if frame::shared(f) {
                 return true;
@@ -248,7 +250,9 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         }
         return true;
     }
-    if let Some((node, off)) = v.file.as_ref().filter(|_| v.shared) {
+    if v.shared
+        && let Some((node, off)) = &v.file
+    {
         let mut node = node.borrow_mut();
         let at = off + page - v.start;
         let frame = match node.pages.get(&at) {
