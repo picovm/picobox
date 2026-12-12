@@ -124,8 +124,9 @@ is mapped, each part a slice of `repr(C)` structs cast from the bytes,
 no field decoded: directory entries (dentries, `meta::Dentry`) apart
 from inodes, a dentry (24 bytes, a page holds 170) a name, its inode's
 place in the inodes, and its type (so a listing reads no inode), and an
-inode (40 bytes) mode, uid, gid,
-link count, mtime (in ns, as the kernel keeps it: tar's
+inode (32 bytes) its mode, uid, and gid as a place in the
+metadata's table of each distinct (mode, uid, gid) (12 bytes each,
+after the inodes; an image has 13 to 27), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), size, where the data is (a device's
 number, `st_rdev`), and its directory (`parent`: a directory's one
 parent, anything else's first name's; for one variant, which kept

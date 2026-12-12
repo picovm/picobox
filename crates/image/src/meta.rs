@@ -6,7 +6,8 @@
 //! ```text
 //! Header
 //! dentries  24 bytes each, names; dentry 0 is the root directory
-//! inodes    40 bytes each, what the dentries name
+//! inodes    32 bytes each, what the dentries name
+//! perms     12 bytes each, the distinct (mode, uid, gid) the inodes have
 //! names     names and symlinks' targets, each once
 //! ```
 
@@ -20,8 +21,7 @@ pub struct Header {
     pub dentries: u32,
     pub inodes: u32,
     pub names: u32,
-    /// Padding, so that the dentries' `u64`s are aligned.
-    pub _pad: u32,
+    pub perms: u32,
 }
 
 /// A name in a directory: 24 bytes, so a page holds 170.
@@ -42,14 +42,14 @@ pub struct Dentry {
     pub ty: u32,
 }
 
-/// A file, symlink, directory, or character device: 40 bytes.
+/// A file, symlink, directory, or character device: 32 bytes, so a page
+/// holds 128.
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Dinode {
-    /// Type and permissions, as in `st_mode` (a layer's: with flags).
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
+    /// Its mode and owner, by their place in the perms: an image has
+    /// few distinct ones (10 to 32), so each is stored once.
+    pub perm: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
     pub nlink: u32,
@@ -67,12 +67,23 @@ pub struct Dinode {
     pub size: u64,
 }
 
-const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Dinode>() == 40);
+/// An inode's type and permissions, as in `st_mode` (a layer's: with
+/// flags), and its owner.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub struct Perm {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Dinode>() == 32);
 
 #[derive(Clone, Copy)]
 pub struct Meta<'a> {
     pub dentries: &'a [Dentry],
     pub inodes: &'a [Dinode],
+    pub perms: &'a [Perm],
     names: &'a [u8],
     /// Its length in bytes.
     len: usize,
@@ -84,6 +95,7 @@ impl Header {
         size_of::<Header>()
             + self.dentries as usize * size_of::<Dentry>()
             + self.inodes as usize * size_of::<Dinode>()
+            + self.perms as usize * size_of::<Perm>()
             + self.names as usize
     }
 }
@@ -95,7 +107,8 @@ impl Dinode {
 }
 
 impl Meta<'static> {
-    pub const EMPTY: Meta<'static> = Meta { dentries: &[], inodes: &[], names: &[], len: 0 };
+    pub const EMPTY: Meta<'static> =
+        Meta { dentries: &[], inodes: &[], perms: &[], names: &[], len: 0 };
 
     /// The metadata at `at`.
     ///
@@ -114,8 +127,9 @@ impl<'a> Meta<'a> {
         let h = &table::<Header>(&mut rest, 1)[0];
         let dentries = table(&mut rest, h.dentries);
         let inodes = table(&mut rest, h.inodes);
+        let perms = table(&mut rest, h.perms);
         let names = table(&mut rest, h.names);
-        Meta { dentries, inodes, names, len: h.len() }
+        Meta { dentries, inodes, perms, names, len: h.len() }
     }
 
     /// Its length to its last page's end.
@@ -125,6 +139,10 @@ impl<'a> Meta<'a> {
 
     pub fn inode(&self, e: &Dentry) -> &'a Dinode {
         &self.inodes[e.ino as usize]
+    }
+
+    pub fn perm(&self, i: &Dinode) -> &'a Perm {
+        &self.perms[i.perm as usize]
     }
 
     #[inline]
@@ -194,6 +212,8 @@ pub fn key(name: &[u8]) -> u64 {
 pub(crate) struct Tables<'a> {
     pub dentries: std::vec::Vec<Dentry>,
     pub inodes: std::vec::Vec<Dinode>,
+    pub perms: std::vec::Vec<Perm>,
+    perm_of: std::collections::HashMap<Perm, u32>,
     names: std::vec::Vec<u8>,
     name_of: std::collections::HashMap<&'a [u8], u32>,
 }
@@ -212,9 +232,17 @@ impl<'a> Tables<'a> {
     /// comes from it.
     pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let ty = self.inodes[ino as usize].mode & crate::S_IFMT;
+        let ty = self.perms[self.inodes[ino as usize].perm as usize].mode & crate::S_IFMT;
         let dentry = Dentry { key: key(name), name: at, name_len: fits(name.len()), ino, ty };
         self.dentries.push(dentry);
+    }
+
+    /// Where `perm` is in the perms, added if new.
+    pub fn perm(&mut self, perm: Perm) -> u32 {
+        *self.perm_of.entry(perm).or_insert_with(|| {
+            self.perms.push(perm);
+            fits(self.perms.len() - 1)
+        })
     }
 
     /// Add `inode`: where it is.
@@ -228,11 +256,12 @@ impl<'a> Tables<'a> {
             dentries: fits(self.dentries.len()),
             inodes: fits(self.inodes.len()),
             names: fits(self.names.len()),
-            _pad: 0,
+            perms: fits(self.perms.len()),
         };
         out.write_all(as_bytes(slice::from_ref(&header)))?;
         out.write_all(as_bytes(&self.dentries))?;
         out.write_all(as_bytes(&self.inodes))?;
+        out.write_all(as_bytes(&self.perms))?;
         out.write_all(&self.names)
     }
 }

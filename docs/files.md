@@ -39,7 +39,8 @@ page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
 image's on-disk record. An inode holds its number and its `Dinode`, an
 image inode's copied whole from the metadata when it is made, a new
-inode's set then: its mode, ids, link count, and time, a
+inode's set then: its mode and ids (`perm`, a place in the table of
+distinct (mode, uid, gid), below), link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a
 symlink's target's length, a directory's children in the metadata,
 which stay as the metadata has them (none for a directory the program
@@ -48,7 +49,17 @@ for its `..` and the inode made for a directory nobody holds yet,
 `Found::into_dir` and `Found::parent`; a file's is written by the
 importer and never read, since a file's path comes from its inode's
 `parent`, the directory it was found in), so stat reads one `Dinode` whatever
-made it. The `Dinode` is 40 bytes, the parent in what was its pad. A
+made it. The `Dinode` is 32 bytes, 128 a page: its mode, uid, and gid
+are one `u32`, a place in a table of each distinct (mode, uid, gid), as
+an image has few (13 to 27 the benchmark images': metadata -10 to
+-11%). One table for the lower and the upper (`fs::PERMS`): the
+metadata's triples first, copied at boot, then each one a chmod, chown,
+or new inode makes that isn't there, appended (`fs::perm_at`, a scan;
+`Inode::perm`, `set_perm`), so a lower record and an upper one are one
+type. A walk takes an unheld lower name's type from its dentry
+(`Found::Image`'s `ty`; a parent's is a directory), not through its
+record and the table: that read cost startup +0.86% and rm conda
++1.80%. A
 64-byte one, with the runtime fields it needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
 image has (python:3-slim's 441 to 580 KB), an in-memory `Inode` past
@@ -533,7 +544,7 @@ Three kinds of state, by where they live:
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
-| **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
+| **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record copied once (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is

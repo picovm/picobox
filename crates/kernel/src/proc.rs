@@ -635,12 +635,13 @@ pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
 pub fn exec_ids(inode: &Inode) {
-    if inode.dinode.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
+    let perm = inode.perm();
+    if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
         crate::missing!("set-group-ID exec (not taken)");
     }
     let cred = &mut process().cred;
-    if inode.dinode.mode & S_ISUID != 0 {
-        cred.euid = inode.dinode.uid;
+    if perm.mode & S_ISUID != 0 {
+        cred.euid = perm.uid;
     }
     cred.suid = cred.euid;
 }

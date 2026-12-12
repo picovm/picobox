@@ -98,7 +98,7 @@ fn head(inode: &InodeRef) -> &'static [u8] {
 fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(InodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let inode = fs::path_at(AT_FDCWD as u64, path, true)?;
-        let mode = inode.borrow().dinode.mode;
+        let mode = inode.borrow().mode();
         let program = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
         program.then(|| (inode, path.to_vec())).ok_or(EACCES)
     };

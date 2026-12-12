@@ -1,7 +1,7 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
 //! metadata (`meta`): once, on the host, when the image is imported.
 
-use crate::meta::{Dinode, Meta, Tables, fits};
+use crate::meta::{Dinode, Meta, Perm, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -32,9 +32,13 @@ fn inode<'a>(layers: &[Meta<'a>], (layer, ino): At) -> &'a Dinode {
     &layers[layer].inodes[ino as usize]
 }
 
+/// The mode of inode `at`, flags and all.
+fn mode(layers: &[Meta], at: At) -> u32 {
+    layers[at.0].perm(inode(layers, at)).mode
+}
+
 impl Merged {
-    fn new(at: At, dinode: &Dinode) -> Self {
-        let mode = dinode.mode;
+    fn new(at: At, mode: u32) -> Self {
         let dir = mode & S_IFMT == S_IFDIR;
         let sources = if dir { vec![at] } else { Vec::new() };
         Merged { at, shown: at, sources, mode, opaque: mode & OPAQUE != 0, closed: !dir }
@@ -79,13 +83,13 @@ impl Merged {
 /// The root of `layers` (oldest first): what shows of it, its inode 0 in
 /// each layer, newest first.
 pub fn root(layers: &[Meta]) -> Merged {
-    let mut found = (0..layers.len()).rev().map(|layer| ((layer, 0), inode(layers, (layer, 0))));
-    let (at, dinode) = found.next().unwrap();
-    let mut m = Merged::new(at, dinode);
+    let mut found = (0..layers.len()).rev().map(|layer| ((layer, 0), mode(layers, (layer, 0))));
+    let (at, mode) = found.next().unwrap();
+    let mut m = Merged::new(at, mode);
     while !m.done()
-        && let Some((at, dinode)) = found.next()
+        && let Some((at, mode)) = found.next()
     {
-        m.lower(at, dinode.mode);
+        m.lower(at, mode);
     }
     m
 }
@@ -101,7 +105,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
         let dentries = meta.children(&meta.inodes[dir as usize]).iter();
         dentries.map(move |e| {
             let at = (layer, e.ino);
-            (meta.name(e), Merged::new(at, inode(layers, at)))
+            (meta.name(e), Merged::new(at, mode(layers, at)))
         })
     };
     if let &[dir] = sources {
@@ -180,7 +184,8 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
         let ino = fits(t.inodes.len());
-        let (nlink, off, size) = match shown.mode & S_IFMT {
+        let perm = layers[m.shown.0].perm(shown);
+        let (nlink, off, size) = match perm.mode & S_IFMT {
             // A device: its number, the kernel's.
             S_IFCHR => (1, own.off, 0),
             S_IFDIR => {
@@ -192,8 +197,8 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
             S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.size),
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
         };
-        let mode = shown.mode & !(OPAQUE | IMPLIED);
-        t.inode(Dinode { mode, nlink, off, parent: parents[i], size, ..*shown });
+        let perm = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
+        t.inode(Dinode { perm, nlink, off, parent: parents[i], size, mtime: shown.mtime });
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }

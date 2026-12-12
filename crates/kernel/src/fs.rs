@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_image::meta::{Dinode, Meta, key};
+use kernook_image::meta::{Dinode, Meta, Perm, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -33,7 +33,7 @@ const MAX_SYMLINKS: u32 = 40;
 pub struct Inode {
     pub ino: u64,
     /// The metadata's form of it (its `Dinode`), an image inode's copied whole from there:
-    /// its mode, ids, and count of names (a directory's: its name, its
+    /// its mode and ids (by their place in `PERMS`), its count of names (a directory's: its name, its
     /// ".", and each subdirectory's ".."); its last change (written, truncated, or,
     /// for a directory, a name added or removed; atime and ctime say the
     /// same); a file's first page in the image (`off`, none for a new
@@ -215,7 +215,7 @@ impl Dir {
             if !from_image {
                 let ((_, name), inode) = added.next().unwrap();
                 let n = inode.borrow();
-                return Some((&name[..], n.ino, n.dinode.mode & S_IFMT));
+                return Some((&name[..], n.ino, n.mode() & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
             Some((meta.name(e), ino_of(e.ino), e.ty))
@@ -448,6 +448,23 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 static META: Global<Meta<'static>> = Global::new(Meta::EMPTY);
 static ROOT: Global<Option<InodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
+/// Each distinct (mode, uid, gid) an inode has, by place: the image's
+/// (its metadata's perms, copied at boot), then those a program made.
+static PERMS: Global<Vec<Perm>> = Global::new(Vec::new());
+
+pub fn perm(at: u32) -> Perm {
+    PERMS.get()[at as usize]
+}
+
+/// The place of `perm` in `PERMS`, added if new: a scan, as there are few.
+pub fn perm_at(perm: Perm) -> u32 {
+    let perms = PERMS.get();
+    let at = perms.iter().position(|&p| p == perm).unwrap_or_else(|| {
+        perms.push(perm);
+        perms.len() - 1
+    });
+    at as u32
+}
 /// The inodes made of the image's dinodes, by their place in the
 /// metadata, each there while it lives, so that a name's lookup finds the
 /// one inode of its file (a hard link's names are one dinode): one held (open,
@@ -479,6 +496,7 @@ pub fn tree_root() -> InodeRef {
 /// The tree of the image's `meta`, `inodes` its inodes' table, all `None`.
 pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
     *META.get() = meta;
+    *PERMS.get() = meta.perms.to_vec();
     // The metadata's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = meta.inodes.len() as u64;
     *INODES.get() = inodes;
@@ -499,7 +517,7 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
 fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
     let meta = *META.get();
     let dinode = meta.inodes[ino as usize];
-    let kind = match dinode.mode & S_IFMT {
+    let kind = match perm(dinode.perm).mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(meta.target(&dinode).into()),
         S_IFCHR => Kind::Dev,
@@ -521,13 +539,18 @@ fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
 /// second, and a directory none holds is freed (rm conda +4% made again).
 static RECENT: Global<([Option<InodeRef>; 16], usize)> = Global::new(([const { None }; 16], 0));
 
-/// An inode not (yet) in the tree.
+/// An inode not (yet) in the tree, root's.
 pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
+    new_owned(Perm { mode, uid: 0, gid: 0 }, kind)
+}
+
+fn new_owned(perm: Perm, kind: Kind) -> InodeRef {
     *NEXT_INO.get() += 1;
     let nlink = if matches!(kind, Kind::Dir(_)) { 2 } else { 1 };
     let size = if let Kind::Symlink(target) = &kind { target.len() as u64 } else { 0 };
-    let dinode =
-        Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
+    let perm = perm_at(perm);
+    let mtime = crate::time::realtime_ns();
+    let dinode = Dinode { perm, nlink, mtime, size, ..Dinode::default() };
     let ino = *NEXT_INO.get();
     Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
 }
@@ -542,7 +565,7 @@ pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::FileRef) -> Ino
 /// A directory, of the tree or of /proc: its mode says (every directory
 /// kind is made with S_IFDIR, and nothing else is).
 pub fn is_dir(inode: &InodeRef) -> bool {
-    inode.borrow().dinode.mode & S_IFMT == S_IFDIR
+    inode.borrow().mode() & S_IFMT == S_IFDIR
 }
 
 /// `inode`'s record to change (its mode, ids, time, or count of names):
@@ -554,6 +577,19 @@ pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
 }
 
 impl Inode {
+    pub fn perm(&self) -> Perm {
+        perm(self.dinode.perm)
+    }
+
+    pub fn mode(&self) -> u32 {
+        self.perm().mode
+    }
+
+    /// Its mode and owner now `perm` (an inode to change: `change`'s).
+    pub fn set_perm(&mut self, perm: Perm) {
+        self.dinode.perm = perm_at(perm);
+    }
+
     /// An image inode at its first change from the image's dinode or data:
     /// kept from now on by a count its slot holds, as it can't be made
     /// again (The kernel's own, past the image's, are their directory's).
@@ -642,7 +678,8 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
         return Some((place, None));
     }
     *hint = at as u32;
-    Some((place, Some(image(children[at].ino, dinode.off + at as u32))))
+    let e = &children[at];
+    Some((place, Some(image(e.ino, dinode.off + at as u32, e.ty))))
 }
 
 /// The image name last looked up in a directory none holds, by its
@@ -651,12 +688,12 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
 static HINTS: Global<[(u32, u32); HINTS_LEN]> = Global::new([(0, 0); HINTS_LEN]);
 const HINTS_LEN: usize = 256;
 
-/// The metadata's dinode `dinode`, found by `dentry` (0 for none): its
-/// inode if one lives, else itself.
-fn image(dinode: u32, dentry: u32) -> Found {
+/// The metadata's dinode `dinode`, of type `ty`, found by `dentry` (0 for
+/// none): its inode if one lives, else itself.
+fn image(dinode: u32, dentry: u32, ty: u32) -> Found {
     match INODES.get()[dinode as usize] {
         Some(p) => Found::Inode(alive(p)),
-        None => Found::Image { dinode, dentry },
+        None => Found::Image { dinode, dentry, ty },
     }
 }
 
@@ -668,11 +705,12 @@ fn alive(p: core::ptr::NonNull<RefCell<Inode>>) -> InodeRef {
 /// What a name names: an inode, or an image file none holds, by its dinode
 /// and the dentry it was found by, made into an inode only for a call that
 /// needs one; stat, statx, access, and readlink read its record (`record`),
-/// and a walk passes through a directory none holds by its record.
+/// and a walk passes through a directory none holds by its record. Its
+/// type is its dentry's (`ty`), so a walk reads no record's permissions.
 #[derive(Clone)]
 pub enum Found {
     Inode(InodeRef),
-    Image { dinode: u32, dentry: u32 },
+    Image { dinode: u32, dentry: u32, ty: u32 },
 }
 
 impl Found {
@@ -681,7 +719,7 @@ impl Found {
     fn made(self, parent: impl FnOnce() -> InodeRef) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
-            Found::Image { dinode, dentry } => match INODES.get()[dinode as usize] {
+            Found::Image { dinode, dentry, .. } => match INODES.get()[dinode as usize] {
                 Some(p) => alive(p),
                 None => from_image(dinode, dentry, Some(parent())),
             },
@@ -693,7 +731,9 @@ impl Found {
     fn into_dir(self) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
-            Found::Image { dinode, .. } => self.made(|| image(record(dinode).parent, 0).into_dir()),
+            Found::Image { dinode, .. } => {
+                self.made(|| image(record(dinode).parent, 0, S_IFDIR).into_dir())
+            }
         }
     }
 
@@ -711,7 +751,7 @@ impl Found {
     fn parent(&self) -> Found {
         match *self {
             Found::Inode(ref inode) => Found::Inode(parent(inode)),
-            Found::Image { dinode, .. } => image(record(dinode).parent, 0),
+            Found::Image { dinode, .. } => image(record(dinode).parent, 0, S_IFDIR),
         }
     }
 
@@ -724,13 +764,16 @@ impl Found {
 
     pub fn mode(&self) -> u32 {
         match *self {
-            Found::Inode(ref inode) => inode.borrow().dinode.mode,
-            Found::Image { dinode, .. } => record(dinode).mode,
+            Found::Inode(ref inode) => inode.borrow().mode(),
+            Found::Image { dinode, .. } => perm(record(dinode).perm).mode,
         }
     }
 
     pub fn is_dir(&self) -> bool {
-        self.mode() & S_IFMT == S_IFDIR
+        match *self {
+            Found::Inode(ref inode) => is_dir(inode),
+            Found::Image { ty, .. } => ty == S_IFDIR,
+        }
     }
 
     /// Where it points, if it is a symlink (`link_target`): inlined into
@@ -739,9 +782,8 @@ impl Found {
     pub fn target(&self) -> Option<Cow<'static, [u8]>> {
         match *self {
             Found::Inode(ref inode) => link_target(inode),
-            Found::Image { dinode, .. } => {
-                let dinode = record(dinode);
-                (dinode.mode & S_IFMT == S_IFLNK).then(|| META.get().target(dinode).into())
+            Found::Image { dinode, ty, .. } => {
+                (ty == S_IFLNK).then(|| META.get().target(record(dinode)).into())
             }
         }
     }
@@ -1014,19 +1056,15 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
 pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
     // Free first: a new inode takes an inode number and reads the clock.
     let place = free(w)?;
-    let inode = new_inode(mode, kind);
     // The creator's, its group the directory's if that is set-group-ID
     // (and so is a directory made in it), as Linux's: Postfix's delivery
     // creates a mailbox as its recipient, then checks it is theirs.
     let dir = w.dir();
-    let (cred, record) = (crate::proc::ucred(), dir.borrow().dinode);
-    let mut n = inode.borrow_mut();
-    let inherit = record.mode & S_ISGID != 0;
-    (n.dinode.uid, n.dinode.gid) = (cred.uid, if inherit { record.gid } else { cred.gid });
-    if inherit && mode & S_IFMT == S_IFDIR {
-        n.dinode.mode |= S_ISGID;
-    }
-    drop(n);
+    let (cred, of_dir) = (crate::proc::ucred(), dir.borrow().perm());
+    let inherit = of_dir.mode & S_ISGID != 0;
+    let gid = if inherit { of_dir.gid } else { cred.gid };
+    let sgid = if inherit && mode & S_IFMT == S_IFDIR { S_ISGID } else { 0 };
+    let inode = new_owned(Perm { mode: mode | sgid, uid: cred.uid, gid }, kind);
     name_it(&dir, w.name, place, inode.clone());
     Ok(inode)
 }

@@ -294,8 +294,9 @@ mod tests {
         /// What shows of `m`: its mode (no layer's flags), uid, gid, and
         /// mtime.
         fn shown(&self, m: &Merged) -> (u32, u32, u32, i64) {
-            let inode = self.inode(m.shown);
-            (inode.mode & !(OPAQUE | IMPLIED), inode.uid, inode.gid, inode.mtime)
+            let (inode, layer) = (self.inode(m.shown), self.layer(m.shown.0));
+            let p = layer.perm(&inode);
+            (p.mode & !(OPAQUE | IMPLIED), p.uid, p.gid, inode.mtime)
         }
 
         /// The metadata has `dir` (merged) as inode `ino`, and every directory
@@ -311,16 +312,18 @@ mod tests {
             let names: Vec<&[u8]> = meta.children(at).iter().map(|e| meta.name(e)).collect();
             assert_eq!(names, entries.iter().map(|(n, _)| n.as_bytes()).collect::<Vec<_>>());
             assert!(meta.children(at).iter().all(|e| e.key == key(meta.name(e))));
-            assert!(meta.children(at).iter().all(|e| e.ty == meta.inode(e).mode & S_IFMT));
+            assert!(
+                meta.children(at).iter().all(|e| e.ty == meta.perm(meta.inode(e)).mode & S_IFMT)
+            );
             let dirs = entries.iter().filter(|(_, m)| m.is_dir()).count();
             assert_eq!(at.nlink as usize, 2 + dirs);
             for ((name, m), e) in entries.iter().zip(meta.children(at)) {
                 assert_eq!(*seen.inode_of.entry(m.at).or_insert(e.ino), e.ino, "{name}");
                 assert_eq!(*seen.at_of.entry(e.ino).or_insert(m.at), m.at, "{name}");
                 let inode = meta.inode(e);
-                let in_meta = (inode.mode, inode.uid, inode.gid, inode.mtime);
-                assert_eq!(in_meta, self.shown(m), "{name}");
-                match inode.mode & S_IFMT {
+                let p = meta.perm(inode);
+                assert_eq!((p.mode, p.uid, p.gid, inode.mtime), self.shown(m), "{name}");
+                match p.mode & S_IFMT {
                     S_IFCHR => assert_eq!(inode.off, self.inode(m.at).off, "{name}"),
                     S_IFDIR => self.check(m, e.ino, seen),
                     S_IFLNK => assert_eq!(meta.target(inode), self.data_of(m), "{name}"),
@@ -342,7 +345,7 @@ mod tests {
             parent[0] = Some(0);
             let mut dirs: Vec<u32> = (0..meta.inodes.len() as u32)
                 .map(|i| (i, &meta.inodes[i as usize]))
-                .filter(|(_, d)| d.mode & S_IFMT == S_IFDIR)
+                .filter(|(_, d)| meta.perm(d).mode & S_IFMT == S_IFDIR)
                 .map(|(i, _)| i)
                 .collect();
             dirs.sort_by_key(|&i| meta.inodes[i as usize].off);
@@ -387,7 +390,7 @@ mod tests {
         /// A file's contents or a symlink's target, in its layer.
         fn data_of(&self, m: &Merged) -> &[u8] {
             let (layer, inode) = (self.layer(m.at.0), self.inode(m.at));
-            match inode.mode & S_IFMT {
+            match layer.perm(&inode).mode & S_IFMT {
                 S_IFLNK => layer.target(&inode),
                 _ => &self.0[m.at.0][inode.off as usize * PAGE..][..inode.size as usize],
             }
@@ -781,8 +784,9 @@ mod tests {
         let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
         assert!(bare.names(&["proc", "self"]).is_empty());
-        let null = bare.inode(bare.lookup(&["dev", "null"]).at);
-        assert_eq!((null.mode, null.off), (S_IFCHR | 0o666, 0x103));
+        let at = bare.lookup(&["dev", "null"]).at;
+        let null = bare.inode(at);
+        assert_eq!((bare.layer(at.0).perm(&null).mode, null.off), (S_IFCHR | 0o666, 0x103));
         assert_eq!(bare.shown(&bare.lookup(&["dev", "shm"])).0, S_IFDIR | 0o1777);
         assert_eq!(bare.data(&["dev", "stdin"]), b"/proc/self/fd/0");
         let own = tar_layer(|t| {

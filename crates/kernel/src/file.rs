@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use kernook_abi::*;
-use kernook_image::meta::Dinode;
+use kernook_image::meta::{Dinode, Perm};
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -118,13 +118,18 @@ impl OpenFile {
                 let ino = end.ino().unwrap_or(end as *const End as u64);
                 return (
                     ino,
-                    Dinode { mode: S_IFCHR | 0o620, nlink: 1, off: end.rdev, ..Dinode::default() },
+                    Dinode {
+                        perm: object_perm(S_IFCHR | 0o620),
+                        nlink: 1,
+                        off: end.rdev,
+                        ..Dinode::default()
+                    },
                 );
             }
             Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
         };
-        (ino, Dinode { mode, nlink: 1, ..Dinode::default() })
+        (ino, Dinode { perm: object_perm(mode), nlink: 1, ..Dinode::default() })
     }
 
     pub fn readable(&self) -> bool {
@@ -361,7 +366,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(&inode);
     let mut n = inode.borrow_mut();
-    let socket = n.dinode.mode & S_IFMT == S_IFSOCK;
+    let socket = n.mode() & S_IFMT == S_IFSOCK;
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
@@ -702,17 +707,23 @@ fn record_of(fd: u64) -> Result<InodeRef> {
     Ok(pseudo::as_inode(file))
 }
 
+/// An object's mode, root's: its place in the perms.
+fn object_perm(mode: u32) -> u32 {
+    fs::perm_at(Perm { mode, uid: 0, gid: 0 })
+}
+
 /// What stat says of inode `ino`.
 fn stat(ino: u64, dinode: &Dinode) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
     st.st_ino = ino;
+    let perm = fs::perm(dinode.perm);
     st.st_nlink = dinode.nlink as _;
-    st.st_mode = dinode.mode as _;
-    st.st_uid = dinode.uid as _;
-    st.st_gid = dinode.gid as _;
+    st.st_mode = perm.mode as _;
+    st.st_uid = perm.uid as _;
+    st.st_gid = perm.gid as _;
     st.st_blksize = 4096;
-    if dinode.mode & S_IFMT == S_IFCHR {
+    if perm.mode & S_IFMT == S_IFCHR {
         st.st_rdev = dinode.off as _;
     }
     let secs = dinode.mtime.div_euclid(SEC as i64);
@@ -721,7 +732,7 @@ fn stat(ino: u64, dinode: &Dinode) -> stat {
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its inode's `size` is
     // its children in the metadata).
-    st.st_size = if dinode.mode & S_IFMT == S_IFDIR { 4096 } else { dinode.size as _ };
+    st.st_size = if perm.mode & S_IFMT == S_IFDIR { 4096 } else { dinode.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if st.st_mode & S_IFMT != S_IFLNK {
@@ -865,10 +876,11 @@ pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
 /// ignores it).
 fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
     let mut n = fs::change(inode);
-    if n.dinode.mode & S_IFMT == S_IFLNK {
+    let perm = n.perm();
+    if perm.mode & S_IFMT == S_IFLNK {
         return Err(EOPNOTSUPP);
     }
-    n.dinode.mode = (n.dinode.mode & S_IFMT) | (mode as u32 & 0o7777);
+    n.set_perm(Perm { mode: (perm.mode & S_IFMT) | (mode as u32 & 0o7777), ..perm });
     Ok(0)
 }
 
@@ -925,12 +937,14 @@ pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
 
 /// No permission checks, as for root; -1 leaves an id as it is.
 fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let n = &mut *fs::change(inode);
-    for (id, new) in [(&mut n.dinode.uid, uid as u32), (&mut n.dinode.gid, gid as u32)] {
+    let mut n = fs::change(inode);
+    let mut perm = n.perm();
+    for (id, new) in [(&mut perm.uid, uid as u32), (&mut perm.gid, gid as u32)] {
         if new != u32::MAX {
             *id = new;
         }
     }
+    n.set_perm(perm);
     Ok(0)
 }
 

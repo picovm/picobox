@@ -502,11 +502,11 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<d
 
 /// What conversion writes: bump it when that changes (the format, or what
 /// `import` adds), since layers are kept under it.
-const LAYER: u32 = 10;
+const LAYER: u32 = 11;
 
 /// What `write_meta` writes: bump it when that changes, since metadata
 /// files are kept under it (and `LAYER`, as they are made of the layers).
-const META: u32 = 22;
+const META: u32 = 23;
 
 /// Our layer of the layer blob `hex` (or `ours.<i>`).
 fn converted(data: &Path, hex: &str) -> PathBuf {
@@ -851,7 +851,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "fe8e8c29cccb8d9d"));
-        assert_eq!((META, digest(&meta).as_str()), (22, "fcd3945ea31e70e6"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (11, "6ff42defa2522e37"));
+        assert_eq!((META, digest(&meta).as_str()), (23, "402c4b3bce7ee318"));
     }
 }
