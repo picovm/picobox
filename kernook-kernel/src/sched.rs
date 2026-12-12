@@ -684,9 +684,8 @@ pub fn sched_getparam(param: u64) -> Result<u64> {
 
 /// One CPU, on node 0.
 pub fn getcpu(cpu: u64, node: u64) -> Result<u64> {
-    for p in [cpu, node].into_iter().filter(|&p| p != 0) {
-        user::bytes_mut(p, 4)?.fill(0);
-    }
+    user::write_unless_null(cpu, &0u32)?;
+    user::write_unless_null(node, &0u32)?;
     Ok(0)
 }
 
