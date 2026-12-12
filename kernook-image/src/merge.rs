@@ -1,7 +1,7 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
 //! metadata (`meta`): once, on the host, when the image is imported.
 
-use crate::meta::{Dinode, Meta, Perm, Stat, Tables, fits};
+use crate::meta::{Dinode, Meta, Perm, ROOT, Stat, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use kernook_abi::HUGE_PAGE_SIZE;
 use std::collections::HashMap;
@@ -81,10 +81,11 @@ impl Merged {
     }
 }
 
-/// The root of `layers` (oldest first): what shows of it, its inode 0 in
-/// each layer, newest first.
+/// The root of `layers` (oldest first): what shows of it, its inode
+/// (`ROOT`) in each layer, newest first.
 pub fn root(layers: &[Meta]) -> Merged {
-    let mut found = (0..layers.len()).rev().map(|layer| ((layer, 0), mode(layers, (layer, 0))));
+    let mut found =
+        (0..layers.len()).rev().map(|layer| ((layer, ROOT), mode(layers, (layer, ROOT))));
     let (at, mode) = found.next().unwrap();
     let mut m = Merged::new(at, mode);
     while !m.done()
@@ -105,7 +106,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
         let meta = layers[layer];
         let dentries = meta.children(&meta.dinodes[dir as usize]).iter();
         dentries.map(move |e| {
-            let at = (layer, e.dino());
+            let at = (layer, e.ino());
             (meta.name(e), Merged::new(at, mode(layers, at)))
         })
     };
@@ -170,13 +171,14 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
         children.push(first..tree.len());
         i += 1;
     }
-    let mut t = Tables::default();
+    let mut t = Tables::new();
     // Each layer inode's inode in the metadata: a hard link's names, one
     // inode, counted as they show.
     let mut inodes = HashMap::new();
     // Each name's directory's inode, set as the directory's is made:
-    // breadth first, before its children.
+    // breadth first, before its children; the root's is itself.
     let mut parents = vec![0; tree.len()];
+    parents[0] = ROOT;
     for (i, &(name, ref m)) in tree.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
             t.dinodes[ino as usize].stat.nlink += 1;
@@ -186,21 +188,22 @@ pub fn write_meta(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) -> 
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
         let ino = fits(t.dinodes.len());
         let perm = layers[m.shown.0].perm(shown);
-        let (nlink, off, size) = match perm.mode & S_IFMT {
+        // A directory's parent alone is kept (0 for anything else's).
+        let (nlink, off, size, parent) = match perm.mode & S_IFMT {
             // A device: its number, the kernel's.
-            S_IFCHR => (1, own.off, 0),
+            S_IFCHR => (1, own.off, 0, 0),
             S_IFDIR => {
                 let kids = &tree[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();
                 parents[children[i].clone()].fill(ino);
-                (2 + fits(dirs), fits(children[i].start), kids.len() as u64)
+                (2 + fits(dirs), fits(children[i].start), kids.len() as u64, parents[i])
             }
-            S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.stat.size),
-            _ => (1, fits(bases[m.at.0] + own.off as u64), own.stat.size),
+            S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.stat.size, 0),
+            _ => (1, fits(bases[m.at.0] + own.off as u64), own.stat.size, 0),
         };
         let perm = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
         let stat = Stat { perm, nlink, mtime: shown.stat.mtime, size };
-        t.inode(Dinode { stat, off, parent: parents[i] });
+        t.inode(Dinode { stat, off, parent });
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }

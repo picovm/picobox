@@ -69,14 +69,14 @@ const SELF_NAMES: [&[u8]; 8] =
 static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
-/// inode's is its place there, plus one): boot makes nothing for /proc.
+/// inode's is its place there): boot makes nothing for /proc.
 pub fn init_proc(meta: &Meta) {
     let child = |dir: u32, name: &[u8]| {
         let children = meta.children(&meta.dinodes[dir as usize]);
-        children[meta.search(children, name).unwrap()].dino()
+        children[meta.search(children, name).unwrap()].ino()
     };
-    let proc = child(meta.dentries[0].dino(), b"proc");
-    *PROC.get() = [proc as u64 + 1, child(proc, b"self") as u64 + 1];
+    let proc = child(kernook_image::meta::ROOT, b"proc");
+    *PROC.get() = [proc as u64, child(proc, b"self") as u64];
 }
 
 /// Whether inode `ino` is /proc (0) or /proc/self (1).

@@ -27,7 +27,7 @@ or for an image built here loaded, again). A layer counts as here, for
 a pull, if either is (`store::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again; a bump of `META` costs nothing more,
-as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
+as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), /dev/tty, 20 to 21 (f629a609), and /proc's constant files into our layer, 21 to 22 (f7744f08), and each file from a 2 MiB boundary, 27 to 28, layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again; inode 0 made an empty record, so an inode's number is its place (2026-11-14), took `LAYER` from 13 to 14 and `META` from 29 to 30, every layer converted again (before the benchmark images were). The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -128,16 +128,17 @@ one word of the name's place in the names (24 bits: no image's names
 table has come near 16 MiB, the store's largest 1.71 MB) and its length
 (8 bits, so a search reads no name of up to eight bytes), then one of
 its inode's place in the inodes (28 bits) and its type (the top 4, so a
-listing reads no inode; `Dentry::dino`, `ty`, `name_len` unpack them),
+listing reads no inode; `Dentry::ino`, `ty`, `name_len` unpack them),
 and an
 inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
 its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 13 to 27), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
-number, `st_rdev`), and its directory (`parent`: a directory's one
-parent, anything else's first name's; for one variant, which kept
-no node to hold it); so a hard
+number, `st_rdev`), and a directory's one parent (`parent`, for a later change's
+variant C, which kept no node to hold it: rejected; 0,
+no inode, for anything else, whose parent is the name it was found by:
+`files.md`); so a hard
 link is two dentries of one inode, its link count the names that show of
 it (one a newer layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);
@@ -151,8 +152,10 @@ file's data is where it is in its layer, by its first page counted from
 the first layer's start (the layers are one after another, each from a
 2 MiB boundary of guest memory, where the VMM maps it, and the metadata
 after them, so a layer's place is the sum of the files before it, each
-rounded up to 2 MiB); and a name's inode number is its inode's place,
-plus one (a hard link's two names one inode). The layers are merged at
+rounded up to 2 MiB); and a name's inode number is its inode's place
+(a hard link's two names one inode), inode 0 an empty record that
+nothing names, as 0 is no inode (glibc's readdir skips it), and the root
+inode 1 (`meta::ROOT`), in a layer's tree as in an image's metadata. The layers are merged at
 import, once, so the kernel reads one tree however many layers an image
 has: its layers add nothing to git's or
 startup's cost (the measurements), and its inode numbers are small and

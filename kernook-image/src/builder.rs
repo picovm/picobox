@@ -201,7 +201,7 @@ impl<W: Write + Seek> Builder<W> {
             i += 1;
         }
 
-        let mut t = Tables::default();
+        let mut t = Tables::new();
         // Hard links: each file's inode, by its blob.
         let mut inodes = HashMap::new();
         for (i, path) in order.iter().enumerate() {

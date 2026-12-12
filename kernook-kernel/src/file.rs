@@ -748,8 +748,8 @@ fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
 fn stat_found(found: &Found) -> stat {
     match *found {
         Found::Inode(ref inode) => stat_of(inode),
-        Found::Lower { dino, .. } => {
-            let dinode = fs::dinode(dino);
+        Found::Lower { ino, .. } => {
+            let dinode = fs::dinode(ino);
             stat(found.ino(), &dinode.stat, dinode.off)
         }
     }

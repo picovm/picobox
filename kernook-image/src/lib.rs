@@ -33,7 +33,8 @@
 //! directory's mode says whether it hides what older layers have under it
 //! (`OPAQUE`), and whether the layer only implies it, holding entries
 //! under it, so its metadata is an older layer's (`IMPLIED`); a
-//! directory's link count is 1; and no inode has its `parent` (0).
+//! directory's link count is 1; and no directory has its `parent` (0, no
+//! inode).
 //!
 //! An image's metadata is the image as the guest sees it, its layers merged
 //! as the OCI image spec merges them (`merge`): no whiteouts and no flags,

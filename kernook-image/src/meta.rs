@@ -6,7 +6,9 @@
 //! ```text
 //! Header
 //! dentries  16 bytes each, names; dentry 0 is the root directory
-//! inodes    32 bytes each, what the dentries name
+//! inodes    32 bytes each, what the dentries name, by their place, which
+//!           is their inode number too: inode 0 is empty, as 0 is no
+//!           inode, and the root is inode 1 (`ROOT`)
 //! perms     12 bytes each, the distinct (mode, uid, gid) the inodes have
 //! names     names and symlinks' targets, each once
 //! ```
@@ -14,6 +16,9 @@
 use core::cmp::Ordering;
 use core::mem::size_of;
 use core::slice;
+
+/// The root directory's inode.
+pub const ROOT: u32 = 1;
 
 /// At the metadata's start (a page boundary, so every part is aligned).
 #[repr(C)]
@@ -58,7 +63,7 @@ impl Dentry {
         (self.name >> NAME_BITS) as usize
     }
 
-    pub fn dino(&self) -> u32 {
+    pub fn ino(&self) -> u32 {
         self.ino_ty & ((1 << INO_BITS) - 1)
     }
 
@@ -78,9 +83,8 @@ pub struct Dinode {
     /// symlink's target in the names, a directory's first child dentry, a
     /// device's number (`st_rdev`).
     pub off: u32,
-    /// Its directory, by its place in the inodes: a directory's one parent
-    /// (the root's is itself), anything else's its first name's (an
-    /// image's metadata alone: a layer's is 0).
+    /// A directory's one parent (the root's is itself), by its place in
+    /// the inodes; 0, no inode, for anything else, and in a layer.
     pub parent: u32,
 }
 
@@ -172,7 +176,7 @@ impl<'a> Meta<'a> {
     }
 
     pub fn inode(&self, e: &Dentry) -> &'a Dinode {
-        &self.dinodes[e.dino() as usize]
+        &self.dinodes[e.ino() as usize]
     }
 
     pub fn perm(&self, i: &Dinode) -> &'a Perm {
@@ -255,6 +259,13 @@ pub(crate) struct Tables<'a> {
 
 #[cfg(feature = "std")]
 impl<'a> Tables<'a> {
+    /// No tables but the empty inode 0, so the first added is 1 (`ROOT`).
+    pub fn new() -> Self {
+        let mut t = Tables::default();
+        t.dinodes.push(Dinode::default());
+        t
+    }
+
     /// Where `bytes` are in the names.
     pub fn name(&mut self, bytes: &'a [u8]) -> u32 {
         *self.name_of.entry(bytes).or_insert_with(|| {

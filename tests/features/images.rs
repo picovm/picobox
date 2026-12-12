@@ -3,7 +3,7 @@
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
 use host::{Exit, Layer};
-use kernook_image::meta::Meta;
+use kernook_image::meta::{Meta, ROOT};
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, image, reference, vm, vm_log, with_meta};
 
@@ -140,17 +140,19 @@ fn busybox_files() {
         let children = img.children(dir);
         &children[img.search(children, name).unwrap()]
     };
-    let etc = img.inode(child(&img.dinodes[0], b"etc"));
+    let etc = img.inode(child(&img.dinodes[ROOT as usize], b"etc"));
     let passwd = img.inode(child(etc, b"passwd"));
     let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.stat.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
 
-/// An image's inode numbers are its metadata's inodes, plus one (a hard
-/// link's names one inode), whichever layer a file is in (/etc/hosts is
-/// in the one every image gets on top): small, where git keeps 32 bits of
-/// them, and the same whatever a run looked up first.
+/// An image's inode numbers are its metadata's inodes, by their place
+/// there, whichever layer a file is in (/etc/hosts is in the one every
+/// image gets on top): the root's 1 (`ROOT`), a hard link's names one
+/// (busybox's /bin/sh and /bin/busybox), and none 0, no inode, which
+/// glibc's readdir skips; small, where git keeps 32 bits of them, and the
+/// same whatever a run looked up first.
 #[test]
 fn inode_numbers_are_meta_inodes() {
     let (meta, _) = busybox().split_last().unwrap();
@@ -159,12 +161,25 @@ fn inode_numbers_are_meta_inodes() {
         let children = meta.children(dir);
         &children[meta.search(children, name.as_bytes()).unwrap()]
     };
-    let root = &meta.dinodes[0];
+    let root = &meta.dinodes[ROOT as usize];
     let (bin, etc) = (at(root, "bin"), at(root, "etc"));
-    let inos = [at(meta.inode(etc), "hosts"), at(meta.inode(bin), "sh"), bin];
-    let inos = inos.map(|e| e.dino() + 1);
-    let out = vm(busybox(), &["stat", "-c", "%i", "/etc/hosts", "/bin/sh", "/bin"]);
-    assert_eq!(out.output, inos.map(|i| format!("{i}\n")).concat());
+    let names = [at(meta.inode(etc), "hosts"), at(meta.inode(bin), "sh"), bin];
+    let inos = names.map(|e| e.ino());
+    assert_eq!(at(meta.inode(bin), "busybox").ino(), inos[1], "a hard link");
+    let script = "stat -c %i / /etc/hosts /bin/sh /bin/busybox /bin; ls -id /; \
+        ls -ai / /bin /dev /etc /proc /proc/self";
+    let out = vm(busybox(), &["sh", "-c", script]);
+    let mut lines = out.output.lines();
+    let stat: Vec<&str> = lines.by_ref().take(5).collect();
+    let [hosts, sh, bin] = inos.map(|i| i.to_string());
+    assert_eq!(stat, ["1", &hosts, &sh, &sh, &bin], "{}", out.output);
+    let ls_root: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    assert_eq!(ls_root, ["1", "/"], "{}", out.output);
+    // Each listed name's number: none is 0.
+    let listed: Vec<u64> =
+        lines.filter_map(|l| l.split_whitespace().next()?.parse().ok()).collect();
+    assert!(listed.len() > 400, "{}", out.output);
+    assert!(!listed.contains(&0), "a name of inode 0: {}", out.output);
 }
 
 /// A listing's inode numbers (getdents' `d_ino`, read from the metadata for

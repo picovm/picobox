@@ -57,8 +57,8 @@ dentry (`Dir`), a device's number (`Body::Dev`; a terminal's is
 inode's parent is its `Name` (below), and a directory nobody holds is as
 the image has it, never moved (one moved is held by its new parent's
 names), so its `..`, and the inode made for it, read its dinode's
-(`Found::into_dir`, `Found::parent`); a file's is written by the importer
-and never read. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
+(`Found::into_dir`, `Found::parent`); a file's is 0 (no inode) in the
+metadata, its parent the directory its name was found in. The `Dinode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (13 to 27 the benchmark images': metadata -10 to
 -11%). One table for the lower and the upper (`fs::PERMS`): the
@@ -132,8 +132,9 @@ symlink to "". A process's names in /proc are none to make (`ENOENT`)
 or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
 call fails with `ENOENT` is logged; for the calls through `walk_to`, only
 where the walk itself fails.
-Inode numbers are the metadata's inode indices plus one (a hard link's two
-names in the image are one dinode there, and one inode), then a counter
+Inode numbers are the metadata's inode indices (a hard link's two names
+in the image are one dinode there, and one inode; its dinode 0 is empty,
+as 0 is no inode, which glibc's readdir skips, so the root is 1), then a counter
 from there, so an image's are the same whatever a run did first, and
 small (git keeps 32 bits of them). A directory is an overlay
 (`fs::Dir`): its children in the metadata, sorted by name and read where
@@ -148,7 +149,7 @@ their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
 image's dinodes are one table for the whole tree, by the dinode's place in
-the metadata (`INODES`, 8 bytes for each of the metadata's dinodes, off the
+the metadata, its inode number (`INODES`, slot 0 unused; 8 bytes for each of the metadata's dinodes, off the
 heap: `memory.md`), each there while it lives, so a hard link's names,
 one dinode, find one inode, and an inode made twice can't free its
 pages twice. Only the image's inodes are found by number: a file the run

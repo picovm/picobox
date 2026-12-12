@@ -201,7 +201,7 @@ Image files changed in place). When RAM is all used, a write is
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
-such a step. An image file's inode (`fs::INODES`, by dinode, above)
+such a step. An image file's inode (`fs::INODES`, by inode number, above)
 lives while something holds it or it differs from the image's, a
 directory's until its name goes (`files.md`): a walk that stats every
 name (`find -ls`) leaves the directories' nodes alone, 1.3 MB on a
