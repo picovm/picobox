@@ -21,7 +21,8 @@ epoll ask the VMM (a wait with no time to wait), and what a program found
 not ready (a poll, or a receive or send that would block) is what the VMM
 waits for when no thread can run; a host socket's error or hangup makes
 it readable and writable, for the next call to find. Options are
-accepted and ignored; `getsockopt` gives `SO_TYPE`, and 0 for anything
+accepted, changing nothing, but kept: `getsockopt` reads one back as set
+(gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the type, and 0 for anything
 else (`SO_ERROR`: connecting finishes at once). A connect to
 `AF_UNSPEC` dissolves the association (getaddrinfo reuses its socket
 so); a connected stream socket is `EISCONN`.

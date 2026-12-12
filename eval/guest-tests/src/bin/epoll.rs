@@ -7,7 +7,8 @@
 use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
-    AF_INET, AF_UNIX, MSG_DONTWAIT, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
+    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, SO_REUSEADDR, SO_TYPE, SOCK_SEQPACKET,
+    SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
 };
 use guest::{println, syscall3};
 
@@ -232,5 +233,32 @@ fn main() -> u64 {
     let mut peer = [0u8; 16];
     let conn = sys(__NR_accept4, server, peer.as_mut_ptr() as u64, &raw mut len as u64, 0);
     println!("accepted {}, from {:?}", conn >= 0, &peer[4..8]);
+    // An option set reads back as set (gRPC checks TCP_NODELAY so).
+    let one = 1u32;
+    let (mut got, mut len) = (0u32, 4u32);
+    let opt = |level: u32, name: u32, got: &mut u32, len: &mut u32| {
+        guest::syscall6(
+            __NR_setsockopt,
+            client,
+            level as u64,
+            name as u64,
+            &raw const one as u64,
+            4,
+            0,
+        );
+        guest::syscall6(
+            __NR_getsockopt,
+            client,
+            level as u64,
+            name as u64,
+            got as *mut u32 as u64,
+            len as *mut u32 as u64,
+            0,
+        );
+        *got
+    };
+    let nodelay = opt(IPPROTO_TCP as u32, TCP_NODELAY, &mut got, &mut len);
+    let reuse = opt(SOL_SOCKET, SO_REUSEADDR, &mut got, &mut len);
+    println!("options read back: TCP_NODELAY {nodelay}, SO_REUSEADDR {reuse}");
     0
 }

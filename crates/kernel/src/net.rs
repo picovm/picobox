@@ -50,13 +50,27 @@ pub struct Socket {
     queue: Option<VecDeque<SocketRef>>,
     /// The POLL* events a program found the host socket not ready for.
     awaited: u32,
+    /// Options set, by level and name: they change nothing here, but read
+    /// back as set (gRPC checks TCP_NODELAY so).
+    options: BTreeMap<(u32, u32), u32>,
 }
 
 pub type SocketRef = Rc<RefCell<Socket>>;
 
 impl Socket {
     fn new(ty: u32, family: u32, host: Option<u32>) -> Socket {
-        Socket { ty, family, host, local: None, peer: None, stream: None, queue: None, awaited: 0 }
+        let options = BTreeMap::new();
+        Socket {
+            ty,
+            family,
+            host,
+            local: None,
+            peer: None,
+            stream: None,
+            queue: None,
+            awaited: 0,
+            options,
+        }
     }
 }
 
@@ -560,21 +574,24 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 }
 
 /// Options are accepted and ignored: the host socket keeps its defaults.
-pub fn setsockopt(fd: u64) -> Result<u64> {
-    socket_of(fd).map(|_| 0)
+pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
+    let (socket, _) = socket_of(fd)?;
+    if len >= 4 {
+        let value = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap());
+        socket.borrow_mut().options.insert((level as u32, name as u32), value);
+    }
+    Ok(0)
 }
 
-/// SO_TYPE is the type; any other option reads as 0 (SO_ERROR: no error,
-/// since connecting finishes at once).
+/// SO_TYPE is the type; any other option reads as set, or 0 (SO_ERROR: no
+/// error, since connecting finishes at once).
 pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let ty = if matches!(peer(fd, 0), Ok(Peer::Pair(..))) {
-        SOCK_STREAM
-    } else {
-        socket_of(fd)?.0.borrow().ty
-    };
-    let value = match (level as u32, name as u32) {
-        (SOL_SOCKET, SO_TYPE) => ty,
-        _ => 0,
+    let key = (level as u32, name as u32);
+    let value = match peer(fd, 0)? {
+        Peer::Pair(..) if key == (SOL_SOCKET, SO_TYPE) => SOCK_STREAM,
+        Peer::Pair(..) => 0,
+        Peer::Inet(s, _) if key == (SOL_SOCKET, SO_TYPE) => s.borrow().ty,
+        Peer::Inet(s, _) => s.borrow().options.get(&key).copied().unwrap_or(0),
     };
     write_addr(&value.to_le_bytes(), val, len);
     Ok(0)

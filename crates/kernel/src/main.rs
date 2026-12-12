@@ -257,7 +257,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_shutdown => net::shutdown(a0, a1),
             __NR_getsockname => net::getsockname(a0, a1, a2),
             __NR_getpeername => net::getpeername(a0, a1, a2),
-            __NR_setsockopt => net::setsockopt(a0),
+            __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
             __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
             __NR_rt_sigaction => proc::rt_sigaction(a0, a1, a2),
             __NR_rt_sigprocmask => proc::rt_sigprocmask(a0, a1, a2),
