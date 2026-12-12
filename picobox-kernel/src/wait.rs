@@ -248,30 +248,17 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
 /// What `key` names changed (a pipe written, or read where a writer may
 /// lack room, an eventfd written, a host channel ready, an epoll's set):
 /// the threads waiting on it look again.
-pub fn wake(key: Key, how: Wake) {
+/// The woken join the run queue's end; the waker goes on.
+pub fn wake(key: Key) {
     WAIT.wakes.update(|n| n + 1);
-    wake_some(key, u64::MAX, how);
-}
-
-/// What a wake asks of the waker. Named after Linux's: there a pipe's or
-/// a socket's wake is a sync one (WF_SYNC: the waker sleeps soon, so the
-/// woken don't preempt it), a futex's not, and in no version has a sync
-/// wake preempted at once.
-#[derive(Clone, Copy)]
-pub enum Wake {
-    /// The woken join the queue; the waker goes on.
-    Sync,
-    /// The woken go first, if any (`Sched.gave_way`), as with Linux's
-    /// wakeup preemption: a waker that computes without syscalls would
-    /// otherwise starve them (V8's compiler threads).
-    Handoff,
+    wake_some(key, u64::MAX);
 }
 
 /// Up to `n` threads waiting on `key`, the first to wait first, run again,
 /// `Woke::Woken`: how many. Each is out of the list then (one woken
 /// already, by another of its keys, is queued or running: `switch`), and
 /// the list's stale entries go as it is walked.
-pub(crate) fn wake_some(key: Key, n: u64, how: Wake) -> u64 {
+pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
     let mut count = 0;
     WAIT.waiters.get()[bucket(key)].retain(|w| {
         let threads = &mut TASKS.get().threads;
@@ -292,11 +279,6 @@ pub(crate) fn wake_some(key: Key, n: u64, how: Wake) -> u64 {
         }
         false
     });
-    if let Wake::Handoff = how
-        && count > 0
-    {
-        sched::hand_off();
-    }
     count
 }
 
@@ -531,7 +513,14 @@ pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
     FutexKey::Private { pid: process().pid, addr }
 }
 
-/// Wake up to `n` threads waiting on `futex`.
+/// Wake up to `n` threads waiting on `futex`. The woken run first, if
+/// any (`sched::hand_off`): a waker that computes on without syscalls
+/// would otherwise keep them waiting (V8's compiler threads; node ran
+/// twice the instructions).
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
-    wake_some(Key::Futex(futex), n, Wake::Handoff)
+    let woken = wake_some(Key::Futex(futex), n);
+    if woken > 0 {
+        sched::hand_off();
+    }
+    woken
 }

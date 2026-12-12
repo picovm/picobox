@@ -12,7 +12,7 @@ use crate::arch::{Context, Regs};
 use crate::sched::reschedule;
 use crate::task::{ChildExit, find};
 use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::wait::{Key, Wake, end_for_signal, interrupt, wait_on, wait_until, wake};
+use crate::wait::{Key, end_for_signal, interrupt, wait_on, wait_until, wake};
 use crate::{Result, time, user};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -305,7 +305,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
         }
     }
     interrupt(|t| live(t) && t.signals.mask & bit(sig) == 0);
-    wake(Key::Process(pid), Wake::Sync);
+    wake(Key::Process(pid));
 }
 
 /// Send SIGCHLD to `parent`, if it handles it (by default it is ignored).

@@ -47,7 +47,7 @@ struct Sched {
     candidates: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The running thread gave the CPU away so that others go first. It is
     /// set by sched_yield, by a zero-timeout poll's `yield_to_others`, and
-    /// by a `Wake::Handoff` that woke someone (processes.md's table lists
+    /// by a `wait::futex_wake` that woke someone (processes.md's table lists
     /// the reasons a thread switches).
     gave_way: Cell<bool> = Cell::new(false),
     /// Syscalls since the host channels were last looked at (`poll_blocked`),
@@ -183,7 +183,7 @@ pub fn reschedule(regs: &mut Regs) {
 }
 
 /// The running thread's wake gave the CPU to those it woke
-/// (`Wake::Handoff`).
+/// (`wait::futex_wake`).
 pub(crate) fn hand_off() {
     SCHED.gave_way.set(true);
 }

@@ -17,7 +17,7 @@ use crate::arch::{Context, Regs};
 use crate::pty::Pty;
 use crate::sched;
 use crate::signal::{self, ProcessSignals, ThreadSignals};
-use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, wake_some};
+use crate::wait::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, wake_some};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -360,7 +360,7 @@ pub fn exit(code: u64) -> Result<u64> {
     // Its vfork parent must not wait forever once the thread that clone
     // made is gone, even if its process lives on (a first thread leaving
     // before the others) or was never its own (a CLONE_THREAD one).
-    wake_some(Key::Vfork(me.tid), 1, Wake::Sync);
+    wake_some(Key::Vfork(me.tid), 1);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
     }
@@ -422,7 +422,7 @@ pub fn begin_new_exec() {
     t.clear_child_tid = 0;
     t.context = Context::default();
     t.context.restore_fpu_and_bases();
-    wake_some(Key::Vfork(p.pid), 1, Wake::Sync);
+    wake_some(Key::Vfork(p.pid), 1);
 }
 
 /// The wait status of a process that exited with `code`.
@@ -460,7 +460,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     p.state = State::Zombie(status);
     // Before `processes()`, which takes `p` again.
     let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
-    wake_some(Key::Vfork(pid), 1, Wake::Sync);
+    wake_some(Key::Vfork(pid), 1);
     // Its children go to pid 1, which is sent SIGCHLD for those ended
     // already, as on Linux (dumb-init reaps only on the SIGCHLD it waits
     // for); then its parent hears of it. Each child is reaped now
@@ -474,7 +474,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
         if signal::sigchld(parent, child) {
             TASKS.get().processes.retain(|c| c.get().pid != child.pid);
         }
-        wait::wake(Key::Process(parent), wait::Wake::Sync);
+        wait::wake(Key::Process(parent));
     }
     Ok(0)
 }

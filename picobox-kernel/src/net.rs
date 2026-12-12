@@ -465,7 +465,7 @@ impl Dialed {
                             DialKind::Udp { v6, to: *peer }
                         };
                         *channel = Some(dial(|channel| Hypercall::Dial { channel, kind })?);
-                        wait::wake(Key::Object(ino), wait::Wake::Sync);
+                        wait::wake(Key::Object(ino));
                     }
                     channel.as_ref().unwrap().id
                 }
@@ -641,7 +641,7 @@ fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
         // the VMM won't respond to again: the edge is taken.
         let edge = events & EDGE != 0;
         if edge || (wake && events != 0) {
-            wait::wake(Key::Channel(id), wait::Wake::Sync);
+            wait::wake(Key::Channel(id));
         }
         if edge {
             if !channel.gone {
