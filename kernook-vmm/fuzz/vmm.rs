@@ -40,6 +40,9 @@ impl Host for Fake<'_> {
         self.given = Some((response, len));
         Ok((response, len, if stop { Then::Stop } else { Then::Run }))
     }
+    fn drop_released(&self) -> bool {
+        false
+    }
 }
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {

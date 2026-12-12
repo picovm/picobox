@@ -399,6 +399,11 @@ impl<H: Source> Host for Replay<'_, H> {
         let then = if self.until == Some(self.at) { Then::Stop } else { Then::Run };
         Ok((got, recorded.len(), then))
     }
+
+    /// Never: a replay gives back lazily where the run did (memory only).
+    fn drop_released(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

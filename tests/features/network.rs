@@ -137,6 +137,9 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             *self.1 += matches!(call, Hypercall::Wait { .. }) as usize;
             self.0.respond(call, data)
         }
+        fn drop_released(&self) -> bool {
+            self.0.drop_released()
+        }
     }
     let reference = reference("python");
     let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);

@@ -129,10 +129,9 @@ pub trait Host {
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)>;
     /// Whether RELEASE's pages go at once (`release`), not lazily: after a
     /// branch, where they are shared with the other copy, which MADV_FREE
-    /// leaves (docs/memory.md).
-    fn drop_released(&self) -> bool {
-        false
-    }
+    /// leaves (docs/memory.md). Every host says, so a wrapper can't drop
+    /// it.
+    fn drop_released(&self) -> bool;
 }
 
 /// Whether the VM goes on or stops after a `Host`'s response (for a branch
