@@ -343,8 +343,7 @@ per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
 again). The measurement chose it over one ordered map from a name to a
 node or a whiteout, a layer's directory exactly, which costs more on
-real commands for fewer lines (the measurements, not adopted;
-branch). An opaque directory stores nothing: rmdir then mkdir names
+real commands for fewer lines (P?). An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
 layers is the `Inode` record (whole, since stage 2) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
@@ -372,8 +371,7 @@ place of a table of 64-byte slots; a proposal, not built):
    its number in `off` (`st_rdev`); `from_image` makes `Kind::Dev` of a
    known number, and an unknown one is ENXIO at open, logged as missing.
    /proc's files are still named at boot, by `procfs::init` in the
-   layer's empty /proc (a router there was measured and not adopted:
-   the measurements). An image whose /dev is opaque
+   layer's empty /proc (not a router: P?). An image whose /dev is opaque
    hides ours (docker mounts over it): a known difference then. Boot names
    nothing else: `dev::init` and `name_all`
    go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
@@ -414,9 +412,8 @@ over 64-byte slots: 16 times denser, and an unchanged inode touches
 neither. The directory's hint, lost with the node, is kept off it in a
 table by the directory's inode number, `HINTS[ino % 64] = (ino,
 position)` (512 bytes; a hit when the number is the directory's and the
-dentry there the name), the form measured as today's (none, or one
-global hint, costs git status more: measured, not
-adopted). To measure before believing it: a
+dentry there the name), the form measured as today's (not none, or one
+global hint: P?). To measure before believing it: a
 slot's word written per open and close (against today's node made once
 and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
@@ -457,8 +454,7 @@ stdin and the output channels out of `Dev`, a socket file holding its
 socket in place of socket.rs's table.
 
 Order: /proc stays boot-made nodes, the proc-pid rows over them (a
-router, measured and not adopted, waits for the
-kernel's layer); then a
+router, P?, waits for the kernel's layer); then a
 branch whose first commit is that trait, with the format bump the
 64-byte record, the stored parent, and the kernel's layer need together;
 if it loses, only the kernel's layer and the trait (if it measures)
@@ -522,15 +518,14 @@ Considered and not taken (so not proposed again without a new reason):
 - **Done as experiments, not adopted:** step 2, directories naming
   inode numbers (a parent an inode number, every named node in a table
   sized at boot, ENOSPC when full, as tmpfs), and the node embedding the
-  index's `Inode` with one meta table (measured, not
-  adopted; branches on origin). An
+  index's `Inode` with one meta table (branches on origin). An
   added name holding its node's `Rc` already is the lookup.
 - **(3), stat without a node: measured, not adopted** (2026-11-11;
   branches): a node is
   cheap to make and then reused, while the plumbing that avoids it is
   paid on every lookup. Node-less directories go with it.
 - **The memory goal was eviction instead: measured, not adopted**
-  (2026-11-12; a branch, the measurements): a sweep of
+  (2026-11-12; a branch): a sweep of
   `NODES` between commands, dropping each clean file or symlink node it
   alone holds, cost instructions for heap the next steps reuse, never
   memory given back to the host, and no task runs short of memory from
@@ -568,4 +563,4 @@ Considered and not taken (so not proposed again without a new reason):
   Linux's ext4_inode, struct inode, dentry, and file): runtime fields
   (open counts, a pipe's or socket's object) stay in memory and lasting
   ones in place, since writing an open count into the image's inode page
-  costs a page copy (measured, not adopted).
+  costs a page copy (P?).
