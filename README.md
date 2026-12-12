@@ -194,6 +194,8 @@ numbers, in the measurements.
 | `nook branch <journal> --at <n>` | A new environment as a recorded one (`--journal`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
+| `nook image <id> <image>` | Name `<image>` an image of an environment's files, as `docker commit` does: its image with a layer of what its run changed (read in a branch, so the environment goes on untouched); print its digest. `nook run <image>` runs it (`docs/running.md`). |
+| `nook cp <id>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the position it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--profile <samples>` samples it as `nook run --profile` does. |

@@ -59,15 +59,22 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/kernook")
 }
 
+/// A name beside `path` of this writer's alone, `<path>.tmp<pid>-<n>`, which
+/// `gc` leaves while its process lives (`writing`).
+pub(crate) fn aside(path: &Path) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let mut tmp = OsString::from(path);
+    tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    tmp.into()
+}
+
 /// Write `path` with `write`, into a file of this writer's alone beside it
 /// and then renamed into place.
 pub(crate) fn write_aside(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let mut tmp = OsString::from(path);
-    tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = aside(path);
     // A write that fails part way (a layer that can't be converted)
     // leaves no file beside its place.
     if let Err(e) = write(&mut File::create(&tmp)?) {

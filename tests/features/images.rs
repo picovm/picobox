@@ -479,3 +479,50 @@ fn a_seed_per_run() {
     assert_ne!(urandom(1), urandom(0));
     assert_ne!(urandom(2), urandom(1));
 }
+
+/// An image committed of a run's changes (`nook image`) runs: over
+/// busybox, a dump (fixtures, as `dump --changed /` writes them: init's
+/// `dump` isn't built yet) of a file made, /etc/group deleted, and
+/// /etc/passwd renamed. In the new image, found by its name as `nook run`
+/// finds it, the file is there, the deleted one gone, and the renamed
+/// one's data at its new name, from the image (the dump has none of it).
+#[test]
+fn a_committed_image_runs() {
+    let data = kernook::store::data_dir();
+    let tree = Tree::new(busybox().last().unwrap());
+    let ino = |path: &str| tree.walk(ROOT, path.as_bytes()).unwrap();
+    let mut listing = b"/\0".to_vec();
+    for e in tree.children(&tree.dinodes[ROOT as usize]) {
+        let name = std::str::from_utf8(tree.name(e)).unwrap();
+        listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
+    }
+    listing.extend(format!("{} - hello\0/etc\0", 1 << 20).as_bytes());
+    for e in tree.children(&tree.dinodes[ino("etc") as usize]) {
+        let name = std::str::from_utf8(tree.name(e)).unwrap();
+        let name = if name == "passwd" { "passwd2" } else { name };
+        if name != "group" {
+            listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
+        }
+    }
+    let mut dump = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_ustar();
+    h.set_mode(0o644);
+    h.set_uid(0);
+    h.set_gid(0);
+    h.set_mtime(1000);
+    h.set_size(6);
+    dump.append_data(&mut h, "hello", &b"hello\n"[..]).unwrap();
+    h.set_entry_type(tar::EntryType::Directory);
+    h.set_size(0);
+    dump.append_data(&mut h, "etc/", std::io::empty()).unwrap();
+    let dump = dump.into_inner().unwrap();
+
+    let base = kernook::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
+    let name = "localhost/nook-test-commit:images";
+    kernook::oci::commit(&data, &base, name, &dump[..], &listing).unwrap();
+    let (_, image) = kernook::store::image(&data, name).unwrap();
+    let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
+        head -c 5 /etc/passwd2";
+    let out = vm(&image, &["sh", "-c", script]);
+    assert_eq!((out.output.as_str(), out.exit), ("hello\ngone\nmoved\nroot:", Exit::Code(0)));
+}

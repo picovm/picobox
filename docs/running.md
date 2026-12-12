@@ -577,6 +577,37 @@ is dropped, so the next request is read where it starts. A missing path fails wi
 stderr. What goes in is input, so the journal keeps it (a large upload,
 a large journal); what comes out is output, not kept.
 
+## An image of an environment, and copies out (`Env::image`, `nook image`; `Env::cp`, `nook cp`: `kernook/src/env/dump.rs`)
+
+Both run our init's tool mode, `/kernook-init dump [--changed] <path>`,
+as an ordinary command (an EXEC), which writes a tar of the path on its
+stdout (its format: "The dump's
+format"). It is not built yet: the host's side is tested against tars
+and listings written as it is to write them.
+
+`nook image <id> <image>` is as `docker commit`: it names `<image>` an
+image of the environment's files, its image with one layer more, of
+what its run changed, and prints its digest; `nook run <image>` runs it.
+It branches the environment and runs `dump --changed /` in the copy,
+which writes only what lacks NODUMP (`files.md`: what the run made or
+changed), and on stderr each changed directory's names, with their
+inode numbers and NODUMP; the copy stops after, and the environment goes
+on untouched. The host (`oci::commit`) makes the layer of them
+(`images.md`): whiteouts for the image's names gone from a changed
+directory, and, from its own copy of the image, what a rename or a move
+put at a new path (a renamed inode keeps NODUMP, so the dump has none of
+it): a file's data, or a directory and all the image has in it. The base
+image is the one the environment's record names (`nook ps`'s), resolved
+when the image is made.
+
+`nook cp <id>:<path> <dest>` is as `docker cp` out of a container: it
+runs `dump <path>` in the environment and unpacks the tar on the host
+(`unpack`): a file to `<dest>`, or into it under its own name if it is
+a directory; a directory as a tree at `<dest>`, or under its own name
+in it. A directory's mode is set once all in it is written; nothing goes
+outside `<dest>` (an entry through a symlink the tar made, or with `..`,
+fails the copy).
+
 ## Seeing a GUI program
 
 A GUI program's display lives in the guest: an X server (Xvfb), a VNC

@@ -25,6 +25,7 @@
 //! the client and exits.
 
 mod client;
+mod dump;
 mod list;
 mod protocol;
 mod server;

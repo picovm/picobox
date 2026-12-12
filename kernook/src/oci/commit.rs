@@ -1,0 +1,665 @@
+//! `nook image`: an environment's changes as a layer over its
+//! image, from what init's `dump --changed /` writes (a tar of every
+//! entry without NODUMP, and on stderr each changed directory's names,
+//! `listings`), and the new image named in the store.
+
+use super::{blob, complete, edit_names, lock_names, name, qualified, sha256_hex};
+use crate::Layer;
+use crate::store::{self, write_aside};
+use kernook_abi::HUGE_PAGE_SIZE;
+use kernook_image::tree::{Dinode, Perm, ROOT, Tree};
+use kernook_image::{PAGE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use ring::digest::{Context, SHA256};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
+
+/// A layer's media type, as `import::layer` reads it: a plain tar.
+const TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+
+/// A name in a changed directory, as `dump --changed` lists it.
+struct Named {
+    name: String,
+    ino: u32,
+    /// NODUMP: the image's inode, unchanged (maybe renamed or moved).
+    nodump: bool,
+}
+
+/// The changed directories (their paths as a layer's: no leading `/`, the
+/// root `""`) and each one's names, from `dump --changed`'s stderr: records
+/// each ending in a NUL, a directory's path (from `/`) and then a record
+/// per name in it, `<ino> <d|-> <name>`, `d` for NODUMP (as `lsattr` shows
+/// chattr's `d`).
+fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>> {
+    let mut dirs: BTreeMap<String, Vec<Named>> = BTreeMap::new();
+    let mut dir = None;
+    let records = bytes.strip_suffix(b"\0").unwrap_or(bytes).split(|&b| b == 0);
+    for record in records.filter(|r| !r.is_empty()) {
+        let record = std::str::from_utf8(record).map_err(|_| "a listing's name not UTF-8")?;
+        let bad = || format!("dump's listing: {record:?}");
+        if let Some(path) = record.strip_prefix('/') {
+            let path = path.trim_end_matches('/').to_owned();
+            dirs.entry(path.clone()).or_default();
+            dir = Some(path);
+            continue;
+        }
+        let mut fields = record.splitn(3, ' ');
+        let (ino, flag, name) = (fields.next(), fields.next(), fields.next());
+        let ino = ino.and_then(|n| n.parse().ok()).ok_or_else(bad)?;
+        let nodump = match flag {
+            Some("d") => true,
+            Some("-") => false,
+            _ => return Err(bad().into()),
+        };
+        let name = name.filter(|n| !n.contains('/') && !["", ".", ".."].contains(n));
+        let name = name.ok_or_else(bad)?.to_owned();
+        let names = dir.as_ref().and_then(|d| dirs.get_mut(d)).ok_or_else(bad)?;
+        names.push(Named { name, ino, nodump });
+    }
+    Ok(dirs)
+}
+
+/// The image a run started from (`store::layers`'s: its layers' blocks, ours
+/// last, then its tree), whose inode numbers are the guest's for what came
+/// from it unchanged.
+struct Base<'a> {
+    tree: Tree<'a>,
+    blocks: &'a [Layer],
+}
+
+impl Base<'_> {
+    /// The inode `name` names in directory `dir`.
+    fn child(&self, dir: u32, name: &str) -> Option<u32> {
+        let children = self.tree.children(&self.tree.dinodes[dir as usize]);
+        Some(children[self.tree.search(children, name.as_bytes()).ok()?].ino())
+    }
+
+    fn is_dir(&self, ino: u32) -> bool {
+        self.tree.mode(ino) & S_IFMT == S_IFDIR
+    }
+
+    /// A file's data, in the blocks: its first page counted from the first
+    /// layer's start, each layer from a 2 MiB boundary.
+    fn data(&self, inode: &Dinode) -> &[u8] {
+        let len = inode.stat.size as usize;
+        let mut off = inode.off as usize * PAGE as usize;
+        for layer in self.blocks {
+            let span = layer.len().next_multiple_of(HUGE_PAGE_SIZE as usize);
+            if off < span {
+                return &layer[off..][..len];
+            }
+            off -= span;
+        }
+        &[] // an empty file's place may be past the last layer's end
+    }
+}
+
+/// Writes the layer's tar: the image's inodes a rename or move put at a
+/// new path, the dump's entries, then the whiteouts.
+struct Writer<'a, W: Write> {
+    base: Base<'a>,
+    changed: BTreeMap<String, Vec<Named>>,
+    tar: tar::Builder<W>,
+    /// The image's files copied so far, by inode, to the path of the first:
+    /// a hard link's other names link to it.
+    copied: HashMap<u32, String>,
+    whiteouts: Vec<String>,
+    /// The directories left to walk (`directory`'s arguments).
+    todo: Vec<(String, u32, Option<u32>)>,
+}
+
+impl<W: Write> Writer<'_, W> {
+    /// Directory `path` of the run's tree, its inode `ino` (read only if it
+    /// isn't listed: then it is the image's, unchanged), and what the image
+    /// has at `path`, `below` (its inode, if a directory): the image's names
+    /// at `path` it no longer has go (whiteouts), and each image inode now
+    /// at a path the image has another there is copied from the image (a
+    /// rename or a move: NODUMP keeps, so the dump has none of it), a
+    /// directory with what is in it (`todo`).
+    fn directory(&mut self, path: &str, ino: u32, below: Option<u32>) -> io::Result<()> {
+        let names: Vec<(String, u32, bool)> = match self.changed.get(path) {
+            Some(names) => names.iter().map(|n| (n.name.clone(), n.ino, n.nodump)).collect(),
+            None => {
+                let tree = &self.base.tree;
+                let children = tree.children(&tree.dinodes[ino as usize]);
+                let name = |e| String::from_utf8_lossy(tree.name(e)).into_owned();
+                children.iter().map(|e| (name(e), e.ino(), true)).collect()
+            }
+        };
+        if let Some(below) = below {
+            let tree = &self.base.tree;
+            let now: BTreeSet<&str> = names.iter().map(|(name, ..)| name.as_str()).collect();
+            for e in tree.children(&tree.dinodes[below as usize]) {
+                let name = String::from_utf8_lossy(tree.name(e));
+                if !now.contains(&*name) {
+                    self.whiteouts.push(join(path, &format!(".wh.{name}")));
+                }
+            }
+        }
+        for (name, ino, nodump) in names {
+            let at = join(path, &name);
+            let there = below.and_then(|dir| self.base.child(dir, &name));
+            let below = there.filter(|&ino| self.base.is_dir(ino));
+            if nodump && ino as usize >= self.base.tree.dinodes.len() {
+                return Err(io::Error::other(format!("{at}: NODUMP on no image inode {ino}")));
+            }
+            let moved = nodump && there != Some(ino);
+            if moved {
+                self.copy(&at, ino)?;
+            }
+            // A changed directory's names are listed; an image directory
+            // moved is copied whole; one in place is walked only to the
+            // changed directories under it.
+            let prefix = format!("{at}/");
+            let first_below = self.changed.range(prefix.clone()..).next();
+            let changed_below = first_below.is_some_and(|(p, _)| p.starts_with(&prefix));
+            let image_dir = nodump && self.base.is_dir(ino);
+            let walk_image = image_dir && (moved || changed_below);
+            if self.changed.contains_key(&at) || walk_image {
+                self.todo.push((at, ino, below));
+            }
+        }
+        Ok(())
+    }
+
+    /// The image's inode `ino` at `path`, as a tar entry: a file (its data
+    /// from the image's blocks, or a hard link to where it was copied
+    /// first), a symlink, or a directory (what is in it follows).
+    fn copy(&mut self, path: &str, ino: u32) -> io::Result<()> {
+        let tree = &self.base.tree;
+        let inode = &tree.dinodes[ino as usize];
+        let perm = tree.perm(inode);
+        let mut header = header(perm, inode.stat.mtime);
+        match perm.mode & S_IFMT {
+            S_IFREG => {
+                if let Some(first) = self.copied.get(&ino) {
+                    header.set_entry_type(tar::EntryType::Link);
+                    return self.tar.append_link(&mut header, path, first);
+                }
+                self.copied.insert(ino, path.to_owned());
+                let data = self.base.data(inode);
+                header.set_size(data.len() as u64);
+                self.tar.append_data(&mut header, path, data)
+            }
+            S_IFLNK => {
+                header.set_entry_type(tar::EntryType::Symlink);
+                let target = String::from_utf8_lossy(tree.target(inode)).into_owned();
+                self.tar.append_link(&mut header, path, target)
+            }
+            S_IFDIR => {
+                header.set_entry_type(tar::EntryType::Directory);
+                self.tar.append_data(&mut header, path, io::empty())
+            }
+            _ => Ok(()), // devices: our layer's alone, under /dev, which dump skips
+        }
+    }
+}
+
+/// An empty tar entry's header, a regular file's (`set_entry_type` for
+/// another), of `perm`'s mode and owner, its mtime `mtime` (ns).
+fn header(perm: &Perm, mtime: i64) -> tar::Header {
+    let mut header = tar::Header::new_ustar();
+    header.set_mode(perm.mode & 0o7777);
+    header.set_uid(perm.uid.into());
+    header.set_gid(perm.gid.into());
+    header.set_mtime((mtime / 1_000_000_000).max(0) as u64);
+    header.set_size(0);
+    header
+}
+
+/// `path`'s child `name`, as a layer's path.
+fn join(path: &str, name: &str) -> String {
+    if path.is_empty() { name.to_owned() } else { format!("{path}/{name}") }
+}
+
+/// Write to `out` the layer of a run's changes over `image` (its files, as
+/// `store::layers` maps them), as a tar `import::layer` reads: from the
+/// image, what a rename or move put elsewhere (`Writer::directory`); then
+/// `dump`'s entries, so a file changed in a moved directory is the dump's;
+/// then a whiteout for each of the image's names gone.
+pub(crate) fn layer(
+    image: &[Layer],
+    dump: impl Read,
+    listing: &[u8],
+    out: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let (tree, blocks) = image.split_last().ok_or("an image without a tree")?;
+    let base = Base { tree: Tree::new(tree), blocks };
+    let changed = listings(listing)?;
+    let tar = tar::Builder::new(out);
+    let todo = vec![(String::new(), ROOT, Some(ROOT))];
+    let (copied, whiteouts) = (HashMap::new(), Vec::new());
+    let mut w = Writer { base, changed, tar, copied, whiteouts, todo };
+    // A worklist, not recursion: the guest makes the tree's depth.
+    while let Some((path, ino, below)) = w.todo.pop() {
+        w.directory(&path, ino, below)?;
+    }
+    for entry in tar::Archive::new(dump).entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+        let mut header = entry.header().clone();
+        let kind = header.entry_type();
+        if kind.is_hard_link() || kind.is_symlink() {
+            let target = entry.link_name()?.ok_or("a link to nothing")?.into_owned();
+            header.set_size(0);
+            w.tar.append_link(&mut header, path, target)?;
+        } else {
+            // A pax header's size (past ustar's 8 GiB) in the header itself.
+            header.set_size(entry.size());
+            w.tar.append_data(&mut header, path, &mut entry)?;
+        }
+    }
+    for path in &w.whiteouts {
+        let mut header = header(&Perm::default(), 0);
+        w.tar.append_data(&mut header, path, io::empty())?;
+    }
+    w.tar.into_inner()?.flush()?;
+    Ok(())
+}
+
+/// `nook image`: name `reference` the image of manifest `base` with one
+/// layer more, of a run's changes (`dump` and `listing`, what `dump
+/// --changed /` wrote: `layer`), stored by its digest, so the same changes
+/// committed twice are one layer; its config the base's, the layer's
+/// digest added to its `diff_ids`. The layer is converted, and the image's
+/// tree made, as a pull's are. Returns the new manifest's digest (hex).
+pub fn commit(
+    data: &Path,
+    base: &str,
+    reference: &str,
+    dump: impl Read,
+    listing: &[u8],
+) -> Result<String, Box<dyn Error>> {
+    let reference = qualified(reference)?;
+    let image = store::layers(data, base)?;
+    let aside = store::aside(&blob(data, "layer"));
+    let written = File::create(&aside).map_err(Box::from).and_then(|f| {
+        layer(&image, dump, listing, BufWriter::new(f))?;
+        Ok((hash(File::open(&aside)?)?, fs::metadata(&aside)?.len()))
+    });
+    let (layer, layer_size) = match written {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = fs::remove_file(&aside);
+            return Err(e);
+        }
+    };
+    fs::rename(&aside, blob(data, &layer))?;
+
+    let read = |hex: &str| -> Result<Value, Box<dyn Error>> {
+        Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
+    };
+    let mut manifest = read(base)?;
+    let mut config = read(sha256_hex(super::digest(&manifest["config"])?)?)?;
+    let digest = format!("sha256:{layer}");
+    let diff_ids =
+        config["rootfs"]["diff_ids"].as_array_mut().ok_or("a config without diff_ids")?;
+    diff_ids.push(digest.clone().into());
+    let (config_hex, config_size) = stored(data, &config)?;
+    manifest["config"]["digest"] = format!("sha256:{config_hex}").into();
+    manifest["config"]["size"] = config_size.into();
+    let layers = manifest["layers"].as_array_mut().ok_or("manifest without layers")?;
+    layers.push(json!({ "mediaType": TAR, "digest": digest, "size": layer_size }));
+    let (hex, _) = stored(data, &manifest)?;
+    // Converted and its tree made before it is named, as a pull's.
+    store::layers(data, &hex)?;
+    let _lock = lock_names(data)?;
+    if !complete(data, &hex)? {
+        return Err(format!("{reference}: a blob of its image is gone: run it again").into());
+    }
+    edit_names(data, |names| name(names, &reference, &hex))?;
+    Ok(hex)
+}
+
+/// `value` stored as a blob, by its digest: its hex and size.
+fn stored(data: &Path, value: &Value) -> Result<(String, usize), Box<dyn Error>> {
+    let bytes = serde_json::to_vec(value)?;
+    let hex = super::sha256(&bytes);
+    write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
+    Ok((hex, bytes.len()))
+}
+
+/// The hex of the sha256 of what `r` reads.
+fn hash(mut r: impl Read) -> Result<String, Box<dyn Error>> {
+    let mut hash = Context::new(&SHA256);
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(super::hex(hash.finish()));
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
+/// Commits of fixtures, a dump's tar and listing as `dump --changed /`
+/// writes them, over a base image of `BASE`, read back from the store.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oci::sha256;
+    use std::path::PathBuf;
+
+    /// The base image's one layer.
+    const BASE: [(&str, &[u8]); 9] = [
+        ("etc/passwd", b"root"),
+        ("etc/gone", b"x"),
+        ("keep", b"keep"),
+        ("old/dir/a", b"a"),
+        ("old/dir/sub/b", b"b"),
+        ("old/dir/sub/d", b"d"),
+        ("tree/x", b"x"),
+        ("tree/z", b"z"),
+        ("hl", b"hl"),
+    ];
+
+    /// Inode numbers the run gave what it made: past any of the image's.
+    const NEW: u32 = 1 << 20;
+
+    /// A store holding the base image.
+    struct Store {
+        data: PathBuf,
+        base: String,
+        image: Vec<Layer>,
+    }
+
+    fn put(data: &Path, bytes: &[u8]) -> String {
+        let hex = sha256(bytes);
+        fs::write(blob(data, &hex), bytes).unwrap();
+        hex
+    }
+
+    impl Store {
+        fn new(test: &str) -> Store {
+            let data =
+                std::env::temp_dir().join(format!("nook-commit-{test}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&data);
+            fs::create_dir_all(blob(&data, "")).unwrap();
+            let mut t = tar::Builder::new(Vec::new());
+            BASE.iter().for_each(|(path, data)| file(&mut t, path, data));
+            let layer = put(&data, &t.into_inner().unwrap());
+            let config =
+                json!({ "rootfs": { "type": "layers", "diff_ids": [format!("sha256:{layer}")] } });
+            let config = put(&data, &serde_json::to_vec(&config).unwrap());
+            let manifest = json!({
+                "schemaVersion": 2,
+                "config": { "digest": format!("sha256:{config}") },
+                "layers": [{ "mediaType": TAR, "digest": format!("sha256:{layer}") }],
+            });
+            let base = put(&data, &serde_json::to_vec(&manifest).unwrap());
+            let image = store::layers(&data, &base).unwrap();
+            Store { data, base, image }
+        }
+
+        fn tree(&self) -> Tree<'_> {
+            Tree::new(self.image.last().unwrap())
+        }
+
+        /// The base image's inode at `path`, as the guest numbers it.
+        fn ino(&self, path: &str) -> u32 {
+            self.tree().walk(ROOT, path.as_bytes()).unwrap()
+        }
+
+        /// Into `out`, the listing of changed directory `dir`: the names of
+        /// the image's directory `was` (none for one the run made) but
+        /// `gone`, each NODUMP, then `added` (name, inode, NODUMP).
+        fn list(
+            &self,
+            out: &mut Vec<u8>,
+            dir: &str,
+            was: Option<&str>,
+            gone: &[&str],
+            added: &[(&str, u32, bool)],
+        ) {
+            out.extend(format!("/{dir}\0").as_bytes());
+            let tree = self.tree();
+            let kept = was.map(|was| tree.children(&tree.dinodes[self.ino(was) as usize]));
+            for e in kept.unwrap_or_default() {
+                let name = std::str::from_utf8(tree.name(e)).unwrap();
+                if !gone.contains(&name) {
+                    out.extend(format!("{} d {name}\0", e.ino()).as_bytes());
+                }
+            }
+            for (name, ino, nodump) in added {
+                let flag = if *nodump { "d" } else { "-" };
+                out.extend(format!("{ino} {flag} {name}\0").as_bytes());
+            }
+        }
+
+        /// The image committed of `dump` and `listing`, its files mapped.
+        fn commit(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
+            let dump = dump.into_inner().unwrap();
+            let hex = commit(&self.data, &self.base, "commit-test", &dump[..], listing).unwrap();
+            Image(store::layers(&self.data, &hex).unwrap())
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.data);
+        }
+    }
+
+    struct Image(Vec<Layer>);
+
+    impl Image {
+        fn base(&self) -> Base<'_> {
+            let (tree, blocks) = self.0.split_last().unwrap();
+            Base { tree: Tree::new(tree), blocks }
+        }
+
+        fn ino(&self, path: &str) -> Option<u32> {
+            self.base().tree.walk(ROOT, path.as_bytes())
+        }
+
+        /// The file at `path`'s data, if there is one.
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            let base = self.base();
+            Some(base.data(&base.tree.dinodes[self.ino(path)? as usize]).to_vec())
+        }
+    }
+
+    fn header(ty: tar::EntryType, size: usize, mode: u32) -> tar::Header {
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(ty);
+        h.set_size(size as u64);
+        h.set_mode(mode);
+        h.set_mtime(1000);
+        h.set_uid(0);
+        h.set_gid(0);
+        h
+    }
+
+    fn file(t: &mut tar::Builder<Vec<u8>>, path: &str, data: &[u8]) {
+        let mut h = header(tar::EntryType::Regular, data.len(), 0o644);
+        t.append_data(&mut h, path, data).unwrap();
+    }
+
+    fn dir(t: &mut tar::Builder<Vec<u8>>, path: &str) {
+        let mut h = header(tar::EntryType::Directory, 0, 0o755);
+        t.append_data(&mut h, path, io::empty()).unwrap();
+    }
+
+    fn dump() -> tar::Builder<Vec<u8>> {
+        tar::Builder::new(Vec::new())
+    }
+
+    fn some(data: &[u8]) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+
+    /// A file the run made is in the layer, beside the image's.
+    #[test]
+    fn a_new_file() {
+        let store = Store::new("new");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &[], &[("added", NEW, false)]);
+        let mut tar = dump();
+        file(&mut tar, "added", b"new");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("added"), some(b"new"));
+        assert_eq!(image.read("keep"), some(b"keep"));
+    }
+
+    /// A file changed in an unchanged directory: no listing, only the dump.
+    #[test]
+    fn a_changed_file() {
+        let store = Store::new("changed");
+        let mut tar = dump();
+        file(&mut tar, "etc/passwd", b"root2");
+        let image = store.commit(tar, &[]);
+        assert_eq!(image.read("etc/passwd"), some(b"root2"));
+        assert_eq!(image.read("etc/gone"), some(b"x"));
+    }
+
+    /// A file deleted from the image is whited out.
+    #[test]
+    fn a_deleted_file() {
+        let store = Store::new("deleted");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "etc", Some("etc"), &["gone"], &[]);
+        let mut tar = dump();
+        dir(&mut tar, "etc/");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("etc/gone"), None);
+        assert_eq!(image.read("etc/passwd"), some(b"root"));
+    }
+
+    /// A directory deleted from the image goes with all in it.
+    #[test]
+    fn a_deleted_directory() {
+        let store = Store::new("deleted-dir");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &["tree"], &[]);
+        let image = store.commit(dump(), &listing);
+        assert_eq!(image.ino("tree"), None);
+        assert_eq!(image.read("keep"), some(b"keep"));
+    }
+
+    /// A renamed image file keeps NODUMP, so the dump has none of it: its
+    /// data comes from the image.
+    #[test]
+    fn a_renamed_file() {
+        let store = Store::new("renamed");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &["keep"], &[("kept", store.ino("keep"), true)]);
+        let image = store.commit(dump(), &listing);
+        assert_eq!(image.read("kept"), some(b"keep"));
+        assert_eq!(image.ino("keep"), None);
+    }
+
+    /// A moved image directory: its whole subtree from the image.
+    #[test]
+    fn a_moved_directory() {
+        let store = Store::new("moved");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &[], &[("new", NEW, false)]);
+        store.list(&mut listing, "old", Some("old"), &["dir"], &[]);
+        store.list(&mut listing, "new", None, &[], &[("dir", store.ino("old/dir"), true)]);
+        let mut tar = dump();
+        dir(&mut tar, "new/");
+        dir(&mut tar, "old/");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("new/dir/a"), some(b"a"));
+        assert_eq!(image.read("new/dir/sub/b"), some(b"b"));
+        assert_eq!(image.ino("old/dir"), None);
+        assert!(image.ino("old").is_some());
+    }
+
+    /// In a moved image directory, a file changed is the dump's, and a
+    /// directory whose names changed has its listing's names: one deleted
+    /// is gone, one made is the dump's.
+    #[test]
+    fn changes_in_a_moved_directory() {
+        let store = Store::new("moved-changed");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &["old"], &[("dir", store.ino("old/dir"), true)]);
+        store.list(&mut listing, "dir/sub", Some("old/dir/sub"), &["b"], &[("c", NEW, false)]);
+        let mut tar = dump();
+        file(&mut tar, "dir/a", b"a2");
+        dir(&mut tar, "dir/sub/");
+        file(&mut tar, "dir/sub/c", b"c");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("dir/a"), some(b"a2"));
+        assert_eq!(image.read("dir/sub/b"), None);
+        assert_eq!(image.read("dir/sub/c"), some(b"c"));
+        assert_eq!(image.read("dir/sub/d"), some(b"d"));
+        assert_eq!(image.ino("old"), None);
+    }
+
+    /// A hard link to an image file changes its link count, so both names
+    /// (its image inode, without NODUMP) are the dump's, one inode in the
+    /// new image.
+    #[test]
+    fn a_hard_link_to_an_image_file() {
+        let store = Store::new("link");
+        let mut listing = Vec::new();
+        let hl = store.ino("hl");
+        store.list(&mut listing, "", Some("/"), &["hl"], &[("hl", hl, false), ("hl2", hl, false)]);
+        let mut tar = dump();
+        file(&mut tar, "hl", b"hl");
+        let mut h = header(tar::EntryType::Link, 0, 0o644);
+        tar.append_link(&mut h, "hl2", "hl").unwrap();
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("hl2"), some(b"hl"));
+        assert_eq!(image.ino("hl2"), image.ino("hl"));
+    }
+
+    /// A directory deleted and made again: the image's names in it are
+    /// whited out, one made again under an old name is the dump's.
+    #[test]
+    fn a_directory_made_again() {
+        let store = Store::new("again");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &["tree"], &[("tree", NEW, false)]);
+        store.list(&mut listing, "tree", None, &[], &[("x", NEW + 1, false)]);
+        let mut tar = dump();
+        dir(&mut tar, "tree/");
+        file(&mut tar, "tree/x", b"again");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("tree/x"), some(b"again"));
+        assert_eq!(image.ino("tree/z"), None);
+    }
+
+    /// An image directory moved where the image had another: what that one
+    /// had is whited out, the moved one's names from the image.
+    #[test]
+    fn a_directory_moved_over_another() {
+        let store = Store::new("over");
+        let mut listing = Vec::new();
+        let moved = store.ino("old/dir");
+        store.list(&mut listing, "", Some("/"), &["tree"], &[("tree", moved, true)]);
+        store.list(&mut listing, "old", Some("old"), &["dir"], &[]);
+        let mut tar = dump();
+        dir(&mut tar, "old/");
+        let image = store.commit(tar, &listing);
+        assert_eq!(image.read("tree/a"), some(b"a"));
+        assert_eq!(image.read("tree/sub/b"), some(b"b"));
+        assert_eq!(image.ino("tree/x"), None);
+        assert_eq!(image.ino("tree/z"), None);
+        assert_eq!(image.ino("old/dir"), None);
+    }
+
+    /// The same changes committed twice are one layer, one image.
+    #[test]
+    fn the_same_changes_once() {
+        let store = Store::new("twice");
+        let mut listing = Vec::new();
+        store.list(&mut listing, "", Some("/"), &["keep"], &[("added", NEW, false)]);
+        let dump = || {
+            let mut tar = dump();
+            file(&mut tar, "added", b"new");
+            tar.into_inner().unwrap()
+        };
+        let first = commit(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
+        let second =
+            commit(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
+        assert_eq!(first, second);
+    }
+}

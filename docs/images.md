@@ -46,7 +46,8 @@ logs go in `run/` beside it (`running.md`).
 The code is in two halves. The OCI image format's is `oci`
 (kernook/src/oci/): the names and blobs under `oci/`, manifests, a pull
 (`oci/registry.rs`) and a load, the conversion of a layer's blob to our
-format (`oci/import.rs`), and the image config (`oci/config.rs`). Our own
+format (`oci/import.rs`), the image config (`oci/config.rs`), and an
+environment's changes as a layer of a new image (`oci/commit.rs`). Our own
 store's is `store` (store.rs): our layers, the trees, our layer over
 every image, and `gc`.
 
@@ -209,6 +210,23 @@ import, once, so the kernel reads one tree however many layers an image
 has: its layers add nothing to git's or
 startup's cost (the measurements), and its inode numbers are small and
 stable.
+
+An image made of an environment (`nook image`, `running.md`) is the
+base image with one layer more, made on the host (`oci/commit.rs`'s
+`commit`) as a tar that conversion reads as it reads a pulled layer:
+the names the image has elsewhere now (a rename or a move, by inode
+number), copied from the image's tree and blocks, a directory with all
+the image has under it; then what `dump --changed /` wrote; then OCI's
+`.wh.<name>` whiteouts for the image's names gone from each changed
+directory (a directory deleted and made again, its old names too). The
+tar is a blob of the store's like a pulled layer's, by its digest (the
+same changes twice are one layer), `application/vnd.oci.image.layer.v1.tar`
+in a manifest of the base's layers and it, its config the base's with
+the layer's digest appended to `rootfs.diff_ids`; it is converted, and
+the image's tree made, before the name is written, as a pull's. A
+renamed image file that had other names in the image is a file of its
+own in the new image (a layer's hard link can't reach a lower layer's
+file: a known gap).
 
 The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `oci::config` and passed in
