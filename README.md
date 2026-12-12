@@ -66,15 +66,17 @@ and start it
 docker build -t localhost/kernook/wine-gui wine-gui
 mkdir ~/wine-gui && docker save --platform linux/amd64 localhost/kernook/wine-gui | tar -x -C ~/wine-gui
 nook load ~/wine-gui localhost/kernook/wine-gui && rm -r ~/wine-gui
-id=$(nook run -d --seed $(od -An -N4 -tu4 /dev/urandom) localhost/kernook/wine-gui)   # nook stop $id ends it
-nook exec $id cat /root/vnc-password             # noVNC asks for it
+id=$(nook run -d localhost/kernook/wine-gui)     # nook stop $id ends it
+password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
+echo -n $password | nook exec -i $id sh -c 'cat > /root/vnc-password'
+echo $password                                   # noVNC asks for it
 ```
 
 then on your laptop `ssh -L 6080:127.0.0.1:6080 <dev machine>`, open
-http://localhost:6080/vnc.html, and give it the password: random at each
-start (the guest's randomness is the run's seed, hence a random
-`--seed`), printed on the guest's stdout too (seen with `nook run` without
-`-d`, which drops the command's output).
+http://localhost:6080/vnc.html, and give it the password. It comes from
+the host: a guest's randomness is its run's seed, so a secret made
+inside it is predictable ([`docs/running.md`](docs/running.md), "Seeing a
+GUI program").
 
 Each change is checked on the images and commands in
 [`tests/commands/commands.json`](tests/commands/commands.json) and

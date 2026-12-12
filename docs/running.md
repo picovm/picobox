@@ -323,10 +323,11 @@ connections (Notepad++ started before that exits, "nodrv_CreateWindow"),
 then openbox, `x11vnc -noshm -localhost -rfbauth`, websockify on
 0.0.0.0:6080, and Notepad++. Every guest listener is on the host's
 loopback, where any local user can reach it, so the VNC server takes a
-password, random at each start, in the guest's `/root/vnc-password`
-(the guest's randomness is the run's `--seed`, `time.md`: started
-without one, every run has the same password, so the README gives a
-random one).
+password, which the host writes into the guest's `/root/vnc-password`
+(`nook exec -i`); x11vnc starts once it is there. A guest's randomness
+comes from its run's seed (`time.md`), so a secret made inside a guest
+(a key, a token, a password) is predictable to whoever knows or guesses
+the seed: secrets a guest needs come in from the host.
 The window manager is for Wine: without one, winex11 waits up to 2 s
 for a WM_STATE change only a window manager sends, so typing lagged by
 seconds; with openbox a key reaches the window in about 25 ms

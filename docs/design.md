@@ -144,7 +144,9 @@ interception.
   `RDRAND` or `RDSEED` (which trap on Intel); `getrandom`,
   `/dev/urandom`, and `AT_RANDOM` give the same bytes every run of one seed; there is
   no address randomization; inode numbers, directory order, and page
-  frames are allocated in a fixed order.
+  frames are allocated in a fixed order. So a secret made inside a guest
+  (a key, a token, a password) is predictable to whoever knows or guesses
+  its run's seed; secrets a guest needs come in from the host.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (WAIT), for time
