@@ -39,7 +39,8 @@ file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
 host sockets of a run with the network (`Net`, which the `Host` holds).
 `Vm::run` turns the exits into calls on a `Host` (console, log, read,
 net): the terminal for `wl run`, a buffer in tests, a journal wrapping
-either. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
+either. A `Host` can pause the VM at a read of stdin (`Exit::Paused`);
+`run` resumes it with the read, and `Vm::fork` copies it. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
 and KVM's paravirtual leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
 the kernel enables the extended state the CPU has (`CR4.OSXSAVE`; XCR0:
 x87, SSE, AVX, AVX-512), so programs can use AVX and read XCR0 with
@@ -352,3 +353,30 @@ the next one, the whole VM waits (a read of stdin is a call to the host),
 so nothing in the background runs between commands, and virtual time
 doesn't pass; a command a client gave up on (a harness's timeout) runs
 to its end, its output dropped.
+
+## Fork (`Vm::fork`, `wl fork`)
+
+`wl fork <id>` copies a live environment between commands: the copy is a
+new environment, with a new id and socket, in the state the original was
+in, and the two go on apart. The environment pauses at the server's read
+of its next command (its `Env` answers the read with `Interrupted`), and
+`Vm::fork` forks the host process: the copy's guest RAM is the host's
+copy-on-write copy, so forking copies nothing, and a page is copied when
+either side writes it. KVM keeps a VM to the process that made it, so the
+copy makes its own KVM VM over that RAM and a vCPU in the original's
+state: registers, segment and control registers, the `xsave` area, XCR0,
+and the syscall MSRs. They are read after one more `KVM_RUN` with
+`immediate_exit`, which completes the read's MMIO write first.
+
+What lives outside the VM is the copy's to sort out. Host sockets stay
+the original's, since a connection can't be in two places: the copy's
+`Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
+The journal (with `--record`) is copied as it stands to `<file>.<id>`,
+which the copy goes on writing, so each branch's journal replays it from
+the start; a journal is written a record at a time, so the copy has all
+of it.
+
+A fork takes 0.25 ms in the original (saving the vCPU and `fork`), and
+the copy is ready 0.9 ms after; a copy that has run a few commands owns
+about 0.2 MB of memory of its own (the `fork` test prints its time).
+

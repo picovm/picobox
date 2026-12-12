@@ -10,13 +10,16 @@
 //! newline escaped as `\\` and `\n`. After its output comes `<nonce>
 //! <exit code>\n`; the nonce is random per environment, so output doesn't
 //! fake it. Clients reach the environment's `Env` over a Unix socket:
-//! `x` and a command's lines, or `s` to stop; for a command the answer is
-//! chunks of output (a u32 length, then the bytes) and then a zero length
-//! and the exit code (i32).
+//! `x` and a command's lines, `f` to fork, or `s` to stop; for a command
+//! the answer is chunks of output (a u32 length, then the bytes) and then
+//! a zero length and the exit code (i32), and for a fork the new copy's id.
+//!
+//! A fork pauses the VM between commands (`Exit::Paused`) and copies it
+//! (`Vm::fork`); the copy serves its own socket from then on.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use worldline_vmm::{Host, Net};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
@@ -52,6 +55,8 @@ fn request(cwd: &str, argv: &[String]) -> Vec<u8> {
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Env {
     listener: UnixListener,
+    /// The listener's socket, removed when the environment is gone.
+    path: PathBuf,
     marker: Vec<u8>,
     /// What the guest hasn't read yet of the current command.
     request: Vec<u8>,
@@ -61,21 +66,41 @@ pub struct Env {
     out: Vec<u8>,
     /// The client that asked to stop, answered when the VM is gone.
     pub stopper: Option<UnixStream>,
+    /// The client that asked to fork, answered by the copy.
+    pub forker: Option<UnixStream>,
     net: Net,
     log: Box<dyn Write>,
 }
 
 impl Env {
-    pub fn new(listener: UnixListener, nonce: &str, net: Net, log: Box<dyn Write>) -> Self {
+    pub fn new(
+        listener: UnixListener,
+        path: PathBuf,
+        nonce: &str,
+        net: Net,
+        log: Box<dyn Write>,
+    ) -> Self {
         Env {
             listener,
+            path,
             marker: format!("{nonce} ").into_bytes(),
             request: Vec::new(),
             client: None,
             out: Vec::new(),
             stopper: None,
+            forker: None,
             net,
             log,
+        }
+    }
+
+    /// In the forked copy: serve at `path` from now on, the parent's
+    /// connections reset, and answer who asked with our `id`.
+    pub fn forked(&mut self, id: &str, listener: UnixListener, path: PathBuf) {
+        (self.listener, self.path) = (listener, path);
+        self.net.reset();
+        if let Some(mut forker) = self.forker.take() {
+            let _ = forker.write_all(id.as_bytes());
         }
     }
 
@@ -138,6 +163,10 @@ impl Host for Env {
                     self.stopper = Some(client);
                     return Ok(0); // end of input: the server exits, and the VM
                 }
+                Some((b'f', _)) => {
+                    self.forker = Some(client);
+                    return Err(io::ErrorKind::Interrupted.into()); // pause
+                }
                 _ => {}
             }
         }
@@ -149,6 +178,12 @@ impl Host for Env {
 
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         Ok(self.net.call(request, answer))
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -185,4 +220,17 @@ pub fn stop(socket: &Path) -> io::Result<()> {
     s.shutdown(std::net::Shutdown::Write)?;
     s.read_to_end(&mut Vec::new())?;
     Ok(())
+}
+
+/// Fork the environment at `socket`; returns the copy's id.
+pub fn fork(socket: &Path) -> io::Result<String> {
+    let mut s = UnixStream::connect(socket)?;
+    s.write_all(b"f")?;
+    s.shutdown(std::net::Shutdown::Write)?;
+    let mut id = String::new();
+    s.read_to_string(&mut id)?;
+    match id.is_empty() {
+        true => Err(io::Error::other("the fork failed")),
+        false => Ok(id),
+    }
 }

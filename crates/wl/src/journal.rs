@@ -31,10 +31,12 @@ fn exit_code(exit: &Exit) -> u16 {
     match exit {
         Exit::Code(c) => *c as u16,
         Exit::KernelPanic => 256,
+        Exit::Paused => unreachable!("a run ends at an exit, not a pause"),
     }
 }
 
-/// Records a run to `out` while `host` serves it.
+/// Records a run to `out` while `host` serves it, a record per write, so
+/// a journal is whole up to the last record even if the run dies.
 pub struct Record<H, W: Write> {
     host: H,
     out: W,
@@ -46,20 +48,29 @@ impl<H: Host, W: Write> Record<H, W> {
         Ok(Record { host, out })
     }
 
-    fn record(&mut self, tag: u8, bytes: &[u8]) -> io::Result<()> {
-        self.out.write_all(&[tag])?;
-        self.bytes(bytes)
+    /// A record: its tag, then each of `parts` with its length.
+    fn record(&mut self, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
+        let mut record = vec![tag];
+        for part in parts {
+            record.extend((part.len() as u32).to_le_bytes());
+            record.extend(*part);
+        }
+        self.out.write_all(&record)
     }
 
-    fn bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.out.write_all(&(bytes.len() as u32).to_le_bytes())?;
-        self.out.write_all(bytes)
+    pub fn host(&mut self) -> &mut H {
+        &mut self.host
+    }
+
+    /// Record to `out` from now on (a forked copy's own journal).
+    pub fn set_out(&mut self, out: W) {
+        self.out = out;
     }
 
     /// The run ended with `exit`; returns the host.
     pub fn finish(mut self, exit: &Exit) -> io::Result<H> {
-        self.out.write_all(b"E")?;
-        self.out.write_all(&exit_code(exit).to_le_bytes())?;
+        let code = exit_code(exit).to_le_bytes();
+        self.out.write_all(&[b'E', code[0], code[1]])?;
         self.out.flush()?;
         Ok(self.host)
     }
@@ -67,7 +78,7 @@ impl<H: Host, W: Write> Record<H, W> {
 
 impl<H: Host, W: Write> Host for Record<H, W> {
     fn console(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.record(b'O', bytes)?;
+        self.record(b'O', &[bytes])?;
         self.host.console(bytes)
     }
 
@@ -77,14 +88,13 @@ impl<H: Host, W: Write> Host for Record<H, W> {
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.host.read(buf)?;
-        self.record(b'I', &buf[..n])?;
+        self.record(b'I', &[&buf[..n]])?;
         Ok(n)
     }
 
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let n = self.host.net(request, answer)?;
-        self.record(b'N', request)?;
-        self.bytes(&answer[..n])?;
+        self.record(b'N', &[request, &answer[..n]])?;
         Ok(n)
     }
 }

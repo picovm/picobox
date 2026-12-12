@@ -38,7 +38,8 @@ pub trait Host {
     fn console(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Kernel messages.
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin (asked only if the VM has it): 0 at its end.
+    /// Read stdin (asked only if the VM has it): 0 at its end. An
+    /// `Interrupted` error pauses the VM there (`Exit::Paused`).
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// A network request (asked only if the VM has the network; `Net`
     /// serves them): the answer goes in `answer`; returns its length.
@@ -51,6 +52,9 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
+    /// The host paused the VM at a read of stdin: `run` resumes it, with
+    /// the read, and `fork` copies it.
+    Paused,
 }
 
 /// Page-aligned host memory from `mmap`, unmapped on drop. Untouched pages
@@ -121,10 +125,12 @@ impl Drop for Mmap {
 pub struct Vm<'a> {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
-    _vm: VmFd,
+    kvm: (Kvm, VmFd),
     ram: Mmap,
     /// The VM must not outlive the image it maps.
-    _image: &'a Mmap,
+    image: &'a Mmap,
+    /// Paused at a read of stdin of at most this many bytes.
+    paused: Option<usize>,
 }
 
 impl<'a> Vm<'a> {
@@ -157,40 +163,47 @@ impl<'a> Vm<'a> {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let kvm = Kvm::new()?;
-        let vm = kvm.create_vm()?;
-        let regions = [
-            (0, RAM_SIZE, ram.ptr, 0),
-            (
-                IMAGE,
-                image.len() as u64,
-                image.as_ptr() as *mut u8,
-                KVM_MEM_READONLY,
-            ),
-        ];
-        for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
-            unsafe {
-                vm.set_user_memory_region(kvm_userspace_memory_region {
-                    slot: slot as u32,
-                    flags,
-                    guest_phys_addr,
-                    memory_size,
-                    userspace_addr: ptr as u64,
-                })?;
-            }
-        }
+        let (kvm, vm) = kvm_vm(&ram, image)?;
         let vcpu = arch::create_vcpu(&kvm, &vm, ram.as_mut_slice(), KERNEL_ADDR)?;
         Ok(Vm {
             vcpu,
-            _vm: vm,
+            kvm: (kvm, vm),
             ram,
-            _image: image,
+            image,
+            paused: None,
         })
     }
 
-    /// Run until the program exits or the kernel panics, asking `host` for
-    /// what the guest needs.
+    /// A copy of this paused VM in a new process: `fork` returns true
+    /// there and false here. The child's guest RAM is the host's
+    /// copy-on-write copy of ours, under its own KVM VM (KVM keeps a VM to
+    /// the process that made it) and a vCPU in this one's state; the two
+    /// go on apart, each with the read to answer.
+    pub fn fork(&mut self) -> Result<bool, Box<dyn Error>> {
+        if self.paused.is_none() {
+            return Err("fork: the VM isn't paused".into());
+        }
+        let state = arch::save(&mut self.vcpu)?;
+        match unsafe { libc::fork() } {
+            -1 => Err(io::Error::last_os_error().into()),
+            0 => {
+                let (kvm, vm) = kvm_vm(&self.ram, self.image)?;
+                self.vcpu = arch::restore(&kvm, &vm, &state)?;
+                self.kvm = (kvm, vm);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Run until the program exits, the kernel panics, or `host` pauses
+    /// the VM, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
+        if let Some(len) = self.paused.take()
+            && !self.read(host, len)?
+        {
+            return Ok(Exit::Paused);
+        }
         loop {
             match self.vcpu.run()? {
                 VcpuExit::MmioWrite(reg @ (CONSOLE | LOG | READ | NET), data) => {
@@ -204,9 +217,9 @@ impl<'a> Vm<'a> {
                             host.net(&request, buf)?;
                         }
                         _ => {
-                            let (count, bytes) = buf.split_at_mut(8);
-                            let n = host.read(&mut bytes[..len.min(IO_BUF_SIZE - 8)])?;
-                            count.copy_from_slice(&(n as u64).to_le_bytes());
+                            if !self.read(host, len)? {
+                                return Ok(Exit::Paused);
+                            }
                         }
                     }
                 }
@@ -220,4 +233,47 @@ impl<'a> Vm<'a> {
             }
         }
     }
+
+    /// Answer the guest's read of at most `len` bytes of stdin; false if
+    /// `host` paused the VM instead.
+    fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
+        let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
+        let (count, bytes) = buf.split_at_mut(8);
+        match host.read(&mut bytes[..len.min(IO_BUF_SIZE - 8)]) {
+            Ok(n) => count.copy_from_slice(&(n as u64).to_le_bytes()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                self.paused = Some(len);
+                return Ok(false);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(true)
+    }
+}
+
+/// A KVM VM with `ram` and `image` in its memory.
+fn kvm_vm(ram: &Mmap, image: &Mmap) -> Result<(Kvm, VmFd), Box<dyn Error>> {
+    let kvm = Kvm::new()?;
+    let vm = kvm.create_vm()?;
+    let regions = [
+        (0, RAM_SIZE, ram.ptr, 0),
+        (
+            IMAGE,
+            image.len() as u64,
+            image.as_ptr() as *mut u8,
+            KVM_MEM_READONLY,
+        ),
+    ];
+    for (slot, (guest_phys_addr, memory_size, ptr, flags)) in regions.into_iter().enumerate() {
+        unsafe {
+            vm.set_user_memory_region(kvm_userspace_memory_region {
+                slot: slot as u32,
+                flags,
+                guest_phys_addr,
+                memory_size,
+                userspace_addr: ptr as u64,
+            })?;
+        }
+    }
+    Ok((kvm, vm))
 }

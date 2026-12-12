@@ -53,8 +53,7 @@ little memory, fast startup.
   journal also keeps the requests and outputs, to check a replay. Planned:
   kernel and VMM versions and a random seed in the header; large data,
   downloads and image layers, in content-addressed storage referenced by
-  hash, so rollouts fetching the same packages store them once; and
-  streaming, so a crashed environment still leaves its journal.)
+  hash, so rollouts fetching the same packages store them once.)
 - **State = F(image, kernel and VMM, journal).** All three are pinned.
   The journal also records the outputs, which replay doesn't need but
   checks, so a diverging replay stops at its first differing output.
@@ -149,7 +148,11 @@ echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
 id=$(./wl.sh run -d python:3-slim sleep 2h)
 ./wl.sh exec -w /tmp $id sh -c 'echo hi > f'
 ./wl.sh exec -w /tmp $id cat f                                # hi
-./wl.sh stop $id
+# A copy-on-write copy of it, in under a millisecond: the two go on apart.
+copy=$(./wl.sh fork $id)
+./wl.sh exec -w /tmp $copy sh -c 'echo bye > f'
+./wl.sh exec -w /tmp $id cat f                                # hi
+./wl.sh stop $id; ./wl.sh stop $copy
 
 ./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```

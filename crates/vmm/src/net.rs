@@ -19,11 +19,17 @@ use worldline_abi::{
 #[derive(Default)]
 pub struct Net {
     on: bool,
-    sockets: Vec<Option<OwnedFd>>,
+    sockets: Vec<Option<Socket>>,
     /// The nameservers its /etc/resolv.conf names: reachable on port 53.
     nameservers: Vec<IpAddr>,
     /// Everything is reachable, as with `docker run --net=host`.
     host: bool,
+}
+
+enum Socket {
+    Host(OwnedFd),
+    /// The parent's connection, in a forked copy: it stays the parent's.
+    Reset,
 }
 
 fn u32_at(data: &[u8], i: usize) -> Option<u32> {
@@ -108,6 +114,14 @@ impl Net {
         }
     }
 
+    /// In a forked copy of the VM: the parent's connections stay the
+    /// parent's, so here they are reset.
+    pub fn reset(&mut self) {
+        for socket in self.sockets.iter_mut().flatten() {
+            *socket = Socket::Reset;
+        }
+    }
+
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let (result, out) = answer.split_at_mut(8);
@@ -115,18 +129,16 @@ impl Net {
             (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(request, 8)), 0),
             (Some(NET_WAIT), _) => self.wait(&request[8..], out),
             (Some(op), Some(sock)) => {
-                match self.sockets.get(sock as usize).and_then(Option::as_ref) {
-                    Some(fd) => {
-                        let fd = fd.as_raw_fd();
-                        match op {
-                            NET_CLOSE => {
-                                self.sockets[sock as usize] = None;
-                                (0, 0)
-                            }
-                            _ => self.use_socket(fd, op, &request[8..], out),
-                        }
+                match (op, self.sockets.get(sock as usize).and_then(Option::as_ref)) {
+                    (_, None) => (-libc::EBADF as i64, 0),
+                    (NET_CLOSE, _) => {
+                        self.sockets[sock as usize] = None;
+                        (0, 0)
                     }
-                    None => (-libc::EBADF as i64, 0),
+                    (_, Some(Socket::Reset)) => (-libc::ECONNRESET as i64, 0),
+                    (_, Some(Socket::Host(fd))) => {
+                        self.use_socket(fd.as_raw_fd(), op, &request[8..], out)
+                    }
                 }
             }
             _ => (EINVAL, 0),
@@ -148,7 +160,8 @@ impl Net {
         if fd < 0 {
             return errno();
         }
-        self.sockets.push(Some(unsafe { OwnedFd::from_raw_fd(fd) }));
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        self.sockets.push(Some(Socket::Host(fd)));
         self.sockets.len() as i64 - 1
     }
 
@@ -222,20 +235,29 @@ impl Net {
         else {
             return (EINVAL, 0);
         };
+        let socket = |p: &[u8]| self.sockets.get(u32_at(p, 0).unwrap() as usize);
         let mut fds: Vec<libc::pollfd> = (data[8..].as_chunks::<8>().0.iter())
             .map(|p| libc::pollfd {
-                fd: (self.sockets.get(u32_at(p, 0).unwrap() as usize))
-                    .and_then(Option::as_ref)
-                    .map_or(-1, |fd| fd.as_raw_fd()),
+                fd: match socket(p) {
+                    Some(Some(Socket::Host(fd))) => fd.as_raw_fd(),
+                    _ => -1,
+                },
                 events: u32_at(p, 4).unwrap() as i16,
-                revents: 0,
+                // A reset socket is ready for its reader or writer to find.
+                revents: match socket(p) {
+                    Some(Some(Socket::Reset)) => libc::POLLERR | libc::POLLHUP,
+                    _ => 0,
+                },
             })
             .take(out.len() / 4)
             .collect();
+        let reset = fds.iter().any(|fd| fd.revents != 0);
         let ms = match timeout {
+            _ if reset => 0,
             u64::MAX => -1,
             ns => ns.div_ceil(1_000_000).min(i32::MAX as u64) as i32,
         };
+        let resets: Vec<i16> = fds.iter().map(|fd| fd.revents).collect();
         let start = Instant::now();
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
         if n < 0 {
@@ -243,11 +265,11 @@ impl Net {
         }
         // Timed out: exactly the timeout passed, as far as the guest knows.
         let passed = match n {
-            0 => timeout,
+            0 if !reset => timeout,
             _ => (start.elapsed().as_nanos() as u64).min(timeout),
         };
-        for (o, fd) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
-            o.copy_from_slice(&(fd.revents as u16 as u32).to_le_bytes());
+        for ((o, fd), r) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds).zip(resets) {
+            o.copy_from_slice(&((fd.revents | r) as u16 as u32).to_le_bytes());
         }
         (passed.min(i64::MAX as u64) as i64, fds.len() * 4)
     }
@@ -272,5 +294,29 @@ mod tests {
         };
         assert_eq!(answer(Net::default()), -libc::EAFNOSUPPORT as i64);
         assert!(answer(Net::new("", false)) >= 0);
+    }
+
+    /// In a forked copy, the parent's sockets answer as reset, and a wait
+    /// for them returns at once, so the program finds out.
+    #[test]
+    fn reset() {
+        fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
+            let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut answer = [0u8; 64];
+            net.call(&request, &mut answer);
+            (i64::from_le_bytes(answer[..8].try_into().unwrap()), answer)
+        }
+        let mut net = Net::new("", false);
+        let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
+        let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
+        net.reset();
+        let recv = call(&mut net, &[NET_RECV, sock, 16]).0;
+        assert_eq!(recv, -libc::ECONNRESET as i64);
+        // A wait with no timeout (u64::MAX, as two words) for the socket.
+        let events = libc::POLLIN as u32;
+        let wait = [NET_WAIT, 0, u32::MAX, u32::MAX, sock, events];
+        let (_, answer) = call(&mut net, &wait);
+        let revents = u32::from_le_bytes(answer[8..12].try_into().unwrap());
+        assert_eq!(revents as i16, libc::POLLERR | libc::POLLHUP);
     }
 }
