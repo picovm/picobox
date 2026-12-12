@@ -72,16 +72,15 @@ enum Link {
         backlog: usize,
         host: Option<HostChannel>,
     },
-    /// A stream connected inside the guest (below), to `peer`.
+    /// A stream connected inside the guest (below), to `peer`; or a route
+    /// netlink socket (`peer` `Addr::Netlink`), whose answers (`route`) wait
+    /// in a pipe of its own, each request's one message.
     Connected { ends: PipeEnd, peer: Addr },
     /// A Unix datagram socket: its pipe its own queue of datagrams, which a
     /// send puts in the one bound at its address (`unix_datagram`), or at
     /// the `peer` it connected to; its write half only says whether it may
     /// send.
     Datagram { ends: PipeEnd, peer: Option<Addr> },
-    /// A route netlink socket: its answers (`route`) wait in a pipe of its
-    /// own, each request's one message.
-    Netlink(PipeEnd),
     /// A fixed VMM channel (`boot_channel`), written as output is, all
     /// taken: CONTROL, our init's fd 0 (a run's program's stdin), also read
     /// as a host socket is, its first message the boot's
@@ -110,7 +109,6 @@ impl Socket {
         match &self.link {
             Link::Connected { peer, .. } => Some(peer.clone()),
             Link::Datagram { peer, .. } => peer.clone(),
-            Link::Netlink(_) => Some(Addr::Netlink),
             Link::Fixed(_) => Some(Addr::Unnamed),
             Link::Host(Dialed::Connecting(_, peer) | Dialed::Connected(_, peer)) => {
                 Some(Addr::Inet(*peer))
@@ -149,7 +147,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
-            Link::Netlink(PipeEnd::open(Some(&pipe), Some(&pipe)))
+            Link::Connected { ends: PipeEnd::open(Some(&pipe), Some(&pipe)), peer: Addr::Netlink }
         }
         // Raw sockets, other internet protocols, netlink, other families.
         _ => {
@@ -186,7 +184,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
-    if let Link::Netlink(_) = s.link {
+    if let Link::Connected { peer: Addr::Netlink, .. } = s.link {
         // Port id 0, the kernel's, which its answers carry too: its name
         // bound or not (`unbound_name`).
         return Ok(0);
@@ -310,7 +308,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     match &s.link {
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        Link::Connected { .. } | Link::Netlink(_) => return Err(EISCONN),
+        Link::Connected { .. } => return Err(EISCONN),
         Link::Fixed(_) => return Err(EISCONN),
         Link::Host(Dialed::Connected(..)) => return Err(EISCONN),
         Link::Listening { .. } => return Err(EINVAL),
@@ -362,7 +360,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
     match &mut socket.borrow_mut().link {
         // Closing a direction is dropping that half of the connection: as
         // `PipeEnd` of its own, whose drop counts that end closed.
-        Link::Connected { ends, .. } | Link::Datagram { ends, .. } | Link::Netlink(ends) => {
+        Link::Connected { ends, .. } | Link::Datagram { ends, .. } => {
             let rx = ends.rx.take_if(|_| how != SHUT_WR);
             let tx = ends.tx.take_if(|_| how != SHUT_RD);
             drop(PipeEnd { rx, tx });
@@ -523,7 +521,7 @@ pub fn send(
         }
         // A request's answer, into the socket's own pipe; files passed go
         // nowhere.
-        Link::Netlink(ends) => {
+        Link::Connected { ends, peer: Addr::Netlink } => {
             // Past what a send gathers (sendmsg's stops at `MAX_SEND`); Linux's
             // limit is its send buffer's, 208 KiB, and no request is near.
             // A bound: an error's answer echoes the request.
@@ -566,7 +564,6 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         Link::Connected { ends, peer } => (ends, peer.bytes()),
         // A datagram's sender is not kept: unnamed too.
         Link::Datagram { ends, .. } => (ends, Vec::new()),
-        Link::Netlink(ends) => (ends, Addr::Netlink.bytes()),
         Link::Host(host) => return host.recv(out, nonblock, flags & MSG_PEEK != 0, 0),
         Link::Fixed(Channel::CONTROL) => {
             let len = net::read_control(out, nonblock)? as u64;
@@ -582,9 +579,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
 /// the guest; None for any other.
 pub fn unread(socket: &SocketRef) -> Option<usize> {
     match &socket.borrow().link {
-        Link::Connected { ends, .. } | Link::Datagram { ends, .. } | Link::Netlink(ends) => {
-            Some(ends.unread())
-        }
+        Link::Connected { ends, .. } | Link::Datagram { ends, .. } => Some(ends.unread()),
         _ => None,
     }
 }
@@ -596,7 +591,7 @@ pub fn room(socket: &SocketRef) -> usize {
         // Shut for writing: no limit, as its send fails (EPIPE), where a
         // splice waiting for room would wait for good. A Unix datagram
         // socket sends into others' pipes, not its own.
-        Link::Connected { ends, .. } | Link::Netlink(ends) if ends.tx.is_some() => ends.room(),
+        Link::Connected { ends, .. } if ends.tx.is_some() => ends.room(),
         _ => usize::MAX,
     }
 }
@@ -619,7 +614,6 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
             let hup = if ended && ends.broken() { POLLHUP } else { 0 };
             (ends.ready(), rdhup | hup)
         }
-        Link::Netlink(ends) => (ends.ready(), 0),
         Link::Listening { queue, host, .. } => {
             sched::wait_on(sched::Key::Object(s.ino)); // a connect wakes it
             let waiting = !queue.is_empty() || host.as_ref().is_some_and(HostChannel::acceptable);
@@ -635,7 +629,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
 /// The events that ever came to `socket` (`OpenFile::events`).
 pub fn events(socket: &SocketRef) -> u64 {
     let connections = match &socket.borrow().link {
-        Link::Connected { ends, .. } | Link::Datagram { ends, .. } | Link::Netlink(ends) => {
+        Link::Connected { ends, .. } | Link::Datagram { ends, .. } => {
             return ends.events();
         }
         Link::Listening { connections, .. } => *connections,
