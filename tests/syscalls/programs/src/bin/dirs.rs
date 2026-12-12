@@ -173,6 +173,13 @@ fn main() -> u64 {
     for dir in ["lower", "made"] {
         names(dir);
     }
+    // A name made, moved, and removed with slashes after it: the name is
+    // the one before them (`fs::last_name`).
+    println!("mkdir {}", at(__NR_mkdirat, &path!("made/slashed//"), 0o755));
+    println!("rename {}", two(__NR_renameat2, &path!("made/slashed/"), &path!("made//moved//")));
+    println!("moved {} {}", ino(&path!("made/slashed")) != 0, ino(&path!("made/moved")) != 0);
+    println!("rmdir {}", at(__NR_unlinkat, &path!("made/moved///"), AT_REMOVEDIR as u64));
+    println!("gone {}", ino(&path!("made/moved")) != 0);
     0
 }
 

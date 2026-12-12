@@ -534,9 +534,8 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     }
     let path = unix_path(addr)?;
     let mode = S_IFSOCK | (0o777 & !proc::files().umask);
-    let new = |w: fs::Walk| fs::create(&w, mode, Kind::File(fs::Pages::Frames(Vec::new())));
     let inode = fs::walk_to(AT_FDCWD as u64, path)
-        .and_then(new)
+        .and_then(|w| fs::create(&w, mode, Kind::File(fs::Pages::Frames(Vec::new()))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     let key = (AF_UNIX, inode.borrow().ino);
     BOUND.get().insert(key, Rc::downgrade(socket));

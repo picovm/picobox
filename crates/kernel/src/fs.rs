@@ -977,30 +977,27 @@ pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
 
 /// Where `path` ends, relative to `dirfd`, a symlink there not followed:
 /// for a call that changes the name, all of them through one copy of the
-/// walk (`ended`), where a closure each made 4 to 6 KB of text each. The
+/// walk (`nameless`), where a closure each made 4 to 6 KB of text each. The
 /// lookups keep their own, `walk` inlined into them.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<Walk<'_>> {
-    let (dir, place, found) = walk_at(dirfd, path, false, ended)?;
-    Ok(Walk { dir, name: last_name(path), place, found })
+    Ok(Walk { name: last_name(path), ..walk_at(dirfd, path, false, nameless)? })
 }
 
 /// As `walk_to`, from `start`.
 pub fn walk_from(start: Found, path: &[u8]) -> Result<Walk<'_>> {
-    let (dir, place, found) = walk(start, path, false, &mut 0, ended)?;
-    Ok(Walk { dir, name: last_name(path), place, found })
+    Ok(Walk { name: last_name(path), ..walk(start, path, false, &mut 0, nameless)? })
 }
 
 /// A walk's end but its name, which, no symlink at the end followed, is
 /// the path's own (`last_name`).
-fn ended(w: Walk) -> Result<(Found, Result<Place>, Option<Found>)> {
-    Ok((w.dir, w.place, w.found))
+fn nameless(w: Walk) -> Result<Walk<'static>> {
+    Ok(Walk { name: &[], dir: w.dir, place: w.place, found: w.found })
 }
 
-/// The last name in `path`, as `walk` takes it: past the last slash but
-/// those at the end ("" for "/").
+/// The last name in `path`, as `walk` takes it: the slashes at the end
+/// aside ("" for "/").
 fn last_name(path: &[u8]) -> &[u8] {
-    let path = &path[..path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1)];
-    &path[path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1)..]
+    path.rsplit(|&b| b == b'/').find(|name| !name.is_empty()).unwrap_or_default()
 }
 
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
