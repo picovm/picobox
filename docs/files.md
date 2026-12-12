@@ -48,7 +48,11 @@ Every call that takes a path walks it with `fs::walk`, following up to
 40 symlinks, as Linux, and hands its end (the directory, the last name,
 its place there, and its vnode if any) to the call, so the metadata is
 searched once a name. A name of ".", "..", or "/" to make is `EEXIST`,
-"" is `ENOENT`.
+"" is `ENOENT`. `openat2` is `openat` with its `open_how`, and of its
+`resolve` flags `RESOLVE_BENEATH` alone (GNU tar extracts with it; any
+other is `EINVAL`): the walk then fails with `EXDEV` where it would
+leave the directory, by "..", an absolute path, or a symlink's, and
+into a process's /proc directory, whose magic links lead anywhere.
 
 Inode numbers are the metadata's inode indices (the root is 1), then a
 counter, so an image's are the same every run, and small (git keeps 32

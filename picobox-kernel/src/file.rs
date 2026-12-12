@@ -337,14 +337,40 @@ pub fn is_borrowable(file: &OpenFileRef) -> bool {
 
 // ## Opening
 
-/// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
-pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
+/// open: the file at `path`, made if missing with O_CREAT, as `flags` ask,
+/// kept beneath `dirfd` if `beneath` (`fs::walk`).
+pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64, beneath: bool) -> Result<u64> {
     let flags = flags as u32;
-    let vnode = find_or_create(dirfd, uaccess::path(path)?, flags, mode as u32)?;
+    let vnode = find_or_create(dirfd, uaccess::path(path)?, flags, mode as u32, beneath)?;
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
     install(open_file(opened(&vnode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
+}
+
+/// openat with `open_how`'s flags and mode, and of its `resolve` flags
+/// RESOLVE_BENEATH alone (GNU tar 1.35 extracts so); unlike openat, it
+/// refuses a mode without O_CREAT, as Linux's.
+pub fn openat2(dirfd: u64, path: u64, how: u64, size: u64) -> Result<u64> {
+    let known = size_of::<open_how>() as u64;
+    if size < known {
+        return Err(EINVAL);
+    }
+    if size > known {
+        return Err(missing!(E2BIG, "openat2's open_how of {size} bytes"));
+    }
+    let how: open_how = uaccess::read_struct(how)?;
+    let creates = how.flags & (O_CREAT | O_TMPFILE) as u64 != 0;
+    let stray_mode = how.mode != 0 && !creates;
+    if how.flags > u32::MAX as u64 || how.mode > 0o7777 || stray_mode {
+        return Err(EINVAL);
+    }
+    let beneath = match how.resolve {
+        0 => false,
+        r if r == RESOLVE_BENEATH as u64 => true,
+        r => return Err(missing!(EINVAL, "openat2's resolve flags {r:#x}")),
+    };
+    openat(dirfd, path, how.flags, how.mode, beneath)
 }
 
 /// The backing an open of `vnode` with `flags` makes.
@@ -399,9 +425,17 @@ fn opened(vnode: &VnodeRef, flags: u32) -> Result<Backing> {
 /// link's target (Django's FileSystemStorage saves through one, retrying
 /// while it gets EEXIST), except with O_EXCL, for which the name is the
 /// link's.
-fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<VnodeRef> {
+fn find_or_create(
+    dirfd: u64,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+    beneath: bool,
+) -> Result<VnodeRef> {
     if flags & O_CREAT == 0 {
-        return lookup_at(dirfd, path, flags & O_NOFOLLOW == 0);
+        // `fs::lookup_at`'s walk, beneath `dirfd` if asked.
+        let follow = flags & O_NOFOLLOW == 0 || path.ends_with(b"/");
+        return fs::walk_at(dirfd, path, follow, beneath, fs::found_of);
     }
     // A file is no directory, there or not, as Linux has it.
     if path.ends_with(b"/") {
@@ -409,7 +443,8 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Vnod
     }
     let mode = S_IFREG | fd::umasked(mode);
     let excl = flags & O_EXCL != 0;
-    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
+    let follow = flags & (O_EXCL | O_NOFOLLOW) == 0;
+    fs::walk_at(dirfd, path, follow, beneath, |w| match &w.found {
         Some(found) if !excl && fs::is_dir(found) => Err(EISDIR),
         Some(found) if !excl => Ok(found.clone()),
         _ => fs::create(&w, mode, Body::EMPTY_FILE),

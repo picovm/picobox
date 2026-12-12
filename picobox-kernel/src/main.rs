@@ -259,9 +259,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_tkill => signal::tkill(a0, a1),
 
         // Files: file.rs, fs.rs, fd.rs, pipe.rs, poll.rs
-        __NR_openat => file::openat(a0, a1, a2, a3),
-        __NR_open => file::openat(CWD, a0, a1, a2),
-        __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1),
+        __NR_openat => file::openat(a0, a1, a2, a3, false),
+        __NR_openat2 => file::openat2(a0, a1, a2, a3),
+        __NR_open => file::openat(CWD, a0, a1, a2, false),
+        __NR_creat => file::openat(CWD, a0, (O_CREAT | O_WRONLY | O_TRUNC) as u64, a1, false),
         __NR_read => file::read(a0, a1, a2, None),
         __NR_write => file::write(a0, a1, a2, None),
         __NR_readv => file::vectored(a0, a1, a2, None, file::read),

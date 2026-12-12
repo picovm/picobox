@@ -1,0 +1,20 @@
+exit 0
+plain: 104
+beneath: 104
+through a symlink beneath: 104
+down and up: 104
+its own dot: 0
+up and back: -18
+down and out: -18
+absolute: -18
+an absolute symlink: -18
+a symlink up: -18
+from cwd, the same: 104
+from cwd, beneath: 104
+a /proc magic link: -18
+made beneath: true
+made above: -18
+mode without O_CREAT: -22
+flags past 32 bits: -22
+an unknown resolve flag: -22
+open_how too short: -22

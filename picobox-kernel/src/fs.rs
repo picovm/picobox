@@ -786,7 +786,10 @@ pub struct WalkEnd<'a> {
 /// Walk `path` from `start` (the root, for an absolute path), following
 /// the symlinks on the way, and one at the end too if `follow` (`links`
 /// counts those followed so far; at most `MAX_SYMLINKS` in all, as on
-/// Linux), and hand where it ended to `last`. This is the one walk, and the
+/// Linux), and hand where it ended to `last`. With `beneath` (openat2's
+/// RESOLVE_BENEATH), a walk that would leave that directory, by "..", an
+/// absolute path, or a symlink's, fails with EXDEV, as one into a
+/// process's /proc directory does (its magic links lead anywhere). This is the one walk, and the
 /// only place a symlink is followed. It takes a closure rather than
 /// returning a value, so that a lookup builds nothing it doesn't use, and
 /// a name in a symlink's target needs no copy.
@@ -794,11 +797,15 @@ pub fn walk<T>(
     start: VnodeRef,
     path: &[u8],
     follow: bool,
+    beneath: Option<&VnodeRef>,
     links: &mut u32,
     last: impl FnOnce(WalkEnd) -> Result<T>,
 ) -> Result<T> {
     if path.is_empty() {
         return Err(ENOENT);
+    }
+    if beneath.is_some() && path.starts_with(b"/") {
+        return Err(EXDEV);
     }
     let mut dir = start;
     let mut rest = skip_slashes(path);
@@ -816,6 +823,9 @@ pub fn walk<T>(
                 if !is_dir(&dir) {
                     return Err(ENOTDIR);
                 }
+                if name == b".." && beneath.is_some_and(|b| Rc::ptr_eq(&dir, b)) {
+                    return Err(EXDEV);
+                }
                 let up = name == b".." && !Rc::ptr_eq(&dir, &fd::root_dir());
                 (Err(EINVAL), Some(if up { parent(&dir) } else { dir.clone() }))
             }
@@ -832,6 +842,13 @@ pub fn walk<T>(
                 // None: `dir` is no `Body::Dir`: a process's directory,
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.
+                None if is_dir(&dir) && beneath.is_some() => {
+                    return Err(missing!(
+                        EXDEV,
+                        "RESOLVE_BENEATH into /proc: {}",
+                        path.escape_ascii()
+                    ));
+                }
                 None if is_dir(&dir) => {
                     (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
                 }
@@ -850,9 +867,9 @@ pub fn walk<T>(
                 // Its target then wants a directory too.
                 let slash = path.ends_with(b"/");
                 let target = if slash { [&target[..], b"/"].concat().into() } else { target };
-                return walk(from, &target, true, links, last);
+                return walk(from, &target, true, beneath, links, last);
             }
-            dir = walk(from, &target, true, links, found_of)?;
+            dir = walk(from, &target, true, beneath, links, found_of)?;
         } else if end {
             // A lookup's trailing slash asks for a directory (`lookup_at`
             // follows then); a name to change leaves it to its call (unlink's
@@ -868,13 +885,15 @@ pub fn walk<T>(
     }
 }
 
-/// Walk a path argument relative to `dirfd` (`walk`). A path in /proc,
+/// Walk a path argument relative to `dirfd` (`walk`), staying beneath it
+/// if `beneath`. A path in /proc,
 /// /sys, or /dev that a call fails with ENOENT is logged: a program may
 /// expect a file there that isn't here.
 pub fn walk_at<T>(
     dirfd: u64,
     path: &[u8],
     follow: bool,
+    beneath: bool,
     last: impl FnOnce(WalkEnd) -> Result<T>,
 ) -> Result<T> {
     let start = match dirfd as i32 {
@@ -883,7 +902,8 @@ pub fn walk_at<T>(
         AT_FDCWD => fd::cwd(),
         _ => fd::file(dirfd)?.borrow().vnode().ok_or(ENOTDIR)?.clone(),
     };
-    let walked = walk(start, path, follow, &mut 0, last);
+    let beneath = beneath.then(|| start.clone());
+    let walked = walk(start, path, follow, beneath.as_ref(), &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if crate::hypercall::CALLS.logging.get() && matches!(walked, Err(ENOENT)) && logged() {
@@ -895,7 +915,7 @@ pub fn walk_at<T>(
 /// The program at `path`, from the cwd, its symlinks followed, and where
 /// it is (`ExecName`): a program exec runs.
 pub fn program_at(path: &[u8]) -> Result<Program> {
-    walk_at(AT_FDCWD as u64, path, true, |w| {
+    walk_at(AT_FDCWD as u64, path, true, false, |w| {
         let file = w.found.clone().ok_or(ENOENT)?;
         // Where exec found it: none for a name the kernel makes (/proc's).
         let name = w.spot.is_ok().then(|| ExecName { dir: w.dir.clone(), name: w.name.into() });
@@ -906,7 +926,7 @@ pub fn program_at(path: &[u8]) -> Result<Program> {
 /// The file a path argument names, relative to `dirfd`, its last symlink
 /// followed if `follow` or a trailing slash wants a directory.
 pub fn lookup_at(dirfd: u64, path: &[u8], follow: bool) -> Result<VnodeRef> {
-    walk_at(dirfd, path, follow || path.ends_with(b"/"), found_of)
+    walk_at(dirfd, path, follow || path.ends_with(b"/"), false, found_of)
 }
 
 /// Where `path` ends, relative to `dirfd`, with a symlink there not
@@ -915,12 +935,12 @@ pub fn lookup_at(dirfd: u64, path: &[u8], follow: bool) -> Result<VnodeRef> {
 /// (`without_name`), as a closure for each would copy the walk's text. The
 /// lookups keep their own copies.
 pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
-    Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, without_name)? })
+    Ok(WalkEnd { name: last_name(path), ..walk_at(dirfd, path, false, false, without_name)? })
 }
 
 /// As `walk_to`, from `start`.
 pub fn walk_from(start: VnodeRef, path: &[u8]) -> Result<WalkEnd<'_>> {
-    Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, &mut 0, without_name)? })
+    Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, None, &mut 0, without_name)? })
 }
 
 /// `vnode`, if it is a directory.
@@ -935,7 +955,7 @@ fn skip_slashes(path: &[u8]) -> &[u8] {
 /// What a walk ended at, which must be something. A function, not a
 /// closure: a closure's type would carry `walk`'s parameters, so `walk`
 /// calling itself through a symlink would instantiate without end.
-fn found_of(w: WalkEnd) -> Result<VnodeRef> {
+pub fn found_of(w: WalkEnd) -> Result<VnodeRef> {
     w.found.ok_or(ENOENT)
 }
 
@@ -1137,7 +1157,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
         check_trailing_slash(&w, slashed)?;
         self::remove(&w, flags as u32 & AT_REMOVEDIR != 0)
     };
-    walk_at(dirfd, path, false, remove)?;
+    walk_at(dirfd, path, false, false, remove)?;
     Ok(0)
 }
 

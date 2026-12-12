@@ -886,7 +886,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(sysvshm limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart);
+same_as_host!(sysvshm openat2 limits syscallslice sentsiginfo scmmax killmany childinfo futexwakeop syscallregs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr deadlinekept futexbitset spinsleeper procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc closedwait fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr pgrpwait splicekeeps pidwrap sigunblock futexshared ptyintr splicepart vforksig futexrestart);
 
 /// inotify.rs, against fixed text: watches are refused as if out of them
 /// (ENOSPC, logged), so callers fall back to polling.
