@@ -3,7 +3,7 @@
 //! entry without NODUMP, and on stderr each changed directory's names,
 //! `listings`), and the new image named in the store.
 
-use super::{blob, complete, edit_names, lock_names, name, qualified, sha256_hex};
+use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
 use crate::Layer;
 use crate::store::{self, write_aside};
 use picobox_abi::HUGE_PAGE_SIZE;
@@ -317,24 +317,9 @@ pub(crate) fn layer(
     Ok(())
 }
 
-/// `pbox image`: name `reference` the image of manifest `base` with one
-/// layer more, of a run's changes (`dump` and `listing`, what `dump
-/// --changed /` wrote: `changes`). Returns the new manifest's digest (hex).
-pub fn manifest(
-    data: &Path,
-    base: &str,
-    reference: &str,
-    dump: impl Read,
-    listing: &[u8],
-) -> Result<String, Box<dyn Error>> {
-    let reference = qualified(reference)?;
-    let layer = changes(data, base, dump, listing)?;
-    layered(data, base, &reference, layer)
-}
-
 /// Name `reference` (in full) the image of manifest `base` with `layer`
 /// (`store_tar`'s) over it, its config the base's: the new manifest's hex.
-pub(crate) fn layered(
+pub fn layered(
     data: &Path,
     base: &str,
     reference: &str,
@@ -349,7 +334,7 @@ pub(crate) fn layered(
 
 /// The layer of a run's changes over manifest `base` (`layer`), stored
 /// (`store_tar`): its hex and size.
-pub(crate) fn changes(
+pub fn changes(
     data: &Path,
     base: &str,
     dump: impl Read,
@@ -370,7 +355,9 @@ pub(crate) fn store_tar(
         let mut out = BufWriter::new(f);
         write(&mut out)?;
         out.flush()?;
-        Ok((hash(File::open(&aside)?)?, fs::metadata(&aside)?.len()))
+        let mut hash = Hashing::new();
+        io::copy(&mut File::open(&aside)?, &mut hash)?;
+        Ok((hash.hex(), fs::metadata(&aside)?.len()))
     });
     let (hex, size) = match written {
         Ok(written) => written,
@@ -454,13 +441,6 @@ pub(crate) fn name_stored(data: &Path, reference: &str, hex: &str) -> Result<(),
 fn stored(data: &Path, value: &Value) -> Result<(), Box<dyn Error>> {
     let bytes = serde_json::to_vec(value)?;
     write_aside(&blob(data, &super::sha256(&bytes)), |f| Ok(f.write_all(&bytes)?))
-}
-
-/// The hex of the sha256 of what `r` reads.
-fn hash(mut r: impl Read) -> Result<String, Box<dyn Error>> {
-    let mut hash = Hashing::new();
-    io::copy(&mut r, &mut hash)?;
-    Ok(hash.hex())
 }
 
 /// A writer that hashes what it is given, sha256.
@@ -585,7 +565,8 @@ mod tests {
         /// The image made of `dump` and `listing`, its files mapped.
         fn image(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
             let dump = dump.into_inner().unwrap();
-            let hex = manifest(&self.data, &self.base, "layer-test", &dump[..], listing).unwrap();
+            let layer = changes(&self.data, &self.base, &dump[..], listing).unwrap();
+            let hex = layered(&self.data, &self.base, "layer-test", layer).unwrap();
             Image(store::layers(&self.data, &hex).unwrap())
         }
     }
@@ -821,10 +802,10 @@ mod tests {
             file(&mut tar, "added", b"new");
             tar.into_inner().unwrap()
         };
-        let first =
-            manifest(&store.data, &store.base, "layer-test", &dump()[..], &listing).unwrap();
-        let second =
-            manifest(&store.data, &store.base, "layer-test", &dump()[..], &listing).unwrap();
-        assert_eq!(first, second);
+        let made = || {
+            let layer = changes(&store.data, &store.base, &dump()[..], &listing).unwrap();
+            layered(&store.data, &store.base, "layer-test", layer).unwrap()
+        };
+        assert_eq!(made(), made());
     }
 }

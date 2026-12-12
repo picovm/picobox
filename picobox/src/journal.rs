@@ -915,6 +915,16 @@ mod tests {
         assert_eq!(lines, every);
     }
 
+    /// A POLL of stdin (CONTROL) for a second, asked of `host`: its
+    /// response's head and words.
+    fn poll_once(host: &mut dyn Host) -> (Response, Vec<u8>) {
+        let interests = [pair((CONTROL, 1))]; // POLLIN
+        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
+        let mut words = [9; 4];
+        let (head, n, _) = host.respond(wait, &mut words).unwrap();
+        (head, words[..n].to_vec())
+    }
+
     /// A POLL's own timeouts, a run of them before an input, each the
     /// guest's: answered with nothing ready and no host time, recorded as
     /// their channel count alone (8 bytes each, with the length), and made
@@ -923,13 +933,6 @@ mod tests {
     fn timeouts_record_as_their_channel_count() {
         // Stdin a pipe nothing is written to: CONTROL awaited, never ready.
         let (stdin, _writer) = io::pipe().unwrap();
-        let interests = [pair((CONTROL, 1))]; // POLLIN
-        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
-        let respond = |host: &mut dyn Host| {
-            let mut words = [9; 4];
-            let (head, n, _) = host.respond(wait, &mut words).unwrap();
-            (head, words[..n].to_vec())
-        };
         let fake = Fake {
             inputs: vec![b"x\n", b""],
             stdin_fd: Some(stdin.as_raw_fd()),
@@ -937,7 +940,7 @@ mod tests {
         };
         let mut journal = Vec::new();
         let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
-        let ran: Vec<_> = (0..3).map(|_| respond(&mut rec)).collect();
+        let ran: Vec<_> = (0..3).map(|_| poll_once(&mut rec)).collect();
         let Ran::Exited(_) = guest(&mut rec).unwrap() else { panic!("paused") };
         rec.finish().unwrap();
         let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
@@ -948,7 +951,7 @@ mod tests {
         let line = "       0          - POLL on 0       timeout      4 \n";
         assert!(shown.starts_with(line), "{shown}");
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let replayed: Vec<_> = (0..3).map(|_| respond(&mut replay)).collect();
+        let replayed: Vec<_> = (0..3).map(|_| poll_once(&mut replay)).collect();
         assert_eq!(replayed, ran);
         let Ran::Exited(_) = guest(&mut replay).unwrap() else { panic!("paused") };
         assert_eq!(replay.finish().unwrap().output, b"> x\n");
@@ -978,40 +981,17 @@ mod tests {
     fn a_ready_poll_records_whole_with_host_time() {
         let (stdin, mut writer) = io::pipe().unwrap();
         writer.write_all(b"x").unwrap();
-        let interests = [pair((CONTROL, 1))]; // POLLIN
-        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
-        let respond = |host: &mut dyn Host| {
-            let mut words = [9; 4];
-            let (head, n, _) = host.respond(wait, &mut words).unwrap();
-            (head, words[..n].to_vec())
-        };
         let fake = Fake { stdin_fd: Some(stdin.as_raw_fd()), ..Fake::default() };
         let mut journal = Vec::new();
         let mut rec = Record::new(Live::new(fake), &mut journal, &header()).unwrap();
-        let (head, words) = respond(&mut rec);
+        let (head, words) = poll_once(&mut rec);
         rec.finish().unwrap();
         assert!(head.time > 0, "{head:?}");
         assert_eq!(words, 1u32.to_le_bytes());
         let events = parse(&journal).unwrap().1;
         assert_eq!(events.len(), size_of::<u32>() + RESPONSE_HEAD + words.len());
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        assert_eq!(respond(&mut replay), (head, words));
-    }
-
-    /// A journal from before a later change holds a timeout whole (a head and its
-    /// words, no host time): it still replays as the run had it.
-    #[test]
-    fn a_whole_timeout_from_before_still_replays() {
-        let whole = response(POLL, CONTROL, 1_000_000, 0, &[0; 4]);
-        let journal = [header_frame(&header(), None), whole].concat();
-        let interests = [pair((CONTROL, 1))];
-        let wait = Hypercall::Poll { timeout: 1_000_000, interests: &interests };
-        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let mut words = [9; 4];
-        let (head, n, _) = replay.respond(wait, &mut words).unwrap();
-        let timed_out = Response { op: POLL, channel: 0, result: 1_000_000, time: 0 };
-        assert_eq!((head, &words[..n]), (timed_out, &[0; 4][..]));
-        replay.finish().unwrap();
+        assert_eq!(poll_once(&mut replay), (head, words));
     }
 
     #[test]

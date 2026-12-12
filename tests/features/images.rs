@@ -554,7 +554,8 @@ fn an_image_of_a_runs_changes_runs() {
 
     let base = picobox::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
     let name = "localhost/pbox-test-commit:images";
-    picobox::oci::manifest(&data, &base, name, &dump[..], &listing).unwrap();
+    let layer = picobox::oci::changes(&data, &base, &dump[..], &listing).unwrap();
+    picobox::oci::layered(&data, &base, name, layer).unwrap();
     let (_, image) = picobox::store::image(&data, name).unwrap();
     let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
         head -c 5 /etc/passwd2";

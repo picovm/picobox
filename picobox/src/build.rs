@@ -10,7 +10,7 @@
 
 mod dockerfile;
 
-use crate::env::{self, Env};
+use crate::env;
 use crate::journal::{self, Header};
 use crate::oci::{self, Manifest, join};
 use crate::store;
@@ -86,10 +86,18 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
         let image = self::from(data, &words(&from.args, &args)?, &record);
         let image = image.map_err(|e| at(from, e))?;
         let context = fs::canonicalize(ask.context)?;
-        let workdirs = Vec::new();
-        let (record, runs, no_cache, name) = (&record, Vec::new(), ask.no_cache, name.clone());
-        let mut b =
-            Building { data, context, image, given, args, workdirs, record, runs, no_cache, name };
+        let mut b = Building {
+            data,
+            context,
+            image,
+            given,
+            args,
+            workdirs: Vec::new(),
+            record: &record,
+            runs: Vec::new(),
+            no_cache: ask.no_cache,
+            name: name.clone(),
+        };
         for i in all {
             b.step(i).map_err(|e| at(i, e))?;
         }
@@ -215,6 +223,11 @@ impl Building<'_> {
         vars
     }
 
+    /// The entry of the step cached at `cached`: none if `--no-cache`.
+    fn entry(&self, cached: &Path) -> Option<String> {
+        fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache)
+    }
+
     /// The image so far stored: its manifest's hex and its files, mapped.
     fn stored(&mut self) -> Result<(String, Vec<crate::Layer>), Box<dyn Error>> {
         let hex = self.image.store(self.data)?;
@@ -262,7 +275,7 @@ impl Building<'_> {
         fs::write(beside("config"), serde_json::to_vec(&self.image.config)?)?;
         let journal = beside("journal");
         let cached = self.data.join("builds/cache").join(&key);
-        let hit = if self.no_cache { None } else { self.cached(&cached, &journal)? };
+        let hit = self.cached(&cached, &journal)?;
         let (at, layer) = match hit {
             Some(hit) => hit,
             None => {
@@ -278,10 +291,10 @@ impl Building<'_> {
     /// The RUN cached at `cached` (`entry`, its journal index, layer hex and
     /// size, and `journal`): the index and layer, its journal linked at
     /// `journal`, its layer made again from it (`replay_run`) if the store
-    /// lost it. None if none is cached, or its replay failed (a kernel since
-    /// that runs it otherwise): then it runs again.
+    /// lost it. None if none is cached (or `--no-cache`), or its replay
+    /// failed (a kernel since that runs it otherwise): then it runs again.
     fn cached(&mut self, cached: &Path, journal: &Path) -> Result<Option<RunMade>, Box<dyn Error>> {
-        let Ok(entry) = fs::read_to_string(cached.join("entry")) else { return Ok(None) };
+        let Some(entry) = self.entry(cached) else { return Ok(None) };
         let fields: Vec<&str> = entry.split(' ').collect();
         let [at, hex, size] = fields[..] else { return Err("a cache entry".into()) };
         let at: u64 = at.parse()?;
@@ -324,20 +337,17 @@ impl Building<'_> {
         let ran = env.exec("", argv, vars, false, Box::new(io::empty()), out, err);
         let at = match ran {
             Ok((0, at)) => at,
-            Ok((code, _)) => {
+            failed => {
                 let _ = env.stop();
+                let (code, _) = failed?; // an exec's own error as it is
                 // Where `build` keeps it, with the image it ran on.
                 let build = self.record.file_name().unwrap();
                 let name = Path::new(journal).file_name().unwrap();
                 let kept = self.data.join("builds/failed").join(build).join(name);
                 return Err(format!("exit code {code}; its journal: {}", kept.display()).into());
             }
-            Err(e) => {
-                let _ = env.stop();
-                return Err(e.into());
-            }
         };
-        Ok((at, changed_then_stop(&env, self.data, &hex)?))
+        Ok((at, env.changes_then_stop(&hex)?))
     }
 
     /// COPY `<src> <dest>`, from the context into a layer the host makes
@@ -373,7 +383,7 @@ impl Building<'_> {
         let content = content.hex();
         let key = oci::sha256(format!("{}\n{target}\n{content}", self.image.hex()?).as_bytes());
         let cached = self.data.join("builds/cache").join(&key);
-        let entry = fs::read_to_string(cached.join("entry")).ok().filter(|_| !self.no_cache);
+        let entry = self.entry(&cached);
         let hit = entry.as_deref().and_then(|entry| entry.split_once(' '));
         if let Some((hex, size)) = hit.filter(|(hex, _)| oci::here(self.data, hex)) {
             eprintln!("pbox build: cached, sha256:{hex}");
@@ -432,7 +442,7 @@ fn replay_run(
     let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
     one_thread()?;
     let env = env::replay(data, journal, at, None)?;
-    let again = changed_then_stop(&env, data, &header.image);
+    let again = env.changes_then_stop(&header.image);
     // The replay's own journal, a branch of the build's.
     let _ = fs::remove_file(format!("{journal}.{}", env.name()));
     let again = again?;
@@ -442,16 +452,6 @@ fn replay_run(
         );
     }
     Ok(again)
-}
-
-/// What `env`'s run changed, as a layer over manifest `base` (`oci::changes`),
-/// then `env` stopped.
-fn changed_then_stop(env: &Env, data: &Path, base: &str) -> Result<(String, u64), Box<dyn Error>> {
-    let made = env.changed(|dump, listing| oci::changes(data, base, dump, listing));
-    let stopped = env.stop();
-    let made = made?;
-    stopped?;
-    Ok(made)
 }
 
 /// `dest` as a layer's path: from a config's WORKDIR if relative, `.` and
@@ -582,13 +582,7 @@ mod tests {
         }
         // Refused before FROM, which would pull: each before any store is made.
         let dockerfile = context.join("Dockerfile");
-        let before = [
-            ("FROM busybox AS build\n", "multi-stage builds are not supported"),
-            ("ENV A=1\nFROM busybox\n", "line 1: ENV: before FROM"),
-            ("ARG A\n", "no FROM"),
-        ];
-        for (text, why) in before {
-            fs::write(&dockerfile, text).unwrap();
+        let refusal = || {
             let ask = Ask {
                 dockerfile: &dockerfile,
                 context: &context,
@@ -596,18 +590,20 @@ mod tests {
                 tag: None,
                 no_cache: false,
             };
-            let e = build(&base, &ask).unwrap_err().to_string();
+            build(&base, &ask).unwrap_err().to_string()
+        };
+        let before = [
+            ("FROM busybox AS build\n", "multi-stage builds are not supported"),
+            ("ENV A=1\nFROM busybox\n", "line 1: ENV: before FROM"),
+            ("ARG A\n", "no FROM"),
+        ];
+        for (text, why) in before {
+            fs::write(&dockerfile, text).unwrap();
+            let e = refusal();
             assert!(e.contains(why), "{text}: {e}");
         }
         fs::write(context.join(".dockerignore"), "x\n").unwrap();
-        let ask = Ask {
-            dockerfile: &dockerfile,
-            context: &context,
-            build_args: &[],
-            tag: None,
-            no_cache: false,
-        };
-        let e = build(&base, &ask).unwrap_err().to_string();
+        let e = refusal();
         assert!(e.contains(".dockerignore is not supported"), "{e}");
         fs::remove_dir_all(&base).unwrap();
     }

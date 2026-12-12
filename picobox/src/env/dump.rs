@@ -1,7 +1,8 @@
 //! What init's tool mode, `/pbox-guest dump [--changed] <path>` (a tar
 //! of the path on stdout), gives the host: an image of an
-//! environment's changes (`Env::image`, `pbox image`), and a copy of its
-//! files (`Env::cp`, `pbox cp`).
+//! environment's changes (`Env::image`, `pbox image`; a RUN's layer, `pbox
+//! build`'s, by `Env::changes_then_stop`), and a copy of its files
+//! (`Env::cp`, `pbox cp`).
 
 use super::Env;
 use super::list::listed;
@@ -26,9 +27,9 @@ impl Env {
 
     /// `pbox image`: name `reference` an image of the environment's files,
     /// its image with a layer of what its run changed (`oci::changes`, then
-    /// `oci::layered`), read
-    /// by `dump --changed /` in a branch, which ends after: the environment
-    /// itself goes on untouched. Returns the new manifest's digest (hex).
+    /// `oci::layered`), read by `dump --changed /` in a branch, which ends
+    /// after: the environment itself goes on untouched. Returns the new
+    /// manifest's digest (hex).
     pub fn image(&self, reference: &str) -> Result<String, Box<dyn Error>> {
         let data = self.data();
         let record = listed(&self.socket.with_extension("json"));
@@ -40,11 +41,19 @@ impl Env {
         };
         let reference = oci::qualified(reference)?;
         let copy = self.branch()?;
-        let layer = copy.changed(|dump, listing| oci::changes(data, &base, dump, listing));
-        let stopped = copy.stop();
-        let layer = layer?;
-        stopped?;
+        let layer = copy.changes_then_stop(&base)?;
         oci::layered(data, &base, &reference, layer)
+    }
+
+    /// What this environment's run changed, as a layer over manifest `base`
+    /// (`oci::changes`), then the environment stopped.
+    pub(crate) fn changes_then_stop(&self, base: &str) -> Result<(String, u64), Box<dyn Error>> {
+        let data = self.data();
+        let made = self.changed(|dump, listing| oci::changes(data, base, dump, listing));
+        let stopped = self.stop();
+        let made = made?;
+        stopped?;
+        Ok(made)
     }
 
     /// What this environment's run changed, `dump --changed /` run here, given

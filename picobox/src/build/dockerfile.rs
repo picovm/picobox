@@ -41,21 +41,20 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
         let logical = logical.trim();
         let (keyword, args) = logical.split_once(char::is_whitespace).unwrap_or((logical, ""));
         let mut args = args.trim().to_owned();
-        let ends = heredocs(&args);
+        let ends = heredocs(&args).map_err(|e| format!("line {}: {e}", i + 1))?;
         if !ends.is_empty() && keyword != "RUN" {
             return Err(format!("line {}: {keyword} <<: a heredoc is RUN's only", i + 1));
         }
         if !ends.is_empty() && args.starts_with("<<") {
             return Err(format!("line {}: RUN <<: a heredoc alone is not supported", i + 1));
         }
-        for (end, tabs) in ends {
+        for end in ends {
             loop {
                 let Some((_, l)) = lines.next() else {
                     return Err(format!("line {}: heredoc {end} never ends", i + 1));
                 };
                 args.extend(["\n", l]);
-                let bare = if tabs { l.trim_start_matches('\t') } else { l };
-                if bare == end {
+                if l == end {
                     break;
                 }
             }
@@ -65,11 +64,10 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
     Ok(all)
 }
 
-/// The heredocs a command opens (`<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<-EOF`), in
-/// order: each one's ending word, and whether its lines' leading tabs go
-/// (`<<-`, so the end may be indented by tabs). A here-string (`<<<`) is
-/// none.
-fn heredocs(command: &str) -> Vec<(String, bool)> {
+/// The heredocs a command opens (`<<EOF`, `<<'EOF'`, `<<"EOF"`), in order:
+/// each one's ending word. A here-string (`<<<`) is none; `<<-`, which
+/// strips tabs, is refused (no benchmark's Dockerfile uses it).
+fn heredocs(command: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     let mut rest = command;
     while let Some(at) = rest.find("<<") {
@@ -78,15 +76,17 @@ fn heredocs(command: &str) -> Vec<(String, bool)> {
             rest = rest.trim_start_matches('<');
             continue;
         }
-        let tabs = rest.starts_with('-');
-        let word = rest.trim_start_matches('-').trim_start_matches(['\'', '"']);
+        if rest.starts_with('-') {
+            return Err("<<- heredoc not supported".into());
+        }
+        let word = rest.trim_start_matches(['\'', '"']);
         let in_word = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
         let len = word.find(|c: char| !in_word(c)).unwrap_or(word.len());
         if len > 0 {
-            found.push((word[..len].to_owned(), tabs));
+            found.push(word[..len].to_owned());
         }
     }
-    found
+    Ok(found)
 }
 
 /// A command as an instruction gives it: the exec form, a JSON array, as
@@ -191,8 +191,8 @@ mod tests {
             ]
         );
         assert_eq!(parsed("RUN cat <<<word\n"), [pair("RUN", "cat <<<word")]);
-        let tabbed = "RUN cat <<-END-X\n\tbody\n\tEND-X\n";
-        assert_eq!(parsed(tabbed), [pair("RUN", "cat <<-END-X\n\tbody\n\tEND-X")]);
+        let tabbed = instructions("RUN cat <<-END\n\tbody\n\tEND\n").unwrap_err();
+        assert!(tabbed.starts_with("line 1: <<- heredoc not supported"), "{tabbed}");
         assert!(instructions("RUN cat <<EOF\nnever\n").unwrap_err().contains("never ends"));
         assert!(instructions("RUN <<EOF\necho\nEOF\n").unwrap_err().contains("alone"));
         assert!(instructions("COPY <<EOF /f\nx\nEOF\n").unwrap_err().contains("RUN's only"));

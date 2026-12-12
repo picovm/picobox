@@ -749,7 +749,8 @@ reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
 the ARGs, the config's ENV over them); a RUN's heredocs after its
-command (`cat > f <<'EOF'`, `<<-EOF`) go to the shell with it. In order:
+command (`cat > f <<'EOF'`) go to the shell with it (`<<-`, which
+strips tabs, is refused: none of them uses it). In order:
 
 - `FROM <image>` (only ARGs before it): from the store, pulled if
   missing (as `pbox run` finds one); the reference and the digest it
