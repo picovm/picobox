@@ -254,7 +254,6 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => process::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
-        serve::SERVE => serve::serve(regs),
         __NR_exit => process::exit(a0),
         __NR_exit_group => process::end_process(process::exited_with(a0)), // every thread
         __NR_wait4 => process::wait4(a0, a1, a2, a3),
@@ -463,6 +462,6 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
         // Programs often try one and fall back.
-        nr => Err(missing!(ENOSYS, "syscall {nr}")),
+        nr => serve::unknown(regs, nr),
     }
 }
