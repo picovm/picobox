@@ -55,8 +55,8 @@ and a program's fault to `signal::fault`, and a syscall to `main.rs`'s
 `handle_syscall`) and where they read or write the program's memory
 (`arch.rs`'s look at a faulting instruction), through `user.rs`. Threads
 and processes (`TASKS`) are touched only in `process.rs`, `sched.rs`,
-and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`; the rest
-go through their functions.
+and `signal.rs`, the scheduler's (`SCHED`, `QUEUE`) only in `sched.rs`;
+the rest go through their functions.
 
 Shared kernel state is a table and a number where a thing's identity
 outlives its holders and something finds it by that identity (inodes,
@@ -118,7 +118,7 @@ once boot makes it (`FRAMES`, `FS`, the root, /proc's numbers) is a
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::ThreadSched`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), alarm (`Process.alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
+| The scheduler (`SCHED`, `QUEUE`) | `sched.rs` | the run queue (`QUEUE`, its own static, as a walk of the waiters queues those it wakes) and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -205,8 +205,24 @@ compiler update or an inlining change could end, not a guarantee.
   (a known gap): one `&mut` at a time needs the moved entries buffered, an
   allocation or a stack array per mremap on the path that moves a
   program's heap.
-- Two live `&mut` to the task table at once in clone, switch,
-  reschedule, and send. Stands (a known gap).
+- The space held across the VMA list's own changes: `brk`, `mremap`,
+  and `mprotect` held `mm()` while `insert`, `split`, `unmap`,
+  `find_gap`, or `is_free` took it again, and an insert may move the
+  list's buffer. Fixed: those are `Mm`'s methods, on the space the
+  syscall holds (`mmap` and `map_fixed` take it once too).
+- The scheduler's waiters held across a wake: `walk`'s retain held a
+  list of `Sched.waiters` while `rouse` and `unpark` queued threads
+  through `enqueue`, which took `SCHED` again for the run queue; and
+  `send` and `next_runnable` held the task table across `enqueue`,
+  which takes it. Fixed: the run queue is a static of its own
+  (`QUEUE`), and those loops take the table afresh for each thread.
+- Two live `&mut` to the task table or `SCHED` at once in clone,
+  switch (its thread held across `enqueue`), reschedule (the table and
+  `SCHED` held across `fire_alarms`, `look`, `next_runnable`, `switch`,
+  and `idle`), and `syscall_done` (`SCHED` and the thread held across
+  `enlist`, which takes `SCHED` and, sweeping a full list, reads the
+  table). Stand (a known gap); `syscall_done`'s is on every syscall's
+  exit, so its fix waits for an instruction count.
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
   Stands (a known gap): sound only while each syscall reads its inputs
   before it writes its outputs, a habit, not a check.

@@ -253,10 +253,16 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     // takes it and the rest are passed over (`next_runnable`), so one that
     // blocks it again first (its ppoll's mask back) leaves it to another,
     // with no retarget at a mask change as Linux's.
-    let open = |i: &usize| live(&list[*i]) && list[*i].signals.mask & bit(sig) == 0;
-    let current_takes = open(&tasks.current) && matches!(list[tasks.current].run, Run::Ready);
+    let open = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
+    let me = &list[tasks.current];
+    let current_takes = open(me) && matches!(me.run, Run::Ready);
     if !current_takes {
-        (0..list.len()).filter(open).for_each(enqueue);
+        // Each thread looked at afresh, as `enqueue` takes the table.
+        for i in 0..list.len() {
+            if open(&TASKS.get().threads[i]) {
+                enqueue(i);
+            }
+        }
     }
     wake(Key::Process(pid));
 }

@@ -141,14 +141,14 @@ registers while it is off the CPU (`arch::Context`, the thread's
 `arch`). After each syscall, if
 the current thread can't go on (blocked, parked, exited, or it
 yielded), the next one that can runs, round robin: the threads that
-can run, but the running one, wait in a run queue (`Sched.queue`, as
-Linux's runqueue), joining its end as they come to (made, woken by a
-change or an unpark, sent a signal, past their deadline, or switched
-from while they still could), so the scheduler takes its first,
-walking the table only once a deadline has passed (above) or when no
-thread can run; one that can't any more by its turn (it exited,
-or another thread took its signal) is passed over, and an exited
-thread's slot is free only once out of the queue. Switching to
+can run, but the running one, wait in a run queue (`QUEUE`, as Linux's
+runqueue), joining its end as they come to (made, woken by a change
+or an unpark, sent a signal, past their deadline, or switched from while
+they still could), so the scheduler takes its first, walking the table
+only once a deadline has passed (above) or when no thread can run;
+one that can't any more by its turn (it exited, or another thread took
+its signal) is passed over, and an exited thread's slot is free only
+once out of the queue. Switching to
 a thread in another address space loads its page tables. Nearly always
 nothing is due, and the exit path (`sched::syscall_done`, the thread
 found once) sees that in a few tests (the thread ready, no signal it

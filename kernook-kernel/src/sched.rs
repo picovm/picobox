@@ -33,9 +33,6 @@ use linux_raw_sys::general::*;
 
 /// The scheduler's own state; the threads themselves are `process::TASKS`'s.
 struct Sched {
-    /// The threads that may run, other than the running one, by slot, in
-    /// the order they were queued (`enqueue`).
-    queue: VecDeque<usize> = VecDeque::new(),
     /// No waiting thread, other than the running one, has a deadline before
     /// this (`None`: none has a deadline), so their deadlines are looked at
     /// only once the clock reaches it (`next_runnable`).
@@ -59,6 +56,11 @@ struct Sched {
 }
 
 static SCHED: Global<Sched> = Global::new(Sched { .. });
+
+/// The threads that may run, other than the running one, by slot, in the
+/// order they were queued (`enqueue`): a static of its own, not `Sched`'s,
+/// as a walk of `Sched.waiters` (`walk`) queues the threads it wakes.
+static QUEUE: Global<VecDeque<usize>> = Global::new(VecDeque::new());
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
@@ -230,7 +232,7 @@ pub(crate) fn enqueue(i: usize) {
     let t = &mut tasks.threads[i];
     if i != tasks.current && !t.queued {
         t.queued = true;
-        SCHED.get().queue.push_back(i);
+        QUEUE.get().push_back(i);
     }
 }
 
@@ -410,17 +412,23 @@ pub fn sched_yield() -> Result<u64> {
 /// still can (a thread queued may have exited since, or had its signal
 /// taken by another), once those past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
-    let (tasks, sched) = (TASKS.get(), SCHED.get());
+    let sched = SCHED.get();
     let now = monotonic();
     // The clock reached `Sched.soonest`: the waiting threads past their
-    // deadlines join the queue, and the soonest of the rest is found.
+    // deadlines join the queue, and the soonest of the rest is found. Each
+    // thread is looked at afresh, as `enqueue` takes the table.
     if sched.soonest.is_some_and(|when| when <= now) {
-        let past = |i: &usize| tasks.threads[*i].deadline().is_some_and(|when| when <= now);
-        (0..tasks.threads.len()).filter(past).for_each(enqueue);
+        for i in 0..TASKS.get().threads.len() {
+            if TASKS.get().threads[i].deadline().is_some_and(|when| when <= now) {
+                enqueue(i);
+            }
+        }
+        let tasks = TASKS.get();
         let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
         sched.soonest = deadlines.filter(|&when| when > now).min();
     }
-    while let Some(i) = sched.queue.pop_front() {
+    let tasks = TASKS.get();
+    while let Some(i) = QUEUE.get().pop_front() {
         tasks.threads[i].queued = false;
         if tasks.threads[i].runnable() {
             return Some(i);

@@ -134,49 +134,72 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     *crate::process::mm_slot() = Some(Rc::new(Global::new(new)));
 }
 
-fn insert(start: u64, end: u64, prot: u32, map: Map) {
-    let vmas = &mut mm().vmas;
-    let i = vmas.partition_point(|v| v.start < start);
-    // Merge with an adjacent anonymous VMA of the same protection, as Linux
-    // does, so the list (walked by find_gap on every mmap) doesn't grow with
-    // each malloc'd block. Not the stack, just above the mmap area: glibc
-    // looks for it in /proc/self/maps.
-    let anon = matches!(map, Map::Anon);
-    let alike =
-        |v: &Vma| anon && matches!(v.map, Map::Anon) && v.prot == prot && v.end != STACK_TOP;
-    let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
-    let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
-    match (below, above) {
-        (true, true) => vmas[i - 1].end = vmas.remove(i).end,
-        (true, false) => vmas[i - 1].end = end,
-        (false, true) => vmas[i].start = start,
-        (false, false) => vmas.insert(i, Vma { start, end, prot, map }),
-    }
-}
-
-/// Make `start` and `end` VMA boundaries.
-fn split(start: u64, end: u64) {
-    let vmas = &mut mm().vmas;
-    for addr in [start, end] {
-        let i = vmas.partition_point(|v| v.end <= addr);
-        if vmas.get(i).is_some_and(|v| v.start < addr) {
-            let mut tail = Vma { start: addr, ..vmas[i].clone() };
-            if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
-                *offset += addr - vmas[i].start;
-            }
-            vmas[i].end = addr;
-            vmas.insert(i + 1, tail);
+// The VMA list's changes, on the space the syscall holds, so none takes
+// `mm()` again while its caller holds it (`Global`'s rule).
+impl Mm {
+    fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
+        let vmas = &mut self.vmas;
+        let i = vmas.partition_point(|v| v.start < start);
+        // Merge with an adjacent anonymous VMA of the same protection, as Linux
+        // does, so the list (walked by find_gap on every mmap) doesn't grow with
+        // each malloc'd block. Not the stack, just above the mmap area: glibc
+        // looks for it in /proc/self/maps.
+        let anon = matches!(map, Map::Anon);
+        let alike =
+            |v: &Vma| anon && matches!(v.map, Map::Anon) && v.prot == prot && v.end != STACK_TOP;
+        let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
+        let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
+        match (below, above) {
+            (true, true) => vmas[i - 1].end = vmas.remove(i).end,
+            (true, false) => vmas[i - 1].end = end,
+            (false, true) => vmas[i].start = start,
+            (false, false) => vmas.insert(i, Vma { start, end, prot, map }),
         }
     }
-}
 
-/// Unmap [start, end) and free its pages.
-fn unmap(start: u64, end: u64) {
-    split(start, end);
-    let mm = mm();
-    let gone = overlapping(&mm.vmas, start, end);
-    for v in mm.vmas.drain(gone) {
-        paging::unmap(mm.pml4, v.start, v.end, &mut |_, frame| frame::put(frame));
+    /// Make `start` and `end` VMA boundaries.
+    fn split(&mut self, start: u64, end: u64) {
+        let vmas = &mut self.vmas;
+        for addr in [start, end] {
+            let i = vmas.partition_point(|v| v.end <= addr);
+            if vmas.get(i).is_some_and(|v| v.start < addr) {
+                let mut tail = Vma { start: addr, ..vmas[i].clone() };
+                if let Map::Private { offset, .. } | Map::Shared { offset, .. } = &mut tail.map {
+                    *offset += addr - vmas[i].start;
+                }
+                vmas[i].end = addr;
+                vmas.insert(i + 1, tail);
+            }
+        }
+    }
+
+    /// Unmap [start, end) and free its pages.
+    fn unmap(&mut self, start: u64, end: u64) {
+        self.split(start, end);
+        let gone = overlapping(&self.vmas, start, end);
+        for v in self.vmas.drain(gone) {
+            paging::unmap(self.pml4, v.start, v.end, &mut |_, frame| frame::put(frame));
+        }
+    }
+
+    /// The highest free range of `len` bytes below the stack.
+    fn find_gap(&self, len: u64) -> Result<u64> {
+        let mut top = MMAP_TOP;
+        for v in self.vmas.iter().rev() {
+            if v.start >= top {
+                continue;
+            }
+            if v.end + len <= top {
+                break;
+            }
+            top = v.start;
+        }
+        top.checked_sub(len).filter(|&s| s >= self.brk).ok_or(ENOMEM)
+    }
+
+    /// Nothing is mapped in [start, end), and it is below the mmap area's top.
+    fn is_free(&self, start: u64, end: u64) -> bool {
+        end <= MMAP_TOP && overlapping(&self.vmas, start, end).is_empty()
     }
 }
 
@@ -214,12 +237,12 @@ pub fn brk(addr: u64) -> Result<u64> {
     let old = mm.brk.next_multiple_of(PAGE);
     if let Ok(new) = page_end(0, addr)
         && addr >= mm.start_brk
-        && (new <= old || is_free(old, new))
+        && (new <= old || mm.is_free(old, new))
     {
         if new > old {
-            insert(old, new, RW, Map::Anon);
+            mm.insert(old, new, RW, Map::Anon);
         } else {
-            unmap(new, old);
+            mm.unmap(new, old);
         }
         mm.brk = addr;
     }
@@ -257,23 +280,24 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
             (inode, may_write) => Map::Shared { inode, offset: off, may_write },
         },
     };
+    let mm = mm();
     let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
-        find_gap(len)? // `addr` is only a hint, and not taken
+        mm.find_gap(len)? // `addr` is only a hint, and not taken
     } else {
         let end = page_end(addr, len).map_err(|_| ENOMEM)?;
         // Wine's loader places its shared user data so, at 0x7ffe0000.
-        if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&mm().vmas, addr, end).is_empty() {
+        if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&mm.vmas, addr, end).is_empty() {
             return Err(EEXIST);
         }
-        unmap(addr, end);
+        mm.unmap(addr, end);
         addr
     };
-    insert(start, start + len, prot as u32, map);
+    mm.insert(start, start + len, prot as u32, map);
     Ok(start)
 }
 
 pub fn munmap(addr: u64, len: u64) -> Result<u64> {
-    unmap(addr, page_end(addr, len)?);
+    mm().unmap(addr, page_end(addr, len)?);
     Ok(0)
 }
 
@@ -294,23 +318,23 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let i = mm.vmas.partition_point(|v| v.end <= old);
     let v = mm.vmas.get(i).filter(|v| v.start <= old && old_end <= v.end).ok_or(EFAULT)?;
     if new_len <= old_len {
-        unmap(old + new_len, old_end);
+        mm.unmap(old + new_len, old_end);
         return Ok(old);
     }
-    if v.end == old_end && is_free(old_end, old + new_len) {
+    if v.end == old_end && mm.is_free(old_end, old + new_len) {
         mm.vmas[i].end = old + new_len;
         return Ok(old);
     }
     if flags as u32 & MREMAP_MAYMOVE == 0 {
         return Err(ENOMEM);
     }
-    let new = find_gap(new_len)?;
-    split(old, old_end);
+    let new = mm.find_gap(new_len)?;
+    mm.split(old, old_end);
     let i = mm.vmas.partition_point(|v| v.start < old);
     let mut v = mm.vmas.remove(i);
     paging::move_pages(mm.pml4, old, old_end, new, &|frame| page_prot(&v, frame));
     (v.start, v.end) = (new, new + new_len);
-    insert(v.start, v.end, v.prot, v.map);
+    mm.insert(v.start, v.end, v.prot, v.map);
     Ok(new)
 }
 
@@ -322,7 +346,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     if prot as u32 & PROT_WRITE != 0 && vmas.iter().any(read_only) {
         return Err(EACCES);
     }
-    split(addr, end);
+    mm.split(addr, end);
     let range = overlapping(&mm.vmas, addr, end);
     for v in &mut mm.vmas[range] {
         v.prot = prot as u32;
@@ -374,8 +398,9 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
 
 /// Map [start, end) from a file, or zeroed (the ELF loader).
 pub fn map_fixed(start: u64, end: u64, prot: u32, map: Map) {
-    unmap(start, end);
-    insert(start, end, prot, map);
+    let mm = mm();
+    mm.unmap(start, end);
+    mm.insert(start, end, prot, map);
 }
 
 /// The brk heap starts at `end`, after the program.
@@ -416,22 +441,6 @@ pub fn maps() -> Vec<u8> {
     out
 }
 
-/// The highest free range of `len` bytes below the stack.
-fn find_gap(len: u64) -> Result<u64> {
-    let mm = mm();
-    let mut top = MMAP_TOP;
-    for v in mm.vmas.iter().rev() {
-        if v.start >= top {
-            continue;
-        }
-        if v.end + len <= top {
-            break;
-        }
-        top = v.start;
-    }
-    top.checked_sub(len).filter(|&s| s >= mm.brk).ok_or(ENOMEM)
-}
-
 /// The end of [addr, addr + len) in whole pages; `addr` must start one,
 /// and the end be in the program's half.
 fn page_end(addr: u64, len: u64) -> Result<u64> {
@@ -445,12 +454,6 @@ fn page_end(addr: u64, len: u64) -> Result<u64> {
 fn page_prot(v: &Vma, frame: u64) -> u32 {
     let read_only = frame::in_image(frame) || (!v.map.is_shared() && frame::held_elsewhere(frame));
     if read_only { v.prot & !PROT_WRITE } else { v.prot }
-}
-
-/// Nothing is mapped in [start, end), and it is below the mmap area's top.
-fn is_free(start: u64, end: u64) -> bool {
-    let vmas = &mm().vmas;
-    end <= MMAP_TOP && overlapping(vmas, start, end).is_empty()
 }
 
 // ## Page faults
