@@ -33,6 +33,27 @@ goes through it at the socket level (`connect`, `send`, `recv` forwarded to
 the VMM), so the guest needs no TCP/IP stack and the VMM emulates no network
 card; it can also enforce an allowlist.
 
+## Why build the OS, not the VMM
+
+Projects that run OCI images in micro-VMs (Firecracker, Kata Containers,
+libkrun, Cloud Hypervisor) innovate in the VMM and boot a stock Linux guest.
+We do the opposite: the VMM stays trivial, and the work goes into the guest
+kernel. Owning the kernel makes the three priorities natural:
+
+- Determinism by construction: our kernel decides scheduling, time, and
+  randomness, instead of making Linux deterministic from below.
+- Fork copies a small memory image, not a Linux kernel and its page cache.
+- The VMM has almost nothing in it to attack.
+
+This is not unexplored ground, though, and the projects that tried it are
+the cautionary tale. gVisor's Sentry is a Linux-compatible kernel (its KVM
+platform runs it inside a VM); Unikraft runs unmodified Linux ELF binaries;
+OSv, Nabla, and Asterinas are further examples. Most projects choose VMM +
+Linux because compatibility is the hard part, and library OSes and
+unikernels have repeatedly stalled on the long tail of Linux behavior. The
+bet here: agent workloads use a narrower, measurable slice of Linux, and
+determinism and cheap fork are worth the compatibility cost.
+
 ## Status
 
 What works today:
