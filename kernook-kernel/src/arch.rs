@@ -1,9 +1,10 @@
-//! The x86-64 CPU, as the kernel uses it: its setup (GDT, TSS, IDT, the
-//! syscall MSRs, CR4, XCR0), and entering and leaving the kernel (the
-//! entry points, the program's saved state, and exceptions). The VMM
-//! enters `_start` here in 64-bit mode, in the higher half (its side is
-//! kernook-vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
-//! segment selectors so that programs see the same cs and ss.
+//! The x86-64 CPU, as the kernel uses it: its setup (GDT, TSS, IDT, and
+//! LSTAR; the VMM sets the other syscall MSRs, CR4, and XCR0), and
+//! entering and leaving the kernel (the entry points, the program's saved
+//! state, and exceptions). The VMM enters `_start` here in 64-bit mode, in
+//! the higher half (its side is kernook-vmm's `create_vcpu`); page tables
+//! are paging.rs's. We use Linux's segment selectors so that programs see
+//! the same cs and ss.
 //!
 //! Sections, in order:
 //! - Setup: the segment selectors, GDT, TSS, and IDT, and `init`.
@@ -30,20 +31,8 @@ use linux_raw_sys::general::*;
 /// 32-bit code segment sysret would use for a 32-bit program is unused
 /// but holds its place. Programs see cs 0x33 and ss 0x2b, as on Linux, in
 /// their signal frames.
-const USER32_CS: u64 = 0x23;
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
-
-/// rflags bits: TF single-steps (a trap after each instruction); IF lets
-/// interrupts in; DF makes string instructions run backwards; IOPL is a
-/// program's I/O privilege; NT a 32-bit task switch's leftover; AC turns
-/// on alignment checks.
-const RFLAGS_TF: u64 = 1 << 8;
-const RFLAGS_IF: u64 = 1 << 9;
-const RFLAGS_DF: u64 = 1 << 10;
-const RFLAGS_IOPL: u64 = 3 << 12;
-const RFLAGS_NT: u64 = 1 << 14;
-const RFLAGS_AC: u64 = 1 << 18;
 
 /// The GDT, the table segment selectors index. Linux's layout: entries 2,
 /// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit);
@@ -126,8 +115,7 @@ pub fn init() {
     // reference to the `static mut`s is made, only their places written
     // and their addresses taken). The tables are then valid for lgdt,
     // lidt and ltr: the GDT's entries match the selectors in use, each
-    // gate points at its stub; the MSRs exist and get what they take; CR4
-    // and XCR0 turn on only what the CPU has (the VMM's CPUID).
+    // gate points at its stub; LSTAR exists and takes a canonical address.
     unsafe {
         TSS.rsp0 = stack;
         // The TSS descriptor, two entries: limit, base bits 0-23, its type,
@@ -152,9 +140,9 @@ pub fn init() {
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
         // Load the tables and the TSS. The segment registers stay as the
-        // VMM set them (kernook-vmm/src/arch.rs): they already hold what this
-        // GDT's entries say. A program starts with null data segments
-        // anyway: iret into user mode nulls the kernel's.
+        // VMM set them (kernook-vmm's `create_vcpu`): they already hold
+        // what this GDT's entries say. A program starts with null data
+        // segments anyway: iret into user mode nulls the kernel's.
         asm!(
             "lgdt [{gdt}]",
             "lidt [{idt}]",
@@ -164,54 +152,15 @@ pub fn init() {
             tss = in(reg) TSS_SELECTOR,
         );
 
-        // `syscall`: EFER's SCE turns it on; STAR's bits 32-47 the kernel's
-        // cs (ss is it + 8), bits 48-63 the base of the user selectors
-        // sysret sets; LSTAR where it enters; SFMASK the rflags bits it
-        // clears on entry.
-        const EFER_SCE: u64 = 1 << 0;
-        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
-        wrmsr(MSR_STAR, USER32_CS << 48 | KERNEL_CS << 32);
+        // `syscall`'s entry, the one MSR the VMM can't know (it sets EFER's
+        // SCE, STAR, and SFMASK, with CR4 and XCR0: its `create_vcpu`).
         wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
-        // What syscall clears in rflags, as in Linux: among them TF, as the
-        // kernel must not trap after each instruction, and DF, as compiled
-        // code assumes string instructions run forwards.
-        let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
-        wrmsr(MSR_SFMASK, mask);
-
-        // CR4: OSFXSR says the kernel saves SSE registers (else SSE
-        // instructions are invalid), OSXMMEXCPT that it takes SSE's float
-        // exceptions; OSXSAVE enables `xsave` and `xgetbv`, and with XCR0
-        // below, AVX: the extended state the guest's CPU has, as Linux does
-        // (programs read XCR0 with xgetbv). TSD (time stamp disable) makes
-        // rdtsc in user mode fault, so that it reads virtual time
-        // (`handle_exception`).
-        const CR4_TSD: u64 = 1 << 2;
-        const CR4_OSFXSR: u64 = 1 << 9;
-        const CR4_OSXMMEXCPT: u64 = 1 << 10;
-        const CR4_OSXSAVE: u64 = 1 << 18;
-        asm!(
-            "mov {t}, cr4",
-            "or {t}, {bits}",
-            "mov cr4, {t}",
-            t = out(reg) _,
-            bits = in(reg) CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD,
-        );
-        // XCR0 (extended control register 0, set by `xsetbv`): which
-        // register sets `xsave` saves and the CPU lets programs use.
-        asm!("xsetbv", in("ecx") 0, in("eax") XCR0 as u32, in("edx") 0);
     }
 }
 
-// rdmsr and wrmsr: the MSR's number in ecx, its value split in edx:eax.
-// Unsafe: an MSR the CPU lacks, or a value it refuses (a non-canonical
-// base), faults in the kernel.
-
-unsafe fn rdmsr(msr: u32) -> u64 {
-    let (lo, hi): (u32, u32);
-    // SAFETY: the caller's (above).
-    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi) };
-    (hi as u64) << 32 | lo as u64
-}
+// wrmsr: the MSR's number in ecx, its value split in edx:eax. Unsafe: an
+// MSR the CPU lacks, or a value it refuses (a non-canonical base), faults
+// in the kernel.
 
 unsafe fn wrmsr(msr: u32, value: u64) {
     // SAFETY: the caller's (above).

@@ -137,10 +137,10 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 **unsafe.** Each unsafe operation is its own block with a `// SAFETY:`
 comment naming what it relies on; `main.rs` denies `unsafe_op_in_unsafe_fn`
 and clippy's `undocumented_unsafe_blocks`, so a new one without its comment
-fails the lints. 43 blocks: `frame.rs` 7 (the frame tables and the inode
+fails the lints. 42 blocks: `frame.rs` 7 (the frame tables and the inode
 table carved from RAM past FRAME_LISTS at boot, a frame's bytes, the heap's
-free lists, the give-back's counts in the lists' unused slots), `arch.rs` 9 (the boot setup of GDT, TSS, IDT, MSRs
-and CR4 in one; rdmsr/wrmsr, xsave/xrstor, cr2, `enter_user`), `user.rs` 7
+free lists, the give-back's counts in the lists' unused slots), `arch.rs` 8 (the boot setup of GDT, TSS, IDT, and
+LSTAR in one; wrmsr, xsave/xrstor, cr2, `enter_user`), `user.rs` 7
 (the program's memory, in a range `check` passed: in the program's half,
 where a bad access is absorbed; the compiler barrier `seen`), `main.rs` 4
 (`Global::get`, `Late::get`, the boot block and the image's metadata), `paging.rs` 3 (a page table through the direct map, cr3,
@@ -150,7 +150,7 @@ invlpg in `flush`), `fs.rs` 3 (the inode slots' raw `Rc` counts),
 response's head by abi's `read_head`), `poll.rs` 2 (a program's pollfds
 by `read_head`). Besides:
 `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap` (its two
-`unsafe fn`s), `rdmsr`/`wrmsr` (unsafe: an MSR or value the CPU refuses
+`unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 (asm alone, typed as functions) and `_start`'s `no_mangle` and
 `link_section`. What most rely on is `Global`'s rule (one CPU, no

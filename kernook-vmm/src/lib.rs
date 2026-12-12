@@ -379,9 +379,9 @@ impl State {
 /// the general registers, rip, and rflags; sregs: segments, control
 /// registers, and EFER; xsave: the x87, SSE, and AVX registers;
 /// xcrs: XCR0, which of those sets are on; msrs: the model-specific
-/// registers the kernel set for `syscall` (where it enters, and which
-/// rflags bits it clears: the kernel's arch.rs), which neither of the
-/// others holds.
+/// registers `syscall` uses (where it enters, the kernel's, and which
+/// rflags bits it clears: `create_vcpu`), which neither of the others
+/// holds.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
 /// is a multiple of 8 bytes long), so a checkpoint holds it as they are
 /// (the CLI's checkpoint.rs).
@@ -586,7 +586,7 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     // 8-byte units (8: 64 bytes), ecx and edx the classic feature bits.
     // Family 6, model 0x3f, stepping 2. ecx: SSE3,
     // PCLMULQDQ, SSSE3, FMA, CMPXCHG16B, SSE4.1, SSE4.2, MOVBE, POPCNT, AES,
-    // XSAVE, AVX, F16C (KVM adds OSXSAVE once the kernel sets it). edx: FPU,
+    // XSAVE, AVX, F16C (KVM adds OSXSAVE once CR4 has it: `create_vcpu`). edx: FPU,
     // DE, PSE, TSC, MSR, PAE, CX8, SEP, PGE, CMOV, PAT, PSE36, CLFSH, MMX,
     // FXSR, SSE, SSE2.
     leaf(1, 0, [0x0003_06f2, 0x0800, 0x36d8_3203, 0x078b_a97d]),
@@ -611,8 +611,8 @@ const PINNED: &[kvm_cpuid_entry2] = &[
     // `rep movsb`, which glibc's memcpy then uses).
     leaf(7, 0, [0, 0x328, 0, 0]),
     // Leaf 0xd, xsave: which register sets the `xsave` instruction can save
-    // (the kernel's XCR0: x87, SSE, AVX) and the area's size (KVM sets ebx
-    // from the XCR0 the kernel sets); subleaf 1 its variants; subleaf 2
+    // (XCR0: x87, SSE, AVX) and the area's size (KVM sets ebx from the
+    // XCR0 `create_vcpu` sets); subleaf 1 its variants; subleaf 2
     // where AVX's upper halves go in the area (256 bytes at offset 576).
     leaf(XSAVE, 0, [XCR0 as u32, XSAVE_SIZE as u32, XSAVE_SIZE as u32, 0]),
     leaf(XSAVE, 1, [XSAVEOPT, 0, 0, 0]),
@@ -683,8 +683,13 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     const CR0_NE: u64 = 1 << 5;
     const CR0_WP: u64 = 1 << 16;
     const CR0_PG: u64 = 1 << 31;
+    const CR4_TSD: u64 = 1 << 2;
     const CR4_PAE: u64 = 1 << 5;
     const CR4_PGE: u64 = 1 << 7;
+    const CR4_OSFXSR: u64 = 1 << 9;
+    const CR4_OSXMMEXCPT: u64 = 1 << 10;
+    const CR4_OSXSAVE: u64 = 1 << 18;
+    const EFER_SCE: u64 = 1 << 0;
     const EFER_LME: u64 = 1 << 8;
     const EFER_LMA: u64 = 1 << 10;
     // KVM sets a segment register's hidden descriptor directly, so these
@@ -716,12 +721,34 @@ fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     sregs.cr0 = CR0_PE | CR0_NE | CR0_WP | CR0_PG;
     sregs.cr3 = BOOT_PAGE_TABLES.0;
     // PGE so that the kernel's GLOBAL mappings stay in the TLB across a
-    // switch between processes.
-    sregs.cr4 = CR4_PAE | CR4_PGE;
+    // switch between processes. OSFXSR says the kernel saves SSE registers
+    // (else SSE instructions are invalid), OSXMMEXCPT that it takes SSE's
+    // float exceptions; OSXSAVE enables `xsave` and `xgetbv`, and with XCR0
+    // below, AVX: the extended state the CPUID has, as Linux does (programs
+    // read XCR0 with xgetbv). TSD (time stamp disable) makes rdtsc in user
+    // mode fault, so that the kernel answers it from virtual time.
+    sregs.cr4 = CR4_PAE | CR4_PGE | CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE | CR4_TSD;
     // The CPU sets LMA itself when paging goes on with LME; the vCPU starts
-    // with paging on, skipping that step, so LMA is set here.
-    sregs.efer = EFER_LME | EFER_LMA;
+    // with paging on, skipping that step, so LMA is set here. SCE turns
+    // `syscall` on.
+    sregs.efer = EFER_SCE | EFER_LME | EFER_LMA;
     vcpu.set_sregs(&sregs)?;
+    // XCR0 (extended control register 0): which register sets `xsave`
+    // saves and the CPU lets programs use.
+    let mut xcrs = kvm_xcrs { nr_xcrs: 1, ..Default::default() };
+    xcrs.xcrs[0].value = XCR0;
+    vcpu.set_xcrs(&xcrs)?;
+    // `syscall`: STAR's bits 32-47 the kernel's cs (ss is it + 8), bits
+    // 48-63 the base of the user selectors sysret sets; SFMASK the rflags
+    // bits it clears on entry, as in Linux: among them TF, as the kernel
+    // must not trap after each instruction, and DF, as compiled code
+    // assumes string instructions run forwards. Where it enters, LSTAR, is
+    // the kernel's to set (its arch.rs's `init`).
+    let star = USER32_CS << 48 | KERNEL_CS << 32;
+    let mask = RFLAGS_TF | RFLAGS_IF | RFLAGS_DF | RFLAGS_IOPL | RFLAGS_NT | RFLAGS_AC;
+    let entry = |index, data| kvm_msr_entry { index, data, ..Default::default() };
+    let msrs = Msrs::from_entries(&[entry(MSR_STAR, star), entry(MSR_SFMASK, mask)])?;
+    vcpu.set_msrs(&msrs)?;
 
     // The kernel's _start (its arch.rs), which the build puts first.
     let rip = KERNEL_VIRT + KERNEL_SLOT.0;
