@@ -12,13 +12,12 @@
 //! no instruction is added: a traced run is the run, its journal the same.
 //! The addresses are the kernel's symbols, found when it is built
 //! (build.rs). Or, summed up (`--trace=summary`), a row per syscall at the
-//! end. Or another kind, one a run: frames allocated and freed, or page
-//! faults, each a row summed at the end by what caused it (`Counted`). And where a failed run's guest was (`report`).
+//! end. And where a failed run's guest was (`report`).
 //! docs/debugging.md has them all.
 
 use crate::Vm;
 use crate::symbols::{self, Symbol};
-use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug, kvm_regs};
+use kvm_bindings::{KVM_GUESTDBG_ENABLE, KVM_GUESTDBG_USE_HW_BP, kvm_guest_debug};
 use picobox_abi::*;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -53,19 +52,6 @@ const MONOTONIC_NS: u64 = address(env!("PICOBOX_MONOTONIC_NS"));
 const TASKS: u64 = address(env!("PICOBOX_TASKS"));
 /// Where the kernel switches threads, `reschedule`.
 const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
-/// Where a frame is allocated, `frame::try_alloc`, and where one is freed,
-/// `Frames::push`: only in a debug build, as release inlines them.
-const FRAME_POINTS: Option<[u64; 2]> =
-    match (option_env!("PICOBOX_TRY_ALLOC"), option_env!("PICOBOX_FRAMES_PUSH")) {
-        (Some(take), Some(free)) => Some([address(take), address(free)]),
-        _ => None,
-    };
-/// Where the CPU enters the kernel at a page fault: its vector's stub in
-/// `exception_stubs`, 16 bytes a stub (arch.rs).
-const PAGE_FAULT_STUB: u64 = address(env!("PICOBOX_EXCEPTION_STUBS")) + PAGE_FAULT * STUB_SIZE;
-const PAGE_FAULT: u64 = 14;
-const STUB_SIZE: u64 = 16;
-
 /// The words of the kernel's `Regs` (arch.rs), which handle_syscall gets,
 /// by their places: those a line shows.
 const RAX: u64 = 0;
@@ -85,22 +71,10 @@ pub fn name(nr: u64) -> String {
 }
 
 /// What a trace writes: a line per syscall, or, at the run's end, a
-/// count and the instructions per syscall (`pbox run --trace=summary`);
-/// or, at the end, the rows of a kind that counts (`--trace=frames`,
-/// `faults`).
+/// count and the instructions per syscall (`pbox run --trace=summary`).
 pub enum Tracing {
     Lines,
     Summary,
-    Counts(Counted),
-}
-
-/// What a counting trace counts, a row per what caused it.
-pub enum Counted {
-    /// Frames allocated, by caller and pool, and freed, by caller (`FRAME_POINTS`).
-    Frames,
-    /// Page faults, by where, the CPU's mode, the access, and whether the
-    /// page was there (`fault`).
-    Faults,
 }
 
 /// A trace under way (`picobox_host::run_with`'s): a line to `out` for each syscall:
@@ -119,74 +93,37 @@ pub enum Counted {
 /// where it does (`reschedule`, given the frame of the thread that leaves):
 /// the result is in that frame either way. What the registers point at
 /// outside the kernel's memory costs its line, nothing else.
-///
-/// Or, a counting kind's (`Counted`), no line but its rows at the end.
 pub struct Trace<'a> {
-    kind: Kind,
+    pending: Option<Entry>,
+    instructions: File,
+    /// Summing up: each name's lines and instructions, in place of the lines.
+    summary: Option<BTreeMap<String, (u64, u64)>>,
     out: &'a mut dyn Write,
 }
 
-/// A trace's state: a syscall trace's, or a counting one's.
-enum Kind {
-    Syscalls(Syscalls),
-    Rows(Rows),
-}
-
-/// The syscall entered and not yet written, the counter of guest
-/// instructions, and, summing up, each name's lines and instructions in
-/// place of the lines.
-struct Syscalls {
-    pending: Option<Entry>,
-    instructions: File,
-    summary: Option<BTreeMap<String, (u64, u64)>>,
-}
-
-/// What a counting trace counts, each row's count, and the kernel's
-/// symbols that name the rows' functions.
-struct Rows {
-    counted: Counted,
-    counts: BTreeMap<String, u64>,
-    symbols: Vec<Symbol>,
-}
-
 impl<'a> Trace<'a> {
-    /// Trace `vm` from now on, to `out`: its probes armed for `tracing`;
-    /// an error for a kind this build's kernel has no place for.
+    /// Trace `vm` from now on, to `out`: its probe armed.
     pub fn start(vm: &Vm, tracing: Tracing, out: &'a mut dyn Write) -> io::Result<Self> {
         let summary = match tracing {
             Tracing::Lines => None,
             Tracing::Summary => Some(BTreeMap::new()),
-            Tracing::Counts(counted) => {
-                match counted {
-                    Counted::Frames => probe(vm, &debug_only(FRAME_POINTS, "frames")?)?,
-                    Counted::Faults => probe(vm, &[PAGE_FAULT_STUB])?,
-                }
-                let rows = Rows { counted, counts: BTreeMap::new(), symbols: kernel_symbols() };
-                return Ok(Trace { kind: Kind::Rows(rows), out });
-            }
         };
         probe(vm, &[HANDLE_SYSCALL])?;
         let instructions = counter(0)?;
-        let syscalls = Syscalls { pending: None, instructions, summary };
-        Ok(Trace { kind: Kind::Syscalls(syscalls), out })
+        Ok(Trace { pending: None, instructions, summary, out })
     }
 
     /// `vm` stopped at the probe `at` (`debugged`'s), at the journal's
     /// `index`: a syscall's entry, its return, or a switch, where its
-    /// line is written; its instruction runs on resuming (RF). Or a
-    /// counting trace's (`Rows::hit`).
+    /// line is written; its instruction runs on resuming (RF).
     pub fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
         let mut regs = vm.vcpu().get_regs()?;
-        let syscalls = match &mut self.kind {
-            Kind::Rows(rows) => return rows.hit(vm, at, regs),
-            Kind::Syscalls(syscalls) => syscalls,
-        };
         regs.rflags |= RFLAGS_RF;
         vm.vcpu().set_regs(&regs)?;
-        let instructions = count(&syscalls.instructions)?;
+        let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
-            syscalls.pending = entry(vm, regs.rdi, index, instructions);
-            let returns = if syscalls.pending.is_some() { word(vm, regs.rsp) } else { None };
+            self.pending = entry(vm, regs.rdi, index, instructions);
+            let returns = if self.pending.is_some() { word(vm, regs.rsp) } else { None };
             match returns {
                 Some(returns) => probe(vm, &[HANDLE_SYSCALL, returns, RESCHEDULE])?,
                 None => probe(vm, &[HANDLE_SYSCALL])?,
@@ -197,9 +134,9 @@ impl<'a> Trace<'a> {
         // returned, and reschedule's argument at a switch.
         let frame = if at == RESCHEDULE { regs.rdi } else { regs.rsp };
         probe(vm, &[HANDLE_SYSCALL])?;
-        let Some(entry) = syscalls.pending.take() else { return Ok(()) };
+        let Some(entry) = self.pending.take() else { return Ok(()) };
         let spent = instructions - entry.instructions;
-        if let Some(summary) = &mut syscalls.summary {
+        if let Some(summary) = &mut self.summary {
             let (lines, sum) = summary.entry(name(entry.nr)).or_default();
             *lines += 1;
             *sum += spent;
@@ -210,63 +147,17 @@ impl<'a> Trace<'a> {
     }
 
     /// The run is over: the summary, if summing up, a syscall a line (its
-    /// name, lines, and instructions), the most instructions first; or a
-    /// counting trace's rows, a line each, its count first, the most first.
+    /// name, lines, and instructions), the most instructions first.
     pub fn finish(self) -> io::Result<()> {
-        let summary = match self.kind {
-            Kind::Syscalls(syscalls) => syscalls.summary,
-            Kind::Rows(rows) => {
-                let header = match rows.counted {
-                    Counted::Frames => "frames caller what",
-                    Counted::Faults => "faults where mode access page",
-                };
-                let lines = rows.counts.into_iter().map(|(row, n)| (n, format!("{n} {row}")));
-                return write_sorted(self.out, header, lines.collect());
-            }
-        };
-        let Some(summary) = summary else { return Ok(()) };
-        let lines = summary.into_iter().map(|(name, (lines, instructions))| {
-            (instructions, format!("{name} {lines} {instructions}"))
-        });
-        write_sorted(self.out, "syscall lines instructions", lines.collect())
-    }
-}
-
-impl Rows {
-    /// `Trace::hit`'s, `regs` the vCPU's at the probe `at`: its row
-    /// counted; the probe's instruction runs on resuming (RF).
-    fn hit(&mut self, vm: &Vm, at: u64, mut regs: kvm_regs) -> Result<(), Box<dyn Error>> {
-        let function = |addr| symbols::function(&self.symbols, addr).unwrap_or("?");
-        let row = match self.counted {
-            Counted::Frames => {
-                let caller = word(vm, regs.rsp).map_or("?", function);
-                let [take, _] = FRAME_POINTS.unwrap();
-                // try_alloc's first argument, a Pool: Program is 0.
-                let what = match (at == take, regs.rdi as u8) {
-                    (false, _) => "freed",
-                    (true, 0) => "program",
-                    (true, _) => "lasting",
-                };
-                format!("{caller} {what}")
-            }
-            Counted::Faults => fault(vm, regs.rsp)?,
-        };
-        regs.rflags |= RFLAGS_RF;
-        vm.vcpu().set_regs(&regs)?;
-        *self.counts.entry(row).or_default() += 1;
+        let Some(summary) = self.summary else { return Ok(()) };
+        let mut rows: Vec<_> = summary.into_iter().collect();
+        rows.sort_by_key(|(_, (_, instructions))| std::cmp::Reverse(*instructions));
+        writeln!(self.out, "syscall lines instructions")?;
+        for (name, (lines, instructions)) in rows {
+            writeln!(self.out, "{name} {lines} {instructions}")?;
+        }
         Ok(())
     }
-}
-
-/// `header`, then each row's line, the largest key first (ties in the
-/// rows' order).
-fn write_sorted(out: &mut dyn Write, header: &str, mut rows: Vec<(u64, String)>) -> io::Result<()> {
-    rows.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
-    writeln!(out, "{header}")?;
-    for (_, line) in rows {
-        writeln!(out, "{line}")?;
-    }
-    Ok(())
 }
 
 /// A syscall in flight: the journal's index and the guest's
@@ -322,40 +213,6 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64) -> Option<String> {
     let time = word(vm, MONOTONIC_NS)?;
     let name = name(nr);
     Some(format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}"))
-}
-
-/// A debug kernel's `points` for the trace `kind`, or why there are none.
-fn debug_only<T>(points: Option<T>, kind: &str) -> io::Result<T> {
-    let why = format!(
-        "--trace={kind} needs a debug pbox: the release kernel inlines the code it probes \
-         (a journal recorded on release replays exactly under debug: docs/debugging.md)"
-    );
-    points.ok_or_else(|| io::Error::other(why))
-}
-
-/// A page fault's row, at its stub, `stack` its rsp: where (the kernel's
-/// half, or the GiB of a program's), the CPU's mode, the access, and
-/// whether the page was there: the error code the CPU pushed on the
-/// stack's top, then the rip and cs it left, and CR2 the address.
-fn fault(vm: &Vm, stack: u64) -> io::Result<String> {
-    const GIB: u64 = 1 << 30;
-    const PRESENT: u64 = 1 << 0;
-    const WRITE: u64 = 1 << 1;
-    const FETCH: u64 = 1 << 4;
-    let addr = vm.vcpu().get_sregs()?.cr2;
-    let (Some(error), Some(cs)) = (word(vm, stack), word(vm, stack.wrapping_add(16))) else {
-        return Ok("?".to_string());
-    };
-    let place =
-        if addr >= DIRECT_MAP { "kernel".to_string() } else { format!("{:#x}", addr / GIB * GIB) };
-    let mode = if cs & 3 == 3 { "user" } else { "kernel" };
-    let access = match (error & FETCH != 0, error & WRITE != 0) {
-        (true, _) => "fetch",
-        (false, true) => "write",
-        (false, false) => "read",
-    };
-    let page = if error & PRESENT != 0 { "present" } else { "missing" };
-    Ok(format!("{place} {mode} {access} {page}"))
 }
 
 /// A run being profiled (`--sample <file>`).
