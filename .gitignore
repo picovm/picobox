@@ -1,2 +1,6 @@
 target/
-/apps/hello
+# built apps: everything in apps/ except sources
+/apps/*
+!/apps/*.c
+!/apps/*.S
+!/apps/*.h
