@@ -205,7 +205,12 @@ pub fn listen(fd: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// Flags but SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL, before the fd is
+/// looked at, as Linux's (stress-ng's sock passes ~0, and blocked a day).
 pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
+    if flags & !((O_NONBLOCK | O_CLOEXEC) as u64) != 0 {
+        return Err(EINVAL);
+    }
     let (socket, nonblock) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     let State::Listening(queue) = &mut s.state else { return Err(EINVAL) };

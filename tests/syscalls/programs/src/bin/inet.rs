@@ -3,7 +3,8 @@
 //! connect, and sendto, before anything else is looked at, where sendmsg
 //! cuts it to 128; a bound socket's name is its family's sockaddr,
 //! however long the one bind was given, and an accepted one's is its
-//! listener's. A stream never connected is hung
+//! listener's; accept4's flags other than SOCK_NONBLOCK and SOCK_CLOEXEC
+//! are EINVAL. A stream never connected is hung
 //! up and writable to poll, select, and epoll, and its receive is
 //! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
@@ -60,6 +61,12 @@ fn main() -> u64 {
     let long = syscall4(__NR_connect, client, addr, STORAGE + 1, 0);
     let fits = syscall4(__NR_connect, client, addr, 16, 0);
     println!("connect: {} bytes EINVAL {}; 16 bytes {fits}", STORAGE + 1, einval(long));
+    // accept4's flags are SOCK_NONBLOCK and SOCK_CLOEXEC; any other is
+    // EINVAL, before the queue is looked at (stress-ng's sock passes ~0).
+    let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
+    let idle = syscall4(__NR_socket, AF_INET as u64, ty, 0, 0) as u64;
+    syscall4(__NR_listen, idle, 1, 0, 0);
+    println!("accept4 with flags ~0: EINVAL {}", einval(syscall4(__NR_accept4, idle, 0, 0, !0)));
     let accepted = syscall4(__NR_accept4, server, 0, 0, 0) as u64;
     let mut name = [0u8; 16];
     let mut len = name.len() as u32;

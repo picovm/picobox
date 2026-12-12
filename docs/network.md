@@ -13,7 +13,8 @@ call matches on it:
 
 - `Unconnected`: inside the guest, neither listening nor connected,
   where a Unix socket starts.
-- `Listening`: its queue of connections for `accept`.
+- `Listening`: its queue of connections for `accept` (`accept4`'s flags
+  but SOCK_NONBLOCK and SOCK_CLOEXEC are EINVAL first, as Linux's).
 - `Connected`: connected inside the guest (loopback,
   Unix, a socketpair), its `Ends` and the peer's address.
 - `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
