@@ -146,7 +146,8 @@ pub fn image(data: &Path, reference: &str) -> Result<Stored, Box<dyn Error>> {
 /// (`pbox-images` does: running.md).
 pub fn local(data: &Path, reference: &str) -> Result<Option<Stored>, Box<dyn Error>> {
     let Some(hex) = resolve(data, reference)? else { return Ok(None) };
-    Ok(converted_layers(data, &hex)?.map(|layers| (hex, layers)))
+    let manifest = read_manifest(data, &hex)?;
+    Ok(converted_layers(data, &hex, &manifest)?.map(|layers| (hex, layers)))
 }
 
 /// What conversion writes, a layer's blocks and its changeset: bump it
@@ -178,10 +179,10 @@ pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
 /// them (`converted_layers`), its layers converted first unless already
 /// there, a thread each.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
-    if let Some(files) = converted_layers(data, hex)? {
+    let manifest = read_manifest(data, hex)?;
+    if let Some(files) = converted_layers(data, hex, &manifest)? {
         return Ok(files);
     }
-    let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
     // An error as a String: a Box<dyn Error> can't cross threads.
     let convert = |descriptor| convert_layer(data, descriptor).map_err(|e| e.to_string());
@@ -189,14 +190,23 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> 
         let threads: Vec<_> = descriptors.iter().map(|d| s.spawn(move || convert(d))).collect();
         threads.into_iter().try_for_each(|thread| thread.join().unwrap())
     })?;
-    Ok(converted_layers(data, hex)?.ok_or("a layer converted is gone")?)
+    Ok(converted_layers(data, hex, &manifest)?.ok_or("a layer converted is gone")?)
 }
 
-/// Our files of the image of manifest `hex`, mapped in the order the VMM
-/// lays them out: its layers' blocks, oldest first, ours (`import::ours`),
-/// then its metadata, made unless there; None if a layer isn't converted.
-fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
-    let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
+/// The manifest `hex`, from its blob.
+fn read_manifest(data: &Path, hex: &str) -> Result<Value, Box<dyn Error>> {
+    Ok(serde_json::from_slice(&fs::read(blob(data, hex))?)?)
+}
+
+/// Our files of the image of `manifest` (`hex`), mapped in the order the
+/// VMM lays them out: its layers' blocks, oldest first, ours
+/// (`import::ours`), then its metadata, made unless there; None if a layer
+/// isn't converted.
+fn converted_layers(
+    data: &Path,
+    hex: &str,
+    manifest: &Value,
+) -> Result<Option<Vec<ImageFile>>, Box<dyn Error>> {
     // First: it makes the versions' directories.
     let ours = ours(data)?;
     let descriptors = manifest["layers"].as_array().ok_or("manifest without layers")?;
@@ -220,7 +230,8 @@ fn converted_layers(data: &Path, hex: &str) -> Result<Option<Vec<ImageFile>>, Bo
 /// digest alone, so `pbox` pulls nothing for it.
 pub fn local_layers(data: &Path, hex: &str) -> Result<Vec<ImageFile>, Box<dyn Error>> {
     let pull_it = |why| format!("image sha256:{hex} (pbox pull it): {why}");
-    let layers = converted_layers(data, hex).map_err(pull_it)?;
+    let layers = read_manifest(data, hex).and_then(|m| converted_layers(data, hex, &m));
+    let layers = layers.map_err(pull_it)?;
     Ok(layers.ok_or_else(|| pull_it("a layer not converted".into()))?)
 }
 
@@ -501,7 +512,8 @@ mod tests {
         let hex = sha256(&bytes);
         fs::write(blob(&data, &hex), &bytes).unwrap();
         write_names(&data, &[("localhost/half:latest".into(), hex.clone())]).unwrap();
-        assert!(converted_layers(&data, &hex).unwrap().is_none());
+        let manifest = read_manifest(&data, &hex).unwrap();
+        assert!(converted_layers(&data, &hex, &manifest).unwrap().is_none());
         assert!(local(&data, "localhost/half").unwrap().is_none());
         let error = local_layers(&data, &hex).err().unwrap().to_string();
         assert!(error.contains("(pbox pull it): a layer not converted"), "{error}");
