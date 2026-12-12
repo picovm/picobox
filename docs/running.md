@@ -238,11 +238,10 @@ attached server once it is stopped. Everything else but `digest` and
 `gc` (the store's) is a request on the API socket,
 in the calling thread, with the GIL released.
 
-Built for Python with `uv tool run maturin build --release -m
-picobox-py/Cargo.toml` (its pyproject.toml names the module `picobox`, the
-Rust lib being picobox_py beside the crate `picobox-host`; a wheel in
-target/wheels; `uv pip install` it
-into the harness's environment; a harness can instead build it as an
+Installed with `pip install ./picobox-py`, which builds it with maturin
+(its pyproject.toml names the module `picobox`, the Rust lib being
+picobox_py beside the crate `picobox-host`), into the harness's
+environment; a harness can instead build it as an
 artifact of its own build and put it on the PYTHONPATH, beside the tree's
 `pbox`); `tests/features/python.rs` (the
 features tier) builds the module as an artifact of the test and runs

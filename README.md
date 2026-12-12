@@ -92,8 +92,10 @@ for b in branches:
 env.stop()
 ```
 
-Build the module with `uv tool run maturin build --release -m picobox-py/Cargo.toml`
-and install the wheel it writes to target/wheels. The module uses
+Install the module into a virtual environment with
+`python3 -m venv .venv && .venv/bin/pip install ./picobox-py` (pip builds
+it with maturin; Ubuntu's python3 needs its `python3-venv` package for
+`venv`). The module uses
 CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer;
 its tests need 3.12 or newer. [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
