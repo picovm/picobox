@@ -2,7 +2,8 @@
 //! longer than a struct sockaddr_storage (128 bytes) is EINVAL at bind,
 //! connect, and sendto, before anything else is looked at, where sendmsg
 //! cuts it to 128; a bound socket's name is its family's sockaddr,
-//! however long the one bind was given. A stream never connected is hung
+//! however long the one bind was given, and an accepted one's is its
+//! listener's. A stream never connected is hung
 //! up and writable to poll, select, and epoll, and its receive is
 //! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
@@ -59,6 +60,11 @@ fn main() -> u64 {
     let long = syscall4(__NR_connect, client, addr, STORAGE + 1, 0);
     let fits = syscall4(__NR_connect, client, addr, 16, 0);
     println!("connect: {} bytes EINVAL {}; 16 bytes {fits}", STORAGE + 1, einval(long));
+    let accepted = syscall4(__NR_accept4, server, 0, 0, 0) as u64;
+    let mut name = [0u8; 16];
+    let mut len = name.len() as u32;
+    syscall4(__NR_getsockname, accepted, name.as_mut_ptr() as u64, &raw mut len as u64, 0);
+    println!("accepted: named as its listener {}", name == at[..16]);
     // A connection carries no IP options: none to read (sshd refuses any).
     let mut opts = [0u8; 40];
     let mut len = opts.len() as u32;

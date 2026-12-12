@@ -33,10 +33,7 @@ pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
     ty: u32,
     family: u32,
-    /// Its own address, once bound.
-    local: Option<Addr>,
-    /// Its key in `BOUND`, once bound (an accepted one has none).
-    bound: Option<Key>,
+    local: Local,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
@@ -57,6 +54,23 @@ enum State {
     Host(Outbound),
 }
 
+/// A socket's own address.
+enum Local {
+    Unbound,
+    /// Named but not in `BOUND`: an accepted socket, its listener's
+    /// address.
+    Named(Addr),
+    /// Bound, found in `BOUND` by its key until it drops.
+    Bound(Addr, Key),
+}
+
+impl Local {
+    fn addr(&self) -> Option<&Addr> {
+        let (Local::Named(addr) | Local::Bound(addr, _)) = self else { return None };
+        Some(addr)
+    }
+}
+
 pub type SocketRef = Rc<RefCell<Socket>>;
 
 /// The type's bits in `socket`'s and `socketpair`'s type argument; the
@@ -67,7 +81,7 @@ const IPPROTO_IP_LEVEL: u32 = linux_raw_sys::net::IPPROTO_IP as u32;
 
 impl Socket {
     fn new(ty: u32, family: u32, state: State) -> Socket {
-        Socket { ty, family, local: None, bound: None, state, options: BTreeMap::new() }
+        Socket { ty, family, local: Local::Unbound, state, options: BTreeMap::new() }
     }
 
     /// The peer's address, once connected (or connecting).
@@ -146,11 +160,11 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     if s.family == AF_NETLINK {
-        // Port id 0, the kernel's, which its answers carry too.
-        s.local = Some(Addr::Netlink);
+        // Port id 0, the kernel's, which its answers carry too: its name
+        // bound or not (`unbound_name`).
         return Ok(0);
     }
-    if s.local.is_some() {
+    if s.local.addr().is_some() {
         return Err(EINVAL);
     }
     let addr = user_sockaddr(addr, len)?;
@@ -182,7 +196,7 @@ pub fn listen(fd: u64) -> Result<u64> {
         State::Unconnected | State::Host(_) => {}
     }
     // A free port, which connects find the listener by.
-    if s.local.is_none() && s.family != AF_UNIX {
+    if matches!(s.local, Local::Unbound) && s.family != AF_UNIX {
         let any = any_ip(s.family);
         bind_port(&socket, &mut s, any)?;
     }
@@ -289,7 +303,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
-    let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer()));
+    let name = s.local.addr().cloned().unwrap_or_else(|| unbound_name(s.family, s.peer()));
     mm::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
@@ -376,7 +390,7 @@ pub fn send(
             }
             // Shut for writing: no SIGPIPE, as Linux's.
             ends.tx.as_ref().ok_or(EPIPE)?;
-            if s.local.is_some() {
+            if s.local.addr().is_some() {
                 crate::missing!("a Unix datagram's sender (received as unnamed)");
             }
             let to = if to.is_empty() { peer.bytes() } else { to.to_vec() };
@@ -508,15 +522,22 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
 // and a socketpair is connected at once. Each connection is a pair of
 // pipes (`Ends`), one each way.
 
-/// The guest's bound sockets, each until it drops, by family and port (a
-/// Unix one's: the socket file's inode).
+/// The guest's bound sockets, each until it drops.
 static BOUND: Global<BTreeMap<Key, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
-type Key = (u32, u64);
+
+/// A bound socket's place in `BOUND`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    /// An internet socket's: its family's port.
+    Inet { family: u32, port: u16 },
+    /// A Unix socket's: its socket file's inode.
+    Unix(u64),
+}
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if let Some(key) = self.bound {
-            BOUND.get().remove(&key);
+        if let Local::Bound(_, key) = &self.local {
+            BOUND.get().remove(key);
         }
     }
 }
@@ -537,10 +558,9 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let inode = fs::walk_to(AT_FDCWD as u64, path)
         .and_then(|w| fs::create(&w, mode, Kind::File(fs::Pages::Frames(Vec::new()))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
-    let key = (AF_UNIX, inode.borrow().ino);
+    let key = Key::Unix(inode.borrow().ino);
     BOUND.get().insert(key, Rc::downgrade(socket));
-    s.bound = Some(key);
-    s.local = Some(Addr::Unix(path.to_vec()));
+    s.local = Local::Bound(Addr::Unix(path.to_vec()), key);
     Ok(())
 }
 
@@ -553,16 +573,15 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
     // 0.0.0.0 and [::] to one port).
     let bound = BOUND.get();
-    let taken = |p: u16| bound.contains_key(&(s.family, p as u64));
+    let taken = |port| bound.contains_key(&Key::Inet { family: s.family, port });
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    let key = (s.family, port as u64);
+    let key = Key::Inet { family: s.family, port };
     bound.insert(key, Rc::downgrade(socket));
-    s.bound = Some(key);
-    s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
+    s.local = Local::Bound(Addr::Inet(SocketAddr::new(at.ip(), port)), key);
     Ok(())
 }
 
@@ -605,7 +624,7 @@ fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
         return Err(ECONNREFUSED);
     }
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    Ok(BOUND.get().get(&(AF_UNIX, inode.borrow().ino)).and_then(Weak::upgrade))
+    Ok(BOUND.get().get(&Key::Unix(inode.borrow().ino)).and_then(Weak::upgrade))
 }
 
 /// The listener on `at`'s port, `at` being one of the guest's own
@@ -617,7 +636,7 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     let bound = BOUND.get();
     families
         .iter()
-        .filter_map(|&family| bound.get(&(family, at.port() as u64)).and_then(Weak::upgrade))
+        .filter_map(|&family| bound.get(&Key::Inet { family, port: at.port() })?.upgrade())
         .find(|listener| can_accept(socket, listener))
 }
 
@@ -637,22 +656,24 @@ fn connect_inside(
     peer: Addr,
 ) -> Result<()> {
     if let Addr::Inet(to) = peer {
-        if s.local.is_none() {
-            bind_port(socket, s, SocketAddr::new(to.ip(), 0))?;
-        }
-        let Some(Addr::Inet(local)) = &mut s.local else { unreachable!("bound") };
-        if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() {
-            local.set_ip(to.ip());
+        match &mut s.local {
+            Local::Unbound => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
+            Local::Bound(Addr::Inet(local), _)
+                if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() =>
+            {
+                local.set_ip(to.ip())
+            }
+            _ => {}
         }
     }
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
     let server_ends = Ends { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
-    let client_address = s.local.clone().unwrap_or(Addr::Unix(Vec::new()));
+    let client_address = s.local.addr().cloned().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
-    server.local = l.local.clone();
+    server.local = l.local.addr().cloned().map_or(Local::Unbound, Local::Named);
     let State::Listening(queue) = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };

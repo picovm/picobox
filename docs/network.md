@@ -166,7 +166,9 @@ inode, until its `Drop`, so one bound and closed leaves nothing), `listen` makes
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`Ends`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
-loopback peers in). With nothing listening there, a stream's connect goes to
+loopback peers in). A socket's own address (`Local`) is unbound, bound
+with its key in the table, or, an accepted one's, its listener's, not in
+the table. With nothing listening there, a stream's connect goes to
 the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect
 goes to the VMM always, having no listener to reach. Its bind stays in
 the guest (`getsockname` reads it back), but its sends and receives go
