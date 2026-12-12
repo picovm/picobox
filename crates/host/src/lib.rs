@@ -12,7 +12,7 @@ pub mod profile;
 pub mod store;
 
 use kernook_abi::{BOOT, KERNEL_ADDR};
-pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Run, Snapshot, Vm};
+pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Ran, Reply, Run, Snapshot, Vm};
 use std::error::Error;
 
 /// The guest kernel, built for its own target by build.rs: a `nook` always

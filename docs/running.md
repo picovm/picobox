@@ -133,7 +133,7 @@ same name. There is no restore in place (Snapshot's branch, below).
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
-of its next command (its `Server` answers the read with `Interrupted`).
+of its next command (its `Server` answers the read with `Reply::Pause`).
 Asked for while a busy job runs, the request wakes the server's read at
 the next look, as a command does (above), and the read runs once the
 threads ahead of it have had their turns: up to a slice of 1,000

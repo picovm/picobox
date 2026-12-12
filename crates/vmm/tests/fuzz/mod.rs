@@ -4,7 +4,7 @@
 //! the VM with an error, never a panic.
 
 use kernook_abi::*;
-use kernook_vmm::{Exit, Guest, Host, Mmap, Net, walk};
+use kernook_vmm::{Guest, Host, Mmap, Net, Ran, Reply, walk};
 use std::io::{self, Write};
 use std::net::{TcpListener, UdpSocket};
 use std::sync::OnceLock;
@@ -16,14 +16,14 @@ impl Host for Stdin {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
         self.0 += 1;
         if self.0.is_multiple_of(3) {
-            return Err(io::ErrorKind::Interrupted.into());
+            return Ok(Reply::Pause);
         }
         let n = buf.len().min(3);
         buf[..n].fill(7);
-        Ok(n)
+        Ok(Reply::Bytes(n))
     }
 }
 
@@ -90,7 +90,7 @@ pub fn steps(mut bytes: &[u8]) {
         }
         match guest.hypercall(&mut host, &port) {
             Ok(None) => {}
-            Ok(Some(Exit::Paused)) => {
+            Ok(Some(Ran::Paused)) => {
                 while std::mem::take(&mut guest.paused) {
                     if guest.call(&mut host, REQUEST_HEAD).is_err() {
                         return;

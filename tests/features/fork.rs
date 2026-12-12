@@ -3,7 +3,7 @@
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
 
-use host::{Exit, Vm};
+use host::{Exit, Ran, Vm};
 use kernook_tests::{
     Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
 };
@@ -34,7 +34,7 @@ fn fork_copy(mut vm: Vm, host: &mut Captured, input: &str) -> (Vm, libc::pid_t, 
         let mut vm = vm.snapshot(state).resume().unwrap();
         host.input.push_back(Some(input.as_bytes().to_vec()));
         let code = match vm.run(host) {
-            Ok(Exit::Code(code)) => code.into(),
+            Ok(Ran::Exited(Exit::Code(code))) => code.into(),
             _ => 255,
         };
         let _ = to_original.write_all(&host.output);
@@ -60,7 +60,7 @@ fn fork() {
     let cmd = ["sh", "-c", script];
     let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["before\n"]);
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
 
     host.output.clear();
     let start = Instant::now();
@@ -71,7 +71,7 @@ fn fork() {
     let mut theirs = Vec::new();
     from_copy.read_to_end(&mut theirs).unwrap();
     println!("fork: {forked:?}");
-    assert_eq!(exit, Exit::Code(0));
+    assert_eq!(exit, Ran::Exited(Exit::Code(0)));
     let out = |b: &str| format!("before\n{b}\n{b}\n209715200\n");
     assert_eq!(String::from_utf8_lossy(&host.output), out("parent"));
     assert_eq!(String::from_utf8_lossy(&theirs), out("child"));
@@ -137,7 +137,7 @@ for _ in range(3):
     let run = config(&python).run(cmd);
     let mut vm = host::boot(image(&python), &run, host::Log::On).unwrap();
     let mut host = Captured::lines(&[]);
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     let (mut conn, _) = echo.accept().unwrap();
 
     let (mut vm, pid, mut from_copy) = fork_copy(vm, &mut host, "go\n");
@@ -158,7 +158,7 @@ for _ in range(3):
         conn.read_exact(&mut buf).unwrap();
         conn.write_all(&buf).unwrap();
     });
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
+    assert_eq!(vm.run(&mut host).unwrap(), Ran::Exited(Exit::Code(0)));
     echoing.join().unwrap();
     drop(talking.join().unwrap());
     assert_eq!(String::from_utf8_lossy(&host.output), "False []\nFalse 0\nb'x'\nb'b'\n");
@@ -173,7 +173,7 @@ fn fork_keeps_the_pinned_cpuid() {
     let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
     let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
 
     let (_, _, mut from_copy) = fork_copy(vm, &mut host, "");
     let mut theirs = Vec::new();

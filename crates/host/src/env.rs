@@ -20,7 +20,7 @@
 //! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
 //! journal is whole (the VM torn down after).
 //!
-//! A branch pauses the VM between commands (`Exit::Paused`), reads its vCPU
+//! A branch pauses the VM between commands (`Ran::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
@@ -33,7 +33,7 @@
 
 use crate::checkpoint;
 use crate::journal::Record;
-use kernook_vmm::{Exit, Host, Vm};
+use kernook_vmm::{Host, Ran, Reply, Vm};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -218,7 +218,7 @@ impl Host for Server {
 
     /// The server asks for its next command: a client's, if one is
     /// there; if not, the guest runs on and waits for one (`input`).
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
         while self.request.is_empty() {
             let mut waiting = libc::pollfd { fd: self.input(), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
@@ -245,11 +245,11 @@ impl Host for Server {
                 Some((b's', _)) => {
                     let _ = client.write_all(&[TAKEN]);
                     self.stopper = Some(client);
-                    return Ok(0); // end of input: the server exits, and the VM
+                    return Ok(Reply::Bytes(0)); // end of input: the server exits, and the VM
                 }
                 Some((&ask @ (b'b' | b'k' | b'c'), _)) => {
                     self.paused_by = Some((ask, client));
-                    return Err(io::ErrorKind::Interrupted.into()); // pause
+                    return Ok(Reply::Pause);
                 }
                 _ => {}
             }
@@ -257,7 +257,7 @@ impl Host for Server {
         let n = buf.len().min(self.request.len());
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
-        Ok(n)
+        Ok(Reply::Bytes(n))
     }
 
     fn input(&self) -> i32 {
@@ -288,8 +288,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     let exit = loop {
-        let exit = vm.run(&mut host)?;
-        if exit != Exit::Paused {
+        if let Ran::Exited(exit) = vm.run(&mut host)? {
             break exit;
         }
         let (ask, client) = host.host().paused_by.take().expect("paused by a client");

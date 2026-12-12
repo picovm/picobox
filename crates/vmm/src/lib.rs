@@ -66,10 +66,10 @@ pub trait Host {
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
     /// of it: 0 at its end (at once for a run with none). A host with an
     /// `input` answers at once, `WouldBlock` for nothing yet, which the
-    /// guest then awaits in a WAIT; one without blocks (the VM waits). An `Interrupted` error pauses the VM there
-    /// (`Exit::Paused`).
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        Ok(0)
+    /// guest then awaits in a WAIT; one without blocks (the VM waits); or
+    /// `Pause`, which pauses the VM there (`Ran::Paused`).
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<Reply> {
+        Ok(Reply::Bytes(0))
     }
     /// What a WAIT awaiting STDIN polls: an fd readable once `read` would
     /// not be `WouldBlock` (-1 for a host whose `read` never is).
@@ -91,12 +91,12 @@ pub trait Host {
     /// RELEASE, and EXIT), unless the host answers it itself (a replay,
     /// from its journal): a RECV of stdin here, read by `read` (it may
     /// pause the VM there), with the time from `now`; the rest from
-    /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The answer goes in `answer`;
-    /// returns its length.
-    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The
+    /// answer goes in `answer`; returns its length, or a pause.
+    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         let call = parse(request).map_err(io::Error::other)?;
         let Call::Stdin(most) = call else {
-            return Ok(net.call(call, answer, self.input()));
+            return Ok(Reply::Bytes(net.call(call, answer, self.input())));
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
@@ -105,14 +105,32 @@ pub trait Host {
             // A host with nothing to poll (`input`) has no "none yet".
             Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.input() >= 0 => {
                 write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
-                return Ok(ANSWER_HEAD);
+                return Ok(Reply::Bytes(ANSWER_HEAD));
             }
-            n => n?,
+            Ok(Reply::Bytes(n)) => n,
+            paused_or_failed => return paused_or_failed,
         };
         answer[ANSWER_HEAD..][..n].copy_from_slice(&bytes[..n]);
         write_head(answer, Answer { result: n as i64, time: self.now()? });
-        Ok(ANSWER_HEAD + n)
+        Ok(Reply::Bytes(ANSWER_HEAD + n))
     }
+}
+
+/// What a `Host` gives a read or a call: this many bytes, or a pause (the
+/// VM stops at that RECV of stdin, for a branch or a snapshot).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    Bytes(usize),
+    Pause,
+}
+
+/// How a run stopped: the guest ended, or the host paused it at a RECV of
+/// stdin (`run` resumes it, with the RECV, and `save` reads it for a
+/// branch or snapshot).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ran {
+    Exited(Exit),
+    Paused,
 }
 
 /// How the guest ended.
@@ -121,10 +139,6 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
-    /// The host paused the VM at a RECV of stdin: `run` resumes it, with
-    /// the RECV, and `save` reads it for a
-    /// branch or snapshot.
-    Paused,
 }
 
 /// Page-aligned host memory from `mmap`, unmapped on drop. Untouched pages
@@ -336,9 +350,9 @@ impl Vm {
 
     /// Run until the program exits, the kernel panics, or `host` pauses
     /// the VM, asking `host` for what the guest needs.
-    pub fn run(&mut self, host: &mut dyn Host) -> Result<Exit, Box<dyn Error>> {
+    pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
         if std::mem::take(&mut self.guest.paused) && !self.guest.call(host, REQUEST_HEAD)? {
-            return Ok(Exit::Paused);
+            return Ok(Ran::Paused);
         }
         loop {
             let exit = match self.vcpu.run() {
@@ -367,7 +381,7 @@ impl Guest {
         &mut self,
         host: &mut dyn Host,
         port: &[u8],
-    ) -> Result<Option<Exit>, Box<dyn Error>> {
+    ) -> Result<Option<Ran>, Box<dyn Error>> {
         let len = request_len(port)?;
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         let request = &buf[..len];
@@ -379,9 +393,9 @@ impl Guest {
                 release(&frames, &self.memory, self.ram);
                 frames.len()
             }
-            Call::Exit(exit) => return Ok(Some(exit)),
+            Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
             _ => {
-                return Ok((!self.call(host, len)?).then_some(Exit::Paused));
+                return Ok((!self.call(host, len)?).then_some(Ran::Paused));
             }
         };
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
@@ -394,14 +408,11 @@ impl Guest {
     pub fn call(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         let request = buf[..len].to_vec();
-        match host.call(&mut self.net, &request, buf) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                self.paused = true;
-                Ok(false)
-            }
-            Err(e) => Err(e.into()),
+        let paused = host.call(&mut self.net, &request, buf)? == Reply::Pause;
+        if paused {
+            self.paused = true;
         }
+        Ok(!paused)
     }
 }
 

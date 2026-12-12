@@ -2,7 +2,7 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use host::{Exit, Run, Vm};
+use host::{Exit, Ran, Run, Vm};
 use kernook_tests::{Captured, boot, image, reference, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
@@ -263,7 +263,7 @@ fn reused_memory_reads_zero() {
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
     while !host.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "-1\n");
 }
@@ -284,7 +284,7 @@ fn an_idle_shell_is_small() {
     layers.pop(); // its metadata, for one with the files too
     layers.push(layer_of("many", &files));
     let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
-    assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Ran::Paused);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
@@ -336,13 +336,13 @@ fn files_are_in_ram() {
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
     let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
     assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
     let mut host = Captured::lines(&["rm /f\n", program]);
     while !host.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "0\n");
     let held = resident(&vm) >> 20;
@@ -367,7 +367,7 @@ fn image_files_are_copied_not_written() {
         print(open('/etc/passwd', 'rb').read(4))\"\n";
     let mut host = Captured::lines(&[&write, map]);
     while !host.input.is_empty() {
-        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+        assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "b'ROOT'\n");
     let copied = image_copies(&vm) >> 10;
@@ -385,7 +385,7 @@ fn image_files_are_copied_not_written() {
         print(m[:].count(0) == len(m))\"\n"
     );
     let mut host = Captured::lines(&[&check]);
-    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
 }
 

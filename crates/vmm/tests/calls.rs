@@ -5,7 +5,7 @@
 //! outside carry the host's time.
 
 use kernook_abi::*;
-use kernook_vmm::{Host, Net};
+use kernook_vmm::{Host, Net, Reply};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd;
@@ -20,12 +20,12 @@ impl Host for Input {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
         let chunk = self.0.remove(0);
         let n = chunk.len().min(buf.len());
         buf[..n].copy_from_slice(&chunk[..n]);
         self.1 += 1;
-        Ok(n)
+        Ok(Reply::Bytes(n))
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(7)
@@ -48,7 +48,7 @@ fn call(
     let mut request = [&[0; REQUEST_HEAD][..], data].concat();
     write_head(&mut request, Request { op, channel, arg, flags });
     let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-    let n = host.call(net, &request, &mut answer).unwrap();
+    let Reply::Bytes(n) = host.call(net, &request, &mut answer).unwrap() else { panic!() };
     let Answer { result, time } = read_head(&answer);
     (result, time, answer[ANSWER_HEAD..n].to_vec())
 }
@@ -87,9 +87,9 @@ impl Host for Piped {
     fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
         let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
-        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(Reply::Bytes(n as usize)) }
     }
     fn input(&self) -> i32 {
         self.0
@@ -108,7 +108,7 @@ fn stdin_is_waited_for() {
         let mut request = [&[0; REQUEST_HEAD][..], data].concat();
         write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
         let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
-        let n = host.call(&mut net, &request, &mut answer).unwrap();
+        let Reply::Bytes(n) = host.call(&mut net, &request, &mut answer).unwrap() else { panic!() };
         let Answer { result, time } = read_head(&answer);
         (result, time, answer[ANSWER_HEAD..n].to_vec())
     };

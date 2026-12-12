@@ -12,7 +12,7 @@
 //! recorded and exits as it did. Neither output nor requests are kept.
 
 use kernook_abi::{Answer, RECV, Request, STDIN, read_head};
-use kernook_vmm::{Exit, Host, Log, Net, Run};
+use kernook_vmm::{Exit, Host, Log, Net, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -64,7 +64,6 @@ fn exit_code(exit: &Exit) -> u32 {
     match exit {
         Exit::Code(c) => *c as u32,
         Exit::KernelPanic => kernook_abi::EXIT_PANIC,
-        Exit::Paused => unreachable!("a run ends at an exit, not a pause"),
     }
 }
 
@@ -132,19 +131,21 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     /// a step marked first where the host begins to wait for a command:
     /// once, though the wait goes on over RECVs that find none yet and
     /// the WAITs between them, until a RECV takes something.
-    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         let Request { op, channel, .. } = read_head(request);
         let stdin = (op, channel) == (RECV, STDIN);
         if stdin && self.host.waits() && !self.marked {
             self.mark()?;
             self.marked = true;
         }
-        let n = self.host.call(net, request, answer)?;
+        let Reply::Bytes(n) = self.host.call(net, request, answer)? else {
+            return Ok(Reply::Pause);
+        };
         if stdin && read_head::<Answer>(answer).result >= 0 {
             self.marked = false;
         }
         self.record(b'R', &[&answer[..n]])?;
-        Ok(n)
+        Ok(Reply::Bytes(n))
     }
 }
 
@@ -220,7 +221,7 @@ impl<'a, H: Host> Replay<'a, H> {
         Replay { host, records, until: None }
     }
 
-    /// Pause the run at its `step`-th step (`Exit::Paused`), the journal
+    /// Pause the run at its `step`-th step (`Ran::Paused`), the journal
     /// read up to and including it: then `rest` is what is left of it.
     pub fn until(self, step: usize) -> Self {
         Replay { until: Some(step), ..self }
@@ -258,7 +259,7 @@ impl<H: Host> Host for Replay<'_, H> {
     /// From the journal, whatever the request: the VM's sockets are never
     /// used (the outside world isn't there). A step's mark comes before
     /// the RECV of its command, the one call a run pauses at.
-    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+    fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
         while self.records.first() == Some(&b'C') {
             self.records = &self.records[1..];
             if let Some(left) = &mut self.until {
@@ -268,14 +269,14 @@ impl<H: Host> Host for Replay<'_, H> {
                     if (op, channel) != (RECV, STDIN) {
                         return Err(diverged("another call at a step"));
                     }
-                    return Err(io::ErrorKind::Interrupted.into()); // pause here
+                    return Ok(Reply::Pause);
                 }
             }
         }
         let bytes = self.next(b'R', "the program asked for input past its end")?;
         let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
         to.copy_from_slice(bytes);
-        Ok(bytes.len())
+        Ok(Reply::Bytes(bytes.len()))
     }
 }
 
@@ -283,6 +284,7 @@ impl<H: Host> Host for Replay<'_, H> {
 mod tests {
     use super::*;
     use kernook_abi::{LOG, STDOUT, WAIT, write_head};
+    use kernook_vmm::Ran;
 
     /// Stands in for a VM's host: what comes in from a list, output kept.
     #[derive(Default)]
@@ -298,10 +300,10 @@ mod tests {
             }
             Ok(())
         }
-        fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
             let input = self.inputs.remove(0);
             answer[..input.len()].copy_from_slice(input);
-            Ok(input.len())
+            Ok(Reply::Bytes(input.len()))
         }
     }
 
@@ -313,7 +315,7 @@ mod tests {
         fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
             self.0.out(channel, bytes)
         }
-        fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
             self.0.mark()?;
             self.0.call(net, request, answer)
         }
@@ -327,13 +329,17 @@ mod tests {
     }
 
     /// A guest that echoes, prefixed, each answer it gets (a RECV of
-    /// stdin's), until an empty one.
-    fn guest(host: &mut dyn Host) -> io::Result<Exit> {
+    /// stdin's), until an empty one, or a pause.
+    fn guest(host: &mut dyn Host) -> io::Result<Ran> {
         let mut buf = [0u8; 16];
         loop {
-            let n = host.call(&mut Net::default(), &request(RECV, STDIN), &mut buf)?;
+            let Reply::Bytes(n) =
+                host.call(&mut Net::default(), &request(RECV, STDIN), &mut buf)?
+            else {
+                return Ok(Ran::Paused);
+            };
             if n == 0 {
-                return Ok(Exit::Code(3));
+                return Ok(Ran::Exited(Exit::Code(3)));
             }
             host.out(STDOUT, b"> ")?;
             host.out(STDOUT, &buf[..n])?;
@@ -357,7 +363,8 @@ mod tests {
         let mut journal = Vec::new();
         let mut rec = Record::new(host, &mut journal, &header()).unwrap();
         let exit = if stepped { guest(&mut Stepped(&mut rec)) } else { guest(&mut rec) };
-        rec.finish(&exit.unwrap()).unwrap();
+        let Ran::Exited(exit) = exit.unwrap() else { panic!("paused") };
+        rec.finish(&exit).unwrap();
         journal
     }
 
@@ -365,12 +372,12 @@ mod tests {
         let (h, records) = parse(journal).unwrap();
         assert_eq!(h, header());
         let mut replay = Replay::new(Fake::default(), records);
-        let exit = guest(&mut replay)?;
+        let Ran::Exited(exit) = guest(&mut replay)? else { panic!("paused") };
         Ok(replay.finish(&exit)?.output)
     }
 
     /// One call of a replay of `records`, with a buffer of `size`.
-    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<usize> {
+    fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<Reply> {
         replay.call(&mut Net::default(), &[], &mut vec![0; size])
     }
 
@@ -396,7 +403,7 @@ mod tests {
     fn a_call_past_the_end_is_caught() {
         let journal = record(false);
         let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
-        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 16).unwrap()), [2, 3, 0]);
+        assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 16).unwrap()), [2, 3, 0].map(Reply::Bytes));
         let err = ask(&mut replay, 16).unwrap_err();
         assert!(err.to_string().ends_with("the program asked for input past its end"), "{err}");
     }
@@ -443,8 +450,7 @@ mod tests {
         assert_eq!(replay(&journal).unwrap(), b"> x\n> yz\n");
         let records = parse(&journal).unwrap().1;
         let mut paused = Replay::new(Fake::default(), records).until(2);
-        let err = guest(&mut paused).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(guest(&mut paused).unwrap(), Ran::Paused);
         assert_eq!(paused.host.output, b"> x\n");
         assert_eq!(paused.rest()[..5], [b'R', 3, 0, 0, 0]);
     }
@@ -457,11 +463,11 @@ mod tests {
         fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
             Ok(())
         }
-        fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<Reply> {
             let Request { op, channel, .. } = read_head(request);
             let result = if (op, channel) == (RECV, STDIN) { self.0.remove(0) } else { 0 };
             write_head(answer, Answer { result, time: 0 });
-            Ok(size_of::<Answer>())
+            Ok(Reply::Bytes(size_of::<Answer>()))
         }
         fn waits(&self) -> bool {
             true

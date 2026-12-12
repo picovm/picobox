@@ -109,7 +109,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             net: &mut host::Net,
             request: &[u8],
             answer: &mut [u8],
-        ) -> std::io::Result<usize> {
+        ) -> std::io::Result<host::Reply> {
             *self.1 += (read_head::<Request>(request).op == WAIT) as usize;
             self.0.call(net, request, answer)
         }

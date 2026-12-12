@@ -178,9 +178,10 @@ otherwise: tests say none); the rest from the VM's `Net`,
 with the host's clock. A journal wrapping the `Host` records each answer, and a
 replay gives the recorded one, the `Net` never serving it; so only the
 journals know of journals, and no `Host` holds sockets. A `Host` can
-pause the VM at a RECV of stdin (`Exit::Paused`); `run` resumes it with
-that RECV, still in the hypercall buffer (nothing writes it in between;
-the VM keeps only that it is paused). A live environment's also says when a RECV of stdin waits
+pause the VM at a RECV of stdin (answering `Reply::Pause`, and `run`
+returns `Ran::Paused`, not an `Exit`); `run` resumes it with that RECV,
+still in the hypercall buffer (nothing writes it in between; the VM
+keeps only that it is paused). A live environment's also says when a RECV of stdin waits
 for a command (`Host::waits`): a step, which its journal marks. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`

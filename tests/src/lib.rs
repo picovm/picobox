@@ -8,7 +8,7 @@ pub mod cases;
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
-use host::{Exit, Host, Mmap, Run, Vm};
+use host::{Exit, Host, Mmap, Ran, Reply, Run, Vm};
 use kernook_abi::{STDERR, STDOUT};
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
@@ -84,11 +84,11 @@ impl Host for Captured {
         to.extend(bytes);
         Ok(())
     }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(next) = self.input.front_mut() else { return Ok(0) };
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<Reply> {
+        let Some(next) = self.input.front_mut() else { return Ok(Reply::Bytes(0)) };
         let Some(chunk) = next else {
             self.input.pop_front();
-            return Err(io::ErrorKind::Interrupted.into());
+            return Ok(Reply::Pause);
         };
         let n = buf.len().min(chunk.len());
         buf[..n].copy_from_slice(&chunk[..n]);
@@ -96,7 +96,7 @@ impl Host for Captured {
         if chunk.is_empty() {
             self.input.pop_front();
         }
-        Ok(n)
+        Ok(Reply::Bytes(n))
     }
     /// No real time: the same run twice reads the same clock.
     fn now(&mut self) -> io::Result<u64> {
@@ -158,7 +158,7 @@ pub fn vm_log(
 pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Captured::default();
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), host::Log::Trace).unwrap();
-    let exit = vm.run(&mut host).unwrap();
+    let exit = exited(vm.run(&mut host).unwrap());
     outcome(host, exit)
 }
 
@@ -170,7 +170,7 @@ pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
     let mut host = Captured::default();
     let mut vm = host::boot(image, &test_run(cmd, &env, "/"), host::Log::On).unwrap();
     let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
-    let exit = vm.run(&mut host).unwrap();
+    let exit = exited(vm.run(&mut host).unwrap());
     let mut count = [0; 8];
     io::Read::read_exact(&mut counter, &mut count).unwrap();
     (outcome(host, exit).0, u64::from_le_bytes(count))
@@ -185,8 +185,14 @@ pub fn run_on<H: Host>(
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
     let mut vm = host::boot(image, run, host::Log::On).unwrap();
-    let exit = vm.run(&mut host).unwrap();
+    let exit = exited(vm.run(&mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
+}
+
+/// How a run that wasn't paused ended.
+pub fn exited(ran: Ran) -> Exit {
+    let Ran::Exited(exit) = ran else { panic!("the run paused") };
+    exit
 }
 
 /// What a run `host` served printed and how it ended, and the kernel's log.
@@ -208,7 +214,7 @@ pub fn replay(image: &[Mmap], journal: &[u8]) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
     let mut vm = host::start(image, &header, host::Log::On).unwrap();
-    let exit = vm.run(&mut replay).unwrap();
+    let exit = exited(vm.run(&mut replay).unwrap());
     outcome(replay.finish(&exit).unwrap(), exit)
 }
 
