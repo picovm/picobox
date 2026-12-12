@@ -94,11 +94,12 @@ fn call(op: u32, sock: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
     }
     unsafe { phys(NET).cast::<u64>().write_volatile(len as u64) };
     let result = i64::from_le_bytes(buf[..8].try_into().unwrap());
+    crate::time::sync(u64::from_le_bytes(buf[8..16].try_into().unwrap()));
     let result = match result {
         ..0 => Err(-result as u32),
         n => Ok(n as usize),
     };
-    (result, &buf[8..])
+    (result, &buf[16..])
 }
 
 pub fn socket(domain: u64, ty: u64) -> Result<u64> {
@@ -296,7 +297,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
         let n = stream.read(out).ok_or(would_block(nonblock))?;
         return Ok((n as u64, s.peer.clone().unwrap_or_default()));
     }
-    let max = out.len().min(IO_BUF_SIZE - 8 - 4 - NET_ADDR_SIZE) as u32;
+    let max = out.len().min(IO_BUF_SIZE - 16 - 4 - NET_ADDR_SIZE) as u32;
     match call(NET_RECV, s.host.ok_or(ENOTCONN)?, &[&max.to_le_bytes()]) {
         (Err(EAGAIN), _) => {
             s.awaited |= POLLIN;

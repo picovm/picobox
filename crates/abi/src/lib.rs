@@ -27,7 +27,9 @@
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
 //! A network request is an op (u32, `NET_*`), a socket (u32), and the op's
-//! data; the answer is a result (i64: >= 0, or -errno) and the op's data:
+//! data; the answer is a result (i64: >= 0, or -errno), the host's time
+//! (u64 ns since 1970: the guest's wall clock catches up to it), and the
+//! op's data:
 //!
 //! ```text
 //! NET_SOCKET    socket: the type (SOCK_STREAM or SOCK_DGRAM), data: the
@@ -47,9 +49,10 @@
 //!
 //! Sockets are the VMM's host sockets; only connecting waits.
 //!
-//! Boot information, little-endian: the image's length (u64), argc (u32),
-//! envc (u32), flags (u32, `BOOT_*`), then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory.
+//! Boot information, little-endian: the image's length (u64), the wall
+//! clock at boot (u64 ns since 1970), argc (u32), envc (u32), flags (u32,
+//! `BOOT_*`), then argc + envc + 1 NUL-terminated strings: the command, its
+//! environment, and its working directory.
 
 #![no_std]
 

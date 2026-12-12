@@ -116,7 +116,10 @@ impl Net {
 
     /// Serve `request`, putting the answer in `answer`; returns its length.
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
-        let (result, out) = answer.split_at_mut(8);
+        let (result, answer) = answer.split_at_mut(8);
+        let (time, out) = answer.split_at_mut(8);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        time.copy_from_slice(&(now.unwrap().as_nanos() as u64).to_le_bytes());
         let (value, extra) = match (u32_at(request, 0), u32_at(request, 4)) {
             (Some(NET_SOCKET), Some(ty)) => (self.socket(ty, u32_at(request, 8)), 0),
             (Some(NET_WAIT), _) => self.wait(&request[8..], out),
@@ -136,7 +139,7 @@ impl Net {
             _ => (EINVAL, 0),
         };
         result.copy_from_slice(&value.to_le_bytes());
-        8 + extra
+        16 + extra
     }
 
     /// A new socket: SOCK_STREAM or SOCK_DGRAM, AF_INET or AF_INET6.
@@ -308,7 +311,7 @@ mod tests {
         let events = libc::POLLIN as u32;
         let wait = [NET_WAIT, 0, u32::MAX, u32::MAX, sock, events];
         let (_, answer) = call(&mut net, &wait);
-        let revents = u32::from_le_bytes(answer[8..12].try_into().unwrap());
+        let revents = u32::from_le_bytes(answer[16..20].try_into().unwrap());
         assert_eq!(revents as i16, libc::POLLERR | libc::POLLHUP);
     }
 }

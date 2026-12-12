@@ -53,15 +53,16 @@ what programs mean to be random repeats.
 ./wl.sh run python:3-slim python3 -c 'import random; print(random.random())'
 ./wl.sh run python:3-slim python3 -c 'import uuid; print(uuid.uuid4())'
 ./wl.sh run python:3-slim bash -c 'for i in 1 2 3; do echo $i & done; wait'   # the same order
-./wl.sh run busybox:musl date                     # Thu Jan  1 00:00:00 UTC 2026: time is virtual
+./wl.sh run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: when the image was made
 ./wl.sh run python:3-slim python3 -c 'import time; time.sleep(3600); print("an hour later, at once")'
 ```
 
 ### Record and replay
 
-`--record` keeps a journal of the run: its inputs and outputs. `wl replay`
-runs it again from the journal alone and stops at the first output that
-differs.
+`--record` keeps a journal of the run: its inputs (stdin, network answers)
+and a hash of what it sent out, a few hundred bytes for a run that takes
+nothing in. `wl replay` runs it again from the journal alone and checks
+that it sends out the same.
 
 ```sh
 ./wl.sh run -i --record j.wl python:3-slim python3 <<< 'print(6 * 7)'   # 42
@@ -124,7 +125,7 @@ id=$(./wl.sh run -d -w /testbed $img)
 | `wl exec [-w dir] [-e K=V]... <id> <cmd>...` | Run a command in an environment: its output (stderr merged), then its exit code. |
 | `wl fork <id>` | Copy an environment, copy-on-write, and print the copy's id. |
 | `wl stop <id>`, `wl rm -f <id>` | End an environment. |
-| `wl replay <file>` | Rerun a recorded run from its journal, offline, checking every output. |
+| `wl replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `wl pull <image>` | Fetch an image (or refresh a tag) and print its digest. |
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,

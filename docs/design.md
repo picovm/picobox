@@ -28,7 +28,7 @@ VM exit:
 | `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
 | `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
 | `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
-| `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there |
+| `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there, with the host's time |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
@@ -247,14 +247,31 @@ Numbers, errno values, and structs come from `linux-raw-sys`.
 
 ## Time and randomness (`time.rs`, `sys.rs`)
 
-Time is virtual: one counter starts at 2026-01-01 and advances 1 µs per
-read (`clock_gettime`, `gettimeofday`, `time`, emulated `rdtsc`, a new
-file's mtime), so loops waiting for time to pass still end and every run
-sees the same times. Sleeping (`nanosleep`, `clock_nanosleep`) is a wait
-with a timeout: other threads run meanwhile, and when none can, the
-counter jumps ahead, so it takes no real time. There is no vDSO, so libc asks the kernel. The wall
-clock is the counter; every other clock counts from boot. `getrandom` and
-`AT_RANDOM` give the same bytes every run.
+Time inside the VM is virtual, so runs repeat; real time enters only
+through the network, the one place it matters.
+
+Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
+counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
+`time`, emulated `rdtsc`, a new file's mtime), so loops waiting for time
+to pass still end. Sleeping (`nanosleep`, `clock_nanosleep`) and every
+wait with a timeout let other threads run, and when none can, the
+counter jumps to the earliest deadline: waits take no real time.
+
+The wall clock (`CLOCK_REALTIME`) is that counter plus an offset. It
+starts at the image's creation (its config's `created`, but not before
+2026-01-01; the boot block carries it), so no file in the image is from
+the future and a run with no network repeats exactly. Every network
+answer carries the host's time, and the offset moves forward (never
+back) to it. What comes from outside has real dates (TLS certificates'
+validity, signed package lists, tokens, servers checking our clock), and
+by the time any of it is checked, the first DNS answer has set the clock.
+Those answers are journaled, so a replay sees the same times. Only the
+wall clock steps; the boot clocks don't, so timeouts and durations in
+progress are untouched (as when NTP sets a Linux clock at boot).
+
+CPU time is not counted: a loop that never reads the clock or makes a
+syscall takes no time. There is no vDSO, so libc asks the kernel.
+`getrandom` and `AT_RANDOM` give the same bytes every run.
 
 ## Running (`crates/wl/src/main.rs`)
 
@@ -327,20 +344,25 @@ fork of the VM, and a replay never opens them (the journal answers).
 
 ## Journals (`crates/wl/src/journal.rs`)
 
-`wl run --record FILE` writes a run's transcript: a JSON header line with
-what ran (the image's manifest digest, the command, environment, and
-directory as resolved from its config, and whether it had stdin), then a record per read of stdin (`I`), per write of output
-(`O`), and per network request (`N`: the request, then its answer), each
-a tag and then a u32 length and bytes, and at the end `E` and the exit
-(u16; 256 for a kernel panic). It wraps the `Host`, so it sees exactly
-what crosses the boundary, but for kernel messages (`LOG`), which it
-neither keeps nor checks. `wl replay FILE` boots the same image and
-command, answers reads and network requests from the journal (so it runs
-offline), and checks every write and request against the journal and the
-exit against `E`: the guest is deterministic, so
-any difference (another kernel, a changed image, a bug) stops the replay
-at the first output that differs. Outputs are not needed to replay, but
-storing them makes the check exact and the journal readable on its own.
+A journal holds what a run took in, no more: `wl run --record FILE`
+writes a JSON header line with what ran (the image's manifest digest, the
+command, environment, and directory as resolved from its config, whether
+it had stdin, and the wall clock at boot), then a record per read of
+stdin (`I`) and per network answer (`N`), each a tag, a u32 length, and
+the bytes, and at the end `E`, the exit (u16; 256 for a kernel panic),
+and a hash (u64, FNV-1a) of all the run sent out: its output and network
+requests, each tagged with its length. It wraps the `Host`, so it sees
+exactly what crosses the boundary, but for kernel messages (`LOG`),
+which it neither keeps nor hashes. Output is not kept: the guest is
+deterministic, so the replay makes it again. A run with no input records
+only its header and end, some 400 bytes however much it prints.
+
+`wl replay FILE` boots the same image and command at the same time,
+answers reads and network requests from the journal in order (so it runs
+offline), and checks the exit and the hash: any difference (another
+kernel, a changed image, a bug) fails the replay. A different kind of
+request (a read where the journal has a network answer) fails it at once;
+other differences, at the end.
 
 ## Live environments (`crates/wl/src/env.rs`)
 

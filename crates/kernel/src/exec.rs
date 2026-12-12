@@ -156,8 +156,9 @@ struct Loaded {
     end: u64,
 }
 
-/// Copy each PT_LOAD segment to its address, zero the rest of it (.bss),
-/// and give it its permissions. A position-independent file goes at
+/// Map each PT_LOAD segment from the file at its address (its pages load
+/// on first touch), with zeros for the rest of it (.bss), and its
+/// permissions. A position-independent file goes at
 /// `dyn_base(span)`.
 fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let elf = bytes(node);

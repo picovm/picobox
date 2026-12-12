@@ -134,19 +134,22 @@ pub struct Vm<'a> {
 impl<'a> Vm<'a> {
     /// A fresh VM about to start the kernel, which will run `cmd` (argv)
     /// with environment `env` in directory `cwd` (created if missing), on
-    /// the file system `image` (worldline-image format). `flags` are
-    /// `BOOT_*`: whether the program has stdin.
+    /// the file system `image` (worldline-image format), with the wall clock
+    /// at `time` (ns since 1970). `flags` are `BOOT_*`: whether the program
+    /// has stdin.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],
         env: &[&str],
         cwd: &str,
+        time: u64,
         flags: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let mut ram = Mmap::anon(RAM_SIZE as usize)?;
         let mem = ram.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
         let mut boot = (image.len() as u64).to_le_bytes().to_vec();
+        boot.extend(time.to_le_bytes());
         boot.extend((cmd.len() as u32).to_le_bytes());
         boot.extend((env.len() as u32).to_le_bytes());
         boot.extend(flags.to_le_bytes());

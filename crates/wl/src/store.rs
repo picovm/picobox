@@ -58,7 +58,14 @@ pub struct Config {
     cmd: Vec<String>,
     pub env: Vec<String>,
     pub cwd: String,
+    /// When the image was made (ns since 1970), but no earlier than
+    /// `EARLIEST` (reproducible builds say 1970): the wall clock at boot, so
+    /// that no file in the image is from the future.
+    pub created: u64,
 }
+
+/// 2026-01-01, in ns since 1970.
+pub const EARLIEST: u64 = 1_767_225_600_000_000_000;
 
 impl Config {
     /// The command to run, as `docker run [--entrypoint E] IMAGE [ARGS]`
@@ -91,7 +98,8 @@ pub fn config(data: &Path, reference: &str) -> Result<Config, Box<dyn Error>> {
     let digest = manifest["config"]["digest"]
         .as_str()
         .ok_or("manifest without a config")?;
-    let config = &blob(digest.trim_start_matches("sha256:"))?["config"];
+    let blob = blob(digest.trim_start_matches("sha256:"))?;
+    let config = &blob["config"];
     let strings = |v: &Value| -> Vec<String> {
         v.as_array()
             .into_iter()
@@ -114,7 +122,29 @@ pub fn config(data: &Path, reference: &str) -> Result<Config, Box<dyn Error>> {
         cmd: strings(&config["Cmd"]),
         env,
         cwd: cwd.into(),
+        created: (blob["created"].as_str().and_then(unix_ns)).map_or(EARLIEST, |t| t.max(EARLIEST)),
     })
+}
+
+/// An RFC 3339 time in UTC (`2026-08-15T06:00:59.266462882Z`, as image
+/// configs have), in ns since 1970.
+fn unix_ns(time: &str) -> Option<u64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let num = |s: &str| s.parse::<i64>().ok();
+    let mut d = date.split('-').map(num);
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let (hms, frac) = clock.split_once('.').unwrap_or((clock, ""));
+    let mut t = hms.split(':').map(num);
+    let (h, min, s) = (t.next()??, t.next()??, t.next()??);
+    // Days since 1970 of a civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let secs = days * 86_400 + h * 3600 + min * 60 + s;
+    let ns = format!("{frac:0<9}").get(..9)?.parse::<u64>().ok()?;
+    Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
 }
 
 /// Our image of `reference`: pulled and flattened on first use.
@@ -137,4 +167,22 @@ pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
         fs::rename(&tmp, &path)?;
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339() {
+        assert_eq!(unix_ns("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_ns("2026-01-01T00:00:00Z"), Some(EARLIEST));
+        let t = unix_ns("2026-08-15T06:00:59.266462882Z").unwrap();
+        assert_eq!(t, 1_786_773_659_266_462_882);
+        assert_eq!(
+            unix_ns("2024-02-29T12:00:00.5Z"),
+            Some(1_709_208_000_500_000_000)
+        );
+        assert_eq!(unix_ns("2026-08-15T06:00:59+02:00"), None);
+    }
 }

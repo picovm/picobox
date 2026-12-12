@@ -78,7 +78,8 @@ macro_rules! log {
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
     arch::init();
-    let flags = unsafe { BOOT.add(16).cast::<u32>().read() };
+    let flags = unsafe { BOOT.add(24).cast::<u32>().read() };
+    time::init(unsafe { BOOT.add(8).cast::<u64>().read() });
     frame::init();
     mm::init();
     fs::init();
@@ -86,10 +87,10 @@ extern "C" fn kmain() -> ! {
     proc::init();
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
-    let argc = unsafe { BOOT.add(8).cast::<u32>().read() } as usize;
-    let envc = unsafe { BOOT.add(12).cast::<u32>().read() } as usize;
+    let argc = unsafe { BOOT.add(16).cast::<u32>().read() } as usize;
+    let envc = unsafe { BOOT.add(20).cast::<u32>().read() } as usize;
     assert!(argc >= 1, "no boot command");
-    let mut next = BOOT.wrapping_add(20);
+    let mut next = BOOT.wrapping_add(28);
     let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
         .map(|_| {
             let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();

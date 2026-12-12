@@ -12,6 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use wl::store::EARLIEST;
 use worldline_vmm::{BOOT_STDIN, Exit, Host, Mmap, Net, Vm};
 
 /// containers.json: for each image, its pinned reference and the cases.
@@ -102,7 +103,7 @@ pub fn vm_log(
 ) -> (Outcome, String) {
     let run = || {
         let flags = if stdin.is_some() { BOOT_STDIN } else { 0 };
-        let mut vm = Vm::new(image, cmd, env, cwd, flags).unwrap();
+        let mut vm = Vm::new(image, cmd, env, cwd, EARLIEST, flags).unwrap();
         let mut host = Captured {
             stdin: stdin.unwrap_or_default(),
             ..Captured::default()
