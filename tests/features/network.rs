@@ -345,13 +345,33 @@ print(got, time.monotonic() - start < 1)",
 /// it takes only its peer's datagrams, and a port with nothing there is
 /// ECONNREFUSED at its next receive (glibc's resolver moves on to its next
 /// server at once so). Unconnected on the host, it took the other
+/// A UDP port on `host` that refuses, found by a probe from the host: a
+/// privileged one, so no test running at once (none is root) can take it
+/// between the probe and its use.
+fn closed_udp_port(host: std::net::Ipv4Addr) -> u16 {
+    let probe = std::net::UdpSocket::bind((host, 0)).unwrap();
+    probe.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let refused = |port: u16| {
+        probe.connect((host, port)).unwrap();
+        // A refusal can be rate-limited away: three tries a port.
+        (0..3).any(|_| {
+            probe.send(b"?").unwrap();
+            let got = probe.recv(&mut [0; 1]);
+            got.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+        })
+    };
+    (1..1024).find(|&port| refused(port)).expect("a closed privileged UDP port")
+}
+
 /// sender's datagram first, and waited out its timeout for the refusal.
 #[test]
 fn a_connected_udp_socket_takes_its_peer_alone() {
     let host = host_address();
     let peer = std::net::UdpSocket::bind((host, 0)).unwrap();
     let other = std::net::UdpSocket::bind((host, 0)).unwrap();
-    let closed = std::net::UdpSocket::bind((host, 0)).unwrap().local_addr().unwrap().port();
+    let closed = closed_udp_port(host);
+    // `y` again every 200 ms, as a resolver would: Linux rate-limits its
+    // port-unreachable ICMPs, and another test's can take this one's turn.
     let script = format!(
         "import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -360,9 +380,17 @@ s.connect(('{host}', {}))
 s.send(b'x')
 print(s.recv(10))
 s.connect(('{host}', {closed}))
-s.send(b'y')
-try: print(s.recv(10))
-except OSError as e: print(type(e).__name__)",
+s.settimeout(0.2)
+for _ in range(25):
+    s.send(b'y')
+    try:
+        print(s.recv(10))
+        break
+    except socket.timeout:
+        continue
+    except OSError as e:
+        print(type(e).__name__)
+        break",
         peer.local_addr().unwrap().port()
     );
     let answering = thread::spawn(move || {
