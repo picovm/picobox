@@ -37,9 +37,11 @@ first; `images.md`).
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
 (`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
+(`cli::env::start`, of the run `cli::env::plan` makes, as `nook run`'s)
 forks a process that boots the VM, listens on its control socket,
 `run/<id>.sock` in the data directory (below, "The control socket"),
-and serves the environment (`cli::env::serve`); `nook` prints the id once the VM is up. The child lets go of the terminal at
+and serves the environment (`cli::env::serve`); `nook` prints the id
+once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes,
 and before booting closes every other fd it inherited (those without
 close-on-exec: a caller's flock'd lock stayed held as long as the
@@ -69,13 +71,15 @@ which the script gives the command with `head -c` (none: stdin empty,
 and no `head` run); after its output
 the script prints a random per-environment nonce (split in two in the
 script, so its argv, which `ps` prints, never holds it whole) and the exit code,
-which the host strips. The client side is `cli::env`'s: a `Client`
-(`Client::open`, which finds `<id>.sock` or `<id>.snap` by id) copies
-(`branch`, an `Env`; `snapshot`, a `Client` of `<id>.snap`, below),
-checkpoints, and stops either, and an `Env` (`Env::open`, `<id>.sock` alone; its `client`)
-runs commands (`exec`): a request on the control socket each. `nook exec`,
-`nook branch`, and the others are they, from the command line; a
-snapshot is no `Env` (`Client::snapshot` returns a `Client`), so `nook exec` of its id says no such environment. `exec` sends a
+which the host strips. The client side is `cli::env`'s: an `Env`
+(`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
+`Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
+request on the control socket each, and a `Snapshot` (`Snapshot::open`,
+`<id>.snap`) branches and stops. `nook exec`, `nook branch`, and the
+others are they, from the command line (`nook branch <id>` and `nook
+stop <id>` take either kind's id); a snapshot is no `Env`, so `nook
+exec` of its id says no such environment, and `nook checkpoint` of it
+that it has none. `exec` sends a
 command and its stdin (below, "The control socket"; the length tells a
 request whole from one its client was killed while writing, which the
 server drops, not taking the next client's bytes as its rest; a client
@@ -151,7 +155,7 @@ only the guest makes requests.
 Every client reaches a live environment's server over its control
 socket (crosvm's term), `run/<id>.sock` in the data directory, a Unix
 stream socket the serving process binds; a snapshot's is `<id>.snap`.
-The clients are `cli::env`'s (`Client`, `Env`: `nook exec`, `nook
+The clients are `cli::env`'s (`Env`, `Snapshot`: `nook exec`, `nook
 branch`, and the others; the benchmarks'), and Harbor's `nook.py`, whose `_exec`
 mirrors `Env::exec`. A connection carries one request: the client
 writes it and shuts its write half (the server reads to the end), then
@@ -187,7 +191,7 @@ the environment. An exec reply that
 ends before its `x` is a server gone mid-command (`nook exec`: "the
 command ended unfinished").
 
-## Branch (`Client::branch`, `nook branch`)
+## Branch (`Env::branch`, `nook branch`)
 
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
@@ -251,7 +255,7 @@ the original as in the copy; reading costs nothing extra. So a copy
 costs what it writes, and an original that only serves as a template,
 never run again, costs nothing.
 
-## Snapshot (`Client::snapshot`, `nook snapshot`)
+## Snapshot (`Env::snapshot`, `nook snapshot`)
 
 `snapshot` keeps an environment's state, between commands, to come back
 to: what assistants (taking back a step), RL, and tree search want. It
@@ -266,14 +270,14 @@ serves `<id>.snap` beside the environment's control socket (`keep`), not a
 requests, a branch in a child it forks, so the snapshot stays for the
 next:
 
-- **branch** (`Client::branch`, `nook branch <snapshot>`): a new environment in
+- **branch** (`Snapshot::branch`, `nook branch <snapshot>`): a new environment in
   its state, as `nook branch` of the environment would have made then.
   Taking a step back is this and a stop: the environment the step broke
   (or that runs a command that never ends) is stopped (a busy one killed
   after `stop`'s second),
   and a branch of the snapshot before the step goes on in its place,
   with a new id. Not a restore in place, keeping the id.
-- **stop** (`Client::stop`, `nook stop <snapshot>`; never busy, so never
+- **stop** (`Snapshot::stop`, `nook stop <snapshot>`; never busy, so never
   killed): it ends, its memory freed.
 
 A copy made from a snapshot is the environment of a branch in all else:
@@ -314,7 +318,7 @@ cold, 6 ms warm). So the fork is not it, and Harbor's first snapshot
 once the server waits for its first command, which moves the cost into
 the start, where it belongs, but doesn't remove it.
 
-## Checkpoint (`Client::checkpoint`, `nook checkpoint`, `nook branch <file>`)
+## Checkpoint (`Env::checkpoint`, `nook checkpoint`; `cli::env::restore`, `nook branch <file>`)
 
 A checkpoint is a snapshot as a byte stream, to move an environment to
 another machine or keep it past the host's life:

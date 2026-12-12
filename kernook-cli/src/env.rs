@@ -29,13 +29,15 @@
 //! the client and exits.
 
 use crate::checkpoint;
-use crate::journal::Record;
+use crate::journal::{self, Header, Record, Replay};
 use crate::respond::{AfterBranch, Live, Net, Source};
-use kernook_abi::Stream;
+use crate::store;
+use crate::{Layer, State};
+use kernook_abi::{HUGE_PAGE_SIZE, Stream};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -167,8 +169,7 @@ impl ExecReply {
     }
 }
 
-/// A stop's two answers (`Client::stop`), an environment's or a
-/// snapshot's.
+/// A stop's two answers (`stop`), an environment's or a snapshot's.
 #[derive(Clone, Copy, PartialEq)]
 enum StopReply {
     /// The server has taken the stop.
@@ -570,7 +571,7 @@ pub fn private_file(path: impl AsRef<Path>) -> io::Result<File> {
 /// environment's. A UDP socket bound at
 /// its port 65535 holds it (a guest's listeners are TCP), freed when the
 /// environment's process ends.
-pub fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
+fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
     let [a, b, c, _] = address.octets();
     if a != 127 || (b, c) == (0, 0) {
         let why = format!("--addr {address}: not in 127/8 outside 127.0.0.0/24");
@@ -581,29 +582,332 @@ pub fn hold_address(address: Ipv4Addr) -> io::Result<UdpSocket> {
 }
 
 /// Random hex, for ids and nonces.
-pub fn random_hex(bytes: usize) -> io::Result<String> {
+fn random_hex(bytes: usize) -> io::Result<String> {
     let mut buf = vec![0; bytes];
     File::open("/dev/urandom")?.read_exact(&mut buf)?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A client of a live environment's server or a snapshot's, what `nook
-/// branch`, `nook checkpoint`, and `nook stop` take: a request on its
-/// control socket, `<id>.sock` or `<id>.snap`.
-pub struct Client {
+/// How an environment is started (`nook run -d`'s flags but `-d`): its
+/// run's (`header`) and its server's (`start`).
+#[derive(Default)]
+pub struct Options<'a> {
+    /// `--record`: its journal.
+    pub record: Option<&'a str>,
+    pub entrypoint: Option<&'a str>,
+    /// `--addr`: where the guest's servers are on the host (none: its own
+    /// only).
+    pub addr: Option<Ipv4Addr>,
+    /// `--name`: its id (none: a random one).
+    pub name: Option<&'a str>,
+    pub workdir: Option<&'a str>,
+    /// `-m`: RAM's size, in bytes.
+    pub memory: Option<u64>,
+    /// `--seed`: the random stream's seed (`time.md`), 0 by default.
+    pub seed: u32,
+    /// `--log`: the kernel's log, in `run/<id>.log` (a run's: on stderr).
+    pub log: bool,
+}
+
+/// A run planned: its image's layers, and its header.
+pub type Planned = (Vec<Layer>, Header);
+
+/// As `docker run`: the image's layers and a run of it, whose config
+/// decides the command (with `args` and `--entrypoint` overriding it), the
+/// environment, and the directory. None if there is no command.
+pub fn plan(
+    data: &Path,
+    image: &str,
+    args: &[&str],
+    opts: &Options,
+) -> Result<Option<Planned>, Box<dyn Error>> {
+    let (hex, image) = store::image(data, image)?;
+    let config = store::config(data, &hex)?;
+    let cmd = config.argv(args, opts.entrypoint);
+    if cmd.is_empty() {
+        return Ok(None);
+    }
+    let mut run = config.run(cmd);
+    if let Some(dir) = opts.workdir {
+        run.cwd = dir.into();
+    }
+    if let Some(memory) = opts.memory {
+        // Whole 2 MiB pages, so the image's files after it start on 2 MiB
+        // boundaries of guest memory (`Mmap::memory`).
+        run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
+    }
+    run.seed = opts.seed;
+    // A journal is never written over, so what points at one (a branch,
+    // a checkpoint anywhere) finds its prefix as it was. A FIFO holds
+    // nothing to point at.
+    if let Some(file) = opts.record
+        && Path::new(file).is_file()
+    {
+        return Err(format!("{file} exists: a journal is recorded to a new name").into());
+    }
+    Ok(Some((image, Header { image: hex, run })))
+}
+
+/// `nook run -d`: a new environment of the run `header` (`plan`'s), its
+/// command under the command server (`command`), served by a process of
+/// its own until it is stopped. As `replay_at` and `restore`, it forks:
+/// the caller must have one thread.
+pub fn start(
+    data: &Path,
+    image: &[Layer],
+    mut header: Header,
+    opts: &Options,
+) -> Result<Env, Box<dyn Error>> {
+    // The command server's marker, random per environment.
+    header.run.cmd = command(&random_hex(8)?, &header.run.cmd);
+    detach(data, image, &header, opts, Start::Boot)
+}
+
+/// `nook branch <journal> --at <n>`: the recorded environment as it was
+/// after its n-th response (a position: `journal::responses`), whatever the
+/// guest was doing, live: a new environment's VM starts from the nearest
+/// checkpoint of the journal at or before there (a file beside it named
+/// `<journal>.<anything>.checkpoint` pointing at this journal), or
+/// boots, replays the journal on to there, then serves as `start`'s do,
+/// journaling to `<journal>.<id>`, a branch of the recording there (a
+/// fork, as `start`'s).
+pub fn replay_at(data: &Path, file: &str, n: usize) -> Result<Env, Box<dyn Error>> {
+    let journal = journal::read(file.as_ref())?;
+    let (header, _) = journal::parse(&journal)?;
+    let image = store::layers(data, &header.image)?;
+    let mut nearest = None;
+    let dir = Path::new(file).parent().unwrap();
+    let name = format!("{}.", Path::new(file).file_name().unwrap().to_string_lossy());
+    for entry in fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })? {
+        let path = entry?.path();
+        let found = path.file_name().unwrap().to_string_lossy();
+        if !(found.starts_with(&name) && found.ends_with(".checkpoint")) {
+            continue;
+        }
+        let mut input = BufReader::new(File::open(&path)?);
+        // One of another journal (a branch's, named so) is passed over.
+        let Ok((_, parent)) = checkpoint::header(&mut input) else { continue };
+        if parent.name != full(file)? {
+            continue;
+        }
+        let Some(prefix) = journal.get(..parent.end as usize) else { continue };
+        let Ok((_, responses)) = journal::parse(prefix) else { continue };
+        let at = journal::responses(responses);
+        if at <= n && nearest.as_ref().is_none_or(|(_, near)| at > *near) {
+            nearest = Some((input, at));
+        }
+    }
+    let state = match nearest {
+        Some((mut input, at)) => {
+            Some((Box::new(checkpoint::read(&mut input, &header, &image)?), at))
+        }
+        None => None,
+    };
+    let start = Start::Replay { file, journal: &journal, n, state };
+    detach(data, &image, &header, &Options::default(), start)
+}
+
+/// `path` in full: an environment's journal is named so, as a checkpoint
+/// of it, written anywhere, points at it by that name.
+fn full(path: &str) -> io::Result<String> {
+    Ok(std::path::absolute(path)?.to_string_lossy().into_owned())
+}
+
+/// `nook branch <file>`: a new environment from the checkpoint `file`, in
+/// the image it names (which must be in the store: it names only the
+/// digest), recorded on from the checkpoint's journal, a branch of it
+/// there in `<journal>.<id>`; a fork, as `start`'s.
+pub fn restore(data: &Path, file: &str) -> Result<Env, Box<dyn Error>> {
+    let mut input = BufReader::new(File::open(file).map_err(|e| format!("{file}: {e}"))?);
+    let (header, parent) = checkpoint::header(&mut input)?;
+    let image = store::layers(data, &header.image)
+        .map_err(|e| format!("image sha256:{} (nook pull it): {e}", header.image))?;
+    let state = Box::new(checkpoint::read(&mut input, &header, &image)?);
+    let journal = parent.journal(Path::new("/"), &mut Vec::new())?; // named in full
+    let n = journal::responses(journal::parse(&journal)?.1);
+    let start = Start::Replay { file: &parent.name, journal: &journal, n, state: Some((state, n)) };
+    detach(data, &image, &header, &Options::default(), start)
+}
+
+/// How `detach`'s VM begins: booted (`start`); or a journal (its file and
+/// bytes, as `journal::read` gives them) replayed to its `n`-th response,
+/// from a boot or from a checkpoint's `state` at its position, and
+/// recorded on in `<file>.<id>`, a branch of it there
+/// (`replay_at`, and `restore` with nothing to replay).
+enum Start<'a> {
+    Boot,
+    Replay { file: &'a str, journal: &'a [u8], n: usize, state: Option<(Box<State>, usize)> },
+}
+
+/// A child process boots the VM (or replays to `start`'s point) and serves
+/// the environment (`serve`); the environment once it is up. The child
+/// lets go of our stdout and stderr at once: a harness reads them until
+/// they close.
+fn detach(
+    data: &Path,
+    image: &[Layer],
+    header: &Header,
+    opts: &Options,
+    start: Start,
+) -> Result<Env, Box<dyn Error>> {
+    let nonce = nonce(&header.run.cmd).ok_or("not a live environment's journal")?;
+    let id = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    let dir = data.join("run");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{id}.sock"));
+    if path.exists() {
+        return Err(format!("{id} exists (nook rm -f {id})").into());
+    }
+    let record = match start {
+        Start::Replay { file, .. } => Some(full(&format!("{file}.{id}"))?),
+        Start::Boot => opts.record.map(full).transpose()?,
+    };
+    // Held here, so a taken address fails before the fork; the child keeps it.
+    let address = opts.addr.map(hold_address).transpose()?;
+    let (mut from_child, mut to_parent) = UnixStream::pair()?;
+    // SAFETY: one thread runs here (any scoped ones joined), so the child
+    // has every lock and allocator state as it was.
+    match unsafe { libc::fork() } {
+        -1 => return Err(io::Error::last_os_error().into()),
+        0 => {
+            drop(from_child);
+            // Bound here, so the socket names this process as its peer:
+            // `nook stop` kills it by that pid if it is too busy to answer.
+            let started = || -> Result<_, Box<dyn Error>> {
+                close_inherited()?;
+                let listener = UnixListener::bind(&path)?;
+                let boot = || crate::boot(image, &header.run, opts.log);
+                let out = journal(record.as_deref())?;
+                let (file, bytes, n, state) = match start {
+                    Start::Boot => return Ok((listener, boot()?, out, None)),
+                    Start::Replay { file, journal: bytes, n, state } => (file, bytes, n, state),
+                };
+                let (mut vm, at) = match state {
+                    Some((state, at)) => (state.resume()?, at),
+                    None => (boot()?, 0),
+                };
+                let mut replay = Replay::new(Quiet, bytes)?.from(at)?.until(n);
+                if n > at {
+                    match crate::run(&mut vm, &mut replay) {
+                        Ok(Ran::Stopped) => {}
+                        Ok(_) => return Err(format!("the journal has no response {n}").into()),
+                        Err(e) => return Err(format!("replaying to response {n}: {e}").into()),
+                    }
+                }
+                Ok((listener, vm, out, Some((replay, file, n))))
+            };
+            let (listener, vm, journal, replay) = match started() {
+                Ok(started) => started,
+                Err(e) => {
+                    let _ = write!(to_parent, "{e}");
+                    // A journal begun for a start that failed (a replay's).
+                    let _ = record.as_deref().map(fs::remove_file);
+                    process::exit(1);
+                }
+            };
+            // Whatever fails from here ends the child too, never returning
+            // into its caller's code.
+            let served = || -> Result<(), Box<dyn Error>> {
+                // SAFETY: no memory involved; the child's own session.
+                unsafe { libc::setsid() };
+                let null = File::options().read(true).write(true).open("/dev/null")?;
+                for fd in 0..3 {
+                    // SAFETY: stdio's fds, which std's handles go on using: now
+                    // /dev/null, a file as good as the terminal they replace.
+                    unsafe { libc::dup2(null.as_raw_fd(), fd) };
+                }
+                let log =
+                    if opts.log { Some(File::create(path.with_extension("log"))?) } else { None };
+                let mut env = Live::new(Server::new(listener, path, &nonce, log));
+                (env.source.address, env.net.listen_at) = (address, opts.addr);
+                to_parent.write_all(b"up")?;
+                drop(to_parent);
+                // A replay's recording goes on from what its VM was given.
+                let host = match replay {
+                    Some((replay, file, n)) => {
+                        env.source.at = n as u64; // its responses so far, replayed
+                        replay.record(env, journal, file)?
+                    }
+                    None => Record::new(env, journal, header)?,
+                };
+                serve(vm, host, record)
+            };
+            process::exit(if served().is_err() { 1 } else { 0 })
+        }
+        _ => {}
+    }
+    drop(to_parent);
+    let mut status = String::new();
+    from_child.read_to_string(&mut status)?;
+    match status.as_str() {
+        "up" => Ok(Env { socket: path }),
+        why => {
+            let _ = fs::remove_file(&path);
+            Err(format!("the environment didn't start: {why}").into())
+        }
+    }
+}
+
+/// The fds our caller left open (a launcher's flock'd build lock was one),
+/// which an environment would otherwise hold for as long as it lives, as
+/// Firecracker's jailer closes them. Inherited fds are the ones without
+/// close-on-exec: every fd we open has it (std's, and KVM's own).
+fn close_inherited() -> io::Result<()> {
+    let fds: Vec<i32> = fs::read_dir("/proc/self/fd")?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    for fd in fds.into_iter().filter(|&fd| fd > 2) {
+        // SAFETY: a query on an fd number, open or not.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == 0 {
+            // SAFETY: inherited (no close-on-exec, which all of ours have),
+            // so nothing of ours owns it.
+            unsafe { libc::close(fd) };
+        }
+    }
+    Ok(())
+}
+
+/// A replay's host to its point (`replay_at`): output dropped, no stdin.
+struct Quiet;
+
+impl Source for Quiet {
+    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where a run's journal goes: `--record`'s file, or nowhere (a run is
+/// recorded either way, so both run the same code).
+pub fn journal(record: Option<&str>) -> io::Result<Box<dyn Write>> {
+    match record {
+        Some(file) => Ok(Box::new(private_file(file)?)),
+        None => Ok(Box::new(io::sink())),
+    }
+}
+
+/// A live environment, what `nook exec`, `nook branch`, `nook snapshot`,
+/// `nook checkpoint`, and `nook stop` take: requests on its control
+/// socket, `<id>.sock`.
+pub struct Env {
     pub socket: PathBuf,
 }
 
-/// A live environment: it runs commands (a snapshot's server drops them).
-pub struct Env {
-    pub client: Client,
+/// A snapshot of a live environment (`Env::snapshot`): it runs nothing,
+/// and makes environments in its state (`branch`) until it is stopped.
+/// Its control socket is `<id>.snap`.
+pub struct Snapshot {
+    pub socket: PathBuf,
 }
 
 impl Env {
     /// The live environment `id`, in the data directory `data` (a
     /// snapshot's id is none).
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        Ok(Env { client: Client { socket: socket(data, id, &["sock"])? } })
+        Ok(Env { socket: socket(data, id, "sock")? })
+    }
+
+    pub fn id(&self) -> &str {
+        id(&self.socket)
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -618,7 +922,7 @@ impl Env {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> io::Result<(i32, u64)> {
-        let mut s = ask(&self.client.socket, &request(cwd, argv, stdin))?;
+        let mut s = ask(&self.socket, &request(cwd, argv, stdin))?;
         let mut tag = [0u8];
         let mut word = [0u8; 4];
         loop {
@@ -638,47 +942,22 @@ impl Env {
             to.flush()?;
         }
     }
-}
 
-impl Client {
-    /// The environment or snapshot `id`, in the data directory `data`.
-    pub fn open(data: &Path, id: &str) -> io::Result<Client> {
-        Ok(Client { socket: socket(data, id, &["sock", "snap"])? })
-    }
-
-    pub fn id(&self) -> &str {
-        self.socket.file_stem().unwrap().to_str().unwrap()
-    }
-
-    /// A new environment beside this one, in its state between commands,
-    /// or in the snapshot's.
+    /// A new environment beside this one, in its state between commands.
     pub fn branch(&self) -> io::Result<Env> {
-        Ok(Env { client: self.copy(Ask::Branch, "sock", "branch")? })
+        branch(&self.socket)
     }
 
     /// A snapshot of the environment, which makes environments in this
-    /// state: it can be branched, checkpointed, or stopped, and runs no
-    /// command.
-    pub fn snapshot(&self) -> io::Result<Client> {
-        self.copy(Ask::Snapshot, "snap", "snapshot")
-    }
-
-    /// `ask`'s answer, the id of a copy whose socket is `<id>.<kind>`
-    /// (none: the copy failed).
-    fn copy(&self, ask: Ask, kind: &str, what: &str) -> io::Result<Client> {
-        let mut id = String::new();
-        self::ask(&self.socket, &[ask.byte()])?.read_to_string(&mut id)?;
-        if id.is_empty() {
-            return Err(io::Error::other(format!("the {what} failed")));
-        }
-        Ok(Client { socket: self.socket.with_file_name(format!("{id}.{kind}")) })
+    /// state: it can be branched or stopped, and runs no command.
+    pub fn snapshot(&self) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: copy_of(&self.socket, Ask::Snapshot)? })
     }
 
     /// Write the environment's state, between commands (it goes on once
     /// the state is read), to `out` as a checkpoint (`checkpoint`); one
     /// that doesn't end in `checkpoint::END` was cut short (the writer
-    /// failed, or was killed) or refused (a snapshot's, or an unrecorded
-    /// environment's).
+    /// failed, or was killed) or refused (an unrecorded environment's).
     pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
         let mut s = ask(&self.socket, &[Ask::Checkpoint.byte()])?;
         let mut buf = vec![0; 1 << 16];
@@ -699,56 +978,107 @@ impl Client {
         out.flush()
     }
 
-    /// End the environment, returning once its journal is whole and its
-    /// socket gone (its VM torn down after), or the snapshot, freeing its
-    /// memory. An environment busy with a command that never ends (a
-    /// harness gave up on it) never takes the request: after a second
-    /// without `Taken`, its process is killed. One that took it is waited
-    /// for however long it takes (its journal's end slow to write), and
-    /// fails if it ends without `Stopped` (that end not written).
+    /// End the environment (`stop`).
     pub fn stop(&self) -> io::Result<()> {
-        let mut s = ask(&self.socket, &[Ask::Stop.byte()])?;
-        let server = peer(&s)?;
-        s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-        match s.read(&mut [0]) {
-            Ok(_) => {
-                s.set_read_timeout(None)?;
-                let mut end = Vec::new();
-                s.read_to_end(&mut end)?;
-                let stopped = match end[..] {
-                    [byte] => StopReply::from(byte),
-                    _ => None,
-                };
-                if stopped != Some(StopReply::Stopped) {
-                    let why = format!(
-                        "{} failed as it stopped: its journal, if any, is cut short",
-                        self.id()
-                    );
-                    return Err(io::Error::other(why));
-                }
-                Ok(())
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                kill(&server);
-                // A pidfd reads as ready once its process has exited.
-                let mut exited =
-                    libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                // SAFETY: one pollfd, `exited`.
-                unsafe { libc::poll(&mut exited, 1, -1) };
-                fs::remove_file(&self.socket)
-            }
-            Err(e) => Err(e),
-        }
+        stop(&self.socket)
     }
 }
 
-/// The control socket of `id` in the data directory `data`, `<id>.<kind>`, the
-/// first of `kinds` there.
-fn socket(data: &Path, id: &str, kinds: &[&str]) -> io::Result<PathBuf> {
-    let run = data.join("run");
-    let mut sockets = kinds.iter().map(|kind| run.join(format!("{id}.{kind}")));
-    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"));
-    sockets.find(|s| s.exists()).ok_or_else(missing)
+impl Snapshot {
+    /// The snapshot `id`, in the data directory `data`.
+    pub fn open(data: &Path, id: &str) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: socket(data, id, "snap")? })
+    }
+
+    pub fn id(&self) -> &str {
+        id(&self.socket)
+    }
+
+    /// A new environment in the snapshot's state.
+    pub fn branch(&self) -> io::Result<Env> {
+        branch(&self.socket)
+    }
+
+    /// End the snapshot, freeing its memory (`stop`).
+    pub fn stop(&self) -> io::Result<()> {
+        stop(&self.socket)
+    }
+}
+
+/// The id of the environment or snapshot whose control socket is `socket`.
+fn id(socket: &Path) -> &str {
+    socket.file_stem().unwrap().to_str().unwrap()
+}
+
+/// A new environment from the one or the snapshot at `socket`.
+fn branch(socket: &Path) -> io::Result<Env> {
+    Ok(Env { socket: copy_of(socket, Ask::Branch)? })
+}
+
+/// `ask`'s answer from the server at `socket` (a branch or a snapshot),
+/// the id of a copy, whose socket is `<id>.sock` or `<id>.snap` (none: the
+/// copy failed).
+fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
+    let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
+    let mut id = String::new();
+    self::ask(socket, &[ask.byte()])?.read_to_string(&mut id)?;
+    if id.is_empty() {
+        return Err(io::Error::other(format!("the {what} failed")));
+    }
+    Ok(socket.with_file_name(format!("{id}.{kind}")))
+}
+
+/// End the environment or snapshot at `socket` (`Env::stop`,
+/// `Snapshot::stop`), returning once its journal is whole and its socket
+/// gone (its VM torn down after), or the snapshot's memory freed. An
+/// environment busy with a command that never ends (a harness gave up on
+/// it) never takes the request: after a second without `Taken`, its
+/// process is killed. One that took it is waited for however long it
+/// takes (its journal's end slow to write), and fails if it ends without
+/// `Stopped` (that end not written).
+fn stop(socket: &Path) -> io::Result<()> {
+    let mut s = ask(socket, &[Ask::Stop.byte()])?;
+    let server = peer(&s)?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+    match s.read(&mut [0]) {
+        Ok(_) => {
+            s.set_read_timeout(None)?;
+            let mut end = Vec::new();
+            s.read_to_end(&mut end)?;
+            let stopped = match end[..] {
+                [byte] => StopReply::from(byte),
+                _ => None,
+            };
+            if stopped != Some(StopReply::Stopped) {
+                let why = format!(
+                    "{} failed as it stopped: its journal, if any, is cut short",
+                    id(socket)
+                );
+                return Err(io::Error::other(why));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            kill(&server);
+            // A pidfd reads as ready once its process has exited.
+            let mut exited =
+                libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one pollfd, `exited`.
+            unsafe { libc::poll(&mut exited, 1, -1) };
+            fs::remove_file(socket)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The control socket of `id` in the data directory `data`, `<id>.<kind>`.
+fn socket(data: &Path, id: &str, kind: &str) -> io::Result<PathBuf> {
+    let socket = data.join("run").join(format!("{id}.{kind}"));
+    if !socket.exists() {
+        let missing = format!("no such environment: {id}");
+        return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+    }
+    Ok(socket)
 }
 
 /// Send `request` to the server at `socket`; the connection, for the answer.

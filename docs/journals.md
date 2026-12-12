@@ -134,8 +134,8 @@ nothing compares the files (the repository's rules: no validation between our ow
 files), so a parent found shorter than the end is "cut short".
 
 A journal is never written over: `nook run --record FILE` refuses a
-FILE that exists ("exists: a journal is recorded to a new name", `run`
-in `main.rs`; a FIFO can be recorded to, as it holds nothing to point
+FILE that exists ("exists: a journal is recorded to a new name",
+`cli::env::plan`; a FIFO can be recorded to, as it holds nothing to point
 at, but a journal recorded to one can't be branched), and a branch's journal takes a new id. So what points at a
 journal, a branch beside it or a checkpoint anywhere, finds its prefix
 as it was for as long as the journal is there
@@ -153,7 +153,7 @@ A live environment's journal is named in full (from `nook run -d
 A position in a journal is a count of its responses: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `nook branch <journal> --at
-<n>` (`branch_recording` in `main.rs`) starts a new environment as the
+<n>` (`cli::env::replay_at`) starts a new environment as the
 recorded one was after its n-th response: its VM starts from the nearest
 checkpoint at or before there (a file beside the journal named
 `<journal>.<anything>.checkpoint` pointing at this journal: one of

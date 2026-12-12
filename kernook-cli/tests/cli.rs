@@ -494,8 +494,8 @@ fn stop_answers_before_the_teardown() {
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let name = format!("teardown-{}", std::process::id());
     let env = start(bin, &["--name", &name, &pinned("busybox")]).unwrap();
-    // The server, as `Client::stop` finds it; the connection, empty, it ignores.
-    let s = std::os::unix::net::UnixStream::connect(&env.client.socket).unwrap();
+    // The server, as `Env::stop` finds it; the connection, empty, it ignores.
+    let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
     let mut server: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = size_of::<libc::ucred>() as libc::socklen_t;
     let opt = (&raw mut server).cast();
@@ -503,7 +503,7 @@ fn stop_answers_before_the_teardown() {
     let got = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, opt, &mut len) };
     assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
     drop(s);
-    env.client.stop().unwrap();
+    env.stop().unwrap();
     // Gone (its process exited too), it reads as empty.
     let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap_or_default();
     let size = |line: &str| {
@@ -513,7 +513,7 @@ fn stop_answers_before_the_teardown() {
     };
     let ram = maps.lines().any(|line| size(line) >= 1 << 30);
     assert!(ram, "the VM was gone when the stop returned:\n{maps}");
-    start(bin, &["--name", &name, &pinned("busybox")]).unwrap().client.stop().unwrap();
+    start(bin, &["--name", &name, &pinned("busybox")]).unwrap().stop().unwrap();
 }
 
 /// A recorded environment of busybox (its id) at its first wait for a
@@ -881,28 +881,32 @@ fn snapshot_and_branch() {
         String::from_utf8(out).unwrap()
     };
     run(&env, "echo kept > /f");
-    let snapshot = env.client.snapshot().unwrap();
+    let snapshot = env.snapshot().unwrap();
     // Only an environment runs commands: a snapshot's id is none.
     let ran = nook_command().args(["exec", snapshot.id(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
+    // Nor snapshots: a snapshot of one fails.
+    let again = nook_command().args(["snapshot", snapshot.id()]).output().unwrap();
+    let err = String::from_utf8_lossy(&again.stderr);
+    assert!(!again.status.success() && err.contains("the snapshot failed"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
-    let id = env.client.id().to_owned();
+    let id = env.id().to_owned();
     let copy = snapshot.branch().unwrap();
     assert_eq!(run(&copy, "echo $$; cat /f"), format!("{pid}kept\n"));
     run(&copy, "echo copy > /f");
     assert_eq!(run(&env, "cat /f"), "changed\n");
     // `nook branch` of an environment prints the copy's id.
-    let cli = Env::open(&data, nook(&["branch", copy.client.id()]).trim()).unwrap();
+    let cli = Env::open(&data, nook(&["branch", copy.id()]).trim()).unwrap();
     assert_eq!(run(&cli, "cat /f"), "copy\n");
-    cli.client.stop().unwrap();
+    cli.stop().unwrap();
 
     snapshot.stop().unwrap();
-    assert!(cli::env::Client::open(&data, snapshot.id()).is_err(), "the snapshot is left");
+    assert!(cli::env::Snapshot::open(&data, snapshot.id()).is_err(), "the snapshot is left");
     assert!(snapshot.branch().is_err(), "a stopped snapshot branched");
     assert_eq!(run(&copy, "cat /f"), "copy\n");
-    copy.client.stop().unwrap();
-    env.client.stop().unwrap();
+    copy.stop().unwrap();
+    env.stop().unwrap();
     assert!(Env::open(&data, &id).is_err(), "a stopped environment is left");
 }
 
