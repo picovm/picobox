@@ -16,7 +16,7 @@ micro-VM with our own small kernel instead of Linux. Unlike a container:
 ## Quick start
 
 ```sh
-./setup.sh                                 # what's missing: gcc, curl, rustup
+./setup.sh                                 # what's missing: gcc, curl, rustup, KVM access
 cargo install --locked --path crates/host  # nook into ~/.cargo/bin
 nook run busybox:musl echo hello           # pulls the image, runs it: hello
 ```
