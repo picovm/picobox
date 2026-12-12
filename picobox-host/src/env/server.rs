@@ -80,11 +80,14 @@ pub struct Server {
 /// What an environment keeps of its listeners' place on the host.
 #[derive(Default)]
 pub enum Held {
-    /// No address (`--no-publish`): its servers are its own.
+    /// No address (`--no-publish`, or a copy that found none free): its
+    /// servers are its own.
     #[default]
     Nothing,
     /// The socket holding its address, `Net::listen_at`, for it alone
-    /// (`start.rs`'s `hold_address`).
+    /// (`start.rs`'s `hold_address`). Whether it has one is the address's
+    /// to say (`disown` asks it): a test's VM is given one with nothing
+    /// holding it.
     Address(UdpSocket),
     /// No address yet: a snapshot's, or a copy's until it has one of its
     /// own, where it listens again on each of these channels at its port,
@@ -539,13 +542,11 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
     let theirs = live.source.path.take().expect("the parent's socket");
     live.source.doing = None; // the parent's
     let parent = (name_of(&theirs).to_owned(), live.source.at);
-    // Its listeners if at an address (a snapshot's kept already), to
-    // listen on again at one of its own.
-    live.source.held = match mem::take(&mut live.source.held) {
-        Held::Copied(listeners) => Held::Copied(listeners),
-        _ if live.net.listen_at.is_some() => Held::Copied(live.net.listeners()),
-        _ => Held::Nothing,
-    };
+    // Its listeners if at an address (a snapshot's, at none, kept as
+    // they are), to listen on again at one of its own.
+    if live.net.listen_at.is_some() {
+        live.source.held = Held::Copied(live.net.listeners());
+    }
     live.net = Net::default();
     Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }

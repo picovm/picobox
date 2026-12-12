@@ -215,8 +215,8 @@ fn the_largest_poll() {
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
     for n in [POLL_ROOM + 1, most] {
         let (ran, _) = poll_under(n, 1024);
-        let refused = matches!(&ran, Ok(Some(Ran::Exited(Exit::Refused(why)))) if why.contains("never makes"));
-        assert!(refused, "{n} pairs: not refused");
+        let Ok(Some(Ran::Exited(Exit::Refused(why)))) = ran else { panic!("{n} pairs answered") };
+        assert!(why.contains("never makes"), "{n} pairs: {why:.100}");
     }
 }
 
