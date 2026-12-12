@@ -102,10 +102,17 @@ copy=$(./wl.sh fork $id)                           # a copy-on-write copy
 `wl` takes docker's arguments for these commands, so harnesses that drive
 docker's command line can drive it instead: mini-swe-agent's calls
 (`run -d --name n -w dir --rm image sleep 2h`, `exec -w dir -e K=V id
-bash -c cmd`, `stop`) work as they are. A SWE-bench Verified task:
+bash -c cmd`, `stop`) work as they are. A SWE-bench Verified task's tests,
+in one go with `wl run`, then as a harness runs them, one command at a time
+in an environment that stays (an agent's commands come minutes apart, each
+seeing what the last changed, and `wl fork` can copy the environment
+between them):
 
 ```sh
 img=swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest
+./wl.sh run -w /testbed $img bash -c \
+  'source /root/.bashrc && pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
+
 id=$(./wl.sh run -d -w /testbed $img)
 ./wl.sh exec -e BASH_ENV=/root/.bashrc $id bash -c \
   'pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
