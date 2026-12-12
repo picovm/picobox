@@ -1,8 +1,10 @@
 //! Starting a program: find it, load its ELF file, and build its initial
 //! stack.
 
+use super::{AltStack, Run, cur, process, release_vfork_parent, signal, threads_of};
+use crate::arch::{FpuState, TrapFrame};
 use crate::fs::{self, Kind, NodeRef};
-use crate::{Result, frame, mm, user};
+use crate::{Result, fd, frame, mm, user};
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
@@ -290,4 +292,51 @@ fn read<T: Copy>(data: &fs::Data, offset: u64) -> T {
         unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
     data.read(offset, bytes);
     value
+}
+
+// execve: the syscall, which replaces the calling process's program.
+
+pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<u64> {
+    // Linux's limit on the arguments and environment together, a quarter
+    // of the stack rlimit: glibc's ARG_MAX, by which xargs sizes its
+    // batches. Past it, the new program's stack would outgrow its VMA.
+    let mut room = mm::STACK_SIZE as usize / 4;
+    let argv = user_strings(argv, &mut room)?;
+    let envp = user_strings(envp, &mut room)?;
+    let (entry, sp) = exec(user::path(path)?, argv, envp, false)?;
+    let t = cur();
+    let p = process();
+    // The process's other threads end (it keeps its pid).
+    threads_of(p.pid).filter(|other| other.tid != t.tid).for_each(|other| other.run = Run::Exited);
+    fd::close_on_exec();
+    p.actions = signal::after_exec(&p.actions);
+    t.handler_fpus = Vec::new();
+    t.suspend_mask = None;
+    // The old program's alternate stack and tid word are gone with it.
+    t.sigaltstack = AltStack::default();
+    t.clear_tid = 0;
+    t.fpu = FpuState::default();
+    t.fpu.restore();
+    *frame = TrapFrame::new(entry, sp);
+    release_vfork_parent();
+    Ok(0)
+}
+
+/// A NULL-terminated array of strings from the program (argv, envp), or
+/// none if NULL, taking each string and its pointer from `room` (E2BIG
+/// past it).
+fn user_strings(mut ptr: u64, room: &mut usize) -> Result<Vec<Vec<u8>>> {
+    let mut strings = Vec::new();
+    while ptr != 0 {
+        let s = user::read_struct::<u64>(ptr)?;
+        if s == 0 {
+            break;
+        }
+        // Linux's MAX_ARG_STRLEN: an agent's command can be a whole file.
+        let s = user::cstr(s, 32 * 4096, E2BIG)?;
+        *room = room.checked_sub(s.len() + 1 + size_of::<u64>()).ok_or(E2BIG)?;
+        strings.push(s.to_vec());
+        ptr += 8;
+    }
+    Ok(strings)
 }

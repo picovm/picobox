@@ -11,7 +11,7 @@ pub const SEC: u64 = 1_000_000_000;
 
 /// Time since boot: it advances 1 µs per read, so loops waiting
 /// for time to pass still finish, and jumps to the end of a sleep or
-/// timeout when every thread waits (proc.rs): waits take no real time.
+/// timeout when every thread waits (proc/sched.rs): waits take no real time.
 static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// When the guest booted, in ns since 1970: at first the boot block's
 /// (the image's creation), then moved on, never back, by the host's time

@@ -1,13 +1,183 @@
-//! Entering and leaving the kernel: the entry points, the program's saved
-//! state, and exceptions.
+//! The x86-64 CPU, as the kernel uses it: its setup (GDT, TSS, IDT, the
+//! syscall MSRs, CR4, XCR0), and entering and leaving the kernel (the
+//! entry points, the program's saved state, and exceptions). The VMM
+//! enters `_start` here in 64-bit mode, in the higher half (its side is
+//! crates/vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
+//! segment selectors so that programs see the same cs and ss.
 
-use crate::cpu::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, USER_CS, USER_DS, wrmsr};
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
+use kernook_abi::{KERNEL_CS, MSR_LSTAR, MSR_SFMASK, MSR_STAR, XCR0};
 use kernook_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGSEGV,
 };
+
+/// A selector names a GDT entry: its index times 8, with the privilege it
+/// is used at (RPL, 0 the kernel, 3 a program) in its low two bits. So
+/// KERNEL_CS 0x10 is entry 2 and KERNEL_DS 0x18 entry 3 (kernook-abi);
+/// these are entries 4, 5, and 6 at RPL 3, and the TSS is entry 8 (it takes
+/// two). `sysret` doesn't read the GDT: it sets cs to STAR's user base + 16
+/// and ss to it + 8, so the user segments must sit in that order. The
+/// 32-bit code segment sysret would use for a 32-bit program is unused
+/// but holds its place. Programs see cs 0x33 and ss 0x2b, as on Linux, in
+/// their signal frames.
+const USER32_CS: u64 = 0x23;
+pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
+pub const USER_CS: u64 = USER32_CS + 16; // 0x33
+
+/// MSRs (model-specific registers) are CPU settings outside the usual
+/// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
+/// where the fs segment starts, which programs use as their thread-local
+/// storage pointer.
+pub const MSR_FS_BASE: u32 = 0xc000_0100;
+
+/// rflags bits: IF lets interrupts in; DF makes string instructions run
+/// backwards.
+pub const RFLAGS_IF: u64 = 1 << 9;
+pub const RFLAGS_DF: u64 = 1 << 10;
+
+/// The GDT, the table segment selectors index. Linux's layout: entries 2,
+/// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit);
+/// 8-9 the TSS, filled in by `init`; entry 0 must be null. In each
+/// descriptor, base (0) and limit (0xfffff in 4 KiB units: all, split in
+/// two fields) are ignored in long mode. What matters is the byte at bit 40, access:
+/// 0x9a present, DPL 0, code, readable; 0x92 the same for data, writable;
+/// 0xfa and 0xf2 these at DPL 3. And the nibble at bit 52, flags: 0xa is
+/// G and L (64-bit code), 0xc is G and DB (32-bit data).
+static mut GDT: [u64; 10] = [
+    0,
+    0,
+    0x00af_9a00_0000_ffff, // kernel code
+    0x00cf_9200_0000_ffff, // kernel data
+    0,
+    0x00cf_f200_0000_ffff, // user data
+    0x00af_fa00_0000_ffff, // user code
+    0,
+    0,
+    0,
+];
+/// The 64-bit TSS. Once a task-switching structure; now it holds only the
+/// stacks the CPU switches to: a fault or interrupt in user mode pushes
+/// its frame on rsp0, never on the program's stack (which may be bad).
+/// Only rsp0 and the I/O map base are used.
+#[repr(C, packed)]
+struct Tss {
+    _reserved: u32,
+    /// Where faults in user mode switch to.
+    rsp0: u64,
+    /// rsp1, rsp2, ist1-7, and reserved words.
+    _unused: [u64; 11],
+    _reserved_2: u16,
+    /// Where the bitmap of ports a program may use starts: past the end,
+    /// none, so a program's `in`/`out` faults (only the kernel reaches
+    /// the VMM's port).
+    iomap_base: u16,
+}
+static mut TSS: Tss = Tss {
+    _reserved: 0,
+    rsp0: 0,
+    _unused: [0; 11],
+    _reserved_2: 0,
+    iomap_base: size_of::<Tss>() as u16,
+};
+/// The IDT: for each vector (an exception's or interrupt's number), the
+/// gate to its handler, 16 bytes in long mode, so two words each. The CPU's
+/// own exceptions are vectors 0-31, all there is to handle here.
+static mut IDT: [u64; 64] = [0; 64];
+
+/// The operand of lgdt and lidt: the table's size less one, and where.
+#[repr(C, packed)]
+struct TablePointer {
+    limit: u16,
+    base: u64,
+}
+
+fn table_pointer<T>(table: *const T) -> TablePointer {
+    TablePointer { limit: (size_of::<T>() - 1) as u16, base: table as u64 }
+}
+
+pub fn init() {
+    // The one kernel stack, below the kernel's image (trap.rs's _start).
+    let stack = _start as *const () as u64;
+    let tss = &raw mut TSS as u64;
+    unsafe {
+        TSS.rsp0 = stack;
+        // The TSS descriptor, two entries: limit, base bits 0-23, type 0x89
+        // (present, DPL 0, a 64-bit TSS not in use), base bits 24-31; then
+        // base bits 32-63. The fields are split where 32-bit x86 put them.
+        let limit = size_of::<Tss>() as u64 - 1;
+        GDT[8] = limit | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56;
+        GDT[9] = tss >> 32;
+        for v in 0..32 {
+            // Each exception's stub, 16 bytes apart (trap.rs).
+            let h = exception_stubs as *const () as u64 + 16 * v as u64;
+            // A gate: handler bits 0-15, its cs, type 0x8e (present, DPL 0,
+            // an interrupt gate: it also clears IF on entry, though nothing
+            // interrupts the guest: no timer, no devices), handler bits
+            // 16-31; then bits 32-63. DPL 0: a program's `int n` faults.
+            IDT[2 * v] = h & 0xffff | KERNEL_CS << 16 | 0x8e << 40 | (h >> 16 & 0xffff) << 48;
+            IDT[2 * v + 1] = h >> 32;
+        }
+        let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
+        // Load the tables and the TSS (by its selector: entry 8). The
+        // segment registers stay as the VMM set them (arch.rs): they already
+        // hold what this GDT's entries say. A program starts with null data
+        // segments anyway: iret into user mode nulls the kernel's.
+        asm!(
+            "lgdt [{gdt}]",
+            "lidt [{idt}]",
+            "ltr {tss:x}",
+            gdt = in(reg) &gdt,
+            idt = in(reg) &idt,
+            tss = in(reg) 0x40,
+        );
+
+        // `syscall`: EFER (MSR 0xc000_0080) bit 0, SCE, turns it on; STAR's
+        // bits 32-47 the kernel's cs (ss is it + 8), bits 48-63 the base of
+        // the user selectors sysret sets; LSTAR where it enters; SFMASK the
+        // rflags bits it clears on entry.
+        const MSR_EFER: u32 = 0xc000_0080;
+        wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 << 0);
+        wrmsr(MSR_STAR, USER32_CS << 48 | KERNEL_CS << 32);
+        wrmsr(MSR_LSTAR, syscall_entry as *const () as u64);
+        // What syscall clears in rflags, as in Linux: TF (bit 8, single-step:
+        // the kernel must not trap after each instruction), IF, DF (compiled
+        // code assumes string instructions run forwards), IOPL (bits 12-13,
+        // a program's I/O privilege), NT (bit 14, a 32-bit task switch's
+        // leftover), and AC (bit 18, alignment checks).
+        wrmsr(MSR_SFMASK, 1 << 8 | RFLAGS_IF | RFLAGS_DF | 3 << 12 | 1 << 14 | 1 << 18);
+
+        // CR4: OSFXSR (bit 9) says the kernel saves SSE registers (else SSE
+        // instructions are invalid), OSXMMEXCPT (bit 10) that it takes SSE's
+        // float exceptions; OSXSAVE (bit 18) enables `xsave` and `xgetbv`,
+        // and with XCR0 below, AVX: the extended state the guest's CPU has,
+        // as Linux does (programs read XCR0 with xgetbv). TSD (bit 2) makes
+        // rdtsc in user mode fault, so that it reads virtual time (trap.rs).
+        asm!(
+            "mov {t}, cr4",
+            "or {t}, {bits}",
+            "mov cr4, {t}",
+            t = out(reg) _,
+            bits = in(reg) 1u64 << 9 | 1 << 10 | 1 << 18 | 1 << 2,
+        );
+        // XCR0 (extended control register 0, set by `xsetbv`): which
+        // register sets `xsave` saves and the CPU lets programs use.
+        asm!("xsetbv", in("ecx") 0, in("eax") XCR0 as u32, in("edx") 0);
+    }
+}
+
+// rdmsr and wrmsr: the MSR's number in ecx, its value split in edx:eax.
+
+unsafe fn rdmsr(msr: u32) -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi) };
+    (hi as u64) << 32 | lo as u64
+}
+
+pub unsafe fn wrmsr(msr: u32, value: u64) {
+    unsafe { asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32) };
+}
 
 global_asm!(
     r#"

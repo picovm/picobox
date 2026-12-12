@@ -618,8 +618,9 @@ fn make_proc() {
     insert(&proc, b"cpuinfo", S_IFREG | 0o444, text(cpuinfo).unwrap()).unwrap();
     // As uname says; LibreOffice's launcher takes /proc for not mounted
     // without it.
-    let version = b"Linux version 6.8.0 #1 SMP\n";
-    insert(&proc, b"version", S_IFREG | 0o444, text(version).unwrap()).unwrap();
+    let version =
+        [b"Linux version ", crate::RELEASE.as_bytes(), b" ", crate::VERSION.as_bytes(), b"\n"];
+    insert(&proc, b"version", S_IFREG | 0o444, text(&version.concat()).unwrap()).unwrap();
 }
 
 /// A file holding `text` (/proc's, read-only).

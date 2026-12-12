@@ -231,7 +231,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     ucontext[UC_STACK..][..3].copy_from_slice(&[alt.sp, alt.flags, alt.size]);
     ucontext[UC_MCONTEXT..][..18].copy_from_slice(&frame.sigcontext());
     // cs, gs, fs, ss, 16 bits each from the low end (gs and fs 0).
-    ucontext[MC_SEGMENTS] = crate::cpu::USER_DS << 48 | crate::cpu::USER_CS;
+    ucontext[MC_SEGMENTS] = crate::arch::USER_DS << 48 | crate::arch::USER_CS;
     ucontext[MC_OLDMASK] = old_mask;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];

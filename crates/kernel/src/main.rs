@@ -1,8 +1,8 @@
 //! A tiny guest "OS": runs Linux programs from the file system image in
 //! user mode (static or dynamically linked; processes and threads), and
-//! implements their syscalls. The CPU's own code is in cpu.rs (its setup),
-//! trap.rs (entry, traps, entering user mode; the VMM enters `_start`
-//! there), and paging.rs. The VMM's boot information (see kernook-abi) gives the
+//! implements their syscalls. The CPU's own code is in arch.rs (its setup;
+//! entry, traps, entering user mode; the VMM enters `_start` there), and
+//! paging.rs. The VMM's boot information (see kernook-abi) gives the
 //! command and its environment.
 
 #![no_std]
@@ -22,7 +22,7 @@ const fn phys(p: u64) -> *mut u8 {
 
 const BOOT: *mut u8 = phys(kernook_abi::BOOT);
 
-mod cpu;
+mod arch;
 mod fd;
 mod file;
 mod frame;
@@ -33,16 +33,14 @@ mod paging;
 mod pipe;
 mod poll;
 mod proc;
-mod sys;
 mod time;
-mod trap;
 mod user;
 mod vmm;
 use proc::cred::{self, EFFECTIVE, Id, REAL};
 use proc::{exec, signal};
 
 use alloc::vec::Vec;
-use trap::TrapFrame;
+use arch::TrapFrame;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as
@@ -87,7 +85,7 @@ fn boot() -> kernook_abi::Boot {
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    cpu::init();
+    arch::init();
     let boot = boot();
     *vmm::LOGGING.get() = boot.log;
     time::init(boot.boot_time_ns);
@@ -110,7 +108,7 @@ extern "C" fn kmain() -> ! {
     let envp = argv.split_off(argc);
     let cmd = argv[0].clone();
     match exec::exec(&cmd, argv, envp, true) {
-        Ok((entry, sp)) => trap::enter_user(&TrapFrame::new(entry, sp)),
+        Ok((entry, sp)) => arch::enter_user(&TrapFrame::new(entry, sp)),
         Err(e) => {
             log!("{}: errno {e}", core::str::from_utf8(&cmd).unwrap_or("?"));
             vmm::exit(127) // like a shell's "command not found"
@@ -118,7 +116,7 @@ extern "C" fn kmain() -> ! {
     }
 }
 
-/// Called by trap.rs's `syscall_entry` for every syscall.
+/// Called by arch.rs's `syscall_entry` for every syscall.
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     // A thread woken from a wait finishes the syscall it blocked in.
@@ -238,7 +236,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_madvise => mm::madvise(a0, a1, a2),
         __NR_mincore => mm::mincore(a0, a1, a2),
 
-        // Time and randomness: time.rs; sleeping, proc.rs
+        // Time and randomness: time.rs; sleeping, proc/sched.rs
         __NR_clock_gettime => time::clock_gettime(a0, a1),
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
@@ -247,7 +245,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
         __NR_getrandom => time::getrandom(a0, a1),
 
-        // Processes and threads: proc.rs, proc/exec.rs
+        // Processes and threads: proc.rs, proc/sched.rs, proc/exec.rs
         __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
         __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
@@ -268,7 +266,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getsid => proc::getpgid(a0),
         __NR_setpgid => proc::setpgid(a0, a1),
         __NR_setsid => proc::setsid(),
-        __NR_arch_prctl => trap::arch_prctl(proc::fpu(), a0, a1),
+        __NR_arch_prctl => arch::arch_prctl(proc::fpu(), a0, a1),
 
         // User and group ids: proc/cred.rs
         __NR_getuid => cred::getid(Id::User, REAL),
@@ -317,18 +315,19 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_setsockopt => net::setsockopt(a0, a1, a2, a3, a4),
         __NR_getsockopt => net::getsockopt(a0, a1, a2, a3, a4),
 
-        // Fixed answers: sys.rs
-        __NR_uname => sys::uname(a0),
-        __NR_sysinfo => sys::sysinfo(a0),
-        __NR_prlimit64 => sys::prlimit64(a1, a3),
-        __NR_getrlimit => sys::prlimit64(a0, a1),
-        __NR_getrusage => sys::getrusage(a1),
-        __NR_prctl => sys::prctl(a0, a1),
-        __NR_sched_getaffinity => sys::sched_getaffinity(a1, a2),
-        __NR_sched_getparam => sys::sched_getparam(a1),
+        // Fixed answers: the system here, the process's in
+        // proc.rs, the one CPU in proc/sched.rs
+        __NR_uname => uname(a0),
+        __NR_sysinfo => frame::sysinfo(a0),
+        __NR_prlimit64 => proc::prlimit64(a1, a3),
+        __NR_getrlimit => proc::prlimit64(a0, a1),
+        __NR_getrusage => proc::getrusage(a1),
+        __NR_prctl => proc::prctl(a0, a1),
+        __NR_sched_getaffinity => proc::sched_getaffinity(a1, a2),
+        __NR_sched_getparam => proc::sched_getparam(a1),
         __NR_sched_getscheduler => Ok(SCHED_NORMAL as u64),
         __NR_sched_setscheduler => Ok(0),
-        __NR_getcpu => sys::getcpu(a0, a1),
+        __NR_getcpu => proc::getcpu(a0, a1),
         // Every process has nice 0, which getpriority gives as 20 - nice,
         // and setting it changes nothing (CPU time isn't counted).
         __NR_getpriority => Ok(20),
@@ -360,10 +359,26 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
     }
 }
 
-/// Not an errno: the syscall must wait (see proc.rs).
+/// Not an errno: the syscall must wait (see proc/sched.rs).
 pub const BLOCK: u32 = u32::MAX;
 
 /// What a call that would block does: fail, or wait.
 pub fn would_block(nonblock: bool) -> u32 {
     if nonblock { EAGAIN } else { BLOCK }
+}
+
+/// The kernel's release and version as programs see them (uname,
+/// /proc/version): a Linux new enough for what they check.
+pub const RELEASE: &str = "6.8.0";
+pub const VERSION: &str = "#1 SMP";
+
+/// The system, as programs ask about it (fixed; sysinfo is frame.rs's).
+pub fn uname(buf: u64) -> Result<u64> {
+    let fields = ["Linux", "kernook", RELEASE, VERSION, "x86_64", "(none)"];
+    let out = user::bytes_mut(buf, 6 * 65)?; // struct new_utsname
+    out.fill(0);
+    for (field, f) in out.chunks_mut(65).zip(fields) {
+        field[..f.len()].copy_from_slice(f.as_bytes());
+    }
+    Ok(0)
 }

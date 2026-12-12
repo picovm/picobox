@@ -5,7 +5,7 @@ starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
-## Processes and threads (`proc.rs`, `trap.rs`)
+## Processes and threads (`proc.rs`, `proc/sched.rs`, `arch.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`

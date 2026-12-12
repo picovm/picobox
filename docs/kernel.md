@@ -10,12 +10,12 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 |---|---|---|
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
 | `vmm.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
-| `sys.rs` | syscalls with fixed answers (`uname`, `prlimit64`, `prctl`, ...) | here |
-| `proc.rs` | threads and processes, the scheduler, blocking, clone, exit, wait, futexes | `processes.md` |
-| `proc/exec.rs` | starting a program: its ELF file and first stack | here |
+| `proc.rs` | threads and processes: clone, exit, wait, ids of process and group; limits, usage, and `prctl` (fixed answers) | `processes.md` |
+| `proc/sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps; the one CPU's affinity | `processes.md` |
+| `proc/exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
 | `proc/signal.rs` | signals and interval timers | `processes.md` |
 | `proc/cred.rs` | user and group ids | `processes.md` |
-| `frame.rs` | physical frames and the kernel heap | `memory.md` |
+| `frame.rs` | physical frames and the kernel heap; `sysinfo` (RAM, free and total) | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the program's memory as syscalls read and write it, checked against the mappings | here |
 | `fs.rs` | the file tree over the image, and path lookup; `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`) | `files.md` |
@@ -27,14 +27,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `net/local.rs` | connections inside the guest: loopback, Unix sockets, socketpairs | `network.md` |
 | `net/host.rs` | internet sockets through the VMM, and waiting for them | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
-| `cpu.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
-| `trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
+| `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 
 `main.rs` names the parts inside the directories crate-wide by their short
 names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 
-## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `vmm.rs`)
+## Syscalls (`main.rs`, `user.rs`, `vmm.rs`)
 
 `handle_syscall` dispatches on the number, in groups that each name the
 file handling them; x86-64's older calls (`open`, `creat`, `stat`,
