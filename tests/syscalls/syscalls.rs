@@ -310,8 +310,20 @@ fn boots_through_an_absolute_symlink() {
 
 /// Run `cmd` on the host, its stdin an empty pipe. Its stderr is a pipe,
 /// whatever the test's is (a socket, a log file, closed): files.rs opens
-/// /dev/stderr, which on Linux is fd 2's file opened again.
+/// /dev/stderr, which on Linux is fd 2's file opened again. It dumps no
+/// core: avx, badptr, and signals end children with faults, and the
+/// host's dumper (systemd-coredump) took 1-3 s for each, most of their
+/// run; they print a status without its core bit.
 fn native(cmd: &mut Command) -> Outcome {
+    use std::os::unix::process::CommandExt;
+    let no_core = || {
+        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        match unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    let cmd = unsafe { cmd.pre_exec(no_core) };
     let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Its stdin closed at once, by wait_with_output.
     let result = cmd.spawn().unwrap().wait_with_output().unwrap();
