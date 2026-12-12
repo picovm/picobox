@@ -1,19 +1,18 @@
 #!/bin/sh
-# ./test.sh [tier]: formatting, lints and one tier's tests (unit by default; all: every tier
-# but kani and trinity). Cost on 6 cores, images pulled; a cold build adds about 3 minutes:
-#   unit         the tests beside the code (release and debug), the repository's checks  1 min
-#   syscalls     tests/syscalls/programs in the VM against their native output           1 min
-#   images       base images' commands and applications (tests/images/images.json)       10 s
-#   features     pbox's own: layers, environments, forks, memory, network, CLI           2 min
-#   kani         picobox-abi's proofs, alone (./setup.sh --dev)                          long
-#   trinity [s]  alone: Trinity on the debug kernel, s seconds of guest time (60);       2 min
-#                needs docker
-# Not run here: the native outputs (`cargo test --release --test syscalls -- --ignored`,
-# PBOX_BLESS=1 rewrites them), slow cases (`--test images -- --ignored`), the internet's
-# (`--test network -- --ignored`), the VMM's fuzzer (`cargo fuzz run calls` in picobox-vmm/fuzz).
+# ./test.sh [tier]: fmt, clippy, then one tier (unit by default; all: every
+# tier but kani, fuzz and trinity).
+#   unit          the crates' own tests and the docs' links       1 min
+#   syscalls      test programs in the VM against native Linux    1 min
+#   images        commands and applications in real images        20 s
+#   features      pbox end to end                                 2 min
+#   kani          picobox-abi's proofs (./setup.sh --dev)         long
+#   fuzz [s]      the VMM's fuzzer (./setup.sh --dev)             2 min
+#   trinity [s]   a syscall fuzzer on the debug kernel (docker)   2 min
+# Slow, internet and native-output cases are #[ignore]d: run them with
+# `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites native outputs).
 set -e
 cd "$(dirname "$0")"
-# A hung test binary fails in 5 minutes (exit 124); tests/data.sh gives it its data directory.
+# A hung test fails after 5 minutes; tests/data.sh sets its data directory.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-unit}
 case $tier in
@@ -22,9 +21,19 @@ kani)
 	cargo kani --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
 	exec cargo kani -p picobox-abi -Z stubbing
 	;;
+fuzz)
+	cargo fuzz --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
+	cd picobox-vmm/fuzz
+	# New inputs go to corpus/; found/ is only read.
+	for target in calls vmm; do
+		mkdir -p "corpus/$target"
+		cargo fuzz run "$target" "corpus/$target" found -- -max_total_time="${2:-60}"
+	done
+	exit
+	;;
 trinity) exec tests/trinity.sh "${2:-60}" ;;
 *)
-	echo "usage: ./test.sh [unit | syscalls | images | features | kani | trinity [seconds]]" >&2
+	echo "usage: ./test.sh [unit | syscalls | images | features | kani | fuzz [seconds] | trinity [seconds]]" >&2
 	exit 2
 	;;
 esac
@@ -47,6 +56,6 @@ fi
 if on features; then
 	cargo test --release --test layers --test environment --test branch --test memory \
 		--test network --test python --test cli --test output --test teardown
-	# Alone and a case at a time: it measures what the host holds of a VM.
+	# One case at a time: it measures the host's memory.
 	cargo test --release --test resident -- --test-threads=1
 fi

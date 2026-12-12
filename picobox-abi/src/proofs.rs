@@ -1,6 +1,6 @@
-//! Kani's proofs (`cargo kani -p picobox-abi -Z stubbing`): what
-//! fuzz/decode.rs samples, proved for every request up to a length:
-//! `./test.sh kani`, after `./setup.sh --dev` installs Kani.
+//! Kani's proofs (`cargo kani -p picobox-abi -Z stubbing`): the
+//! boundary's decode, for every request up to a length: `./test.sh kani`,
+//! after `./setup.sh --dev` installs Kani.
 
 use super::*;
 use Hypercall::*;

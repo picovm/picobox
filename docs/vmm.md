@@ -270,19 +270,18 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `Memory::give_back_top` | RAM's top 2 MiB page's free list: its record's `head` and its frames' links in `FRAMES` | at most 512 links, each a place checked within the page, the walk ending at the first past it: only that page's frames given back, the guest's own |
 | `picobox-host/src/trace.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within the `Vm`'s memory (`guest_bytes`), or None |
 
-`picobox-vmm/fuzz` holds three cargo-fuzz targets (`cargo fuzz run
-calls`, `decode`, or `vmm` in picobox-vmm, on the tree's pinned
-nightly): `decode` is abi's `decode` alone, its `Hypercall`'s slices all
-within the request and `encode` writing it back to bytes that decode to
-it again; `vmm` is `hypercall` against a fake `Responder` giving any
-response, which never panics and writes no guest memory but the
-response area; and `calls` is bytes a guest hands the VMM and a live
-responder, with no KVM, each step responded to or Refused. What `calls`
-found is kept in `picobox-vmm/fuzz/found`, which
-`picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays in the unit
-tier. Kani proves what `decode` samples for every request up to 64
-bytes, and that a fixed channel takes only its calls
-(`picobox-abi/src/proofs.rs`; `./test.sh kani`, outside `all`). A request only a taken-over kernel sends harms only its
+`picobox-vmm/fuzz` holds two cargo-fuzz targets (`./test.sh fuzz`
+runs each, on the tree's pinned nightly): `vmm` is `hypercall` against
+a fake `Responder` giving any response, which never panics and writes
+no guest memory but the response area; and `calls` is bytes a guest
+hands the VMM and a live responder, with no KVM, each step responded to
+or Refused. What `calls` found is kept in `picobox-vmm/fuzz/found`,
+which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays in the
+unit tier. Kani proves abi's `decode` for every request up to 64 bytes (its
+`Hypercall`'s slices within the request, no panic for any op), that
+decoding what `encode` writes gives the call back, and that a fixed
+channel takes only its calls (`picobox-abi/src/proofs.rs`;
+`./test.sh kani`, outside `all`). A request only a taken-over kernel sends harms only its
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
