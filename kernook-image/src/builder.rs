@@ -27,7 +27,10 @@ pub struct Blob {
 #[derive(Clone)]
 pub enum Kind {
     File(Blob),
-    Dir,
+    /// `OPAQUE` and `IMPLIED`, or-ed into its mode in the layer.
+    Dir {
+        flags: u32,
+    },
     Symlink(Vec<u8>),
     /// A device the kernel answers, by its number (`DEV_NULL`, ...).
     Device(u32),
@@ -44,22 +47,19 @@ pub struct Node {
     pub gid: u32,
     /// In ns since 1970.
     pub mtime: i64,
-    /// `OPAQUE` and `IMPLIED`, for a directory: or-ed into its mode in the
-    /// layer.
-    pub flags: u32,
 }
 
 impl Node {
     pub fn new(kind: Kind, mode: u32) -> Self {
-        Node { kind, mode, uid: 0, gid: 0, mtime: 0, flags: 0 }
+        Node { kind, mode, uid: 0, gid: 0, mtime: 0 }
     }
 
     pub fn dir(mode: u32) -> Self {
-        Self::new(Kind::Dir, mode)
+        Self::new(Kind::Dir { flags: 0 }, mode)
     }
 
     fn is_dir(&self) -> bool {
-        matches!(self.kind, Kind::Dir)
+        matches!(self.kind, Kind::Dir { .. })
     }
 }
 
@@ -86,7 +86,7 @@ impl<W: Write + Seek> Builder<W> {
     pub fn new(mut out: W) -> io::Result<Self> {
         out.write_all(&[0; HEADER as usize])?; // filled in by `finish`
         let mut nodes = BTreeMap::new();
-        nodes.insert(String::new(), Node { flags: IMPLIED, ..Node::dir(0o755) });
+        nodes.insert(String::new(), Node::new(Kind::Dir { flags: IMPLIED }, 0o755));
         Ok(Builder { nodes, out, end: HEADER, files: 0 })
     }
 
@@ -119,13 +119,15 @@ impl<W: Write + Seek> Builder<W> {
                 // older layers' entries stay hidden.
                 let replaced = self.nodes.contains_key(p);
                 let flags = if replaced { IMPLIED | OPAQUE } else { IMPLIED };
-                self.nodes.insert(p.into(), Node { flags, ..Node::dir(0o755) });
+                self.nodes.insert(p.into(), Node::new(Kind::Dir { flags }, 0o755));
             }
         }
-        match self.nodes.get(&path) {
-            Some(old) if old.is_dir() && node.is_dir() => node.flags |= old.flags & OPAQUE,
-            Some(_) if node.is_dir() => node.flags |= OPAQUE,
-            _ => {}
+        if let Kind::Dir { flags } = &mut node.kind {
+            match self.nodes.get(&path).map(|old| &old.kind) {
+                Some(&Kind::Dir { flags: old }) => *flags |= old & OPAQUE,
+                Some(_) => *flags |= OPAQUE,
+                None => {}
+            }
         }
         if !node.is_dir() {
             self.clear_dir(&path);
@@ -138,7 +140,7 @@ impl<W: Write + Seek> Builder<W> {
     /// stay hidden.
     pub fn whiteout(&mut self, path: &str) {
         match self.nodes.get_mut(&normalize(path)) {
-            Some(node) if node.is_dir() => node.flags |= OPAQUE,
+            Some(Node { kind: Kind::Dir { flags }, .. }) => *flags |= OPAQUE,
             Some(_) => {}
             None => self.insert(path, Node::new(Kind::Whiteout, 0)),
         }
@@ -148,9 +150,12 @@ impl<W: Write + Seek> Builder<W> {
     pub fn opaque(&mut self, path: &str) {
         let path = normalize(path);
         if !self.nodes.get(&path).is_some_and(Node::is_dir) {
-            self.insert(&path, Node { flags: IMPLIED, ..Node::dir(0o755) });
+            self.insert(&path, Node::new(Kind::Dir { flags: IMPLIED }, 0o755));
         }
-        self.nodes.get_mut(&path).unwrap().flags |= OPAQUE;
+        let Some(Node { kind: Kind::Dir { flags }, .. }) = self.nodes.get_mut(&path) else {
+            unreachable!("a directory now")
+        };
+        *flags |= OPAQUE;
     }
 
     /// Remove everything under `path` (normalized), keeping `path` itself.
@@ -214,12 +219,13 @@ impl<W: Write + Seek> Builder<W> {
                 Kind::File(b) => (S_IFREG, b.len, fits(b.off / PAGE)),
                 Kind::Symlink(target) => (S_IFLNK, target.len() as u64, t.name(target)),
                 &Kind::Device(number) => (S_IFCHR, 0, number),
-                Kind::Dir => {
+                Kind::Dir { .. } => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])
                 }
             };
-            let mode = ty | node.mode & 0o7777 | node.flags;
+            let flags = if let Kind::Dir { flags } = node.kind { flags } else { 0 };
+            let mode = ty | node.mode & 0o7777 | flags;
             let perm = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
             let mtime = node.mtime;
             let ino = t.inode(Dinode { perm, nlink: 1, off, parent: 0, mtime, size });

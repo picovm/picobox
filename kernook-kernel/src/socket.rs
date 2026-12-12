@@ -74,14 +74,18 @@ enum Local {
     /// address; a Unix socket bound to a path, which its name there
     /// holds (`fs::Body::Socket`).
     Named(Addr),
-    /// Bound, found in `BOUND` by its key until it drops.
-    Bound(Addr, Port),
+    /// Bound to a port, found in `BOUND` by its family and port until it
+    /// drops.
+    Bound(SocketAddr),
 }
 
 impl Local {
-    fn addr(&self) -> Option<&Addr> {
-        let (Local::Named(addr) | Local::Bound(addr, _)) = self else { return None };
-        Some(addr)
+    fn addr(&self) -> Option<Addr> {
+        match self {
+            Local::Unbound => None,
+            Local::Named(addr) => Some(addr.clone()),
+            Local::Bound(at) => Some(Addr::Inet(*at)),
+        }
     }
 }
 
@@ -124,7 +128,8 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let own = if ty == SOCK_STREAM { IPPROTO_TCP } else { IPPROTO_UDP } as u64;
     let icmp = if family == AF_INET6 { IPPROTO_ICMPV6 as u64 } else { IPPROTO_ICMP as u64 };
     let ping = ty == SOCK_DGRAM && protocol == icmp;
-    let state = match (family, ty) {
+    let mut s = Socket::new(ty, family, State::Unconnected);
+    s.state = match (family, ty) {
         // A Unix socket stays in the guest; a stream is all programs needed.
         (AF_UNIX, SOCK_STREAM) => State::Unconnected,
         (AF_UNIX, SOCK_DGRAM) => {
@@ -134,7 +139,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM)
             if protocol == 0 || protocol == own || ping =>
         {
-            State::Host(Outbound::new(ty, ping))
+            State::Host(Outbound::new(ty, ping, s.ino))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::socket(true);
@@ -155,7 +160,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             return Err(crate::unsupported!(e, "socket({family}, {ty}, {protocol})"));
         }
     };
-    install(Rc::new(RefCell::new(Socket::new(ty, family, state))), flags)
+    install(Rc::new(RefCell::new(s)), flags)
 }
 
 /// Two connected Unix sockets: SOCK_STREAM (node uses them for its
@@ -184,7 +189,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // bound or not (`unbound_name`).
         return Ok(0);
     }
-    if s.local.addr().is_some() {
+    if !matches!(s.local, Local::Unbound) {
         return Err(EINVAL);
     }
     let addr = user_sockaddr(addr, len)?;
@@ -262,7 +267,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
             };
             let state = State::Host(Outbound::Connected(channel, peer));
             let mut conn = Socket::new(s.ty, s.family, state);
-            conn.local = s.local.addr().cloned().map_or(Local::Unbound, Local::Named);
+            conn.local = s.local.addr().map_or(Local::Unbound, Local::Named);
             Rc::new(RefCell::new(conn))
         }
     };
@@ -287,7 +292,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
         let ping = matches!(s.state, State::Host(Outbound::Datagram { ping: true, .. }));
-        s.state = State::Host(Outbound::new(s.ty, ping));
+        s.state = State::Host(Outbound::new(s.ty, ping, s.ino));
         return Ok(0);
     }
     if let State::Datagram { peer, .. } = &mut s.state {
@@ -366,7 +371,7 @@ pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
 pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
-    let name = s.local.addr().cloned().unwrap_or_else(|| unbound_name(s.family, s.peer()));
+    let name = s.local.addr().unwrap_or_else(|| unbound_name(s.family, s.peer()));
     mm::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
@@ -455,7 +460,7 @@ pub fn send(
             };
             // Shut for writing: no SIGPIPE, as Linux's.
             ends.tx.as_ref().ok_or(EPIPE)?;
-            if s.local.addr().is_some() {
+            if !matches!(s.local, Local::Unbound) {
                 crate::missing!("a Unix datagram's sender (received as unnamed)");
             }
             let queue = unix_datagram(socket, &to)?.unwrap_or_else(|| ends.rx.clone());
@@ -613,8 +618,8 @@ type Port = (u32, u16);
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        if let Local::Bound(_, key) = &self.local {
-            BOUND.get().remove(key);
+        if let Local::Bound(at) = &self.local {
+            BOUND.get().remove(&(self.family, at.port()));
         }
     }
 }
@@ -652,9 +657,8 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    let key = (s.family, port);
-    bound.insert(key, Rc::downgrade(socket));
-    s.local = Local::Bound(Addr::Inet(SocketAddr::new(at.ip(), port)), key);
+    bound.insert((s.family, port), Rc::downgrade(socket));
+    s.local = Local::Bound(SocketAddr::new(at.ip(), port));
     Ok(())
 }
 
@@ -736,7 +740,7 @@ fn connect_inside(
     if let Addr::Inet(to) = peer {
         match &mut s.local {
             Local::Unbound => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
-            Local::Bound(Addr::Inet(local), _)
+            Local::Bound(local)
                 if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() =>
             {
                 local.set_ip(to.ip())
@@ -748,10 +752,10 @@ fn connect_inside(
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
     let server_ends = PipeEnd { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
-    let client_address = s.local.addr().cloned().unwrap_or(Addr::Unix(Vec::new()));
+    let client_address = s.local.addr().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
-    server.local = l.local.addr().cloned().map_or(Local::Unbound, Local::Named);
+    server.local = l.local.addr().map_or(Local::Unbound, Local::Named);
     let State::Listening { queue, connections, .. } = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     *connections += 1;

@@ -63,7 +63,7 @@ A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or
 an in-guest socket's sides, an eventfd, a host channel (a stream's
 connect and receive, a send's room, stdin), a datagram socket's
-channel still to come (its key `unsent`, by its number: its first send, another
+channel still to come (its key the socket's number: its first send, another
 thread's, dials it), an epoll's set, a file's record locks (`F_SETLKW`'s
 `Key::Locks`: `files.md`). Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
 switch to it), or past its deadline, it retries. Every `sched::wake`

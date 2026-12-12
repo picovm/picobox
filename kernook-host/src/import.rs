@@ -100,7 +100,7 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dy
         let link = entry.link_name_bytes().map(|t| t.into_owned()).unwrap_or_default();
         let kind = match ty {
             tar::EntryType::Regular | tar::EntryType::Continuous => tree.file(&mut entry)?,
-            tar::EntryType::Directory => Kind::Dir,
+            tar::EntryType::Directory => Kind::Dir { flags: 0 },
             tar::EntryType::Symlink => Kind::Symlink(link),
             tar::EntryType::Link => {
                 // A hard link: the same file as its target, which an earlier
@@ -115,8 +115,7 @@ pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dy
             }
             _ => continue, // devices and FIFOs: our layer has /dev's
         };
-        let node =
-            Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime, flags: 0 };
+        let node = Node { kind, mode: mode & 0o7777, uid: uid as u32, gid: gid as u32, mtime };
         tree.insert(&path, node);
     }
     tree.finish()?;
@@ -155,7 +154,7 @@ const FD_LINKS: [(&str, &[u8]); 4] = [
 /// public, so the VMM's policy needs no exception for them.
 pub fn ours(out: &mut File) -> io::Result<()> {
     let mut tree = Builder::new(BufWriter::new(out))?;
-    let opaque = Node { flags: OPAQUE, ..Node::dir(0o755) };
+    let opaque = Node::new(Kind::Dir { flags: OPAQUE }, 0o755);
     tree.insert("dev", opaque.clone());
     for (path, number) in DEVICES {
         tree.insert(path, Node::new(Kind::Device(number), 0o666));

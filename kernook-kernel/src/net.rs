@@ -94,13 +94,13 @@ pub enum Outbound {
     Failed(Channel),
     /// A datagram socket: a channel once it sends or connects, and the
     /// peer a connect named, for sends without an address. Until it has a
-    /// channel its receivers and pollers wait on `unsent`, by its number,
+    /// channel its receivers and pollers wait on its socket's number (`ino`),
     /// and the send (another thread's) that dials the channel wakes them.
     /// `ping`: an ICMP datagram socket (Linux's ping socket), not UDP.
     Datagram {
         channel: Option<Channel>,
         peer: Option<SocketAddr>,
-        unsent: Key,
+        ino: u64,
         ping: bool,
     },
 }
@@ -207,24 +207,21 @@ fn datagram_channel(
     family: u32,
     ping: bool,
     channel: &mut Option<Channel>,
-    unsent: Key,
+    ino: u64,
 ) -> Result<u32> {
     if channel.is_none() {
         let kind = if ping { DIAL_PING } else { DIAL_DATAGRAM };
         *channel = Some(dial(kind, &(family as u16).to_le_bytes())?);
-        sched::wake(unsent);
+        sched::wake(Key::Object(ino));
     }
     Ok(channel.as_ref().unwrap().number)
 }
 
 impl Outbound {
-    pub fn new(ty: u32, ping: bool) -> Outbound {
+    pub fn new(ty: u32, ping: bool, ino: u64) -> Outbound {
         match ty {
             SOCK_STREAM => Outbound::Unconnected,
-            _ => {
-                let unsent = Key::Object(crate::file::object_ino());
-                Outbound::Datagram { channel: None, peer: None, unsent, ping }
-            }
+            _ => Outbound::Datagram { channel: None, peer: None, ino, ping },
         }
     }
 
@@ -238,8 +235,8 @@ impl Outbound {
 
     /// A datagram socket with no channel waits for a send to dial one.
     fn awaits_channel(&self) {
-        if let Outbound::Datagram { unsent, .. } = self {
-            sched::wait_on(*unsent);
+        if let Outbound::Datagram { ino, .. } = self {
+            sched::wait_on(Key::Object(*ino));
         }
     }
 
@@ -258,8 +255,8 @@ impl Outbound {
     /// for `family`.
     pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         match self {
-            Outbound::Datagram { channel, peer, unsent, ping } => {
-                datagram_channel(family, *ping, channel, *unsent)?;
+            Outbound::Datagram { channel, peer, ino, ping } => {
+                datagram_channel(family, *ping, channel, *ino)?;
                 *peer = Some(addr);
                 Ok(0)
             }
@@ -380,8 +377,8 @@ impl Outbound {
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
             let id = match self {
-                Outbound::Datagram { channel, unsent, ping, .. } => {
-                    datagram_channel(family, *ping, channel, *unsent)?
+                Outbound::Datagram { channel, ino, ping, .. } => {
+                    datagram_channel(family, *ping, channel, *ino)?
                 }
                 _ => self.channel().ok_or(EPIPE)?.number,
             };
