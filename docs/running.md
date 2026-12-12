@@ -117,8 +117,15 @@ server's nonce was readable in /proc/1/cmdline). A command whose client
 hangs up (a harness's timeout, a killed `nook exec`) is cancelled: the
 server, polling the client while the command runs, gives init a `CANCEL`,
 and init kills the command's process group; the environment goes on.
-At CONTROL's end (a stop) init sends the image's command SIGTERM, gives
-it a second, and exits, which ends the VM. The client side is `kernook::env`'s: an `Env`
+At CONTROL's end (a stop) init exits at once, which ends the VM, as
+`docker kill` does, not `docker stop`: nothing in the environment
+survives a stop, and the host's server completes the journal, so no
+program's cleanup has anything to save; and the second of grace it once
+gave the image's command after a SIGTERM made a stop wait whenever that
+command ignored it (one spinning on syscalls, its virtual clock never
+reaching the deadline, kept the stop waiting for good). What would
+bring the grace back is keeping a stopped environment's files, such as
+a commit on stop. The client side is `kernook::env`'s: an `Env`
 (`Env::open`, `<id>.sock`) runs commands (`exec`), copies (`branch`, an
 `Env`; `snapshot`, a `Snapshot`, below), checkpoints, and stops, a
 request on the control socket each, and a `Snapshot` (`Snapshot::open`,

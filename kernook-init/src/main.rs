@@ -116,7 +116,7 @@ extern "C" fn main() -> ! {
 
 /// `nook run -d`'s pid 1: the entrypoint in the background, then each
 /// EXEC's command, its end said on EVENTS; orphans reaped; at CONTROL's
-/// end, the entrypoint sent SIGTERM and given a second.
+/// end (a stop), the VM's end at once.
 fn serve(memory: &mut Memory) -> ! {
     // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
     // SIGPIPE a write to a pipe whose command has gone. Both blocked but
@@ -132,7 +132,7 @@ fn serve(memory: &mut Memory) -> ! {
     let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
     let cwd = c"".as_ptr().cast();
     let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null) };
-    let mut entrypoint = Some(spawn(&entry, &mut memory.stack)).filter(|&pid| pid > 0);
+    spawn(&entry, &mut memory.stack);
     let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
     let mut running: Option<Running> = None;
     loop {
@@ -143,7 +143,6 @@ fn serve(memory: &mut Memory) -> ! {
             if pid <= 0 {
                 break;
             }
-            entrypoint = entrypoint.filter(|&entry| entry != pid);
             if let Some(command) = running.filter(|command| command.pid == pid) {
                 running = None;
                 // Its stdin's rest read and dropped, so CONTROL's next byte
@@ -166,7 +165,7 @@ fn serve(memory: &mut Memory) -> ! {
             false => syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]),
         };
         if got == 0 {
-            stop(entrypoint)
+            exit(0)
         }
         if got < 0 {
             // Nothing yet (EAGAIN): wait for it, room in the pipe, or a
@@ -302,24 +301,6 @@ fn exited(code: u32) {
     event[..HEAD].copy_from_slice(&head(EXITED, 4));
     event[HEAD..].copy_from_slice(&code.to_le_bytes());
     write_all(EVENTS, &event);
-}
-
-/// A stop: the entrypoint, if it still runs, sent SIGTERM (its process
-/// group), and waited for a second at most; then the VM's end.
-fn stop(entrypoint: Option<isize>) -> ! {
-    if let Some(entry) = entrypoint {
-        syscall(__NR_kill, [-entry as usize, SIGTERM as usize, 0, 0, 0, 0]);
-        let deadline = monotonic() + 1_000_000_000;
-        let unmasked: u64 = 0;
-        // Each SIGCHLD ends a wait (another child's too), until its own.
-        while syscall(__NR_wait4, [entry as usize, 0, WNOHANG as usize, 0, 0, 0]) == 0 {
-            let Some(left) = deadline.checked_sub(monotonic()).filter(|&ns| ns > 0) else { break };
-            let wait = [left / 1_000_000_000, left % 1_000_000_000];
-            let (wait, unmasked) = (wait.as_ptr() as usize, &raw const unmasked as usize);
-            syscall(__NR_ppoll, [0, 0, wait, unmasked, 8, 0]);
-        }
-    }
-    exit(0)
 }
 
 /// A child of `spawn` (made as SPAWN says), on `stack`: its pid.
@@ -528,11 +509,4 @@ unsafe extern "C" {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     exit(126)
-}
-
-/// CLOCK_MONOTONIC, in ns.
-fn monotonic() -> u64 {
-    let mut ts = [0u64; 2];
-    syscall(__NR_clock_gettime, [CLOCK_MONOTONIC as usize, ts.as_mut_ptr() as usize, 0, 0, 0, 0]);
-    ts[0] * 1_000_000_000 + ts[1]
 }

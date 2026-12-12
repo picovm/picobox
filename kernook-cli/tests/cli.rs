@@ -389,6 +389,26 @@ fn stop_a_busy_environment() {
     assert_eq!(ready, 1, "its VM is left running");
 }
 
+/// A stop ends the environment at once, as `docker kill` (init exits at
+/// CONTROL's end): an entrypoint that ignores SIGTERM and spins on
+/// syscalls kept the stop waiting for good while init gave it a second's
+/// grace, which the guest's virtual clock never reached.
+#[test]
+fn a_stop_waits_for_no_entrypoint() {
+    let script = "trap '' TERM; while :; do echo > /dev/null; done";
+    let id = nook(&["run", "-d", &pinned("busybox"), "sh", "-c", script]).trim().to_owned();
+    std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
+    let mut stop = nook_command().args(["stop", &id]).spawn().map(Owned::new).unwrap();
+    let start = std::time::Instant::now();
+    while stop.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 5 {
+            nook(&["rm", "-f", &id]);
+            panic!("the stop waits on the entrypoint");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A command whose client hung up (a harness's timeout) is cancelled
 /// (init's CANCEL: its process group killed), and the environment goes
 /// on: the next command runs, and nothing of the cancelled one is left.
