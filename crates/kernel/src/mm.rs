@@ -181,7 +181,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
 }
 
 /// The highest free range of `len` bytes below the stack.
-fn find_gap(len: u64) -> Result<u64> {
+pub fn find_gap(len: u64) -> Result<u64> {
     let mm = MM.get();
     let mut top = MMAP_TOP;
     for v in mm.vmas.iter().rev() {

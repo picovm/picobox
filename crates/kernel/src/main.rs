@@ -139,7 +139,15 @@ fn syscall(frame: &mut TrapFrame) {
         __NR_mprotect => mm::mprotect(a0, a1, a2),
         __NR_madvise => Ok(0), // only advice
         __NR_clock_gettime => sys::clock_gettime(a0, a1),
+        __NR_gettimeofday => sys::gettimeofday(a0),
         __NR_uname => sys::uname(a0),
+        __NR_getrandom => sys::getrandom(a0, a1),
+        __NR_prlimit64 => sys::prlimit64(a1, a3),
+        __NR_futex => sys::futex(a0, a1, a2),
+        __NR_getpgrp => Ok(1),
+        __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
+        __NR_socket => Err(EAFNOSUPPORT),                // no network yet
+        __NR_getpeername => Err(ENOTSOCK),
         __NR_rt_sigaction => sys::rt_sigaction(a2, a3),
         __NR_rt_sigprocmask => sys::rt_sigprocmask(a2, a3),
         __NR_set_tid_address | __NR_getpid | __NR_gettid => Ok(1),

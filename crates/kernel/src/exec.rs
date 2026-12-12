@@ -3,37 +3,72 @@
 
 use crate::fs::{Kind, NodeRef};
 use crate::{Result, arch, file, log, mm, sys_exit, user_bytes_mut};
+use alloc::vec;
+use alloc::vec::Vec;
 use linux_raw_sys::auxvec::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 pub fn exec(argv: &[&[u8]], envp: &[&[u8]]) -> ! {
-    let file = match find_program(argv[0], envp) {
-        Ok(file) => file,
-        Err(e) => {
-            log!(
-                "{}: errno {e}",
-                core::str::from_utf8(argv[0]).unwrap_or("?")
-            );
-            sys_exit(127) // like a shell's "command not found"
+    let mut argv: Vec<Vec<u8>> = argv.iter().map(|a| a.to_vec()).collect();
+    let fail = |name: &[u8], e| -> ! {
+        log!("{}: errno {e}", core::str::from_utf8(name).unwrap_or("?"));
+        sys_exit(127) // like a shell's "command not found"
+    };
+    // A script names its interpreter on a `#!` line: run that, with the
+    // script's path as an argument.
+    let node = loop {
+        let (node, path) = find_program(&argv[0], envp).unwrap_or_else(|e| fail(&argv[0], e));
+        let Some(line) = bytes(&node).strip_prefix(b"#!") else {
+            break node;
+        };
+        let line = line.split(|&b| b == b'\n').next().unwrap().trim_ascii();
+        let (interp, arg) = match line.iter().position(u8::is_ascii_whitespace) {
+            Some(i) => (&line[..i], Some(line[i..].trim_ascii())),
+            None => (line, None),
+        };
+        let mut new = vec![interp.to_vec()];
+        new.extend(arg.map(<[u8]>::to_vec));
+        new.push(path);
+        new.extend(argv.drain(1..));
+        argv = new;
+    };
+    let elf = bytes(&node);
+    let program = load_elf(elf, |_| mm::PIE_BASE);
+    mm::set_brk(program.end);
+    // A dynamically linked program starts in its interpreter (ld.so),
+    // which maps the libraries.
+    let (entry, interp_base) = match program.interp.map(|(o, n)| &elf[o..o + n]) {
+        Some(path) => {
+            let path = path.strip_suffix(b"\0").unwrap_or(path);
+            let interp =
+                file::lookup(AT_FDCWD as u64, path, true).unwrap_or_else(|e| fail(path, e));
+            let ld = load_elf(bytes(&interp), |span| mm::find_gap(span).unwrap());
+            (ld.entry, ld.base)
         }
+        None => (program.entry, 0),
     };
-    let node = file.borrow();
-    let Kind::File(data) = &node.kind else {
-        unreachable!()
-    };
-    let elf = load_elf(data.bytes());
-    let sp = build_stack(mm::STACK_TOP, argv, envp, &elf);
-    arch::enter_user(elf.entry, sp as *mut u64)
+    let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
+    let sp = build_stack(mm::STACK_TOP, &argv, envp, &program, interp_base);
+    arch::enter_user(entry, sp as *mut u64)
 }
 
-/// The program file for a command, searching PATH if it has no slash.
-fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<NodeRef> {
+fn bytes(node: &NodeRef) -> &'static [u8] {
+    match &node.borrow().kind {
+        // The tree is never freed while the program runs.
+        Kind::File(data) => unsafe { &*(data.bytes() as *const [u8]) },
+        _ => &[],
+    }
+}
+
+/// The program file for a command and its path, searching PATH if the
+/// command has no slash.
+fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<(NodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
         let node = file::lookup(AT_FDCWD as u64, path, true)?;
         let mode = node.borrow().mode;
         match mode & S_IFMT == S_IFREG && mode & 0o111 != 0 {
-            true => Ok(node),
+            true => Ok((node, path.to_vec())),
             false => Err(EACCES),
         }
     };
@@ -44,26 +79,15 @@ fn find_program(cmd: &[u8], envp: &[&[u8]]) -> Result<NodeRef> {
         .iter()
         .find_map(|e| e.strip_prefix(b"PATH="))
         .unwrap_or(b"");
-    let mut buf = [0u8; 4096];
-    for dir in path.split(|&b| b == b':') {
-        let len = dir.len() + 1 + cmd.len();
-        if len > buf.len() {
-            continue;
-        }
-        buf[..dir.len()].copy_from_slice(dir);
-        buf[dir.len()] = b'/';
-        buf[dir.len() + 1..len].copy_from_slice(cmd);
-        if let Ok(e) = is_program(&buf[..len]) {
-            return Ok(e);
-        }
-    }
-    Err(ENOENT)
+    path.split(|&b| b == b':')
+        .find_map(|dir| is_program(&[dir, b"/", cmd].concat()).ok())
+        .ok_or(ENOENT)
 }
 
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings and the 16 AT_RANDOM bytes above them.
 /// Build that below `top`.
-fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded) -> u64 {
+fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded, interp: u64) -> u64 {
     // Not random: the same bytes every run (from a seed, once there is one).
     let random = top - 16;
     user_bytes_mut(random, 16).copy_from_slice(b"worldline random");
@@ -74,7 +98,7 @@ fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded) -> u64 {
         (AT_PHENT, 56),
         (AT_PHNUM, elf.phnum),
         (AT_PAGESZ, 4096),
-        (AT_BASE, 0),
+        (AT_BASE, interp),
         (AT_ENTRY, elf.entry),
         (AT_UID, 0),
         (AT_EUID, 0),
@@ -111,54 +135,46 @@ fn build_stack(top: u64, argv: &[&[u8]], envp: &[&[u8]], elf: &Loaded) -> u64 {
     sp
 }
 
-/// What `load_elf` tells the program through the auxv.
 struct Loaded {
+    base: u64,
     entry: u64,
     phdr: u64,
     phnum: u64,
+    end: u64,
+    /// PT_INTERP: the offset and length of the interpreter's path.
+    interp: Option<(usize, usize)>,
 }
 
-/// Copy each PT_LOAD segment to its address, plus PIE_BASE for a
-/// position-independent program, zero the rest of it (.bss), and give it
-/// its permissions. The brk heap starts after the last segment.
-fn load_elf(elf: &[u8]) -> Loaded {
+/// Copy each PT_LOAD segment to its address, zero the rest of it (.bss),
+/// and give it its permissions. A position-independent file goes at
+/// `dyn_base(span)`.
+fn load_elf(elf: &[u8], dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap());
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
 
-    assert!(
-        elf.starts_with(b"\x7fELF\x02"),
-        "program is not a 64-bit ELF file"
-    );
-    let base = match u16_at(16) {
-        2 => 0,            // ET_EXEC
-        3 => mm::PIE_BASE, // ET_DYN: static-pie (no PT_INTERP support yet)
-        _ => panic!("program is not an executable"),
-    };
+    assert!(elf.starts_with(b"\x7fELF\x02"), "not a 64-bit ELF file");
     let phoff = u64_at(32) as usize;
     let phentsize = u16_at(54) as usize;
     let phnum = u16_at(56) as usize;
-
-    let loads = || {
-        (0..phnum)
-            .map(|i| phoff + i * phentsize)
-            .filter(|&ph| match u32_at(ph) {
-                1 => true, // PT_LOAD
-                3 => panic!("dynamically linked programs (PT_INTERP) are not supported yet"),
-                _ => false,
-            })
-    };
-    let range = |ph: usize| {
-        let start = base + u64_at(ph + 16);
+    let headers = || (0..phnum).map(|i| phoff + i * phentsize);
+    let loads = || headers().filter(|&ph| u32_at(ph) == 1); // PT_LOAD
+    let page_range = |ph: usize| {
+        let start = u64_at(ph + 16);
         (
             start & !(mm::PAGE - 1),
             (start + u64_at(ph + 40)).next_multiple_of(mm::PAGE),
         )
     };
+    let lo = loads().map(|ph| page_range(ph).0).min().unwrap();
+    let hi = loads().map(|ph| page_range(ph).1).max().unwrap();
+    let base = match u16_at(16) {
+        2 => 0,                      // ET_EXEC
+        3 => dyn_base(hi - lo) - lo, // ET_DYN
+        _ => panic!("not an executable"),
+    };
     // Map all segments at once, writable: two may share a page.
-    let start = loads().map(|ph| range(ph).0).min().unwrap();
-    let end = loads().map(|ph| range(ph).1).max().unwrap();
-    mm::map_fixed(start, end);
+    mm::map_fixed(base + lo, base + hi);
     for ph in loads() {
         let (offset, filesz) = (u64_at(ph + 8) as usize, u64_at(ph + 32) as usize);
         // A .bss-only segment has filesz 0, and its offset may be past EOF.
@@ -168,17 +184,20 @@ fn load_elf(elf: &[u8]) -> Loaded {
         }
     }
     for ph in loads() {
-        let (start, end) = range(ph);
+        let (start, end) = page_range(ph);
         let flags = u32_at(ph + 4); // PF_X 1, PF_W 2, PF_R 4
         let prot = (flags & 1) << 2 | flags & 2 | (flags & 4) >> 2;
-        mm::mprotect(start, end - start, prot as u64).unwrap();
+        mm::mprotect(base + start, end - start, prot as u64).unwrap();
     }
-    mm::set_brk(end);
+    let interp = headers().find(|&ph| u32_at(ph) == 3); // PT_INTERP
     Loaded {
+        base,
         entry: base + u64_at(24),
         // The program headers, assuming the first PT_LOAD maps the file
         // from offset 0 (true for what linkers produce).
         phdr: base + phoff as u64,
         phnum: phnum as u64,
+        end: base + hi,
+        interp: interp.map(|ph| (u64_at(ph + 8) as usize, u64_at(ph + 32) as usize)),
     }
 }

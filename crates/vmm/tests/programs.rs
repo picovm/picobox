@@ -120,8 +120,8 @@ fn undefined_instruction_panics_kernel() {
 }
 
 #[test]
-fn timer_access_panics_kernel() {
-    assert_kernel_panics(program!("timer"));
+fn rdtsc_reads_virtual_time() {
+    assert_same_as_host(program!("timer"));
 }
 
 #[test]
