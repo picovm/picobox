@@ -40,7 +40,8 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     let channel = |p: &[u8; _]| {
         // SAFETY: a pollfd is integers alone (an i32 and two i16s).
         let pollfd { fd, events, .. } = unsafe { read_head(p) };
-        Some((fd::get(fd as u64).ok()?.borrow().channel()?, events as u16 as u32))
+        let channel = fd::get(fd as u64).ok()?.borrow().channel()?;
+        Some((channel, events as u16 as u32))
     };
     net::ask(fds.iter().filter_map(channel));
     let mut found = 0;
@@ -89,7 +90,8 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     let channel = |fd: usize| {
         let read = if has(&want[0], fd) { POLLIN } else { 0 };
         let write = if has(&want[1], fd) { POLLOUT } else { 0 };
-        Some((fd::get(fd as u64).ok()?.borrow().channel()?, read | write))
+        let channel = fd::get(fd as u64).ok()?.borrow().channel()?;
+        Some((channel, read | write))
     };
     net::ask((0..n).filter(wanted).filter_map(channel));
     let mut found = 0;

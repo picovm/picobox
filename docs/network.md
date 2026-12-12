@@ -445,8 +445,8 @@ none.
 
 Open connections are host state, outside the VM: they won't survive a
 branch of the VM (in the copy, a call on each channel but a DIAL, which dials it anew, is `ECONNRESET`,
-and POLL responds at once that it is ready for what it awaits, an `EDGE`
-too, and `POLLNVAL` (gone, for the kernel), so the program's next call
+and POLL responds at once that it is ready for what it awaits (its
+`EDGE` too, if awaited), and `POLLNVAL` (gone, for the kernel), so the program's next call
 finds the error: a
 connect still going on fails with it (the kernel, finding `POLLNVAL`, asks
 no DIAL again, which on a channel the host doesn't know would dial anew), an EPOLLET reader that had left

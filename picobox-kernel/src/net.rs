@@ -54,8 +54,8 @@ struct Known {
     /// change of what it is ready for shows.
     edge: u64,
     /// The VMM no longer knows it (a branch's copy of one): its reset's
-    /// EDGE was its last edge. Every POLL's response after says EDGE for it,
-    /// which leaves `edge` as it is, so an EPOLLET entry sees the
+    /// EDGE was its last edge. Every POLL's response after that awaits its
+    /// EDGE says EDGE for it, which leaves `edge` as it is, so an EPOLLET entry sees the
     /// reset once; `wait` leaves it out.
     gone: bool,
     /// The events the next POLL awaits of it (0: it isn't listed).
@@ -156,10 +156,10 @@ impl HostChannel {
     /// Whether a connection waits on this listening channel (its response to
     /// the poll's `ask`), awaited if not.
     pub fn acceptable(&self) -> bool {
-        let known = known(self.id);
-        let waits = known.response & POLLIN != 0;
+        let channel = known(self.id);
+        let waits = channel.response & POLLIN != 0;
         // Not if unasked: a poll for POLLOUT alone, never ready, waits it out.
-        if !waits && known.answered & POLLIN != 0 {
+        if !waits && channel.answered & POLLIN != 0 {
             awaits(self.id, POLLIN);
         }
         waits
