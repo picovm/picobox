@@ -147,7 +147,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             State::Host(Outbound::new(ty, ping, ino))
         }
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
-            let pipe = Pipe::socket(true);
+            let pipe = Pipe::packets();
             State::Netlink(PipeEnd::open(Some(&pipe), Some(&pipe)))
         }
         // Raw sockets, other internet protocols, netlink, other families.
@@ -823,7 +823,7 @@ fn connect_inside(
             _ => {}
         }
     }
-    let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
+    let pipe = || if s.family == AF_UNIX { Pipe::stream() } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let server_ends = PipeEnd::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
@@ -841,8 +841,8 @@ fn connect_inside(
 /// Two Unix sockets connected to each other, each reading what the other
 /// writes: SOCK_STREAM, or SOCK_SEQPACKET's messages.
 fn pair(ty: u32) -> [Socket; 2] {
-    let seqpacket = ty == SOCK_SEQPACKET;
-    let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
+    let pipe = if ty == SOCK_SEQPACKET { Pipe::packets } else { Pipe::stream };
+    let (a, b) = (pipe(), pipe());
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnd::open(Some(rx), Some(tx));
         let state = State::Connected { ends, peer: Addr::Unnamed };

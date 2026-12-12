@@ -115,18 +115,22 @@ impl Pipe {
         Pipe::with(Shape::Bytes)
     }
 
-    /// One direction of a Unix socket's connection: its writes are messages.
-    pub fn socket(seqpacket: bool) -> PipeRef {
-        let messages = VecDeque::new();
-        let shape = if seqpacket { Shape::Packets(messages) } else { Shape::Stream(messages) };
-        Pipe::with(shape)
+    /// One direction of a Unix stream's connection: its writes are messages.
+    pub fn stream() -> PipeRef {
+        Pipe::with(Shape::Stream(VecDeque::new()))
+    }
+
+    /// One direction of a SOCK_SEQPACKET connection, or a netlink socket's
+    /// queue: a read takes one message.
+    pub fn packets() -> PipeRef {
+        Pipe::with(Shape::Packets(VecDeque::new()))
     }
 
     /// A Unix datagram socket's queue, which any socket may send to: one
     /// writer more than its ends, never closed, so a read of none waits
     /// however the socket shuts its own write half.
     pub fn datagram() -> PipeRef {
-        let pipe = Pipe::with(Shape::Packets(VecDeque::new()));
+        let pipe = Pipe::packets();
         pipe.borrow_mut().writers = Some(1);
         pipe
     }
