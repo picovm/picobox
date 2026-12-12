@@ -1,7 +1,8 @@
 //! A pseudo-terminal's /dev/pts/N goes with its last end, but only its
 //! own: a file a program made at the next number stays when /dev/ptmx's
 //! open fails on it (EEXIST); and with /dev replaced by a file, a master's
-//! close ends no more than its name's removal. In the VM only: the host's
+//! close ends no more than its name's removal, the name left reporting
+//! no device (rdev 0). In the VM only: the host's
 //! /dev is a mount.
 
 #![no_std]
@@ -28,7 +29,8 @@ fn main() -> u64 {
     syscall3(__NR_rename, c"/dev".as_ptr() as u64, c"/old".as_ptr() as u64, 0);
     create(c"/dev");
     guest::close(master);
-    let kept = guest::stat(c"/old/pts/0", 0).is_ok();
-    println!("the master closed, /dev a file: /old/pts/0 kept {kept}");
+    let kept = guest::stat(c"/old/pts/0", 0);
+    let rdev = kept.as_ref().map_or(u64::MAX, |st| st.st_rdev);
+    println!("the master closed, /dev a file: /old/pts/0 kept {}, rdev {rdev}", kept.is_ok());
     0
 }

@@ -79,7 +79,7 @@ pub fn open_master() -> Result<PtyEnd> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
     // The node first, for its number (`Pty::ino`); its terminal once made.
-    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new(), 0)))?;
+    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new())))?;
     let pty = Rc::new(RefCell::new(Pty {
         n,
         ino: node.borrow().ino,
@@ -91,7 +91,7 @@ pub fn open_master() -> Result<PtyEnd> {
         input: Pipe::new(),
         output: Pipe::new(),
     }));
-    node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty), TERMINAL_RDEV | n);
+    node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty));
     Ok(open(&pty, DEV_PTMX))
 }
 
@@ -99,6 +99,12 @@ pub fn open_master() -> Result<PtyEnd> {
 pub fn open_terminal(pty: &Weak<RefCell<Pty>>) -> Result<PtyEnd> {
     let pty = pty.upgrade().ok_or(EIO)?;
     Ok(open(&pty, TERMINAL_RDEV | pty.borrow().n))
+}
+
+/// /dev/pts/N's device number; 0 once its terminal is gone (a node a
+/// program moved away, so its last end's close didn't remove it).
+pub fn rdev(pty: &Weak<RefCell<Pty>>) -> u32 {
+    pty.upgrade().map_or(0, |pty| TERMINAL_RDEV | pty.borrow().n)
 }
 
 /// /dev/tty opened: the caller's controlling terminal's terminal end;

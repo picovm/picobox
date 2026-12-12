@@ -351,7 +351,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags))),
         Body::Dev(DEV_PTMX) => Some(Target::Pty(crate::pty::open_master()?)),
         Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
-        Body::Terminal(pty, _) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
+        Body::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
         // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
@@ -771,7 +771,8 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
 fn stat_of(inode: &InodeRef) -> stat {
     let n = inode.borrow();
     let rdev = match n.body {
-        Body::Dev(rdev) | Body::Terminal(_, rdev) => rdev,
+        Body::Dev(rdev) => rdev,
+        Body::Terminal(ref pty) => crate::pty::rdev(pty),
         Body::Object(ref file) => return file.borrow().stat(),
         _ => 0,
     };

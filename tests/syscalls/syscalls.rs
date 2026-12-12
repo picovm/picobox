@@ -682,7 +682,7 @@ fn pid_1_reaps_an_orphan_at_once() {
 fn a_terminal_removes_only_its_own_name() {
     let out = run_in_vm(&program("ptydrop"));
     let expected = "/dev/ptmx over a file at its name: EEXIST true\nthe file kept: true\n\
-        the master closed, /dev a file: /old/pts/0 kept true\n";
+        the master closed, /dev a file: /old/pts/0 kept true, rdev 0\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 

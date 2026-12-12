@@ -54,8 +54,8 @@ metadata, which stay as the metadata has them: none for a directory the
 program made), so stat reads one `Stat` whatever made it (`file::stat`).
 The rest of a dinode is the body's where it needs it: a lower file's
 first page in the image (`Pages::Lower`), a directory's first child
-dentry (`Dir`), a device's number (`Body::Dev`; a terminal's is
-`Body::Terminal`'s). A dinode's `parent` stays in the metadata: an
+dentry (`Dir`), a device's number (`Body::Dev`; a terminal's comes
+from its pty, `pty::rdev`). A dinode's `parent` stays in the metadata: an
 inode's parent is its `Name` (below), and a directory nobody holds is as
 the image has it, never moved (one moved is held by its new parent's
 names), so its `..`, and the inode made for it, read its dinode's

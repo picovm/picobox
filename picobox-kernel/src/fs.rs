@@ -78,8 +78,8 @@ pub enum Body {
     Proc(ProcNode),
     /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
     Fifo(crate::pipe::PipeRef),
-    /// /dev/pts/N, and its device number: opening it gives its terminal end.
-    Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>, u32),
+    /// /dev/pts/N: opening it gives its terminal end.
+    Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
     /// A Unix socket's name (bind's): connects find the socket through it,
     /// wherever the name goes (renamed, linked); a closed one's is dead.
     Socket(alloc::rc::Weak<RefCell<crate::socket::Socket>>),
