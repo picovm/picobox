@@ -2,46 +2,12 @@
 //! copy-on-write copy. Its own binary, so that no other test's threads are
 //! running when the process forks.
 
-use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 use wl::store::EARLIEST;
-use worldline_eval::{image, spec};
-use worldline_vmm::{BOOT_STDIN, Exit, Host, Vm};
-
-/// Stdin in chunks, where `None` pauses the VM; the output kept.
-#[derive(Default)]
-struct Script {
-    input: VecDeque<Option<Vec<u8>>>,
-    output: Vec<u8>,
-}
-
-impl Host for Script {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.output.extend(bytes);
-        Ok(())
-    }
-    fn log(&mut self, _: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(Some(chunk)) = self.input.front_mut() else {
-            self.input.pop_front();
-            return Err(io::ErrorKind::Interrupted.into());
-        };
-        let n = buf.len().min(chunk.len());
-        buf[..n].copy_from_slice(&chunk[..n]);
-        chunk.drain(..n);
-        if chunk.is_empty() {
-            self.input.pop_front();
-        }
-        Ok(n)
-    }
-    fn net(&mut self, _: &[u8], _: &mut [u8]) -> io::Result<usize> {
-        unreachable!()
-    }
-}
+use worldline_eval::{Script, image, spec};
+use worldline_vmm::{BOOT_STDIN, Exit, Vm};
 
 /// A shell writes a line to a file, and the VM forks while it waits for
 /// the next: each copy then appends its own and sees only its own, so

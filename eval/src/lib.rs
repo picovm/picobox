@@ -1,14 +1,19 @@
 //! Measuring the system against references. Correctness: tests/programs.rs
 //! runs our test programs (guest-tests/) in the VM and natively;
 //! tests/containers.rs runs commands from real images (containers.json) and
-//! compares with podman. Performance: the benchmarks. This library is what
-//! they share: running a VM in-process, and the images.
+//! compares with podman. Performance: the benchmarks (what it runs:
+//! workloads.rs; under what: backends.rs and envs.rs; how it times and
+//! weighs: timing.rs) and src/bin/rl.rs. This library is what they share:
+//! the images, and running a VM in-process with a host that feeds it input
+//! and keeps its output (`Captured`, `Script`).
 
 pub mod backends;
+pub mod envs;
 pub mod timing;
+pub mod workloads;
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -122,6 +127,47 @@ pub fn vm_log(
     let (out, log) = &first;
     print!("$ {}\n{}{log}[{:?}]\n", cmd.join(" "), out.output, out.exit);
     first
+}
+
+/// Stdin in chunks, where `None` pauses the VM; the output kept.
+#[derive(Default)]
+pub struct Script {
+    pub input: VecDeque<Option<Vec<u8>>>,
+    pub output: Vec<u8>,
+}
+
+impl Host for Script {
+    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.output.extend(bytes);
+        Ok(())
+    }
+    fn log(&mut self, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(Some(chunk)) = self.input.front_mut() else {
+            self.input.pop_front();
+            return Err(io::ErrorKind::Interrupted.into());
+        };
+        let n = buf.len().min(chunk.len());
+        buf[..n].copy_from_slice(&chunk[..n]);
+        chunk.drain(..n);
+        if chunk.is_empty() {
+            self.input.pop_front();
+        }
+        Ok(n)
+    }
+    fn net(&mut self, _: &[u8], _: &mut [u8]) -> io::Result<usize> {
+        unreachable!()
+    }
+}
+
+impl Script {
+    /// Stdin a line at a time; when they run out, the VM pauses.
+    pub fn lines(lines: &[&str]) -> Script {
+        let input = lines.iter().map(|l| Some(l.as_bytes().to_vec())).collect();
+        Script { input, output: Vec::new() }
+    }
 }
 
 /// Run `cmd` on the host with `stdin` as its input.
