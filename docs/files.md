@@ -2,16 +2,18 @@
 
 The file system a program sees is the image plus its own writes, in
 guest memory: a tree that starts as the image and fills in on first use,
-copying a file only when it is written. No overlay, no host files, and
-since it is guest memory, it forks with the VM. Pipes, sockets' readiness,
+copying a file's page only when it is written. No overlay, no host
+files, and since it is guest memory, it forks with the VM. Pipes, sockets' readiness,
 and polling live here too.
 
 ## Files (`fs.rs`, `fs/file.rs`, `fs/fd.rs`, `fs/pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's entries are read from the image the first time it is used, and
-a file's data points into the image until its first write copies it into
-the heap. Deleting removes the node, so there is no overlay and no
+a file's data is the image's until a page of it is written, which copies
+that page into a frame of its own (`fs::Data`; the frames are the ones
+programs' pages come from, and mappings of the file map them: see
+memory.md). Deleting removes the node, so there is no overlay and no
 whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will fork with the VM. Inode
 numbers are image entry indices (a hard link's are its first entry's),

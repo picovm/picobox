@@ -136,18 +136,48 @@ fn main() -> u64 {
     at(__NR_unlinkat, c"data/w/m.txt", 0);
 
     // A write to a shared mapping reaches the file; one to a private
-    // mapping does not. (The file has a byte: past its end, Linux's write
-    // would be SIGBUS.)
+    // mapping does not, even after a read mapped the file's page. (The file
+    // has a byte: past its end, Linux's write would be SIGBUS.)
     let fd = new(c"data/w/b.txt", O_RDWR);
     guest::write(fd, b"x");
     for (flags, byte) in [(MAP_SHARED, 0), (MAP_PRIVATE, 1)] {
         let prot = (PROT_READ | PROT_WRITE) as u64;
-        let p = guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0);
-        unsafe { (p as *mut u8).add(byte).write(b'M') };
+        let p = guest::syscall6(__NR_mmap, 0, 4096, prot, flags as u64, fd, 0) as *mut u8;
+        unsafe { p.add(byte).read_volatile() };
+        unsafe { p.add(byte).write(b'M') };
         syscall3(__NR_munmap, p as u64, 4096, 0);
     }
     guest::close(fd);
     show(c"data/w/b.txt");
+
+    // A write across a page boundary, and one past the end, which leaves
+    // zeros between; shrinking and growing again reads zeros past the cut.
+    let fd = new(c"data/w/p.bin", O_CREAT | O_RDWR);
+    syscall4(__NR_pwrite64, fd, b"ab".as_ptr() as u64, 2, 4095);
+    syscall4(__NR_pwrite64, fd, b"c".as_ptr() as u64, 1, 10000);
+    let mut buf = [0u8; 10002];
+    let nonzero = |b: &[u8]| b.iter().filter(|&&x| x != 0).count();
+    let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 10002, 0);
+    println!("pages: read {n}, {:?}, {} nonzero", &buf[4095..4097], nonzero(&buf));
+    for (cut, grow) in [(4096, 8192), (4000, 8192)] {
+        syscall3(__NR_ftruncate, fd, cut, 0);
+        syscall3(__NR_ftruncate, fd, grow, 0);
+        let n = syscall4(__NR_pread64, fd, buf.as_mut_ptr() as u64, 10002, 0);
+        println!("cut at {cut}, grown: read {n}, {} nonzero", nonzero(&buf[..n as usize]));
+    }
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/p.bin", 0);
+
+    // A file from the image, cut and grown, then emptied by O_TRUNC.
+    let fd = new(c"data/sub/inner.txt", O_RDWR);
+    syscall3(__NR_ftruncate, fd, 2, 0);
+    syscall3(__NR_ftruncate, fd, 4, 0);
+    guest::close(fd);
+    show(c"data/sub/inner.txt");
+    let fd = new(c"data/sub/inner.txt", O_WRONLY | O_TRUNC);
+    guest::write(fd, b"x");
+    guest::close(fd);
+    show(c"data/sub/inner.txt");
 
     // Relative paths after chdir.
     println!("chdir: {}", syscall3(__NR_chdir, c"data/w".as_ptr() as u64, 0, 0));

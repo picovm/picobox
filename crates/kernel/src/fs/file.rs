@@ -49,12 +49,16 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Err(ENOENT) if flags & O_CREAT != 0 => {
             let (dir, name) = fs::resolve_parent(&start(dirfd)?, path)?;
             let mode = S_IFREG | mode as u32 & 0o7777 & !files().umask;
-            fs::insert(&dir, name, mode, Kind::File(Data::Owned(Vec::new())))?
+            fs::insert(&dir, name, mode, Kind::File(Data::default()))?
         }
         Err(e) => return Err(e),
     };
     let node = match &mut node.borrow_mut().kind {
-        Kind::SelfMaps => fs::new_node(S_IFREG | 0o444, Kind::File(Data::Owned(crate::mm::maps()))),
+        Kind::SelfMaps => {
+            let mut maps = Data::default();
+            maps.write(0, &crate::mm::maps())?;
+            fs::new_node(S_IFREG | 0o444, Kind::File(maps))
+        }
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, fs::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -67,8 +71,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         Kind::Dir { .. } if writable => return Err(EISDIR),
         k if flags & O_DIRECTORY != 0 && !matches!(k, Kind::Dir { .. }) => return Err(ENOTDIR),
         Kind::File(d) if writable && flags & O_TRUNC != 0 => {
-            *d = Data::Owned(Vec::new()); // not make_owned(), which copies the image's
-            crate::mm::refresh(&mut n, 0, u64::MAX);
+            d.truncate(0);
             n.mtime = crate::time::wall_ns();
         }
         _ => {}
@@ -100,13 +103,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
     let nonblock = f.flags & O_NONBLOCK != 0;
     let wait = || Err(if nonblock { EAGAIN } else { BLOCK });
     let n = match &mut f.node.borrow_mut().kind {
-        Kind::File(d) => {
-            let data = d.bytes();
-            let data = &data[(off as usize).min(data.len())..];
-            let n = data.len().min(out.len());
-            out[..n].copy_from_slice(&data[..n]);
-            n
-        }
+        Kind::File(d) => d.read(off, out),
         Kind::Pipe(stream) => match stream.read(out) {
             Some(n) => n,
             None => return wait(),
@@ -163,14 +160,12 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
         Kind::File(d) => {
-            let pos = if f.flags & O_APPEND != 0 { d.bytes().len() } else { f.pos as usize };
-            let data = d.grow(pos + bytes.len())?;
-            data.resize(data.len().max(pos + bytes.len()), 0);
-            data[pos..pos + bytes.len()].copy_from_slice(bytes);
-            crate::mm::refresh(&mut node, pos as u64, (pos + bytes.len()) as u64);
+            let pos = if f.flags & O_APPEND != 0 { d.len() } else { f.pos };
+            let n = d.write(pos, bytes)?;
             node.mtime = crate::time::wall_ns();
             drop(node);
-            f.pos = (pos + bytes.len()) as u64;
+            f.pos = pos + n as u64;
+            return Ok(n as u64);
         }
         Kind::Pipe(stream) => {
             let n =
@@ -196,7 +191,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
     let size = match &f.node.borrow().kind {
-        Kind::File(d) => d.bytes().len() as i64,
+        Kind::File(d) => d.len() as i64,
         Kind::Dir { .. } => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
@@ -218,12 +213,9 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
-        Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => {
-            d.grow(len as usize)?.resize(len as usize, 0)
-        }
+        Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => d.truncate(len),
         _ => return Err(EINVAL),
     }
-    crate::mm::refresh(&mut node, len, u64::MAX);
     node.mtime = crate::time::wall_ns();
     Ok(0)
 }
@@ -369,7 +361,7 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 }
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
-    let link = Kind::Symlink(Data::Owned(user::path(target)?.to_vec()));
+    let link = Kind::Symlink(user::path(target)?.to_vec());
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, S_IFLNK | 0o777, link)?;
     Ok(0)
@@ -513,7 +505,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     let (ty, kind) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Kind::Fifo(fs::pipe::Pipe::fifo())),
-        0 | S_IFREG => (S_IFREG, Kind::File(Data::Owned(Vec::new()))),
+        0 | S_IFREG => (S_IFREG, Kind::File(Data::default())),
         _ => return Err(EPERM),
     };
     let (dir, name) = parent_of(dirfd, path)?;

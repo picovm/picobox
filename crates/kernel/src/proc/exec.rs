@@ -30,7 +30,8 @@ pub fn exec(
     let mut depth = 0;
     let (node, found) = loop {
         let (node, found) = find_program(&path, &envp, search)?;
-        let Some(line) = bytes(&node).strip_prefix(b"#!") else { break (node, found) };
+        let head = head(&node);
+        let Some(line) = head.strip_prefix(b"#!") else { break (node, found) };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
         }
@@ -48,21 +49,16 @@ pub fn exec(
         path = interp.to_vec();
         search = false;
     };
-    let elf = bytes(&node);
-    if !valid(elf) {
-        return Err(ENOEXEC);
-    }
-    let interp = elf_interp(elf).map(|path| fs::lookup(AT_FDCWD as u64, path, true)).transpose()?;
-    if interp.as_ref().is_some_and(|ld| !valid(bytes(ld))) {
-        return Err(ENOEXEC);
-    }
+    let elf = parse(node).ok_or(ENOEXEC)?;
+    let interp = |path| parse(fs::lookup(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
+    let ld = elf.interp.as_deref().map(interp).transpose()?;
 
     mm::new_space();
-    let program = load_elf(&node, |_| mm::PIE_BASE);
+    let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries.
-    let ld = interp.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
+    let ld = ld.map(|ld| load_elf(&ld, |span| mm::find_gap(span).unwrap()));
     let (entry, interp_base) = ld.map_or((program.entry, 0), |ld| (ld.entry, ld.base));
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
@@ -93,12 +89,13 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
     path
 }
 
-fn bytes(node: &NodeRef) -> &'static [u8] {
-    match &node.borrow().kind {
-        // The tree is never freed while the program runs.
-        Kind::File(data) => unsafe { &*(data.bytes() as *const [u8]) },
-        _ => &[],
-    }
+/// The file's first page, where a #! line is.
+fn head(node: &NodeRef) -> Vec<u8> {
+    let mut head = vec![0; frame::PAGE as usize];
+    let Kind::File(data) = &node.borrow().kind else { return Vec::new() };
+    let n = data.read(0, &mut head);
+    head.truncate(n);
+    head
 }
 
 /// The program file and its path, searching PATH if asked and the command
@@ -185,10 +182,9 @@ struct Loaded {
 /// on first touch), with zeros for the rest of it (.bss), and its
 /// permissions. A position-independent file goes at
 /// `dyn_base(span)`.
-fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
-    let elf = bytes(node);
-    let header = header(elf);
-    let loads = || program_headers(elf).filter(|ph| ph.p_type == PT_LOAD);
+fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
+    let header = elf.header;
+    let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
     let lo = loads().map(|ph| ph.p_vaddr).min().unwrap() & !(frame::PAGE - 1);
     let hi = loads().map(|ph| ph.p_vaddr + ph.p_memsz).max().unwrap().next_multiple_of(frame::PAGE);
     let base = match header.e_type as u32 {
@@ -210,7 +206,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         let end = (addr + memsz).next_multiple_of(frame::PAGE);
         if file_end > start {
             let offset = offset - (addr - start);
-            let file = mm::FileMap { node: node.clone(), offset, shared: false };
+            let file = mm::FileMap { node: elf.node.clone(), offset, shared: false };
             mm::map_fixed(start, file_end, prot, Some(file));
         }
         if end > file_end {
@@ -225,7 +221,7 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
     // Where the program headers are in memory: PT_PHDR says, or else the
     // segment that maps the file from offset 0 has them at e_phoff.
-    let phdr = match program_headers(elf).find(|ph| ph.p_type == PT_PHDR) {
+    let phdr = match elf.phdrs.iter().find(|ph| ph.p_type == PT_PHDR) {
         Some(ph) => ph.p_vaddr,
         None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + header.e_phoff,
     };
@@ -238,49 +234,58 @@ fn load_elf(node: &NodeRef, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
     }
 }
 
-/// Whether `elf` is a 64-bit executable that loading can't trip on: its
-/// headers in the file, a segment to load, and its program headers found
-/// in memory (a broken file is ENOEXEC, not a kernel panic).
-fn valid(elf: &[u8]) -> bool {
-    if elf.len() < size_of::<elf64_hdr>() || !elf.starts_with(b"\x7fELF\x02") {
-        return false;
+/// An ELF file, its headers, and the path in its PT_INTERP, if any.
+struct Elf {
+    node: NodeRef,
+    header: elf64_hdr,
+    phdrs: Vec<elf64_phdr>,
+    interp: Option<Vec<u8>>,
+}
+
+/// The headers of `node`, if it is a 64-bit executable that loading can't
+/// trip on: its headers in the file, a segment to load, and its program
+/// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
+fn parse(node: NodeRef) -> Option<Elf> {
+    let n = node.borrow();
+    let Kind::File(data) = &n.kind else { return None };
+    let h: elf64_hdr = read(data, 0);
+    if data.len() < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
+        return None;
     }
-    let h = header(elf);
-    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= elf.len() as u64);
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= data.len());
     let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
         || size < size_of::<elf64_phdr>() as u64
         || !in_file(h.e_phoff.checked_add(size * n))
     {
-        return false;
+        return None;
     }
-    let segment_in_file = |ph: elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
+    let phdrs: Vec<elf64_phdr> = (0..n).map(|i| read(data, h.e_phoff + i * size)).collect();
+    let segment_in_file = |ph: &elf64_phdr| in_file(ph.p_offset.checked_add(ph.p_filesz));
     let headers_mapped =
-        |ph: elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
-    program_headers(elf).any(|ph| ph.p_type == PT_LOAD)
-        && program_headers(elf).all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
-        && program_headers(elf).any(headers_mapped)
-}
-
-/// The path in PT_INTERP, if any.
-fn elf_interp(elf: &[u8]) -> Option<&[u8]> {
-    let ph = program_headers(elf).find(|ph| ph.p_type == PT_INTERP)?;
-    let path = &elf[ph.p_offset as usize..][..ph.p_filesz as usize];
-    Some(path.strip_suffix(b"\0").unwrap_or(path))
-}
-
-fn header(elf: &[u8]) -> elf64_hdr {
-    read(elf, 0)
-}
-
-fn program_headers(elf: &[u8]) -> impl Iterator<Item = elf64_phdr> + '_ {
-    let h = header(elf);
-    let (phoff, size) = (h.e_phoff as usize, h.e_phentsize as usize);
-    (0..h.e_phnum as usize).map(move |i| read(elf, phoff + i * size))
+        |ph: &elf64_phdr| ph.p_type == PT_PHDR || ph.p_type == PT_LOAD && ph.p_offset == 0;
+    let ok = phdrs.iter().any(|ph| ph.p_type == PT_LOAD)
+        && phdrs.iter().all(|ph| ph.p_type != PT_INTERP || segment_in_file(ph))
+        && phdrs.iter().any(headers_mapped);
+    if !ok {
+        return None;
+    }
+    let interp = phdrs.iter().find(|ph| ph.p_type == PT_INTERP).map(|ph| {
+        let mut path = vec![0; ph.p_filesz as usize];
+        data.read(ph.p_offset, &mut path);
+        if path.last() == Some(&0) {
+            path.pop();
+        }
+        path
+    });
+    Some(Elf { node: node.clone(), header: h, phdrs, interp })
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(elf: &[u8], offset: usize) -> T {
-    let bytes = &elf[offset..][..size_of::<T>()];
-    unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
+fn read<T: Copy>(data: &fs::Data, offset: u64) -> T {
+    let mut value = unsafe { core::mem::zeroed::<T>() };
+    let bytes =
+        unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };
+    data.read(offset, bytes);
+    value
 }

@@ -1,7 +1,7 @@
 //! The file system: one in-memory tree that starts as the image (mapped
 //! read-only at IMAGE) and is filled in lazily. A directory's entries are
-//! read from the image on first use; a file's data points into the image
-//! until its first write copies it. Deleting just removes the node, so
+//! read from the image on first use; a file's data is the image's until a
+//! page of it is written, which copies that page into a frame (`Data`). Deleting just removes the node, so
 //! there are no whiteouts, and since the tree lives in guest memory, a
 //! fork of the VM copies it too.
 
@@ -10,12 +10,14 @@ pub mod file;
 pub mod pipe;
 pub mod poll;
 
+use crate::frame::{self, PAGE};
 use crate::time::SEC;
 use crate::{Global, Result};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
+use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use worldline_image::{Entry, Image};
@@ -39,14 +41,11 @@ pub struct Node {
     /// Dangling for the root, whose parent is itself.
     parent: Weak<RefCell<Node>>,
     pub kind: Kind,
-    /// The frames shared mappings of the file map, by offset: one copy of
-    /// each page, which all of them see (see mm.rs).
-    pub shared_frames: BTreeMap<u64, u64>,
 }
 
 pub enum Kind {
     File(Data),
-    Symlink(Data),
+    Symlink(Vec<u8>),
     /// `unread`: the image entry whose children are not in `entries` yet.
     Dir {
         entries: BTreeMap<Vec<u8>, NodeRef>,
@@ -74,52 +73,124 @@ pub enum Kind {
     Fifo(pipe::PipeRef),
 }
 
-pub enum Data {
-    Image(&'static [u8]),
-    Owned(Vec<u8>),
+/// A regular file's contents: each page written so far is a frame of its
+/// own, which mappings of the file map too, over the image's bytes (or
+/// zeros) for the rest. So the first write of an image file copies the
+/// page it touches, not the file, and files take frames from the pool
+/// programs do, giving them back when deleted.
+#[derive(Default)]
+pub struct Data {
+    /// What the image has of it: none of a new file, cut by truncation.
+    image: &'static [u8],
+    /// Page index to frame. A frame's bytes past the end are zeros.
+    frames: BTreeMap<u64, u64>,
+    len: u64,
 }
 
 impl Data {
-    pub fn bytes(&self) -> &[u8] {
-        match self {
-            Data::Image(b) => b,
-            Data::Owned(v) => v,
-        }
+    pub fn len(&self) -> u64 {
+        self.len
     }
 
-    /// Its bytes, owned (an image file's copied), with room for `len`:
-    /// ENOSPC if the kernel heap can't take them and keep the kernel's
-    /// reserve, as a full tmpfs answers. It doubles while RAM allows, then
-    /// grows by what is asked.
-    pub fn grow(&mut self, len: usize) -> Result<&mut Vec<u8>> {
-        crate::frame::for_files(|| -> Result<()> {
-            if let Data::Image(b) = *self {
-                let mut v = Vec::new();
-                v.try_reserve_exact(len.max(b.len())).map_err(|_| ENOSPC)?;
-                v.extend_from_slice(b);
-                *self = Data::Owned(v);
+    /// Copy what is at `off` into `out`, up to the end; how much.
+    pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
+        let n = self.len.saturating_sub(off).min(out.len() as u64) as usize;
+        for (index, in_page, part) in pieces(off, n) {
+            let out = &mut out[part];
+            match self.frames.get(&index) {
+                Some(&frame) => out.copy_from_slice(&frame::bytes(frame)[in_page..][..out.len()]),
+                None => {
+                    let at = (index * PAGE) as usize + in_page;
+                    let image = self.image.get(at..).unwrap_or_default();
+                    let k = image.len().min(out.len());
+                    out[..k].copy_from_slice(&image[..k]);
+                    out[k..].fill(0);
+                }
             }
-            let Data::Owned(v) = self else { unreachable!() };
-            if len > v.capacity() {
-                let ok =
-                    v.try_reserve(len - v.len()).or_else(|_| v.try_reserve_exact(len - v.len()));
-                ok.map_err(|_| ENOSPC)?;
-            }
-            Ok(())
-        })?;
-        Ok(self.make_owned())
+        }
+        n
     }
 
-    /// For writing: copies image data on first use.
-    pub fn make_owned(&mut self) -> &mut Vec<u8> {
-        if let Data::Image(b) = self {
-            *self = Data::Owned(b.to_vec());
+    /// Write `bytes` at `off`, growing the file: how much went in before
+    /// RAM ran down to the reserve (ENOSPC if nothing did), as a full tmpfs.
+    pub fn write(&mut self, off: u64, bytes: &[u8]) -> Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
         }
-        match self {
-            Data::Owned(v) => v,
-            Data::Image(_) => unreachable!(),
+        let mut done = 0;
+        for (index, in_page, part) in pieces(off, bytes.len()) {
+            let Some(frame) = self.frame(index) else { break };
+            frame::bytes(frame)[in_page..][..part.len()].copy_from_slice(&bytes[part.clone()]);
+            done = part.end;
         }
+        if done == 0 {
+            return Err(ENOSPC);
+        }
+        self.len = self.len.max(off + done as u64);
+        Ok(done)
     }
+
+    pub fn truncate(&mut self, len: u64) {
+        self.image = &self.image[..self.image.len().min(len as usize)];
+        if let Some(&frame) = self.frames.get(&(len / PAGE)) {
+            frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
+        }
+        // A frame past the end that a mapping still maps stays, zeroed, so
+        // that the mapping goes on seeing the file if it grows again.
+        self.frames.retain(|&index, &mut frame| {
+            let keep = index * PAGE < len || frame::needs_copy(frame);
+            if !keep {
+                frame::release(frame);
+            } else if index * PAGE >= len {
+                frame::bytes(frame).fill(0);
+            }
+            keep
+        });
+        self.len = len;
+    }
+
+    /// The frame of page `index`, made on first use from the image's
+    /// bytes; None if RAM is down to the files' reserve.
+    pub fn frame(&mut self, index: u64) -> Option<u64> {
+        if let Some(&frame) = self.frames.get(&index) {
+            return Some(frame);
+        }
+        let frame = frame::alloc_file()?;
+        self.read(index * PAGE, frame::bytes(frame));
+        self.frames.insert(index, frame);
+        Some(frame)
+    }
+
+    /// What a private mapping can map of page `index` without copying it,
+    /// read-only: its frame, or a whole, page-aligned image page.
+    pub fn mappable(&self, index: u64) -> Option<u64> {
+        if let Some(&frame) = self.frames.get(&index) {
+            return Some(frame);
+        }
+        let image = self.image.get((index * PAGE) as usize..)?;
+        let whole = image.len() >= PAGE as usize && (image.as_ptr() as u64).is_multiple_of(PAGE);
+        whole.then(|| image.as_ptr() as u64 - worldline_abi::DIRECT_MAP)
+    }
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        self.frames.values().for_each(|&frame| frame::release(frame));
+    }
+}
+
+/// [off, off + len) in pieces that don't cross a page: each one's page
+/// index, where in its page it starts, and where in the range it is.
+fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize>)> {
+    let mut done = 0;
+    core::iter::from_fn(move || {
+        let at = off + done as u64;
+        let in_page = (at % PAGE) as usize;
+        let n = (PAGE as usize - in_page).min(len - done);
+        let piece = (at / PAGE, in_page, done..done + n);
+        done += n;
+        (n > 0).then_some(piece)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -177,14 +248,14 @@ pub fn init() {
         (b"stdout", b"/proc/self/fd/1"),
         (b"stderr", b"/proc/self/fd/2"),
     ] {
-        let _ = insert(&dev_dir, name, S_IFLNK | 0o777, Kind::Symlink(Data::Owned(to.to_vec())));
+        let _ = insert(&dev_dir, name, S_IFLNK | 0o777, Kind::Symlink(to.to_vec()));
     }
 }
 
 /// Where a symlink points.
 pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
     match &node.borrow().kind {
-        Kind::Symlink(t) => Some(t.bytes().to_vec()),
+        Kind::Symlink(t) => Some(t.clone()),
         Kind::SelfExe => Some(crate::mm::exe()),
         _ => None,
     }
@@ -197,8 +268,11 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
     }
     let kind = match e.mode & S_IFMT {
         S_IFDIR => Kind::Dir { entries: BTreeMap::new(), unread: Some(e.index) },
-        S_IFLNK => Kind::Symlink(Data::Image(img.data(&e))),
-        _ => Kind::File(Data::Image(img.data(&e))),
+        S_IFLNK => Kind::Symlink(img.data(&e).to_vec()),
+        _ => {
+            let image = img.data(&e);
+            Kind::File(Data { image, frames: BTreeMap::new(), len: image.len() as u64 })
+        }
     };
     let node = Rc::new(RefCell::new(Node {
         ino: e.ino as u64 + 1,
@@ -209,7 +283,6 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         mtime: e.mtime * SEC as i64,
         parent,
         kind,
-        shared_frames: BTreeMap::new(),
     }));
     if linked {
         LINKED.get().insert(e.ino, Rc::downgrade(&node));
@@ -234,7 +307,6 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
         mtime: crate::time::wall_ns(),
         parent: Weak::new(),
         kind,
-        shared_frames: BTreeMap::new(),
     }))
 }
 
@@ -484,7 +556,8 @@ pub fn stat(node: &NodeRef) -> stat {
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     match &n.kind {
-        Kind::File(d) | Kind::Symlink(d) => st.st_size = d.bytes().len() as _,
+        Kind::File(d) => st.st_size = d.len() as _,
+        Kind::Symlink(t) => st.st_size = t.len() as _,
         Kind::Dir { .. } => {
             st.st_size = 4096;
             // Not `n.nlink`: its name, its ".", and each subdirectory's "..".

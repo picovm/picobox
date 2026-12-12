@@ -6,8 +6,8 @@
 //! grows down from below the stack.
 
 use crate::frame::{self, PAGE};
-use crate::fs::{Data, Kind, NodeRef};
-use crate::{Global, Result, arch, phys, user};
+use crate::fs::{Kind, NodeRef};
+use crate::{Global, Result, arch, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -36,10 +36,9 @@ pub struct FileMap {
     pub node: NodeRef,
     /// Where the mapping's start is in the file.
     pub offset: u64,
-    /// MAP_SHARED: it maps the file's own frames (`Node::shared_frames`), as
-    /// every shared mapping of the file does, in any process; writable,
-    /// they are written back to the file when it is unmapped or made
-    /// read-only (not earlier: read() meanwhile sees the old data).
+    /// MAP_SHARED: it maps the file's own frames (`fs::Data`), writable, as
+    /// every shared mapping of the file does, in any process, so they and
+    /// read() and write() see one another at once.
     pub shared: bool,
 }
 
@@ -90,11 +89,7 @@ impl Space {
 impl Drop for Space {
     /// Free its pages and page tables. It must not be the active one.
     fn drop(&mut self) {
-        for v in &self.vmas {
-            write_back(self.pml4, v);
-        }
         arch::free_tables(self.pml4);
-        self.vmas.iter().for_each(uncache);
         frame::release(self.pml4);
     }
 }
@@ -140,7 +135,7 @@ fn unshare(pml4: u64, page: u64, frame: u64, prot: u32) -> u64 {
         return frame;
     }
     let copy = frame::alloc_user();
-    unsafe { phys(copy).copy_from_nonoverlapping(phys(frame), PAGE as usize) };
+    frame::bytes(copy).copy_from_slice(frame::bytes(frame));
     arch::map(pml4, page, copy, prot);
     frame::release(frame);
     copy
@@ -190,41 +185,7 @@ fn unmap(start: u64, end: u64) {
         .partition(|v| start <= v.start && v.end <= end);
     space.vmas = kept;
     for v in gone {
-        write_back(space.pml4, &v);
         arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
-        uncache(&v);
-    }
-}
-
-/// Free the frames of a shared mapping's file that no mapping maps now.
-fn uncache(v: &Vma) {
-    if let Some(f) = &v.file
-        && f.shared
-    {
-        f.node.borrow_mut().shared_frames.retain(|_, &mut f| {
-            if frame::needs_copy(f) {
-                return true;
-            }
-            frame::release(f);
-            false
-        });
-    }
-}
-
-/// Copy a shared file mapping's pages that were touched into the file, up to
-/// its end.
-fn write_back(pml4: u64, v: &Vma) {
-    if !v.shared() || v.prot & PROT_WRITE == 0 {
-        return;
-    }
-    let Some(f) = &v.file else { return };
-    let Kind::File(data) = &mut f.node.borrow_mut().kind else { return };
-    let data = data.make_owned();
-    for (addr, frame) in arch::pages(pml4, v.start, v.end) {
-        let from = (f.offset + addr - v.start) as usize;
-        let n = data.len().saturating_sub(from).min(PAGE as usize);
-        let page = unsafe { core::slice::from_raw_parts(phys(frame), n) };
-        data[from..from + n].copy_from_slice(page);
     }
 }
 
@@ -263,64 +224,29 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         return true;
     }
     if let Some(f) = &v.file
-        && f.shared
+        && let Kind::File(data) = &mut f.node.borrow_mut().kind
     {
-        let mut node = f.node.borrow_mut();
         let at = f.offset + page - v.start;
-        let frame = match node.shared_frames.get(&at) {
-            Some(&frame) => frame,
-            None => {
-                let Kind::File(data) = &node.kind else { return false };
-                let frame = frame::alloc();
-                fill(frame, data.bytes(), at as usize);
-                node.shared_frames.insert(at, frame);
-                frame
-            }
-        };
-        frame::share(frame);
-        arch::map(space.pml4, page, frame, v.prot);
-        return true;
-    }
-    let file = v.file.as_ref().map(|f| (f.node.borrow(), (f.offset + page - v.start) as usize));
-    let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
-        // A whole, page-aligned image page, read: map it in place,
-        // read-only; a write faults and copies it.
-        Some((Kind::File(Data::Image(data)), from))
-            if !write
-                && from + PAGE as usize <= data.len()
-                && (data.as_ptr() as usize + from).is_multiple_of(PAGE as usize) =>
-        {
-            let frame = data.as_ptr() as u64 + from as u64 - worldline_abi::DIRECT_MAP;
+        if f.shared {
+            let frame = data.frame(at / PAGE).unwrap_or_else(frame::killed);
+            frame::share(frame);
+            arch::map(space.pml4, page, frame, v.prot);
+            return true;
+        }
+        // A read maps the file's frame or image page in place, read-only;
+        // a write faults and copies it.
+        if !write && let Some(frame) = data.mappable(at / PAGE) {
+            frame::share(frame);
             arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
             return true;
         }
-        Some((Kind::File(data), from)) => {
-            let frame = frame::alloc_user();
-            fill(frame, data.bytes(), from);
-            frame
-        }
-        _ => frame::alloc_user(),
-    };
-    arch::map(space.pml4, page, frame, v.prot);
-    true
-}
-
-/// Put the page of `data` at `from` in `frame` (zeros past its end).
-fn fill(frame: u64, data: &[u8], from: usize) {
-    let from = from.min(data.len());
-    let n = (data.len() - from).min(PAGE as usize);
-    let page = unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) };
-    page[..n].copy_from_slice(&data[from..from + n]);
-    page[n..].fill(0);
-}
-
-/// The file changed in [from, to) (written or truncated): its frames for
-/// shared mappings there read it again, so that they see it.
-pub fn refresh(node: &mut crate::fs::Node, from: u64, to: u64) {
-    let Kind::File(data) = &node.kind else { return };
-    for (&at, &frame) in node.shared_frames.range(from & !(PAGE - 1)..to) {
-        fill(frame, data.bytes(), at as usize);
+        let frame = frame::alloc_user();
+        data.read(at, frame::bytes(frame));
+        arch::map(space.pml4, page, frame, v.prot);
+        return true;
     }
+    arch::map(space.pml4, page, frame::alloc_user(), v.prot);
+    true
 }
 
 pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Result<u64> {
@@ -329,8 +255,6 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         return Err(EINVAL);
     }
     let len = len.checked_next_multiple_of(PAGE).ok_or(ENOMEM)?;
-    // A file mapping is a snapshot of the file, as nothing else writes it
-    // while the mapping is in use (or so we assume).
     let shared = flags & MAP_SHARED != 0;
     let file = match flags & MAP_ANONYMOUS {
         0 => Some(FileMap { node: crate::file::node(fd)?, offset: off, shared }),
@@ -372,7 +296,7 @@ pub fn find_gap(len: u64) -> Result<u64> {
 /// MADV_DONTNEED (and MADV_FREE, which may act so) drops the range's
 /// pages: a private mapping's next touch reads zeros, or the file, again,
 /// as on Linux (allocators count on it), and the frames are free. A shared
-/// mapping's pages stay, not yet written back. Other advice is just that.
+/// mapping's pages are the file's, and stay. Other advice is just that.
 pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
     let end = end.filter(|_| addr.is_multiple_of(PAGE)).ok_or(EINVAL)?;
@@ -480,11 +404,6 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     split(end);
     let space = space();
     for v in space.vmas.iter_mut().filter(|v| addr <= v.start && v.end <= end) {
-        // A shared mapping made read-only is written back now (otherwise
-        // at unmap).
-        if prot as u32 & PROT_WRITE == 0 {
-            write_back(space.pml4, v);
-        }
         v.prot = prot as u32;
         for (addr, frame) in arch::pages(space.pml4, v.start, v.end) {
             arch::protect(space.pml4, addr, page_prot(v, frame));

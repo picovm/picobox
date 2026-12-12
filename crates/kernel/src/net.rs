@@ -150,7 +150,7 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
         // A socket file at the path, which connects find the socket by.
         let (dir, name) = fs::resolve_parent(&fd::cwd(), unix_path(addr)?)?;
         let mode = S_IFSOCK | 0o777 & !fd::files().umask;
-        let file = fs::insert(&dir, name, mode, Kind::File(fs::Data::Owned(Vec::new())));
+        let file = fs::insert(&dir, name, mode, Kind::File(fs::Data::default()));
         let file = file.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
         UNIX.get().insert(file.borrow().ino, Rc::downgrade(socket));
         s.local = Some([&addr[..2], unix_path(addr)?, b"\0"].concat());

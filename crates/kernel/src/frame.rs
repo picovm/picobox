@@ -3,7 +3,8 @@
 //! ```text
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
 //! HEAP_START ..     the kernel heap, first the frame lists, growing up as needed
-//!          .. top   page frames for programs and page tables, growing down
+//!          .. top   page frames for programs, files' data, and page tables,
+//!                   growing down
 //! ```
 //!
 //! They meet when RAM runs out. The host backs RAM with 2 MiB pages (above
@@ -35,8 +36,7 @@ static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// data or as zero.
 static RELEASED: Global<usize> = Global::new(0);
 /// How many mappings share each frame handed out, from the top of RAM
-/// down; a file's frame for shared mappings counts one more, the file's
-/// own (see `Node::shared_frames`).
+/// down; a file's frame counts one more, the file's own (`fs::Data`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 const _: () = assert!(size_of::<u64>() + size_of::<u16>() == FRAME_LIST_BYTES as usize);
 
@@ -62,12 +62,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             }
             let by = (layout.size() + layout.align()).next_multiple_of(HEAP_GROWTH);
             let top = heap.top() as u64 - worldline_abi::DIRECT_MAP;
-            // Files' data may not take the reserve: they get ENOSPC.
-            let limit = || *NEXT.get() - if *FILES.get() { RESERVE } else { 0 };
-            if top + by as u64 > limit() {
-                assert!(*FILES.get(), "out of memory");
-                return core::ptr::null_mut();
-            }
+            assert!(top + by as u64 <= *NEXT.get(), "out of memory");
             unsafe { heap.extend(by) };
         }
     }
@@ -98,9 +93,11 @@ pub fn ram() -> u64 {
 /// may not have it, so running out of memory ends a process or a write,
 /// not the kernel.
 const RESERVE: u64 = 16 << 20;
+/// RAM files' data may not have either: a full file system is ENOSPC to
+/// the write, as a full tmpfs answers, rather than killing the writer at
+/// its next page.
+const FILE_RESERVE: u64 = 2 * RESERVE;
 
-/// Allocating for files' data (`for_files`).
-static FILES: Global<bool> = Global::new(false);
 /// A frame for the pages of processes out of memory, which die: below the
 /// heap, so not counted (`refs` has none), however often it is mapped.
 const SCRATCH: u64 = HEAP_START - PAGE;
@@ -112,23 +109,26 @@ pub fn out_of_memory() -> bool {
     core::mem::take(OOM.get())
 }
 
-/// Run `f` with its heap allocations counted as files' data: they fail
-/// (null) rather than take the reserve.
-pub fn for_files<T>(f: impl FnOnce() -> T) -> T {
-    *FILES.get() = true;
-    let r = f();
-    *FILES.get() = false;
-    r
+/// A frame's bytes.
+pub fn bytes(frame: u64) -> &'static mut [u8] {
+    unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
+}
+
+/// A frame for a file's page, unless RAM is down to `FILE_RESERVE`.
+pub fn alloc_file() -> Option<u64> {
+    (free_bytes() >= FILE_RESERVE).then(alloc)
 }
 
 /// A frame for a program's page. With RAM down to the reserve, the
-/// process is out of memory: it is killed, as Linux's OOM killer would,
-/// and meanwhile gets the scratch frame, so that the fault (or the
-/// kernel's copy into its memory) completes.
+/// process is out of memory (`killed`).
 pub fn alloc_user() -> u64 {
-    if free_bytes() >= RESERVE {
-        return alloc();
-    }
+    if free_bytes() >= RESERVE { alloc() } else { killed() }
+}
+
+/// The process is out of memory: it is killed, as Linux's OOM killer
+/// would, and meanwhile gets the scratch frame, so that the fault (or the
+/// kernel's copy into its memory) completes.
+pub fn killed() -> u64 {
     crate::proc::out_of_memory();
     *OOM.get() = true;
     SCRATCH

@@ -2,8 +2,9 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
+use host::store::EARLIEST;
 use worldline_tests::{Captured, boot, image, reference, resident};
-use worldline_vmm::Exit;
+use worldline_vmm::{Exit, Run};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the
@@ -46,4 +47,32 @@ fn an_idle_shell_is_small() {
     assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     assert!(held < 2 << 10, "the host holds {held} KiB");
+}
+
+/// Files' data and programs' pages are one pool: with 256 MiB of RAM, a
+/// file too large fills it and gets ENOSPC (dd fails, the kernel goes
+/// on), one of 200 MiB fits, and once it is deleted a program can have
+/// that memory. (A file used to be one buffer, doubled as it grew, on a heap
+/// that never shrank: it stopped near a third of RAM, and kept what it
+/// had grown to.)
+#[test]
+fn files_and_programs_share_memory() {
+    let busybox = image(&reference("busybox"));
+    let run = Run {
+        cmd: vec!["sh".into()],
+        env: vec!["PATH=/bin".into()],
+        cwd: "/".into(),
+        time: EARLIEST,
+        stdin: true,
+        memory: 256 << 20,
+    };
+    let mut vm = host::boot(busybox, &run, true).unwrap();
+    let full = "dd if=/dev/zero of=/f bs=1M count=300 2>/dev/null; echo $?; rm /f\n";
+    let file = "dd if=/dev/zero of=/f bs=1M count=200 2>/dev/null && echo file\n";
+    let program = "rm /f && dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
+    let mut host = Captured::lines(&[full, file, program]);
+    while !host.input.is_empty() {
+        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.output), "1\nfile\n0\n");
 }

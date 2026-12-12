@@ -2,9 +2,9 @@
 
 Guest RAM is one pool the kernel splits between its heap and page
 frames, and each process gets an address space whose pages arrive on
-first touch: zeroed, copied, or, for the image's own pages, mapped in
-place. `fork` shares everything copy-on-write. Allocation is in a fixed
-order, so the same run gets the same addresses.
+first touch: zeroed, copied, or, for the image's own pages and a file's
+frames, mapped in place. `fork` shares everything copy-on-write.
+Allocation is in a fixed order, so the same run gets the same addresses.
 
 ## Physical memory (`frame.rs`)
 
@@ -22,8 +22,8 @@ it is compiled, beside `KERNEL` (an unoptimized kernel would outgrow it,
 so debug builds compile it with `opt-level = 1`). The rest is one pool.
 The kernel heap (`linked_list_allocator`, which carves allocations from
 the bottom; a buddy allocator writes into every half it splits) holds the
-file tree and written file data, and grows up from 2 MiB, 2 MiB at a
-time. Page frames are handed out from the top of RAM down (RAM's size
+file tree (but not files' data, which is in frames), and grows up from 2
+MiB, 2 MiB at a time. Page frames are handed out from the top of RAM down (RAM's size
 comes in the boot block: 8 GiB, or `wl run -m`). When they would meet,
 16 MiB is kept for the kernel (page tables, its heap).
 
@@ -38,19 +38,17 @@ A program's page that would take the reserve (`frame::alloc_user`) kills
 the process (SIGKILL; 137, as Docker's OOM killer; the run ends if it was
 pid 1). Meanwhile it gets a scratch frame (one below the heap, not
 counted, so mapping it any number of times is free), so that a fault, or
-the kernel's copy into its memory, completes. A file that can't grow gets
-`ENOSPC`, as a full tmpfs answers (`frame::for_files`: its data's
-allocations may not take the reserve). A file's data is one buffer,
-doubled while RAM allows, so with little RAM a file reaches only part of
-what is free (132 MiB of 256); and frames programs freed don't return to
-the heap, so after a process peaked near the limit, files get less (a
-file's data in pages would lift both).
+the kernel's copy into its memory, completes. A file's page that would
+take twice that (`frame::alloc_file`) is `ENOSPC` to the write, as a full
+tmpfs answers, so the writer isn't killed at its next page. Files and programs draw on the same frames, so a file can fill
+what programs leave, and a deleted file's frames go to programs (with a
+file's data in one heap buffer, doubled as it grew, a file reached a
+third of RAM, and the heap never gave it back).
 
 Never used frames need no zeroing, and freed ones are reused first, so
 the same run gets the same addresses. They carry a reference count, since
-fork shares them (and a file's frames for shared mappings count the
-file's own reference). The image's pages are mapped in place and never
-counted. A shell waiting for its first command holds about 2.5 MB of
+fork shares them (and a file's frames count the file's own reference).
+The image's pages are mapped in place and never counted. A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
 bottom it touches (whole 2 MiB pages there made it 6).
 
@@ -74,25 +72,25 @@ page the first time the guest touches it.
 
 A process's address space (`Space`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and optionally a file and offset
-(for `mmap` of a file). A private mapping is a snapshot of the file:
-nothing else writes it meanwhile, we assume. A `MAP_SHARED` mapping of a
-file maps the file's own frames (its node's `shared_frames`, made on
-first touch and freed when no mapping maps them), as every shared
-mapping of the file does, in any process and across `fork`: they see
-each other's writes (mvnd's client and its daemon meet in a shared
-file), and `write`, `ftruncate`, and `O_TRUNC` update them
-(`mm::refresh`). A writable one copies its touched pages back into the
-file when it is unmapped (`munmap`, or the last exit or exec of the
-processes sharing the space) or made read-only, which is enough for Go's
-linker, which writes its output that way; a `read` before then sees the
-old data. Pages are allocated on first touch, in the page fault handler:
+(for `mmap` of a file). A file's written pages are frames of its own
+(`fs::Data`), and mappings map those frames, as Linux's page cache does:
+a `MAP_SHARED` mapping maps them writable, in any process and across
+`fork`, so the mappings, `read`, and `write` see each other at once
+(mvnd's client and its daemon meet in a shared file; Go's linker writes
+its output so). Pages are allocated on first touch, in the page fault
+handler:
 
 - anonymous: a zeroed frame;
-- a shared file mapping's: the file's frame for that page;
-- a file page whose data in the image is a whole, page-aligned page,
-  read: the image's own frame, mapped read-only (a write copies it);
+- a shared file mapping's: the file's frame for that page, made then if
+  the file has none (from the image's bytes);
+- a private file mapping's, read: the file's frame, or the image's own
+  frame if the page there is whole and page-aligned, mapped read-only (a
+  write copies it);
 - any other file page: a copy of the data (the tail past the end of the
   file reads as zero).
+
+Truncating a file frees its frames past the end, but a mapped one stays,
+zeroed, so that its mappings see the file if it grows again.
 
 `fork` shares every mapped page, read-only in both processes (but a
 shared mapping's, which stay writable), with one TLB flush; a write
