@@ -112,10 +112,10 @@ pub(crate) enum Key {
     Process(u32),
 }
 
-/// A thread's part in the scheduler (`Thread.sched`), but its wait's number
+/// What a thread waits on (`Thread.waits`), but its wait's number
 /// and whether it is queued, which are `Thread`'s: their 5 bytes in here
 /// would pad it past 1,216 bytes.
-pub(crate) struct ThreadSched {
+pub(crate) struct Waits {
     /// What its syscall found not ready, host channels and POLL* events:
     /// while it is blocked, what it waits on (`net::wait`). Cleared
     /// (`reset_waits`) as it goes back to the program, so it keeps its
@@ -150,8 +150,8 @@ impl Thread {
     /// the program (its syscall ended, or it runs again: the next try finds
     /// anew), not while it waits.
     pub(crate) fn reset_waits(&mut self) {
-        self.sched.awaits.clear();
-        self.sched.keys.clear();
+        self.waits.awaits.clear();
+        self.waits.keys.clear();
     }
 
     /// Whether it can run.
@@ -199,7 +199,7 @@ pub fn would_block(nonblock: bool) -> u32 {
 /// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
 /// it blocks, waits for a `wake` of it.
 pub fn wait_on(key: Key) {
-    current().sched.keys.push(key);
+    current().waits.keys.push(key);
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
@@ -302,8 +302,8 @@ fn enlist(threads: &mut [Thread], slot: usize) {
     threads[slot].wait_id = wait_id;
     let t = &threads[slot];
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
-    let channels = t.sched.awaits.iter().map(|a| Key::Channel(a.channel.number()));
-    for on in t.sched.keys.iter().copied().chain(channels).chain(parked) {
+    let channels = t.waits.awaits.iter().map(|a| Key::Channel(a.channel.number()));
+    for on in t.waits.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut SCHED.waiters.get()[bucket(on)];
         if list.len() == list.capacity() {
             list.retain(|w| live(threads, w));
@@ -504,7 +504,7 @@ fn idle(yielded: bool) -> bool {
 fn look(wait: Option<u64>) -> net::Waited {
     SCHED.syscalls.set(0);
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    net::wait(wait, blocked.flat_map(|t| t.sched.awaits.iter().copied()))
+    net::wait(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

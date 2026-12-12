@@ -15,7 +15,7 @@
 
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
-use crate::sched::{self, BLOCK, Key, Run, ThreadSched, futex_key, futex_wake, unpark};
+use crate::sched::{self, BLOCK, Key, Run, Waits, futex_key, futex_wake, unpark};
 use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
@@ -68,7 +68,7 @@ pub(crate) struct Thread {
     pub(crate) set_child_tid: u64 = 0,
     pub(crate) signals: ThreadSignals = ThreadSignals { .. },
     /// What its syscall waits on (sched.rs's).
-    pub(crate) sched: ThreadSched = ThreadSched { .. },
+    pub(crate) waits: Waits = Waits { .. },
     /// Its last wait's number (`sched::enlist`; 0: none yet): its entries
     /// in the waiters' lists with another, or once it waits no more, are
     /// stale. 32 bits, so the thread fits 1,216 bytes: a wrap makes an

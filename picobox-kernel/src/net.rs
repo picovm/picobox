@@ -539,7 +539,7 @@ pub struct Await {
 /// its next EDGE): what its thread waits on if it blocks (`wait`), and
 /// so its key (`sched::enlist`).
 pub fn awaits(channel: Channel, events: u32) {
-    process::current().sched.awaits.push(Await { channel, events });
+    process::current().waits.awaits.push(Await { channel, events });
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
