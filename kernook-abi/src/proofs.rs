@@ -54,17 +54,18 @@ fn any_address() -> SocketAddr {
 }
 
 /// decode(encode(call)) is the call, for every operation with its
-/// fields anywhere in their ranges, its bytes up to 8, its POLL pairs
-/// and RELEASE pages up to two (16 bytes and an unwind of 65 passed
-/// 5 GB).
+/// fields anywhere in their ranges, its bytes up to 8, one POLL pair,
+/// and RELEASE pages up to two (a second pair took it to 7.6 GiB of its
+/// 8 GiB cap, one 6.4 GiB; 16 bytes and an unwind of 65 passed
+/// 5 GB; an unwind of 25 leaves a memcmp unwound).
 #[kani::proof]
 #[kani::unwind(33)]
 #[kani::stub(alloc::fmt::format, no_message)]
 fn hypercalls_round_trip() {
     let data: [u8; 8] = kani::any();
     let bytes = &data[..kani::any_where(|&len: &usize| len <= data.len())];
-    let pairs: [[u8; 8]; 2] = kani::any();
-    let interests = &pairs[..kani::any_where(|&n: &usize| 1 <= n && n <= 2)];
+    let pairs: [[u8; 8]; 1] = kani::any();
+    let interests = &pairs[..];
     for pair in interests {
         let (number, events) = pair.split_at(size_of::<u32>());
         let number = u32::from_le_bytes(number.try_into().unwrap());
