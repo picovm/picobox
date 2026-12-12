@@ -25,15 +25,23 @@ const PIPE_BUF: usize = 4096;
 /// until a writer has, a read waits rather than ending; until a reader
 /// has, a write goes in rather than failing (Linux's open waits for the
 /// other end instead).
-#[derive(Default)]
 pub struct Pipe {
     buf: VecDeque<u8>,
     readers: Option<usize>,
     writers: Option<usize>,
-    /// A Unix socket's: each write's message, in order (a pipe keeps none).
-    messages: Option<VecDeque<Message>>,
-    /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
-    seqpacket: bool,
+    shape: Shape,
+}
+
+/// What a pipe's writes are besides its bytes: nothing, or each one's
+/// message, in order.
+enum Shape {
+    /// A pipe's, a FIFO's, a pty half's, a loopback connection's.
+    Bytes,
+    /// A Unix stream's: a read goes on through messages (see `recv`).
+    Stream(VecDeque<Message>),
+    /// SOCK_SEQPACKET's, and a datagram or netlink socket's queue: a read
+    /// takes one message, dropping what doesn't fit; a write goes in whole.
+    Packets(VecDeque<Message>),
 }
 
 /// What a Unix socket's write sent besides its bytes: the files it passed
@@ -83,32 +91,32 @@ impl Pipe {
         self.writers == Some(0)
     }
 
+    /// A pipe of `shape` with its ends open (None: none yet).
+    fn with(shape: Shape, readers: Option<usize>, writers: Option<usize>) -> PipeRef {
+        Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers, writers, shape }))
+    }
+
     pub fn new() -> PipeRef {
-        let pipe = Pipe::fifo();
-        pipe.borrow_mut().open(true, true);
-        pipe
+        Pipe::with(Shape::Bytes, Some(1), Some(1))
     }
 
     /// One direction of a Unix socket's connection: its writes are messages.
     pub fn socket(seqpacket: bool) -> PipeRef {
-        let pipe = Pipe::new();
-        pipe.borrow_mut().messages = Some(VecDeque::new());
-        pipe.borrow_mut().seqpacket = seqpacket;
-        pipe
+        let messages = VecDeque::new();
+        let shape = if seqpacket { Shape::Packets(messages) } else { Shape::Stream(messages) };
+        Pipe::with(shape, Some(1), Some(1))
     }
 
     /// A Unix datagram socket's queue, which any socket may send to: one
     /// writer more than its ends, never closed, so a read of none waits
     /// however the socket shuts its own write half.
     pub fn datagram() -> PipeRef {
-        let pipe = Pipe::socket(true);
-        pipe.borrow_mut().open(false, true);
-        pipe
+        Pipe::with(Shape::Packets(VecDeque::new()), Some(1), Some(2))
     }
 
     /// For a named pipe: no end open yet.
     pub fn fifo() -> PipeRef {
-        Rc::new(RefCell::new(Pipe::default()))
+        Pipe::with(Shape::Bytes, None, None)
     }
 
     /// One more end, to read or to write.
@@ -182,7 +190,7 @@ impl Ends {
     /// its first byte. A read goes up to a message with files and through
     /// it, and stops before another sender's if `passcred` asks for
     /// credentials,
-    /// as Linux's; a seqpacket read takes one message. A `peek` (MSG_PEEK)
+    /// as Linux's; a packet's read takes one message. A `peek` (MSG_PEEK)
     /// copies what the read would take and leaves it there, passing
     /// nothing. With nothing there yet but more to come, it waits, or fails
     /// if `nonblock`.
@@ -202,17 +210,19 @@ impl Ends {
             sched::waits_on(read_bit(rx));
             return Err(would_block(nonblock));
         }
-        let Pipe { buf, messages, seqpacket, .. } = &mut *pipe;
+        let Pipe { buf, shape, .. } = &mut *pipe;
+        let packets = matches!(shape, Shape::Packets(_));
         // A writer may wait for room: one under `PIPE_BUF` (`send`, `room`),
-        // or a seqpacket's message.
-        let writer_may_wait = *seqpacket || CAPACITY.saturating_sub(buf.len()) < PIPE_BUF;
-        let end = match messages {
-            Some(messages) => {
+        // or a packet's.
+        let writer_may_wait = packets || CAPACITY.saturating_sub(buf.len()) < PIPE_BUF;
+        let end = match shape {
+            Shape::Bytes => buf.len(),
+            Shape::Packets(messages) => messages.front().unwrap().len,
+            Shape::Stream(messages) => {
                 let cred = messages.front().unwrap().cred;
                 let mut end = 0;
-                for (i, m) in messages.iter().enumerate() {
-                    let other_sender = passcred && !same_sender(&m.cred, &cred);
-                    if i > 0 && (*seqpacket || other_sender) {
+                for m in messages.iter() {
+                    if passcred && !same_sender(&m.cred, &cred) {
                         break;
                     }
                     end += m.len;
@@ -222,17 +232,16 @@ impl Ends {
                 }
                 end
             }
-            None => buf.len(),
         };
         let n = end.min(out.len());
         copy_front(buf, &mut out[..n]);
         if peek {
             return Ok((n, Default::default()));
         }
-        // A seqpacket's message goes whole, what didn't fit dropped.
-        let taken = if *seqpacket { end } else { n };
+        // A packet goes whole, what didn't fit dropped.
+        let taken = if packets { end } else { n };
         let mut passed = Passed::default();
-        if let Some(messages) = messages {
+        if let Shape::Stream(messages) | Shape::Packets(messages) = shape {
             passed.cred = passcred.then_some(messages.front().unwrap().cred);
             let mut left = taken;
             while left > 0 {
@@ -274,12 +283,10 @@ impl Ends {
     /// fails, EPIPE), the write side waited on whatever it finds (a poll's
     /// writable, a splice's room).
     pub fn room(&self) -> usize {
-        let room = |p: &Pipe| {
-            if p.no_reader() { usize::MAX } else { CAPACITY.saturating_sub(p.buf.len()) }
-        };
         let Some(tx) = &self.tx else { return 0 };
         sched::waits_on(write_bit(tx));
-        room(&tx.borrow())
+        let p = tx.borrow();
+        if p.no_reader() { usize::MAX } else { CAPACITY.saturating_sub(p.buf.len()) }
     }
 
     /// Whether what this writes to has no reader left: poll's POLLERR, by
@@ -311,18 +318,19 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) ->
     if pipe.no_reader() {
         return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
     }
-    if pipe.seqpacket && bytes.len() > CAPACITY {
+    let packets = matches!(pipe.shape, Shape::Packets(_));
+    if packets && bytes.len() > CAPACITY {
         return Err(EMSGSIZE);
     }
     let room = CAPACITY.saturating_sub(pipe.buf.len());
-    let whole = pipe.seqpacket || bytes.len() <= PIPE_BUF;
+    let whole = packets || bytes.len() <= PIPE_BUF;
     if room == 0 || (whole && bytes.len() > room) {
         sched::waits_on(write_bit(tx));
         return Err(would_block(nonblock));
     }
     let n = bytes.len().min(room);
     pipe.buf.extend(&bytes[..n]);
-    if let Some(messages) = &mut pipe.messages
+    if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
         messages.push_back(Message { len: n, files, cred: proc::ucred() });

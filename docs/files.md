@@ -308,8 +308,11 @@ A `socketpair` (Unix, stream or seqpacket; `socket::socketpair`) is two
 connected sockets, as `network.md` has them, over two pipes, one each
 way: an end (its `Ends`) reads one buffer and writes the other, where a
 pipe's read end has only the first and its write end only the second. A
-Unix socket's pipe also keeps each write as a message
-(`pipe::Pipe::socket`): its length, the files it passed (`SCM_RIGHTS`,
+Unix socket's pipe also keeps each write as a message, its shape
+(`pipe::Shape`) saying how a read takes them: a pipe's, a FIFO's, a
+pty's, or a loopback connection's has none (`Bytes`), a Unix stream's
+reads on through them (`Stream`), and a seqpacket, datagram, or netlink
+socket's takes one (`Packets`). A message keeps its length, the files it passed (`SCM_RIGHTS`,
 from `sendmsg`'s control messages), and the sender's pid, uid, and gid.
 `recvmsg` gives a message's files with its first byte, each a new fd, as
 control messages, and the sender's credentials (`SCM_CREDENTIALS`) if
@@ -317,8 +320,8 @@ the reading end set `SO_PASSCRED`; what doesn't fit in the control
 buffer is dropped, `MSG_CTRUNC`. A stream read goes on through messages
 up to one with files and through it, as Linux's, and stops before
 another sender's if credentials are asked for; a peek copies as far and
-passes nothing (a known gap); a seqpacket read takes one message and drops the rest of it,
-and a seqpacket write goes in whole. Python's multiprocessing, PyTorch's
+passes nothing (a known gap); a packet read takes one message and drops the rest of it,
+and a packet write goes in whole. Python's multiprocessing, PyTorch's
 DataLoader, and headless Chrome's processes pass fds so (Chrome finds a
 zygote child's pid in its credentials). The rest (`getsockname`,
 `getpeername`, `getsockopt`, `shutdown`, which Python's asyncio asks of
