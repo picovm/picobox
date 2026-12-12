@@ -443,13 +443,11 @@ fn own(
     from: Option<String>,
     path: PathBuf,
     mut client: UnixStream,
-    (parent, at): (String, u64),
+    parent: (String, u64),
 ) -> io::Result<Option<String>> {
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = &mut host.host().source;
-    publish(&path, &server.image, Some((&parent, at)))?;
-    let record = path.with_extension("json");
-    server.listener = listen(&path).inspect_err(|_| _ = fs::remove_file(&record))?;
+    server.listener = published(&path, &server.image, Some(parent))?;
     server.path = path; // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
@@ -770,9 +768,7 @@ fn detach(
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
-        publish(&path, &image_named, None)?;
-        let json = path.with_extension("json");
-        let listener = listen(&path).inspect_err(|_| _ = fs::remove_file(&json))?;
+        let listener = published(&path, &image_named, None)?;
         let mut server = Server::new(listener, path.clone(), None, owner, image_named)?;
         if opts.log {
             server.log = Some(File::create(path.with_extension("log"))?);
@@ -1241,30 +1237,22 @@ pub struct Status {
 }
 
 impl Status {
+    /// Its record, as its file holds it (`publish`): all but its `memory`.
+    fn record(&self) -> Value {
+        let parent = self.parent.as_ref();
+        let parent = parent.map(|(id, position)| json!({"id": id, "position": position}));
+        json!({
+            "id": self.id, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
+            "started": self.started, "parent": parent,
+        })
+    }
+
     /// Its record with its `memory` (`nook ps --json`'s).
     pub fn json(&self) -> Value {
-        let parent = self.parent.as_ref().map(|(id, at)| (id.as_str(), *at));
-        let process = (self.pid, self.pid_start);
-        let mut json = record(&self.id, &self.image, process, self.started, parent);
+        let mut json = self.record();
         json["memory"] = self.memory.into();
         json
     }
-}
-
-/// An environment's or a snapshot's record (`Status`), as its file holds
-/// it: `process` is its server's pid and `pid_start`.
-fn record(
-    id: &str,
-    image: &str,
-    (pid, pid_start): (u32, u64),
-    started: u64,
-    parent: Option<(&str, u64)>,
-) -> Value {
-    let parent = parent.map(|(id, position)| json!({"id": id, "position": position}));
-    json!({
-        "id": id, "image": image, "pid": pid, "pid_start": pid_start, "started": started,
-        "parent": parent,
-    })
 }
 
 /// This process's record as the server of the control socket `socket`,
@@ -1272,16 +1260,29 @@ fn record(
 /// has one; one without a socket yet is starting): written aside, then
 /// linked into place whole, so no reader sees part of one; a name taken
 /// fails the link, as `listen`'s.
-fn publish(socket: &Path, image: &str, parent: Option<(&str, u64)>) -> io::Result<()> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+fn publish(socket: &Path, image: &str, parent: Option<(String, u64)>) -> io::Result<()> {
     let pid = process::id();
-    let process = (pid, pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?);
-    let record = record(id(socket), image, process, now, parent);
-    let aside = socket.with_extension(format!("{}.json.new", process::id()));
-    fs::write(&aside, record.to_string())?;
+    let status = Status {
+        id: id(socket).to_owned(),
+        image: image.to_owned(),
+        pid,
+        pid_start: pid_start(pid).ok_or_else(|| io::Error::other("no /proc/self/stat"))?,
+        started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+        parent,
+        memory: 0, // not in the record
+    };
+    let aside = socket.with_extension(format!("{pid}.json.new"));
+    fs::write(&aside, status.record().to_string())?;
     let linked = fs::hard_link(&aside, socket.with_extension("json"));
     fs::remove_file(&aside)?;
     linked
+}
+
+/// The control socket at `path` (`listen`), its record published first
+/// (`publish`), so a socket always has one: removed if the bind fails.
+fn published(path: &Path, image: &str, parent: Option<(String, u64)>) -> io::Result<UnixListener> {
+    publish(path, image, parent)?;
+    listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
 /// Remove the control socket `socket` and, first, its record (`publish`).
@@ -1410,7 +1411,7 @@ mod tests {
         let _ = fs::remove_dir_all(&run);
         fs::create_dir_all(run.join("run")).unwrap();
         let socket = run.join("run/env.sock");
-        publish(&socket, "busybox", Some(("parent", 7))).unwrap();
+        publish(&socket, "busybox", Some(("parent".into(), 7))).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
