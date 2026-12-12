@@ -27,6 +27,9 @@ const USER_ENTRIES: usize = ENTRIES / 2;
 /// but the kernel's global entries) rather than page by page, as Linux
 /// does past 33 (`tlb_single_page_flush_ceiling`).
 const FLUSH_ALL_PAST: usize = 32;
+/// The entries in a cache line (64 bytes), passed over together by one OR
+/// when all are 0 (`walk`, `free_user_half`).
+const LINE: usize = 8;
 
 /// The bytes an entry at `level` maps.
 fn span(level: u32) -> u64 {
@@ -123,8 +126,8 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
 /// fault's: `mm::absorb`).
 pub const HIDDEN: u64 = PRESENT | WRITABLE | ACCESSED | DIRTY;
 
-/// `addr`'s entry in `pml4` made `value`, the TLB's old one for it
-/// dropped: the entry it was.
+/// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
+/// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
     let old = core::mem::replace(entry_in(leaf_table(pml4, addr), addr), value);
     unsafe { asm!("invlpg [{}]", in(reg) addr) };
@@ -155,8 +158,8 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(
     let entries = if level == TOP { USER_ENTRIES } else { ENTRIES };
     let first = (start.saturating_sub(base) / size) as usize;
     let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
-    let (lines, _) = table(t).as_chunks_mut::<8>();
-    for (line, n) in lines[first / 8..last.div_ceil(8)].iter_mut().zip(first / 8..) {
+    let (lines, _) = table(t).as_chunks_mut::<LINE>();
+    for (line, n) in lines[first / LINE..last.div_ceil(LINE)].iter_mut().zip(first / LINE..) {
         // A leaf table's entries are mostly empty (the stack's 8 MiB, a
         // heap's reserve): a line of eight is passed over with one OR of
         // them, as in `free_user_half` (fork 5% fewer instructions with `f`
@@ -165,8 +168,8 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut impl FnMut(
         if level == 0 && line.iter().fold(0, |a, e| a | e) == 0 {
             continue;
         }
-        for i in first.max(n * 8)..last.min(n * 8 + 8) {
-            let e = &mut line[i % 8];
+        for i in first.max(n * LINE)..last.min((n + 1) * LINE) {
+            let e = &mut line[i % LINE];
             let lo = base + i as u64 * size;
             if *e == 0 {
                 continue; // not a PROT_NONE page's either, which isn't present
@@ -213,7 +216,7 @@ fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64
 /// Give each page mapped in [start, end) of the active space the
 /// protection `prot` says for its frame.
 pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
-    update_range(pml4, start, end, |_, e| *e = *e & ADDR_MASK | pte_flags(prot(*e & ADDR_MASK)));
+    update_range(pml4, start, end, |_, e| *e = (*e & ADDR_MASK) | pte_flags(prot(*e & ADDR_MASK)));
 }
 
 /// Unmap the pages in [start, end) of the active space, handing each
@@ -242,7 +245,7 @@ pub fn free_user_half(pml4: u64) {
         // passed over with one OR of them and one branch, not one test and
         // branch each, as `any` would (the instruction count's fork 24% fewer
         // instructions). 256 and 512 entries are whole lines.
-        let (lines, _) = entries.as_chunks::<8>();
+        let (lines, _) = entries.as_chunks::<LINE>();
         for line in lines.iter().filter(|l| l.iter().fold(0, |a, e| a | e) != 0) {
             for e in line.iter().filter(|e| **e != 0) {
                 if level > 0 {
