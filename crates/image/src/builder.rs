@@ -5,7 +5,7 @@
 //! of python:3-slim).
 
 use crate::index::{Tables, fits};
-use crate::{IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
@@ -14,7 +14,6 @@ use std::{format, vec};
 
 /// Where the layer's index starts, a u64 (lib.rs).
 const HEADER: u64 = 8;
-const PAGE: u64 = 4096;
 
 /// File contents, already written. Hard links share one: `id` tells them
 /// from other files (empty ones may have the same `off`).
@@ -121,7 +120,6 @@ impl<W: Write + Seek> Builder<W> {
                 // lower layers' entries stay hidden.
                 let replaced = self.nodes.contains_key(p);
                 let flags = if replaced { IMPLIED | OPAQUE } else { IMPLIED };
-                self.remove(p);
                 self.nodes.insert(p.into(), Node { flags, ..Node::dir(0o755) });
             }
         }
@@ -154,15 +152,6 @@ impl<W: Write + Seek> Builder<W> {
             self.insert(&path, Node { flags: IMPLIED, ..Node::dir(0o755) });
         }
         self.nodes.get_mut(&path).unwrap().flags |= OPAQUE;
-    }
-
-    /// Remove `path` and everything under it.
-    fn remove(&mut self, path: &str) {
-        let path = normalize(path);
-        self.clear_dir(&path);
-        if !path.is_empty() {
-            self.nodes.remove(&path);
-        }
     }
 
     /// Remove everything under `path` (normalized), keeping `path` itself.

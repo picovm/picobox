@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! Header
-//! entries   ENTRY bytes each, names; entry 0 is the root directory
-//! inodes    INODE bytes each, what the entries name
+//! entries   24 bytes each, names; entry 0 is the root directory
+//! inodes    32 bytes each, what the entries name
 //! metas     each mode, uid, and gid an inode has, once
 //! names     names and symlinks' targets, each once
 //! ```
@@ -60,9 +60,7 @@ pub struct Inode {
     pub size: u64,
 }
 
-pub const ENTRY: usize = size_of::<Entry>();
-pub const INODE: usize = size_of::<Inode>();
-const _: () = assert!(ENTRY == 24 && INODE == 32);
+const _: () = assert!(size_of::<Entry>() == 24 && size_of::<Inode>() == 32);
 
 #[repr(C)]
 pub struct Meta {
@@ -85,8 +83,8 @@ impl Header {
     /// The length of the index it heads.
     fn len(&self) -> usize {
         size_of::<Header>()
-            + self.entries as usize * ENTRY
-            + self.inodes as usize * INODE
+            + self.entries as usize * size_of::<Entry>()
+            + self.inodes as usize * size_of::<Inode>()
             + self.metas as usize * size_of::<Meta>()
             + self.names as usize
     }
@@ -126,7 +124,7 @@ impl<'a> Index<'a> {
 
     /// Its length to its last page's end.
     pub fn span(&self) -> usize {
-        self.len.next_multiple_of(4096)
+        self.len.next_multiple_of(crate::PAGE as usize)
     }
 
     pub fn inode(&self, e: &Entry) -> &'a Inode {

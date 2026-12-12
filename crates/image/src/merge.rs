@@ -2,14 +2,12 @@
 //! index (`index`): once, on the host, when the image is imported.
 
 use crate::index::{Index, Inode, Tables, fits};
-use crate::{IMPLIED, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, layer};
+use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::Deref;
 use std::vec;
 use std::vec::Vec;
-
-const PAGE: u64 = 4096;
 
 /// An inode of an image: its layer (the oldest is 0) and its index there.
 pub type At = (usize, u32);

@@ -55,6 +55,10 @@ pub use builder::{Builder, Kind, Node};
 #[cfg(feature = "std")]
 pub use merge::{At, Merged, merge, root, write_index};
 
+/// A page: where each file's data, a layer's tree, and an image's layers
+/// start.
+pub const PAGE: u64 = 4096;
+
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
 pub const S_IFREG: u32 = 0o100000;
