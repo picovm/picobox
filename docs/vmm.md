@@ -13,7 +13,7 @@ boundary's interface is the one `host` sees. About 650 lines of code:
 | `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`) and samples it for the profiler, and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
 | `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them and of their edges (a branch's copy starts with none); and stdin read for a RECV to take |
-| `crates/abi` | what both sides share: the memory map, the boot block, the calls' heads (`Request`, `Answer`), the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets) |
+| `crates/abi` | what both sides share, in this order: the memory map (with the boot page tables' entries), the boot block, the calls (their numbers and heads, `Request` and `Answer`), how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets: shared code, not interface), and the CPU state both set up (segment selectors, XCR0, the MSRs the kernel sets) |
 
 ## The boundary
 

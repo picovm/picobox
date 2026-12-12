@@ -20,6 +20,9 @@
 //! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!
+//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
+//! strings: the command, its environment, and its working directory.
+//!
 //! The guest and the host exchange bytes on numbered channels, by seven
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
 //! `Request` head (the op, a channel, a length, flags) and the op's data;
@@ -69,12 +72,15 @@
 //! Linux's, and so are sockaddrs (sockaddr_in and sockaddr_in6, which
 //! `socket_addr` reads for both sides).
 //!
-//! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
-//! strings: the command, its environment, and its working directory.
+//! Last, the CPU state both sides set up: the kernel's segment selectors,
+//! rflags' reserved bit, the extended state (XCR0), and the MSRs syscall
+//! uses.
 
 #![no_std]
 
 use core::net::{IpAddr, SocketAddr};
+
+// ## The memory map
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages`.
@@ -106,6 +112,14 @@ pub const GLOBAL: u64 = 1 << 8;
 pub const TABLE_ENTRIES: usize = 512;
 /// The kernel's link address (see crates/kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;
+
+/// RAM and the image together: the 512 GiB the kernel's direct map covers.
+pub const MEMORY_MAX: u64 = 512 << 30;
+pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
+pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
+
+// ## The boot block
+
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
@@ -129,6 +143,9 @@ pub struct Boot {
     /// RAM, in bytes.
     pub memory: u64,
 }
+
+// ## The calls
+
 /// Data goes through memory: a VM exit per write or read, not per 8 bytes.
 pub const HYPERCALL_BUF: u64 = 0x1c_0000;
 pub const HYPERCALL_BUF_SIZE: usize = 64 << 10;
@@ -207,6 +224,8 @@ pub fn write_head<T>(buf: &mut [u8], head: T) {
     unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
 
+// ## Internet sockaddrs: code both sides share, not interface
+
 // Linux's internet sockaddrs, as programs give them: the family (u16),
 // the port (big-endian) at the same place in both, and the address at its
 // place in each.
@@ -254,8 +273,7 @@ pub fn sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
     (sa, len)
 }
 
-/// RAM and the image together: the 512 GiB the kernel's direct map covers.
-pub const MEMORY_MAX: u64 = 512 << 30;
+// ## The CPU
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
 /// the vCPU in them, and the kernel's GDT has them.
@@ -278,6 +296,3 @@ pub const MSR_SFMASK: u32 = 0xc000_0084;
 /// The MSRs the kernel sets that a copy of the vCPU must keep (EFER and
 /// the FS base are in KVM's special registers).
 pub const KERNEL_MSRS: [u32; 3] = [MSR_STAR, MSR_LSTAR, MSR_SFMASK];
-
-pub const KERNEL_VIRT: u64 = 0xffff_ffff_8000_0000;
-pub const DIRECT_MAP: u64 = 0xffff_8000_0000_0000;
