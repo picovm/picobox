@@ -85,7 +85,7 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
 }
 
 /// The program must behave in the VM exactly as it does natively.
-/// No fault is absorbed in it (`mm::absorb` logs a syscall's first), but in those that
+/// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
@@ -262,6 +262,21 @@ fn a_freed_slot_is_nobody_elses() {
         a waiter ended by SIGKILL: woke 1, (early, late) (1, 0)\n\
         after a queued thread's exec: turns Ok(\"abab\")\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
+/// A fault absorbed while the kernel copies a program's bytes into the
+/// hypercall buffer (a write to stdout) is logged as the syscall returns,
+/// not through that buffer in the middle of the copy: the run goes on.
+/// And a write from a buffer into a gap writes it all, the gap as zeros,
+/// then is EFAULT, where Linux writes none (a known difference from Linux).
+#[test]
+fn a_fault_absorbed_mid_copy_out() {
+    let (out, log) = vm_log(&image(&program("badptr")), &["/prog", "in-vm"], &[], "/", None);
+    assert_eq!(out.exit, Exit::Code(0), "{log}");
+    let expected = "stdout from a buffer into a gap: EFAULT true\n\
+        a pipe from a buffer into a gap: EFAULT true, it holds 5000\n";
+    assert!(out.output.ends_with(expected), "{out:?}");
+    assert_eq!(log.matches("absorbed: syscall 1's fault").count(), 2, "{log}");
 }
 
 #[test]

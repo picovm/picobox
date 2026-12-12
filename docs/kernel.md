@@ -195,8 +195,10 @@ absorbed (`mm::absorb`): one the page fault handler refuses (it
 runs first, so copy-on-write and first touches are as before), in the
 program's half, maps a frame of the kernel's there for the kernel alone,
 the entry it replaced kept, and the copy goes on, reading zeros (or what
-the syscall wrote there). A syscall's first is logged (its number and
-the address), so a kernel bug's wild access shows in the run's log, and
+the syscall wrote there). As it returns, a syscall's first page absorbed
+is logged (its number and the page), so a kernel bug's wild access shows
+in the run's log (not at the fault, which may come in the middle of a
+copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`mm::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`proc::end_process`, before its space

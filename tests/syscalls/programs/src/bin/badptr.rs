@@ -16,6 +16,24 @@ const BAD: u64 = 8;
 
 fn main() -> u64 {
     let efault = |ret: i64| ret == -(EFAULT as i64);
+    if guest::args().nth(1) == Some(c"in-vm") {
+        // Writes from a buffer whose second page isn't mapped, where the
+        // VM differs from Linux: what was copied before the
+        // fault, the unmapped part as zeros, has gone out, to stdout or
+        // into a pipe, and the write is EFAULT.
+        let rw = (PROT_READ | PROT_WRITE) as u64;
+        let anon = (MAP_PRIVATE | MAP_ANONYMOUS) as u64;
+        let two = syscall6(__NR_mmap, 0, 8192, rw, anon, u64::MAX, 0) as u64;
+        syscall3(__NR_munmap, two + 4096, 4096, 0);
+        let out = syscall3(__NR_write, 1, two + 4000, 5000);
+        println!("\nstdout from a buffer into a gap: EFAULT {}", efault(out));
+        let (r, w) = guest::pipe(0);
+        let into = syscall3(__NR_write, w, two + 4000, 5000);
+        let mut held = 0u32;
+        syscall3(__NR_ioctl, r, guest::ioctl::FIONREAD as u64, &raw mut held as u64);
+        println!("a pipe from a buffer into a gap: EFAULT {}, it holds {held}", efault(into));
+        return 0;
+    }
     let clock = syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, BAD, 0);
     println!("clock_gettime into a bad pointer: EFAULT {}", efault(clock));
     let clock = syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, 0, 0);

@@ -471,14 +471,12 @@ static ABSORBED: Global<Absorbed> =
 /// refused (no mapping allows the access): during a syscall, the scratch
 /// frame is mapped there, for the kernel alone, so that the access goes
 /// ahead and the syscall goes on (reading zeros, or what it wrote there),
-/// and it fails as it returns. The syscall's first is logged, so that a
-/// kernel bug's wild access shows. Returns false outside a syscall or
-/// past the program's half.
+/// and it fails as it returns. Returns false outside a syscall or past
+/// the program's half.
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
-    let Some(nr) = a.syscall.filter(|_| addr < USER_END) else { return false };
-    if a.kept.is_empty() {
-        crate::log!("absorbed: syscall {nr}'s fault at {addr:#x}");
+    if a.syscall.is_none() || addr >= USER_END {
+        return false;
     }
     let scratch = *a.scratch.get_or_insert_with(frame::alloc);
     let page = addr & !(PAGE - 1);
@@ -505,6 +503,9 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     if !absorbed() {
         return ret; // nearly every syscall: put_all_back not called
     }
+    // Its first page, so that a kernel bug's wild access shows; logged
+    // here, as the fault may have come in the middle of a hypercall's copy.
+    crate::log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
     put_all_back();
     frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
     Err(EFAULT)
