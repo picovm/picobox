@@ -821,6 +821,54 @@ fn branch_a_recording() {
     assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
+/// A checkpoint of a recorded environment carries its journal so far
+/// a branch of it records on from there, and its journal replays
+/// from boot to the outputs the environment and the branch gave; and
+/// `nook branch <journal> --at` past the checkpoint (beside the journal)
+/// reaches the state the recording had there.
+#[test]
+fn branch_a_recorded_checkpoint() {
+    let journal = format!("{}/recorded-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = id.trim();
+    let one = nook(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
+    let checkpoint = format!("{journal}.one.checkpoint");
+    nook(&["checkpoint", id, &checkpoint]);
+    nook(&["exec", id, "sh", "-c", "echo two >> /f"]);
+    let two = position(&journal).to_string();
+    nook(&["stop", id]);
+    let branch = nook(&["branch", &checkpoint]);
+    let branch = branch.trim();
+    let three = nook(&["exec", branch, "sh", "-c", "echo three >> /f; cat /f"]);
+    nook(&["stop", branch]);
+    assert_eq!((&one[..], &three[..]), ("one\n", "one\nthree\n"));
+    let replay =
+        nook_command().args(["replay", &format!("{checkpoint}.{branch}")]).output().unwrap();
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+    // Each command's output, then its exit (`<id> <status>`).
+    let replayed = String::from_utf8(replay.stdout).unwrap();
+    let outputs: String =
+        replayed.lines().filter(|l| !l.ends_with(" 0")).map(|l| l.to_owned() + "\n").collect();
+    assert_eq!(outputs, one + &three, "{replayed}");
+    let at = nook(&["branch", &journal, "--at", &two]);
+    let at = at.trim();
+    assert_eq!(nook(&["exec", at, "cat", "/f"]), "one\ntwo\n");
+    nook(&["stop", at]);
+    let replayed = nook(&["replay", &format!("{journal}.{at}")]);
+    assert!(replayed.contains("one\n") && !replayed.contains("three"), "{replayed}");
+    // A checkpoint cut short fails `--at` past it, so it was read; at 0,
+    // before it, the branch boots.
+    let bytes = std::fs::read(&checkpoint).unwrap();
+    std::fs::write(&checkpoint, &bytes[..bytes.len() - 16]).unwrap();
+    let cut = nook_command().args(["branch", &journal, "--at", &two]).output().unwrap();
+    assert!(!cut.status.success());
+    let start = nook(&["branch", &journal, "--at", "0"]);
+    nook(&["stop", start.trim()]);
+    for file in [journal, checkpoint] {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// Stdin arrives whole and in order, and ends, whether a program takes
 /// it a byte at a time (a shell's `read`, which must not take past the
 /// line) or in big reads (`cat`), across the kernel's reads of the

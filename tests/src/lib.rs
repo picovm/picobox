@@ -224,8 +224,8 @@ pub fn record(
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
 pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {
-    let (header, records) = journal::parse(journal).unwrap();
-    let mut replay = Replay::new(Captured::default(), records);
+    let (header, _) = journal::parse(journal).unwrap();
+    let mut replay = Replay::new(Captured::default(), journal).unwrap();
     let mut vm = host::boot(image, &header.run, log).unwrap();
     let exit = exited(host::run(&mut vm, &mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)

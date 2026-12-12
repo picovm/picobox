@@ -292,7 +292,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         let kind = if ask == b'b' { "sock" } else { "snap" };
         let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
         // Here, before we go on and may journal more.
-        let from = if ask == b'c' { None } else { so_far(&record)? };
+        let from = so_far(&record)?;
         let state = vm.save()?;
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
@@ -326,7 +326,9 @@ fn respond(
     let done = match ask {
         b'b' => copy(snapshot, host, from, path, client),
         b'k' => keep(snapshot, host, from, path, client),
-        _ => checkpoint::write(&mut client, host.header(), &snapshot).map_err(Into::into),
+        _ => journal_so_far(&from)
+            .and_then(|journal| checkpoint::write(&mut client, host.header(), &journal, &snapshot))
+            .map_err(Into::into),
     };
     process::exit(if done.is_ok() { 0 } else { 1 })
 }
@@ -350,6 +352,15 @@ fn so_far(record: &Option<String>) -> io::Result<Option<(String, File, u64)>> {
     let file = File::open(name)?;
     let len = file.metadata()?.len();
     Ok(Some((name.clone(), file, len)))
+}
+
+/// The journal `so_far` names, as long as it was then (a checkpoint's
+/// copy); none, empty.
+fn journal_so_far(from: &Option<(String, File, u64)>) -> io::Result<Vec<u8>> {
+    let Some((_, file, len)) = from else { return Ok(Vec::new()) };
+    let mut journal = vec![0; *len as usize];
+    file.read_exact_at(&mut journal, 0)?;
+    Ok(journal)
 }
 
 /// A forked child's copy: `snapshot` a VM again, serving `path`, a new

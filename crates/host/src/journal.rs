@@ -54,14 +54,7 @@ pub struct Record<H, W: Write> {
 impl<H: Host, W: Write> Record<H, W> {
     pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
         out.write_all(&header_record(header))?;
-        Ok(Record::continued(host, out, header))
-    }
-
-    /// A journal's recording continued in `out`, which already holds its
-    /// header (`header`) and any responses so far (after a replay of them,
-    /// `Replay::until`).
-    pub fn continued(host: H, out: W, header: &Header) -> Self {
-        Record { host, out, header: header.clone() }
+        Ok(Record { host, out, header: header.clone() })
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -239,6 +232,9 @@ fn field<'a>(records: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 /// `host` (a `Source` whose stdin is never read), unchecked.
 pub struct Replay<'a, H> {
     host: H,
+    /// The whole journal, its header first, and what is left of it.
+    journal: &'a [u8],
+    header: Header,
     records: &'a [u8],
     /// The responses given so far: the position.
     at: usize,
@@ -256,8 +252,27 @@ fn diverged(what: &str) -> io::Error {
 }
 
 impl<'a, H: Source> Replay<'a, H> {
-    pub fn new(host: H, records: &'a [u8]) -> Self {
-        Replay { host, records, at: 0, until: None }
+    pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
+        let (header, records) = parse(journal)?;
+        Ok(Replay { host, journal, header, records, at: 0, until: None })
+    }
+
+    /// The replay of a VM already at `position` (a checkpoint's): its
+    /// responses up to there given, the next is the one after.
+    pub fn from(mut self, position: usize) -> io::Result<Self> {
+        for _ in 0..position {
+            field(&mut self.records)?;
+        }
+        Ok(Replay { at: position, ..self })
+    }
+
+    /// A recording going on from here to `out`, served by `host`: the
+    /// journal as far as the VM was given it (its header, then each
+    /// response replayed), then `host`'s. Only a replay makes one, so a
+    /// recording can't go on from responses its VM wasn't given.
+    pub fn record<L: Host, W: Write>(self, host: L, mut out: W) -> io::Result<Record<L, W>> {
+        out.write_all(&self.journal[..self.journal.len() - self.records.len()])?;
+        Ok(Record { host, out, header: self.header })
     }
 
     /// Stop the run after its `position`-th response (`Ran::Paused`), at
@@ -385,9 +400,8 @@ mod tests {
     }
 
     fn replay(journal: &[u8]) -> io::Result<Vec<u8>> {
-        let (h, records) = parse(journal).unwrap();
-        assert_eq!(h, header());
-        let mut replay = Replay::new(Fake::default(), records);
+        assert_eq!(parse(journal).unwrap().0, header());
+        let mut replay = Replay::new(Fake::default(), journal).unwrap();
         let Ran::Exited(_) = guest(&mut replay)? else { panic!("paused") };
         Ok(replay.finish()?.output)
     }
@@ -420,7 +434,7 @@ mod tests {
     #[test]
     fn a_call_past_the_end_is_caught() {
         let journal = record();
-        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let responded = [2, 3, 0].map(|n| (RESPONSE_HEAD + n, Then::Run));
         assert_eq!([0, 1, 2].map(|_| ask(&mut replay, 64).unwrap()), responded);
         let err = ask(&mut replay, 64).unwrap_err();
@@ -431,7 +445,7 @@ mod tests {
     #[test]
     fn an_early_exit_is_caught() {
         let journal = record();
-        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
         let Err(err) = replay.finish() else { panic!("an early exit replayed") };
         assert!(err.to_string().ends_with("the program exited early"), "{err}");
@@ -441,7 +455,7 @@ mod tests {
     #[test]
     fn a_smaller_buffer_is_caught() {
         let journal = record();
-        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         let err = ask(&mut replay, RESPONSE_HEAD).unwrap_err();
         assert!(err.to_string().ends_with("a smaller buffer"), "{err}");
     }
@@ -453,7 +467,7 @@ mod tests {
     fn a_replay_stops_at_a_position() {
         let journal = record();
         let records = parse(&journal).unwrap().1;
-        let mut stopped = Replay::new(Fake::default(), records).until(2);
+        let mut stopped = Replay::new(Fake::default(), &journal).unwrap().until(2);
         assert_eq!(guest(&mut stopped).unwrap(), Ran::Paused);
         assert_eq!(stopped.host.output, b"> x\n");
         assert_eq!(responses(stopped.rest()), 1);
@@ -462,12 +476,26 @@ mod tests {
         assert_eq!(responses(&records[..records.len() - 1]), 2);
     }
 
+    /// A replay from a position (a checkpoint's) records on with the
+    /// journal's first bytes up to it: its header and that many responses.
+    #[test]
+    fn a_recording_goes_on_from_a_replays_position() {
+        let journal = record();
+        for at in 0..=3 {
+            let replay = Replay::new(Fake::default(), &journal).unwrap().from(at).unwrap();
+            let mut prefix = Vec::new();
+            replay.record(Live::new(Fake::default()), &mut prefix).unwrap();
+            assert!(journal.starts_with(&prefix));
+            assert_eq!(responses(parse(&prefix).unwrap().1), at);
+        }
+    }
+
     /// A replay whose run makes another call than the recording's response is for
     /// fails there, naming both.
     #[test]
     fn another_call_is_caught() {
         let journal = record();
-        let mut replay = Replay::new(Fake::default(), parse(&journal).unwrap().1);
+        let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
         let mut buf = [0; 64];
         buf[..REQUEST_HEAD].copy_from_slice(&request(WAIT, 5));

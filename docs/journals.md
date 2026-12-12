@@ -80,9 +80,10 @@ header doesn't record it. A journal recorded without the log replays
 exactly with `--log` (`the_log_is_no_part_of_a_run`) and `--trace`
 (`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
 
-A journal starts at boot. An environment branched from a checkpoint
-(`running.md`) isn't recorded (2026-11-12): its journal would
-start at the checkpoint, and nothing needed that.
+A journal starts at boot. A checkpoint of a recorded environment
+(`running.md`) carries its journal so far, so an environment branched
+from it records on from there in `<checkpoint>.<id>`; one of an
+environment that wasn't recorded, or read from stdin, isn't recorded.
 
 ## Positions, and branching a recording
 
@@ -90,11 +91,16 @@ A position in a journal is a count of its responses: a VM stops only
 after a response (`vmm.md`), so a replay can stop after any of them, at
 whatever call that was, mid-command too. `nook branch <journal> --at
 <n>` (`branch_recording` in `main.rs`) starts a new environment as the
-recorded one was after its n-th response: its VM replays the journal
-(`Replay::until`), stops after that response, and from there serves as any
-environment does, journaling to `<journal>.<id>`: the recording up to
-there, then its own responses (`Record::continued`), so it replays from
-the start and branches in turn. At 0 it boots and replays nothing.
+recorded one was after its n-th response: its VM starts from the nearest
+checkpoint at or before there (a file beside the journal named
+`<journal>.<anything>.checkpoint` whose journal is the start of this
+one), or boots, replays the journal on (`Replay::from`, `Replay::until`),
+stops after that response, and from there serves as any environment
+does, journaling to `<journal>.<id>`: the recording up to there, then its
+own responses (`Replay::record`, which writes the journal as far as the
+VM was given it: a recording can't go on from responses its VM wasn't
+given), so it replays from the start and branches in turn. At 0 it boots
+and replays nothing.
 `journal::responses` counts a journal's whole responses, so a harness that
 takes it after each command returns has the position after that
 command (the benchmark harness, the `cli` test). Replay waits for nothing
@@ -128,9 +134,3 @@ it another), with its position, seconds since the first host time (`-`
 for none), its call, its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped; `--from N --to
 M` keeps positions N to M-1.
-
-## Design notes
-
-A checkpoint as a point on the journal's line, so a replay or a branch
-at a position starts from the last one before it:
-an earlier design.

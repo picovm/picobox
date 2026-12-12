@@ -259,7 +259,7 @@ in one pass and read in one, so anything that holds a stream holds it (a
 file, a pipe, `aws s3 cp - s3://...` in theory). The format is
 `checkpoint.rs`'s module comment: the run's journal header (`Header`:
 the image's digest, the command, and the rest, RAM's size among them),
-the vCPU's state (`kernook_vmm::State`, KVM's structs as they
+the environment's journal so far (empty if it isn't recorded), the vCPU's state (`kernook_vmm::State`, KVM's structs as they
 are), then extents of guest memory
 (address, page count, bytes). The image isn't in it: the target maps its
 own copy by digest, which must be in its store (`nook pull
@@ -285,9 +285,9 @@ connections reset, the kernel's log as it was (`nook branch` takes no
 `--log`: the kernel read its flag at boot). The stream ends in a mark
 (`checkpoint::END`), which the client checks: one cut short (the writer
 failed, or was killed) fails `nook checkpoint`, which removes the file.
-The new environment isn't recorded (`journals.md`); the original's
-journal, if it has one, is a file to keep beside the checkpoint for the
-whole history.
+The new environment records on from the checkpoint's journal, in
+`<file>.<id>`, so it replays from boot (`journals.md`); one of an
+environment that wasn't recorded, or read from stdin, isn't recorded.
 
 Costs: the measurements ("Checkpoints").
 
