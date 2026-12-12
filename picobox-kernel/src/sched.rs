@@ -41,8 +41,8 @@ struct Sched {
     waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
         Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The threads that may run, other than the running one, by slot, in
-    /// the order they were queued (`enqueue`): a walk of `waiters` (`wake_waiters`)
-    /// queues the threads it wakes.
+    /// the order they were queued (`make_runnable`, the only way in): a
+    /// walk of `waiters` (`wake_waiters`) queues the threads it wakes.
     queue: Unchecked<VecDeque<usize>> = Unchecked::new(VecDeque::new()),
     /// The last wait's number (`Thread.wait_id`).
     last_wait: Cell<u32> = Cell::new(0),
@@ -240,12 +240,12 @@ pub enum Wake {
     Handoff,
 }
 
-/// Thread `i` may run now: it joins the run queue's end, unless it is
-/// there or running (a switch from it queues it if it can run). Whatever
-/// makes another thread runnable calls this: a thread made, a wake, an
-/// unpark, a signal sent, and a deadline passed, once `next_runnable` sees
-/// it.
-pub(crate) fn enqueue(i: usize) {
+/// Thread `i` may run now, the only way into the run queue: it joins its
+/// end, unless it is there or running (a switch from it queues it if it
+/// can run). Whatever makes another thread runnable calls this: a thread
+/// made, a wake, an unpark, a signal sent, and a deadline passed, once
+/// `next_runnable` sees it.
+pub(crate) fn make_runnable(i: usize) {
     let tasks = TASKS.get();
     let t = &mut tasks.threads[i];
     if i != tasks.current.get() && !t.queued {
@@ -261,7 +261,7 @@ fn rouse(i: usize) -> bool {
         && !*woken
     {
         *woken = true;
-        enqueue(i);
+        make_runnable(i);
     }
     true
 }
@@ -469,11 +469,11 @@ fn next_runnable() -> Option<usize> {
     let now = time::monotonic();
     // The clock reached `Sched.soonest`: the waiting threads past their
     // deadlines join the queue, and the soonest of the rest is found. Each
-    // thread is looked at afresh, as `enqueue` takes the table.
+    // thread is looked at afresh, as `make_runnable` takes the table.
     if SCHED.soonest.get().is_some_and(|when| when <= now) {
         for i in 0..TASKS.get().threads.len() {
             if TASKS.get().threads[i].deadline().is_some_and(|when| when <= now) {
-                enqueue(i);
+                make_runnable(i);
             }
         }
         let tasks = TASKS.get();
@@ -573,7 +573,7 @@ fn switch(regs: &mut Regs, next: usize) {
         SCHED.soonest.set(Some(soonest));
     }
     if me.runnable() {
-        enqueue(left); // last: it takes the table
+        make_runnable(left); // last: it takes the table
     }
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, as on Linux.
@@ -699,7 +699,7 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>, how: Wake) -> u64 {
         }
         t.run = Run::Ready;
         t.context.regs.finish_syscall(ret);
-        enqueue(i);
+        make_runnable(i);
         true
     })
 }

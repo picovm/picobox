@@ -11,7 +11,7 @@
 use crate::arch::{Context, Regs};
 use crate::process::{ChildExit, find};
 use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
-use crate::sched::{Key, Run, Wake, enqueue, reschedule, wait_on, wait_until, wake};
+use crate::sched::{Key, Run, Wake, make_runnable, reschedule, wait_on, wait_until, wake};
 use crate::{Result, time, user};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -282,10 +282,10 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     let me = &list[tasks.current.get()];
     let current_takes = open(me) && matches!(me.run, Run::Ready);
     if !current_takes {
-        // Each thread looked at afresh, as `enqueue` takes the table.
+        // Each thread looked at afresh, as `make_runnable` takes the table.
         for i in 0..list.len() {
             if open(&TASKS.get().threads[i]) {
-                enqueue(i);
+                make_runnable(i);
             }
         }
     }

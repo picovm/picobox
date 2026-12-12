@@ -313,7 +313,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         Some(_) => tasks.threads[slot] = t,
         None => tasks.threads.push(t),
     }
-    sched::enqueue(slot);
+    sched::make_runnable(slot);
     // After the table's last borrow: a fault writing the program enters it.
     // At a bad address, not written, the child made anyway, as on Linux.
     if has(CLONE_PARENT_SETTID) {

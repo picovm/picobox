@@ -232,8 +232,8 @@ compiler update or an inlining change could end, not a guarantee.
   syscall holds (`mmap` and `map_fixed` take it once too).
 - The scheduler's waiters held across a wake: `wake_waiters`'s retain held a
   list of `Sched.waiters` while `rouse` and `unpark` queued threads
-  through `enqueue`, which took `SCHED` again for the run queue; and
-  `send` and `next_runnable` held the task table across `enqueue`,
+  through `make_runnable`, which took `SCHED` again for the run queue; and
+  `send` and `next_runnable` held the task table across `make_runnable`,
   which takes it. Fixed: the run queue is an `Unchecked` of its own
   (`Sched.queue`), and those loops take the table afresh for each thread.
 - `syscall_done` held `SCHED` and its thread across `enlist`, which
@@ -245,7 +245,7 @@ compiler update or an inlining change could end, not a guarantee.
   `syscall_done` takes its thread again after it.
 - Two live `&mut` to the task table, `SCHED`, or a process at once:
   clone held the table while `current()` took it again; switch held its
-  thread across `enqueue`; reschedule held the table and `SCHED` across
+  thread across `make_runnable`; reschedule held the table and `SCHED` across
   `fire_alarms`, `poll_blocked`, `next_runnable`, `switch`, and `idle`;
   `fire_alarms` held the process list across `signal::send`; and
   `end_process` held its process across `set_alarm` and across
