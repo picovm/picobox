@@ -467,10 +467,9 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     ucontext[MC_FPSTATE] = fp;
     ucontext[UC_SIGMASK] = old_mask;
     let siginfo = &mut words[1 + UCONTEXT_SIZE as usize / 8..];
-    siginfo[0] = sig as u64; // si_signo, si_errno
-    siginfo[1..4].copy_from_slice(&match sig {
+    siginfo[..4].copy_from_slice(&match sig {
         SIGCHLD => child_info(t.process.get().signals.child_exit),
-        _ => [code as u64, addr, 0], // si_code, si_addr
+        _ => [sig as u64, code as u64, addr, 0], // si_signo and si_errno, si_code, si_addr
     });
     // A stack the frame can't go on (overflowed, or never set up): the
     // process is killed by SIGSEGV, as Linux's force_sigsegv does.

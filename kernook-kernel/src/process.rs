@@ -388,8 +388,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
     };
     let mut siginfo = [0u64; 4];
     if let Some(child) = wait_child(pid, options as u32)? {
-        siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
-        siginfo[1..].copy_from_slice(&child_info(child));
+        siginfo = child_info(child);
         user::write_unless_null(usage, &NO_USAGE)?;
     }
     user::write_unless_null(info, &siginfo)?;
@@ -475,8 +474,11 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
         let p = p.get();
         p.ppid == me && (pid <= 0 || p.pid == pid as u32)
     };
-    let zombie = table.iter().position(|p| wanted(p) && matches!(p.get().state, State::Zombie(_)));
-    let Some(i) = zombie else {
+    let zombie = table.iter().enumerate().find_map(|(i, p)| match p.get().state {
+        State::Zombie(status) if wanted(p) => Some((i, ChildExit { pid: p.get().pid, status })),
+        _ => None,
+    });
+    let Some((i, found)) = zombie else {
         return if !table.iter().any(wanted) {
             Err(ECHILD)
         } else if options & WNOHANG != 0 {
@@ -486,22 +488,20 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
             Err(BLOCK)
         };
     };
-    let child = table[i].get();
-    let State::Zombie(status) = child.state else { unreachable!() };
-    let found = ChildExit { pid: child.pid, status };
     if options & WNOWAIT == 0 {
         table.remove(i);
     }
     Ok(Some(found))
 }
 
-/// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
-/// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
-/// that killed it.
-pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 3] {
+/// A child's end as SIGCHLD's siginfo, its first four words (waitid's
+/// too): si_signo and si_errno, si_code, then si_pid and si_uid,
+/// si_status: the exit code, or the signal that killed it.
+pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 4] {
+    let signo = SIGCHLD as u64; // si_errno 0
     match status & TERMSIG {
-        0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
-        sig => [CLD_KILLED as u64, pid as u64, sig as u64],
+        0 => [signo, CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
+        sig => [signo, CLD_KILLED as u64, pid as u64, sig as u64],
     }
 }
 
