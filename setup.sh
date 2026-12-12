@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install what's missing to build, run, test, and measure nook (Ubuntu host
-# with KVM and Linux 7.0, not 24.04's stock 6.8: docs/vmm.md); then
+# with KVM; Linux 6.8 works, 7.0's memory slots are cheaper: docs/vmm.md); then
 # `cargo install --locked --path crates/host` installs it. What only the
 # benchmarks need (docker and the other runtimes, Harbor) is in the benchmarks' own setup.
 set -e
