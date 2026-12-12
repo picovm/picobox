@@ -72,7 +72,10 @@ impl Socket {
     fn peer(&self) -> Option<Addr> {
         match &self.state {
             State::Connected { peer, .. } => Some(peer.clone()),
-            State::Host(host) => host.peer.map(Addr::Inet),
+            State::Host(Outbound::Connecting(_, peer) | Outbound::Connected(_, peer)) => {
+                Some(Addr::Inet(*peer))
+            }
+            State::Host(Outbound::Datagram(_, peer)) => peer.map(Addr::Inet),
             _ => None,
         }
     }
@@ -94,7 +97,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
             State::Connected { ends, peer: Addr::Unix(Vec::new()) }
         }
-        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(family, ty)),
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(ty)),
         // A route netlink socket's answers (`route`) wait in a pipe of its
         // own, each request's one message.
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
@@ -203,12 +206,12 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
 /// host's.
 pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, 0)?;
-    let mut s = socket.borrow_mut();
+    let s = &mut *socket.borrow_mut();
     let addr = user_sockaddr(addr, len)?;
     if is_family(addr, AF_UNSPEC) && matches!(s.state, State::Host(_)) {
         // Dissolving the association (glibc's getaddrinfo does, to reuse a
         // socket), its channel hung up; the next connect makes a new one.
-        s.state = State::Host(Outbound::new(s.family, s.ty));
+        s.state = State::Host(Outbound::new(s.ty));
         return Ok(0);
     }
     if s.family == AF_UNIX && s.ty == SOCK_DGRAM {
@@ -219,18 +222,15 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         return Ok(0);
     }
     match &s.state {
-        State::Connected { .. } => return Err(EISCONN),
         // A stream connects once, where a datagram socket may connect
         // again, to another peer.
-        State::Host(host) if host.stream && host.peer.is_some() && !host.connecting => {
-            return Err(EISCONN);
-        }
+        State::Connected { .. } | State::Host(Outbound::Connected(..)) => return Err(EISCONN),
         State::Listening(_) => return Err(EINVAL),
         _ => {}
     }
     if s.family == AF_UNIX {
         let listener = unix_listener(&socket, addr)?;
-        connect_inside(&socket, &mut s, &listener, Addr::Unix(unix_path(addr)?.to_vec()))?;
+        connect_inside(&socket, s, &listener, Addr::Unix(unix_path(addr)?.to_vec()))?;
         return Ok(0);
     }
     let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
@@ -239,11 +239,11 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         && s.ty == SOCK_STREAM
         && let Some(listener) = port_listener(&socket, at)
     {
-        connect_inside(&socket, &mut s, &listener, Addr::Inet(at))?;
+        connect_inside(&socket, s, &listener, Addr::Inet(at))?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
-    host.connect(at, nonblock)
+    host.connect(s.family, at, nonblock)
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -297,7 +297,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let s = socket.borrow();
     let name = match &s.state {
         // Connecting isn't connected, as Linux's SYN_SENT.
-        State::Host(host) if host.connecting => None,
+        State::Host(Outbound::Connecting(..)) => None,
         _ => s.peer(),
     };
     mm::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
@@ -329,7 +329,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // How a connect that went on went: 0 if done or going on, else its
         // error (and then not connected).
         (SOL_SOCKET, SO_ERROR) => match &mut s.state {
-            State::Host(host) if host.connecting => host.connected().err().unwrap_or(0),
+            State::Host(host @ Outbound::Connecting(..)) => host.connected().err().unwrap_or(0),
             _ => 0,
         },
         // The peer's credentials: the caller's own, one user's sandbox's
@@ -401,7 +401,7 @@ pub fn send(
             ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
-        State::Host(host) => host.send(bytes, to, nonblock),
+        State::Host(host) => host.send(s.family, bytes, to, nonblock),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
@@ -471,16 +471,15 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         }
         State::Connected { ends, .. } => (ends.ready(), 0),
         State::Listening(queue) => ((!queue.is_empty(), false), 0),
-        State::Host(host) if host.stream && host.channel.is_none() => ((false, true), POLLHUP),
+        State::Unconnected | State::Host(Outbound::Unconnected) => ((false, true), POLLHUP),
         State::Host(host) => host.ready(),
-        State::Unconnected => ((false, true), POLLHUP),
     }
 }
 
 /// The host channel a poll of `socket` asks about (`net::ask`), if any.
 pub fn channel(socket: &SocketRef) -> Option<u32> {
-    match &socket.borrow().state {
-        State::Host(host) => host.channel,
+    match &mut socket.borrow_mut().state {
+        State::Host(host) => host.channel().map(|c| c.id),
         _ => None,
     }
 }

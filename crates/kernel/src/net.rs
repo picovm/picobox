@@ -48,79 +48,116 @@ pub fn awaits(channel: u32, events: u32) {
     sched::waits_on(sched::wake_bit(channel as usize));
 }
 
-/// An internet socket's connection, which the VMM holds: a channel once
-/// it connects (or, a datagram socket's, once it sends), hung up with it.
-pub struct Outbound {
-    pub(crate) channel: Option<u32>,
-    pub(crate) stream: bool,
-    family: u32,
-    /// The peer's address, once connected (or connecting).
-    pub(crate) peer: Option<SocketAddr>,
-    /// A connect whose outcome the program hasn't had yet (connect again,
-    /// or SO_ERROR, tells it).
-    pub(crate) connecting: bool,
-    /// An error a receive took after bytes, for the next.
+/// An internet socket's connection, which the VMM holds, in its phases: a
+/// channel once a stream connects (or a datagram socket sends or
+/// connects), hung up as the phase holding it goes.
+pub enum Outbound {
+    /// A stream before its connect.
+    Unconnected,
+    /// A stream's connect whose outcome the program hasn't had yet (connect
+    /// again, or SO_ERROR, tells it): not connected, though the host's may
+    /// be, its bytes coming already.
+    Connecting(Channel, SocketAddr),
+    Connected(Channel, SocketAddr),
+    /// A stream whose connect failed, and the program told: no peer, its
+    /// channel the host's socket still (a receive, send, or poll asks it)
+    /// until a connect again dials anew.
+    Failed(Channel),
+    /// A datagram socket: a channel once it sends or connects, and the
+    /// peer a connect named, for sends without an address.
+    Datagram(Option<Channel>, Option<SocketAddr>),
+}
+
+/// A channel dialed, hung up and let go when dropped.
+pub struct Channel {
+    pub(crate) id: u32,
+    /// An error a stream's receive took after bytes, for the next.
     error: Option<u32>,
 }
 
+impl Drop for Channel {
+    fn drop(&mut self) {
+        let _ = vmm::call(HANGUP, self.id, 0, HANGUP_CLOSE, &[]);
+        CHANNELS.get().remove(&self.id);
+    }
+}
+
+/// Dial `to` on a new channel, the lowest free one (a stream's connect goes
+/// on); an error dials nothing. No more than one WAIT carries
+/// (`vmm::WAIT_ROOM`): one past them could never be waited on. Refused as
+/// a connect is when Linux's local ports run out.
+fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
+    let channels = CHANNELS.get();
+    if channels.len() == vmm::WAIT_ROOM {
+        crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
+        return Err(EADDRNOTAVAIL);
+    }
+    let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
+    vmm::call(DIAL, id, 0, kind, &[to]).0?;
+    channels.insert(id, 0);
+    Ok(Channel { id, error: None })
+}
+
+/// A datagram socket's channel, dialed at its first send or connect, for
+/// its family only (a sockaddr's first field): its sends name where to.
+fn datagram_channel(family: u32, channel: &mut Option<Channel>) -> Result<u32> {
+    if channel.is_none() {
+        *channel = Some(dial(DIAL_DATAGRAM, &(family as u16).to_le_bytes())?);
+    }
+    Ok(channel.as_ref().unwrap().id)
+}
+
 impl Outbound {
-    pub fn new(family: u32, ty: u32) -> Outbound {
-        let stream = ty == SOCK_STREAM;
-        Outbound { channel: None, stream, family, peer: None, connecting: false, error: None }
+    pub fn new(ty: u32) -> Outbound {
+        match ty {
+            SOCK_STREAM => Outbound::Unconnected,
+            _ => Outbound::Datagram(None, None),
+        }
     }
 
-    /// Dial `to` on a new channel, the lowest free one (a stream's connect
-    /// goes on); an error dials nothing. No more than one WAIT carries
-    /// (`vmm::WAIT_ROOM`): one past them could never be waited on. Refused
-    /// as a connect is when Linux's local ports run out.
-    fn dial(&mut self, to: &[u8]) -> Result<()> {
-        let channels = CHANNELS.get();
-        if channels.len() == vmm::WAIT_ROOM {
-            crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
-            return Err(EADDRNOTAVAIL);
+    pub fn channel(&mut self) -> Option<&mut Channel> {
+        match self {
+            Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
+            Outbound::Datagram(channel, _) => channel.as_mut(),
+            Outbound::Unconnected => None,
         }
-        let id = (FIRST_DIALED..).find(|id| !channels.contains_key(id)).unwrap();
-        let kind = if self.stream { DIAL_STREAM } else { DIAL_DATAGRAM };
-        vmm::call(DIAL, id, 0, kind, &[to]).0?;
-        channels.insert(id, 0);
-        self.channel = Some(id);
-        Ok(())
     }
 
-    /// A datagram socket's channel, dialed at its first send or connect,
-    /// for its family only (a sockaddr's first field): its sends name
-    /// where to.
-    fn datagram_channel(&mut self) -> Result<u32> {
-        if self.channel.is_none() {
-            self.dial(&(self.family as u16).to_le_bytes())?;
+    /// A branch's copy lost a datagram channel: let go, the next send
+    /// dials again.
+    fn lost(&mut self) {
+        if let Outbound::Datagram(channel, _) = self {
+            *channel = None;
         }
-        Ok(self.channel.unwrap())
     }
 
     /// A stream's connect goes on in the background: a non-blocking one's
     /// poll says when it is done, SO_ERROR how (requests' connect
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
-    /// only names the peer, for sends without an address.
-    pub fn connect(&mut self, addr: SocketAddr, nonblock: bool) -> Result<u64> {
-        if !self.stream {
-            self.datagram_channel()?;
-            self.peer = Some(addr);
-            return Ok(0);
-        }
-        if !self.connecting {
-            // A first connect, or one after a failure: a new connection.
-            self.hangup();
-            self.dial(&socket::sockaddr(addr))?;
-            self.peer = Some(addr);
-            self.connecting = true;
-            awaits(self.channel.unwrap(), POLLOUT);
-            return Err(if nonblock { EINPROGRESS } else { crate::BLOCK });
-        }
-        // Asked again; a blocking connect's retry finds it done.
-        match self.connected() {
-            Ok(false) => Err(if nonblock { EALREADY } else { crate::BLOCK }),
-            Ok(true) if nonblock => Err(EISCONN),
-            r => r.map(|_| 0),
+    /// only names the peer, for sends without an address; its channel is
+    /// for `family`.
+    pub fn connect(&mut self, family: u32, addr: SocketAddr, nonblock: bool) -> Result<u64> {
+        match self {
+            Outbound::Datagram(channel, peer) => {
+                datagram_channel(family, channel)?;
+                *peer = Some(addr);
+                Ok(0)
+            }
+            // Asked again; a blocking connect's retry finds it done.
+            Outbound::Connecting(..) => match self.connected() {
+                Ok(false) => Err(if nonblock { EALREADY } else { crate::BLOCK }),
+                Ok(true) if nonblock => Err(EISCONN),
+                r => r.map(|_| 0),
+            },
+            // A first connect, or one after a failure: a new connection,
+            // the failed one's channel hung up first.
+            _ => {
+                *self = Outbound::Unconnected;
+                let channel = dial(DIAL_STREAM, &socket::sockaddr(addr))?;
+                awaits(channel.id, POLLOUT);
+                *self = Outbound::Connecting(channel, addr);
+                Err(if nonblock { EINPROGRESS } else { crate::BLOCK })
+            }
         }
     }
 
@@ -128,22 +165,19 @@ impl Outbound {
     /// then not connected): a DIAL again asks the host, as Linux's
     /// repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
-        let id = self.channel.unwrap();
-        match vmm::call(DIAL, id, 0, DIAL_AGAIN, &[&socket::sockaddr(self.peer.unwrap())]).0 {
+        let phase = core::mem::replace(self, Outbound::Unconnected);
+        let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
+        let to = socket::sockaddr(peer);
+        let (phase, result) = match vmm::call(DIAL, channel.id, 0, DIAL_AGAIN, &[&to]).0 {
             Err(EALREADY) => {
-                awaits(id, POLLOUT);
-                Ok(false)
+                awaits(channel.id, POLLOUT);
+                (Outbound::Connecting(channel, peer), Ok(false))
             }
-            Ok(_) | Err(EISCONN) => {
-                self.connecting = false;
-                Ok(true)
-            }
-            Err(e) => {
-                self.connecting = false;
-                self.peer = None;
-                Err(e)
-            }
-        }
+            Ok(_) | Err(EISCONN) => (Outbound::Connected(channel, peer), Ok(true)),
+            Err(e) => (Outbound::Failed(channel), Err(e)),
+        };
+        *self = phase;
+        result
     }
 
     /// A receive (see `socket::recv`): a datagram and its sender, or a
@@ -159,36 +193,36 @@ impl Outbound {
         peek: bool,
         more: bool,
     ) -> Result<Received> {
-        let Some(id) = self.channel else {
+        let stream = !matches!(self, Outbound::Datagram(..));
+        let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
-            return Err(if self.stream { ENOTCONN } else { would_block(nonblock) });
+            return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
-        if let Some(e) = self.error.take() {
+        if let Some(e) = channel.error.take() {
             return Err(e);
         }
         let flags = if peek { MSG_PEEK } else { 0 };
-        let from_len = if self.stream { 0 } else { SOCKADDR_IN6_SIZE };
+        let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
         let mut got = 0;
         loop {
             let max = (out.len() - got).min(MAX_RECV);
-            let n = match vmm::call(RECV, id, max as u32, flags, &[]) {
+            let n = match vmm::call(RECV, channel.id, max as u32, flags, &[]) {
                 (Ok(n), data) => {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
-                    if !self.stream {
+                    if !stream {
                         let from = socket::sockaddr(socket::inet_addr(from).unwrap());
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
                     n
                 }
-                // A branch's copy lost a datagram channel: nothing comes on
-                // it, and the next send dials again.
-                (Err(ECONNRESET), _) if !self.stream => {
-                    self.hangup();
+                // Nothing comes on a lost datagram channel.
+                (Err(ECONNRESET), _) if !stream => {
+                    self.lost();
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 && !more => {
-                    awaits(id, POLLIN);
+                    awaits(channel.id, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
@@ -196,7 +230,7 @@ impl Outbound {
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {
-                    self.error = Some(e);
+                    channel.error = Some(e);
                     break;
                 }
             };
@@ -210,27 +244,28 @@ impl Outbound {
     }
 
     /// A send, to `to` if not empty (a datagram's), or else to the peer:
-    /// what the host's socket takes now, of what fits in one SEND.
-    pub fn send(&mut self, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if let Some(e) = self.error.take() {
+    /// what the host's socket takes now, of what fits in one SEND. A
+    /// datagram socket's channel is for `family`.
+    pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
+        if let Some(e) = self.channel().and_then(|c| c.error.take()) {
             return Err(e);
         }
-        let to = if self.stream {
-            Vec::new()
-        } else if to.is_empty() {
-            socket::sockaddr(self.peer.ok_or(EDESTADDRREQ)?)
-        } else {
-            to.to_vec()
+        let to = match self {
+            Outbound::Datagram(_, Some(peer)) if to.is_empty() => socket::sockaddr(*peer),
+            Outbound::Datagram(_, None) if to.is_empty() => return Err(EDESTADDRREQ),
+            Outbound::Datagram(..) => to.to_vec(),
+            _ => Vec::new(),
         };
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
-            let id =
-                if self.stream { self.channel.ok_or(EPIPE)? } else { self.datagram_channel()? };
+            let id = match self {
+                Outbound::Datagram(channel, _) => datagram_channel(family, channel)?,
+                _ => self.channel().ok_or(EPIPE)?.id,
+            };
             match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
-                // A branch's copy lost a datagram channel: dialed again,
-                // datagrams having no connection to lose, so a resolver's
-                // retry gets through.
-                Err(ECONNRESET) if !self.stream => self.hangup(),
+                // Dialed again, datagrams having no connection to lose, so
+                // a resolver's retry gets through.
+                Err(ECONNRESET) if matches!(self, Outbound::Datagram(..)) => self.lost(),
                 Err(EAGAIN) => {
                     awaits(id, POLLOUT);
                     return Err(would_block(nonblock));
@@ -240,8 +275,8 @@ impl Outbound {
         }
     }
 
-    pub fn shutdown(&self, how: u32) -> Result<()> {
-        let id = self.channel.ok_or(ENOTCONN)?;
+    pub fn shutdown(&mut self, how: u32) -> Result<()> {
+        let id = self.channel().ok_or(ENOTCONN)?.id;
         vmm::call(HANGUP, id, 0, how, &[]).0.map(drop)
     }
 
@@ -250,25 +285,11 @@ impl Outbound {
     /// kept, for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
-        let Some(id) = self.channel else { return ((false, true), 0) };
+        let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
         let at = ASKED.get().binary_search_by_key(&id, |&(id, _)| id).unwrap();
         let events = ANSWERS.get()[at];
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
-    }
-
-    /// Hang up the channel, and let it go.
-    fn hangup(&mut self) {
-        if let Some(id) = self.channel.take() {
-            let _ = vmm::call(HANGUP, id, 0, HANGUP_CLOSE, &[]);
-            CHANNELS.get().remove(&id);
-        }
-    }
-}
-
-impl Drop for Outbound {
-    fn drop(&mut self) {
-        self.hangup();
     }
 }
 

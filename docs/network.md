@@ -16,9 +16,15 @@ call matches on it:
 - `Listening`: its queue of connections for `accept`.
 - `Connected`: connected inside the guest (loopback,
   Unix, a socketpair), its `Ends` and the peer's address.
-- `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket starts:
-  a channel once it connects (a datagram socket's, once it sends or
-  connects), or none yet.
+- `Host`: the VMM's (`net.rs`'s `Outbound`), where an internet socket
+  starts, in a phase of its own, each holding only what it has: a stream
+  `Unconnected`, then `Connecting` (a channel and the peer, the outcome
+  not yet told to the program), then `Connected`, or `Failed` (the
+  channel kept, the host's socket answering the reads, writes, and polls,
+  no peer, until a connect again dials anew); a datagram socket one
+  `Datagram` phase, a channel once it sends or connects (let go when a
+  branch's copy loses it) and a peer once connected, each without the
+  other. A channel is hung up as the phase holding it goes.
 
 Listening, or connecting to a listener in the guest, replaces a host
 socket, hanging up its channel. A connected socket's connect is `EISCONN` (a
