@@ -13,8 +13,9 @@
 //!                  then its heap and the rest, the kernel's to lay out
 //!                  (docs/memory.md)
 //! Boot::ram       the image: its layers (kernook-image), then its metadata,
-//!                 one after another; the VM's own copy, its frames files'
-//!                 pages, written in place (docs/memory.md)
+//!                 one after another, mapped read-only (a guest write ends
+//!                 the run); a file's first change copies it into RAM
+//!                 (docs/memory.md)
 //! ```
 //!
 //! The kernel runs in the higher half: it is linked at
