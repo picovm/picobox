@@ -1,8 +1,10 @@
 //! Threads: one shares the memory and writes to it, then exits; the main
 //! thread waits for it the way pthread_join does (a futex on the tid that
-//! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out.
-//! A thread woken by FUTEX_WAKE runs while its waker computes on (V8 hands
-//! its optimizing compiler's work to a thread so). /proc/self/task's link
+//! CLONE_CHILD_CLEARTID zeroes at exit). A futex wait nobody ends times out
+//! (with no time to wait, at once; another thread's while this one sleeps,
+//! which its sleep doesn't take for its own). A thread woken by FUTEX_WAKE
+//! gets 0 and runs while its waker computes on (V8 hands its optimizing
+//! compiler's work to a thread so). /proc/self/task's link
 //! count is 2 and one per thread (Chrome's sandbox counts threads so), and
 //! /proc/self/task/TID is there while that thread lives (Chrome's sandbox
 //! waits for a stopped thread's to go). Threads share the process's fds:
@@ -28,12 +30,16 @@ static mut TID: u32 = 0;
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
 static mut STACK3: [u64; 2048] = [0; 2048];
+static mut STACK4: [u64; 2048] = [0; 2048];
 static mut GATE: u32 = 0;
 static mut DONE: u32 = 0;
 static mut SLEPT: u32 = 0;
 /// How long the sleeper's 1 ms took, in ns.
 static mut SLEPT_NS: u64 = 0;
 static mut WOKE_FROM_FOREVER: u32 = 0;
+/// What the waiter's first futex wait, and the timed waiter's, returned.
+static mut WAKE_RET: i64 = 1;
+static mut TIMED_RET: i64 = 1;
 
 fn monotonic() -> u64 {
     let mut ts = [0u64; 2];
@@ -55,7 +61,16 @@ extern "C" fn forever() {
     unsafe { (&raw mut WOKE_FROM_FOREVER).write_volatile(1) };
 }
 
+extern "C" fn timed_waiter() {
+    let word = 0u32;
+    let one_ms = [0u64, 1_000_000];
+    let ret = futex(&word, FUTEX_WAIT, 0, one_ms.as_ptr() as u64);
+    unsafe { (&raw mut TIMED_RET).write_volatile(ret) };
+}
+
 extern "C" fn waiter() {
+    let first = futex(&raw const GATE, FUTEX_WAIT, 0, 0);
+    unsafe { (&raw mut WAKE_RET).write_volatile(first) };
     while unsafe { (&raw const GATE).read_volatile() } == 0 {
         futex(&raw const GATE, FUTEX_WAIT, 0, 0);
     }
@@ -128,16 +143,31 @@ fn main() -> u64 {
     let one_second = [1u64, 0];
     let ret = futex(&word, FUTEX_WAIT, 0, one_second.as_ptr() as u64);
     println!("timed out: {}", -ret == ETIMEDOUT as i64);
+    let none = [0u64, 0];
+    let ret = futex(&word, FUTEX_WAIT, 0, none.as_ptr() as u64);
+    println!("with no time to wait, at once: {}", -ret == ETIMEDOUT as i64);
+    // Another thread's wait times out while this one sleeps.
+    guest::thread(&raw mut STACK4, timed_waiter);
+    guest::syscall3(__NR_sched_yield, 0, 0, 0); // it waits
+    let ten_ms = [0u64, 10_000_000];
+    let slept = guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let timed = unsafe { (&raw const TIMED_RET).read_volatile() };
+    println!(
+        "another thread's timed out: {}, this one slept: {}",
+        -timed == ETIMEDOUT as i64,
+        slept == 0
+    );
 
     // Wake a waiting thread, then compute without a syscall: it runs.
     guest::thread(&raw mut STACK2, waiter);
-    let ten_ms = [0u64, 10_000_000];
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0); // it waits
     println!("with the waiter too: {}", task_links());
     unsafe { (&raw mut GATE).write_volatile(1) };
     futex(&raw const GATE, FUTEX_WAKE, 1, 0);
     let ran = (0..100_000_000).any(|_| unsafe { (&raw const DONE).read_volatile() } == 1);
     println!("the woken thread ran while its waker computed: {ran}");
+    let woke = unsafe { (&raw const WAKE_RET).read_volatile() };
+    println!("its wait returned 0: {}", woke == 0);
 
     // A sleeper's time comes while this thread reads the clock (a syscall
     // each here, which moves virtual time on) and writes a pipe (each write
@@ -174,7 +204,6 @@ fn main() -> u64 {
     println!("absolute sleeps: a past one returns {past}, a wall-clock one at its time {on_time}");
 
     guest::thread(&raw mut STACK3, forever);
-    let ten_ms = [0u64, 10_000_000];
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     let woke = unsafe { (&raw const WOKE_FROM_FOREVER).read_volatile() } == 1;
     println!("a sleep for i64::MAX seconds still sleeps: {}", !woke);

@@ -195,9 +195,7 @@ pub fn deliver(frame: &mut TrapFrame) {
     // Linux checks again before it gives EINTR (a child's exit both ends
     // wait4 and sends SIGCHLD); blocking again, it gets the signal then
     // (one whose deadline passed, a sleep, returns 0 first).
-    // Woken from a wait, its syscall returns first, so that the handler's
-    // first syscall (Go's rt_sigreturn) doesn't end with its result.
-    if ready == 0 || matches!(t.run, Run::Blocked { since: None, .. } | Run::Woken(_)) {
+    if ready == 0 || matches!(t.run, Run::Blocked { since: None, .. }) {
         return;
     }
     let sig = ready.trailing_zeros() + 1;

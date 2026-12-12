@@ -157,11 +157,7 @@ extern "C" fn kmain() -> ! {
 #[unsafe(no_mangle)]
 extern "C" fn handle_syscall(frame: &mut TrapFrame) {
     proc::awaits().clear(); // a new try, which finds anew
-    // A thread woken from a wait finishes the syscall it blocked in.
-    let ret = match sched::woken() {
-        Some(ret) => ret,
-        None => syscall(frame),
-    };
+    let ret = syscall(frame);
     if *vmm::TRACING.get() {
         trace(frame, ret);
     }
@@ -178,7 +174,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
 /// thread, the number, the first three arguments, and the result (an errno
-/// negative; "wait" if it must wait, as each retry is a line of its own),
+/// negative; "wait" if it must wait, as each retry is a line of its own,
+/// but for a futex wait's end, which has none),
 /// and in debug builds the heap allocations since the previous line: the
 /// syscall's, and those of the page faults before it. Read from the frame
 /// after the syscall, not saved before it (with the trace off, fork's

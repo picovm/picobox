@@ -31,8 +31,6 @@ pub(crate) enum Run {
     /// In FUTEX_WAIT: until a FUTEX_WAKE on the futex, its deadline
     /// (ETIMEDOUT), or a signal.
     Futex { futex: Futex, deadline: Option<u64> },
-    /// Woken from a futex: its syscall returns this when it runs again.
-    Woken(Result<u64>),
     /// A vfork parent: waits until this child execs or exits.
     Vfork(u32),
     /// Gone from the table at the next switch.
@@ -56,7 +54,7 @@ impl Thread {
         // signal::act_on then ends the syscall, EINTR, or restarts it.
         let signal = self.pending & !self.sigmask != 0;
         match self.run {
-            Run::Ready | Run::Woken(_) => true,
+            Run::Ready => true,
             Run::Blocked { since, .. } => signal || since.is_none_or(|s| s < events),
             Run::Futex { .. } => signal,
             Run::Vfork(_) | Run::Exited => false,
@@ -97,14 +95,6 @@ pub fn block(frame: &mut TrapFrame) {
     }
 }
 
-/// The result for a syscall being retried after its thread was woken.
-pub fn woken() -> Option<Result<u64>> {
-    let t = cur();
-    let Run::Woken(ret) = t.run else { return None };
-    t.run = Run::Ready;
-    Some(ret)
-}
-
 /// The current thread's syscall ended (not to run again).
 pub fn syscall_done() {
     let t = cur();
@@ -135,13 +125,20 @@ fn wait_as(run: Run) {
     *soonest = t.deadline().map_or(*soonest, |when| when.min(*soonest));
 }
 
-/// `t`'s deadline has passed.
-fn time_out(t: &mut Thread) {
+/// Thread `i`'s wait, if its deadline has passed: a futex wait ends,
+/// ETIMEDOUT written into its registers (`frame`, if it is the running
+/// thread, else its saved ones).
+fn time_out(i: usize, frame: &mut TrapFrame) {
+    let (tasks, now) = (TASKS.get(), time::monotonic());
+    let t = &mut tasks.threads[i];
     match &mut t.run {
-        Run::Futex { .. } => t.run = Run::Woken(Err(ETIMEDOUT)),
+        Run::Futex { deadline: Some(when), .. } if *when <= now => {
+            t.run = Run::Ready;
+            if i == tasks.current { frame } else { &mut t.frame }.finish_syscall(Err(ETIMEDOUT));
+        }
         // A `wait_until`'s: it runs again, its deadline past (a poll reports
         // what is ready by now, select also emptying its sets).
-        Run::Blocked { since, .. } => *since = None,
+        Run::Blocked { since, deadline: Some(when), .. } if *when <= now => *since = None,
         _ => {}
     }
 }
@@ -170,8 +167,8 @@ pub fn reschedule(frame: &mut TrapFrame) {
         if cfg!(debug_assertions) {
             *SCANNED.get() += tasks.threads.len() as u64;
         }
-        for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
-            time_out(t);
+        for i in 0..tasks.threads.len() {
+            time_out(i, frame);
         }
         // Not the deadlines passed, which those waits keep until they run
         // again (to see they passed): each syscall would look again.
@@ -200,7 +197,7 @@ pub fn reschedule(frame: &mut TrapFrame) {
         if cur().runnable(tasks.events) && !(yielded && tasks.events == events_before) {
             break tasks.current;
         }
-        if let Some(i) = idle(yielded) {
+        if let Some(i) = idle(yielded, frame) {
             break i;
         }
     };
@@ -228,7 +225,7 @@ fn next_runnable(events: u64) -> Option<usize> {
 /// for good (nothing will wake them): the run ends, as killed, as a
 /// harness's timeout would end it (decided, as running out of memory is:
 /// the repository's rules).
-fn idle(yielded: bool) -> Option<usize> {
+fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let tasks = TASKS.get();
     let threads = tasks.threads.iter().enumerate();
     let earliest = threads.filter_map(|(i, t)| Some((t.deadline()?, i))).min();
@@ -251,7 +248,7 @@ fn idle(yielded: bool) -> Option<usize> {
     }
     if let Some((when, i)) = earliest {
         time::jump_to(when);
-        time_out(&mut tasks.threads[i]);
+        time_out(i, frame);
         return Some(i);
     }
     if yielded {
@@ -339,8 +336,10 @@ pub(crate) fn futex_wake(futex: Futex, n: u64) -> u64 {
     let threads = TASKS.get().threads.iter_mut();
     let waiters = threads.filter(|t| matches!(t.run, Run::Futex { futex: f, .. } if f == futex));
     let mut woken = 0;
+    // Its syscall returns 0 (a waiter is never the running thread).
     for t in waiters.take(n as usize) {
-        t.run = Run::Woken(Ok(0));
+        t.run = Run::Ready;
+        t.frame.finish_syscall(Ok(0));
         woken += 1;
     }
     // The woken go first, as with Linux's wakeup preemption: a waker that

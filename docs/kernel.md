@@ -102,7 +102,8 @@ even format their message. With `--log=trace` (the boot block's `trace`,
 `vmm::TRACING`) `handle_syscall` logs a line per syscall: virtual time
 in ns, the thread, the number, the first three arguments in hex, and the
 result (an errno negative, `wait` for a syscall that must wait, each
-retry a line of its own; execve's and rt_sigreturn's show the frame
+retry a line of its own, but for a futex wait's end, a wake's or a
+timeout's, which has none; execve's and rt_sigreturn's show the frame
 they loaded), and in a debug build the threads looked at for a passed
 deadline so far (`scanned`: `processes.md`) and the heap allocations
 since the previous line, the page faults' between them included

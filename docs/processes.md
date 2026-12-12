@@ -12,8 +12,9 @@ or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
 with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
 it rewinds the program's instruction pointer to its `syscall` instruction
 and marks the thread blocked; when the thread runs again, it simply
-retries (a thread woken from a futex returns the result it was given
-instead; a poll or a sleep that timed out retries once more without
+retries (a futex wait that a wake or its timeout ends doesn't: its
+result is written into its registers, past the `syscall`, and it goes on
+from there; a poll or a sleep that timed out retries once more without
 waiting, so a poll reports what is ready by then, and select empties its
 sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
@@ -57,8 +58,7 @@ is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once the event count moves (or
 at once, once switched to or past its deadline), with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); in a futex
-wait, until woken, its deadline, or a signal; woken from a futex, with
-what its syscall returns when it runs again; a vfork parent waiting for
+wait, until woken, its deadline, or a signal; a vfork parent waiting for
 its child; or exited, gone from the table at the next
 switch. The syscall entry saves all
 of a thread's registers (`TrapFrame`), in the layout an exception's
@@ -163,9 +163,9 @@ are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in
 only while it waits for a job). A thread the signal goes to while it
 waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);
-its syscall then ends or runs again as below. One woken from a wait ends
-that syscall before the handler runs, so that the handler's first
-syscall (Go's `rt_sigreturn`) doesn't end with its result.
+its syscall then ends or runs again as below. One woken from a futex
+wait has its result in its registers already, so its handler, run then,
+returns to it.
 
 A fault in a program is a signal (`signal::fault`): a page fault the memory
 map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
