@@ -101,7 +101,7 @@ fn timer() {
     let out = run_in_vm(program!("timer"));
     assert_eq!(
         (out.output.as_str(), out.exit),
-        ("advances: true\nsteps vary: true\n", Exit::Code(0))
+        ("advances: true\nsteps vary: true\nthe other thread ran: true\n", Exit::Code(0))
     );
 }
 

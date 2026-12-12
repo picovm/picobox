@@ -394,5 +394,13 @@ fn main() -> u64 {
     }
     fds[..count].sort_unstable();
     println!("/proc/self/fd: {:?}", &fds[..count]);
+    // utimes: the modification time from timevals (bullseye's apt).
+    let fd = guest::open(c"utimes.txt", O_CREAT | O_WRONLY);
+    guest::close(fd as u64);
+    let times = [timeval { tv_sec: 1000, tv_usec: 0 }, timeval { tv_sec: 2000, tv_usec: 5 }];
+    let set = guest::syscall3(__NR_utimes, c"utimes.txt".as_ptr() as u64, times.as_ptr() as u64, 0);
+    let st = guest::stat(c"utimes.txt", 0).unwrap();
+    println!("utimes {set}: mtime {}.{:09}", st.st_mtime, st.st_mtime_nsec);
+    guest::syscall3(__NR_unlink, c"utimes.txt".as_ptr() as u64, 0, 0);
     0
 }

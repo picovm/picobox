@@ -458,6 +458,24 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
             (t.tv_sec, t.tv_nsec)
         }
     };
+    set_mtime(&node, secs, nsec)
+}
+
+/// utimes: utimensat's, with timevals, at the working directory (bullseye's
+/// apt sets the time of what it fetched so).
+pub fn utimes(path: u64, times: u64) -> Result<u64> {
+    let node = lookup(AT_FDCWD as u64, user::path(path)?, true)?;
+    let (secs, nsec) = match times {
+        0 => (0, UTIME_NOW as i64),
+        _ => {
+            let t: timeval = user::read_struct(times + size_of::<timeval>() as u64);
+            (t.tv_sec, t.tv_usec * 1000)
+        }
+    };
+    set_mtime(&node, secs, nsec)
+}
+
+fn set_mtime(node: &NodeRef, secs: i64, nsec: i64) -> Result<u64> {
     let mut n = node.borrow_mut();
     match nsec as u32 {
         UTIME_OMIT => {}

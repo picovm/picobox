@@ -134,6 +134,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_lseek => file::lseek(a0, a1, a2),
             __NR_ftruncate => file::ftruncate(a0, a1),
             __NR_utimensat => file::utimensat(a0, a1, a2, a3),
+            __NR_utimes => file::utimes(a0, a1),
             __NR_fstat => file::fstat(a0, a1),
             __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),
             __NR_getdents64 => file::getdents64(a0, a1, a2),
