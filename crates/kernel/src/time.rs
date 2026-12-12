@@ -111,10 +111,10 @@ const NEVER: u64 = u64::MAX / 2;
 
 /// When a wait for `ns` ends, in time since boot: `ns` from now, or with
 /// `absolute` the time `ns` on `clock` (the wall clock, or else time since
-/// boot); none if `NEVER`.
-pub fn deadline(ns: u64, absolute: bool, clock: u32) -> Option<u64> {
+/// boot); none if there is no `ns` (no limit) or it is `NEVER`.
+pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     let when =
-        if absolute { ns.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns) };
+        if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
     (when < NEVER).then_some(when)
 }
 

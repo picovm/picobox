@@ -194,7 +194,7 @@ process, SIGSEGV, as on Linux; a misaligned one is taken, as Linux takes
 it; a null `fpstate` is the initial state).
 `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for
 SIGCHLD. `ppoll`, `pselect6`, and `epoll_pwait` wait with the mask they
-are given the same way (`signal::with_sigmask`: GNU make lets SIGCHLD in
+are given the same way (`poll::found_or_wait`: GNU make lets SIGCHLD in
 only while it waits for a job). A thread the signal goes to while it
 waits (in a futex, a sleep, a poll) stops waiting, for the handler (tokio's
 runtime waits so while its self-pipe's reader waits for the handler);

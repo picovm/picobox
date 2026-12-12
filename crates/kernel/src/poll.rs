@@ -12,7 +12,7 @@
 use crate::fd;
 use crate::file::OpenFile;
 use crate::fs::{self, Kind};
-use crate::{Result, mm, outbound, sched, time, would_block};
+use crate::{BLOCK, Result, mm, outbound, sched, signal, time, would_block};
 use alloc::collections::BTreeMap;
 use alloc::rc::{Rc, Weak};
 
@@ -22,23 +22,32 @@ use kernook_abi::{EDGE, read_head};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
+/// How a poll, select, or epoll_wait that finds nothing ready waits:
+/// `Wait(timeout, sigmask)`, at most `timeout` ns (none: no limit; 0: not
+/// at all), and with the sigset at `sigmask` (ppoll's, pselect6's,
+/// epoll_pwait's; 0 for none) as rt_sigsuspend, so a signal it lets in ends
+/// the wait with EINTR and the old mask is back after the handler.
+pub struct Wait(pub Option<u64>, pub u64);
+
 /// `found` things ready, or with none, block until something happens or
-/// `timeout` ns pass (none: no limit; 0: don't wait), then look again.
-/// Every poll, select, and epoll_wait reads the clock, as one with a
-/// timeout must for its deadline: a read's 1 µs, so a loop of zero-timeout
-/// ones lets time pass, and a sleeper beside it wakes (tox's readers:
-/// spin.rs).
-fn found_or_wait(found: u64, timeout: Option<u64>) -> Result<u64> {
+/// `wait`'s timeout passes (with its mask), then look again. Every poll,
+/// select, and epoll_wait reads the clock, as one with a timeout must for
+/// its deadline: a read's 1 µs, so a loop of zero-timeout ones lets time
+/// pass, and a sleeper beside it wakes (tox's readers: spin.rs).
+fn found_or_wait(found: u64, Wait(timeout, sigmask): Wait) -> Result<u64> {
     time::read_clock();
     if found == 0 {
-        sched::wait_until(timeout.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;
+        let waited = sched::wait_until(time::deadline(timeout, false, CLOCK_MONOTONIC));
+        if sigmask != 0 && waited == Err(BLOCK) {
+            return signal::rt_sigsuspend(Some(mm::read_struct(sigmask)?));
+        }
+        waited?;
     }
     Ok(found)
 }
 
-/// poll and ppoll: wait for any of `count` struct pollfds, at most
-/// `timeout` ns (if any).
-pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
+/// poll and ppoll: wait for any of `count` struct pollfds.
+pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
     // Checked once, EFAULT before the ask, then read and written in place:
     // a mapping's search per field was most of a poll's cost.
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
@@ -60,14 +69,14 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
             found += 1;
         }
     }
-    found_or_wait(found, timeout)
+    found_or_wait(found, wait)
 }
 
 /// select and pselect6: three fd sets (bitmaps of `n` bits: to read, to
 /// write, exceptional conditions, which never come) are what to wait for,
-/// and come back holding what is ready. Waits up to `timeout` ns, if any.
-/// Bits past the fd table's end are neither read nor written, as on Linux.
-pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
+/// and come back holding what is ready. Bits past the fd table's end are
+/// neither read nor written, as on Linux.
+pub fn select(n: u64, sets: [u64; 3], wait: Wait) -> Result<u64> {
     let n = (n as usize).min(fd::MAX_FDS);
     let len = n.div_ceil(64) * 8;
     let mut want = [[0u8; fd::MAX_FDS / 8]; 3];
@@ -93,7 +102,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
             }
         }
     }
-    found_or_wait(found, timeout)?;
+    found_or_wait(found, wait)?;
     for (addr, set) in sets.into_iter().zip(got) {
         if addr != 0 {
             mm::bytes_mut(addr, len)?.copy_from_slice(&set[..len]);
@@ -154,7 +163,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64> {
+pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> {
     let map = interests(epfd)?;
     let mut map = map.borrow_mut();
     // EFAULT before any interest is marked reported.
@@ -185,7 +194,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             outbound::awaits(id, EDGE); // nothing new: until the next edge
         }
     }
-    found_or_wait(n as u64, time::timeout_ms(timeout))
+    found_or_wait(n as u64, wait)
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {

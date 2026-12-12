@@ -290,7 +290,10 @@ readable.
 sets on the stack, with `n` cut to the fd table's 1,024, as Linux cuts
 it to its table's size, so no bit past it is read), and
 `epoll_pwait` report it, and wait (blocking, with a timeout in virtual
-time) when nothing is ready; epoll's `EPOLLET` entries report what
+time) when nothing is ready: the dispatch turns each one's timeout (ms,
+timespec, or timeval) and its mask's address into a `poll::Wait`, and
+all wait in `poll::found_or_wait`, with a mask as `rt_sigsuspend`
+(`processes.md`). Epoll's `EPOLLET` entries report what
 became ready since their last look, or all that is ready if an event
 came since: for a host socket, an edge the VMM saw on it (`network.md`);
 for any other file, anything that may unblock a thread

@@ -6,7 +6,7 @@ use crate::arch::{FpuState, TrapFrame};
 use crate::proc::threads_of;
 use crate::proc::{State, TASKS, Thread, child_info, cur, end_process, process, processes};
 use crate::sched::{Run, notify, reschedule, wait_until};
-use crate::{BLOCK, Result, mm, time};
+use crate::{Result, mm, time};
 use alloc::vec::Vec;
 use kernook_abi::{XCR0, XSAVE_SIZE};
 use linux_raw_sys::errno::*;
@@ -130,17 +130,6 @@ impl Thread {
     fn saved_mask(&mut self) -> u64 {
         self.suspend_mask.take().unwrap_or(self.sigmask)
     }
-}
-
-/// A wait that passes a sigmask (ppoll, pselect6, epoll_pwait; `set` 0
-/// for none): if it would block, it waits as rt_sigsuspend with that mask,
-/// so a signal the mask lets in ends it with EINTR and the old mask is
-/// back after the handler.
-pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
-    if set == 0 || ret != Err(BLOCK) {
-        return ret;
-    }
-    rt_sigsuspend(Some(mm::read_struct::<u64>(set)?))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -389,7 +378,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
         mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
-    wait_until(time::timeout(timeout)?.and_then(|ns| time::deadline(ns, false, CLOCK_MONOTONIC)))?;
+    wait_until(time::deadline(time::timeout(timeout)?, false, CLOCK_MONOTONIC))?;
     Err(EAGAIN)
 }
 
