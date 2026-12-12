@@ -218,8 +218,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getresgid => task::getresid(task::IdKind::Group, [a0, a1, a2]),
         __NR_setuid => task::setid(task::IdKind::User, a0),
         __NR_setgid => task::setid(task::IdKind::Group, a0),
-        __NR_setresuid => task::setresid(task::IdKind::User, [a0, a1, a2]),
-        __NR_setresgid => task::setresid(task::IdKind::Group, [a0, a1, a2]),
+        __NR_setresuid => task::set_ids(task::IdKind::User, [a0, a1, a2].map(task::id_arg)),
+        __NR_setresgid => task::set_ids(task::IdKind::Group, [a0, a1, a2].map(task::id_arg)),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).

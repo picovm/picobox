@@ -91,14 +91,12 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
         return Err(EINVAL);
     }
     let new = if new == 0 { None } else { Some(uaccess::read_struct::<Action>(new)?) };
-    if let Some(new) = &new
-        && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
-    {
-        missing!("SA_NODEFER and SA_RESETHAND (ignored)");
-    }
     let action = process().signals.action(sig);
     uaccess::write_unless_null(old, action)?;
     if let Some(new) = new {
+        if new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0 {
+            missing!("SA_NODEFER and SA_RESETHAND (ignored)");
+        }
         *action = new;
     }
     Ok(0)

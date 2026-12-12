@@ -275,10 +275,8 @@ impl OpenFile {
     /// The host channel a poll of the file asks about (`inet::poll_ready`),
     /// if any.
     pub fn channel(&self) -> Option<picobox_abi::Channel> {
-        match &self.backing {
-            Backing::Socket(socket) => socket::channel(socket),
-            _ => None,
-        }
+        let Backing::Socket(socket) = &self.backing else { return None };
+        socket::channel(socket)
     }
 
     /// What a read would get now (FIONREAD): from a pipe, or a socket
@@ -329,10 +327,8 @@ pub fn as_vnode(file: &OpenFileRef) -> VnodeRef {
 /// holding a pipe or a terminal.
 pub fn is_borrowable(file: &OpenFileRef) -> bool {
     let Ok(f) = file.try_borrow() else { return false };
-    match &f.backing {
-        Backing::Socket(socket) => socket.try_borrow().is_ok(),
-        _ => true,
-    }
+    let Backing::Socket(socket) = &f.backing else { return true };
+    socket.try_borrow().is_ok()
 }
 
 // ## Opening
@@ -513,10 +509,9 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut vnode = f.vnode().ok_or(EINVAL)?.borrow_mut();
     match &mut vnode.body {
-        Body::File(_) if f.is_writable() => vnode.truncate(len)?,
-        _ => return Err(EINVAL),
+        Body::File(_) if f.is_writable() => vnode.truncate(len).map(|_| 0),
+        _ => Err(EINVAL),
     }
-    Ok(0)
 }
 
 /// truncate(2): `ftruncate` of the file a path names, a symlink followed.

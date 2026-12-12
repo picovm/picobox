@@ -617,14 +617,11 @@ const ARCH_GET_GS: u32 = 0x1004;
 /// sandboxes). Kept in the thread's `context` too: with CR4.FSGSBASE off,
 /// only this and clone set them, so a switch needn't read them back.
 pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> Result<u64> {
-    // Wine's exception path reads gs's base back, into `addr`.
-    if code as u32 == ARCH_GET_GS {
-        uaccess::write_struct(addr, &arch.gs_base)?;
-        return Ok(0);
-    }
     let base = match code as u32 {
         ARCH_SET_FS => &mut arch.fs_base,
         ARCH_SET_GS => &mut arch.gs_base,
+        // Wine's exception path reads gs's base back, into `addr`.
+        ARCH_GET_GS => return uaccess::write_struct(addr, &arch.gs_base).map(|_| 0),
         _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
     };
     // Refused past the program's half, as Linux does, because a
@@ -681,7 +678,6 @@ pub struct Cred {
 }
 
 /// Which ids a syscall takes: the user's or the group's.
-#[derive(Clone, Copy)]
 pub enum IdKind {
     User,
     Group,
@@ -713,13 +709,8 @@ pub fn setid(kind: IdKind, value: u64) -> Result<u64> {
     set_ids(kind, new)
 }
 
-/// setresuid and setresgid (-1: unchanged).
-pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
-    set_ids(kind, new.map(id_arg))
-}
-
 /// An id argument, an int: -1 leaves the id unchanged.
-fn id_arg(id: u64) -> Option<u32> {
+pub fn id_arg(id: u64) -> Option<u32> {
     let id = id as u32;
     (id != u32::MAX).then_some(id)
 }
@@ -727,7 +718,7 @@ fn id_arg(id: u64) -> Option<u32> {
 /// The real, effective, and saved ids of `kind` set to those `new` has.
 /// Only root (effective uid 0) may pick ids it doesn't already have, so a
 /// process that dropped all three can't come back (apt checks that).
-fn set_ids(kind: IdKind, new: [Option<u32>; 3]) -> Result<u64> {
+pub fn set_ids(kind: IdKind, new: [Option<u32>; 3]) -> Result<u64> {
     let cred = &mut process().cred;
     let root = cred.euid == 0;
     let ids = cred.ids_mut(kind);
