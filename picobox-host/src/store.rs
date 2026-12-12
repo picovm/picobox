@@ -417,7 +417,8 @@ fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, 
 /// Remove each of `entries` that isn't one of `dirs` (swept in turn), one
 /// `keeps` says stays, or a file whose lock another holds (`convert_layer`), into
 /// `gone` with its size. One lock is held at a time, so a gc of more files
-/// than its fd limit works.
+/// than its fd limit works. A file gone meanwhile (a pull's or build's,
+/// renamed into place) is passed over.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
@@ -428,16 +429,21 @@ fn sweep(
         let path = entry?.path();
         if dirs.contains(&path) {
             sweep(fs::read_dir(&path)?, dirs, keeps, gone)?;
-        } else if !keeps(&path)? {
-            let lock = File::open(&path)?;
-            match lock.try_lock() {
-                Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => continue,
-                Err(fs::TryLockError::Error(e)) => return Err(e),
-            }
-            gone.push((path.clone(), disk_size(&path)?));
-            remove(&path)?;
+            continue;
         }
+        let Some(kept) = if_there(keeps(&path))? else { continue };
+        if kept {
+            continue;
+        }
+        let Some(lock) = if_there(File::open(&path))? else { continue };
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => continue,
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+        let Some(size) = if_there(disk_size(&path))? else { continue };
+        gone.push((path.clone(), size));
+        remove(&path)?;
     }
     Ok(())
 }
@@ -807,5 +813,33 @@ mod tests {
         ];
         assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "023bb9c7ee3619bb"));
         assert_eq!((META, digest(&meta).as_str()), (40, "711bbeb84d556ae0"));
+    }
+
+    /// A file a pull or build at once renames away while a gc sweeps is
+    /// passed over: before `keeps` reads its time, or after, before the
+    /// sweep opens it. The rest are still swept.
+    #[test]
+    fn a_sweep_passes_over_a_file_gone_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("pbox-sweep-{}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["before-keeps", "before-open", "old"] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let keeps = |path: &Path| -> io::Result<bool> {
+            let name = path.file_name().unwrap();
+            if name == "before-keeps" {
+                fs::remove_file(path)?;
+                return Ok(fs::symlink_metadata(path)?.modified()? > SystemTime::now());
+            }
+            if name == "before-open" {
+                fs::remove_file(path)?;
+            }
+            Ok(false)
+        };
+        let mut gone = Vec::new();
+        sweep(fs::read_dir(&dir).unwrap(), &[], &keeps, &mut gone).unwrap();
+        let names: Vec<_> = gone.iter().map(|(path, _)| path.file_name().unwrap()).collect();
+        assert_eq!(names, ["old"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
