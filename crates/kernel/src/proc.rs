@@ -9,7 +9,7 @@
 use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
 use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
-use crate::signal::{self, AltStack, ChildExit, SigActions};
+use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -28,6 +28,8 @@ pub(crate) struct Process {
     /// Its real-time timer (setitimer's ITIMER_REAL, alarm): when it fires,
     /// in virtual time, once. A fork's child has none; exec keeps it.
     pub(crate) alarm: Option<u64>,
+    /// For a SIGCHLD waiting: the child that exited last, and its wait status.
+    pub(crate) child_exit: (u32, u32),
     pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
@@ -57,8 +59,6 @@ pub(crate) struct Thread {
     /// Signals it blocks, and those waiting for it, a bit per signal.
     pub(crate) sigmask: u64,
     pub(crate) pending: u64,
-    /// For a SIGCHLD waiting: the child that exited.
-    pub(crate) child: ChildExit,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     pub(crate) suspend_mask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
@@ -89,7 +89,6 @@ impl Thread {
             sigaltstack: AltStack::default(),
             sigmask: 0,
             pending: 0,
-            child: ChildExit::default(),
             suspend_mask: None,
             awaits: Vec::new(),
             waits: 0,
@@ -145,7 +144,8 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
 pub fn init(files: fd::Files) {
     let state = State::Live { mm: None, files };
     let (actions, ids) = (SigActions::default(), Ids::default());
-    let first = Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, state, ids };
+    let first =
+        Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, child_exit: (0, 0), state, ids };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -283,6 +283,7 @@ pub fn clone(
             pgid: p.pgid,
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
             alarm: None,
+            child_exit: (0, 0),
             state: State::Live { mm: space.or_else(|| mm.clone()), files: files.clone() },
             ids: p.ids,
         };
@@ -424,9 +425,9 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         _ => return Err(crate::unsupported!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
-    if let Some((child, status)) = wait_child(pid, options as u32)? {
+    if let Some(child) = wait_child(pid, options as u32)? {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
-        siginfo[1..].copy_from_slice(&child_info(child, status));
+        siginfo[1..].copy_from_slice(&child_info(child));
     }
     mm::write_unless_null(info, &siginfo)?;
     Ok(0)
@@ -463,7 +464,7 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
 /// A child's end as SIGCHLD's siginfo words after si_signo (and waitid's):
 /// si_code, then si_pid and si_uid, si_status: the exit code, or the signal
 /// that killed it.
-pub(crate) fn child_info(pid: u32, status: u32) -> [u64; 3] {
+pub(crate) fn child_info((pid, status): (u32, u32)) -> [u64; 3] {
     match status & TERMSIG {
         0 => [CLD_EXITED as u64, pid as u64, status as u64 >> EXIT_SHIFT],
         sig => [CLD_KILLED as u64, pid as u64, sig as u64],

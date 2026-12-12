@@ -12,14 +12,6 @@ use kernook_abi::{XCR0, XSAVE_SIZE};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// A child's exit, for its parent's SIGCHLD.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ChildExit {
-    pid: u32,
-    /// Its wait status.
-    status: u32,
-}
-
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
 /// field, as the program wrote them): none at first (SS_DISABLE).
 #[derive(Clone)]
@@ -264,7 +256,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let siginfo = &mut words[1 + UCONTEXT as usize / 8..];
     siginfo[0] = sig as u64; // si_signo, si_errno
     siginfo[1..4].copy_from_slice(&match sig {
-        SIGCHLD => child_info(t.child.pid, t.child.status),
+        SIGCHLD => child_info(t.process.get().child_exit),
         _ => [code as u64, addr, 0], // si_code, si_addr
     });
     // A stack the frame can't go on (overflowed, or never set up): the
@@ -343,21 +335,20 @@ fn kills(pid: u32, sig: u32) -> bool {
 
 /// Send `sig` to process `pid`: to `tid` if given, else the current thread
 /// if it is in `pid` and doesn't block it, else any thread that doesn't,
-/// else the first. Returns that thread's index, or None if the signal is
-/// dropped: unblocked, and ignored (explicitly or by default) or, for pid
-/// 1, fatal by default (`kills`).
-pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
+/// else the first; dropped if unblocked and ignored (explicitly or by
+/// default) or, for pid 1, fatal by default (`kills`).
+pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
     let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
-    let first = list.iter().position(live)?;
+    let Some(first) = list.iter().position(live) else { return };
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits: its handler may change before it
     // is unblocked (sigtimedwait takes it so).
     let handler = list[first].process.get().actions.get(sig).handler;
     let blocked = list[first].sigmask & bit(sig) != 0;
     if !blocked && (handler == SIG_IGN || handler == SIG_DFL && !kills(pid, sig)) {
-        return None;
+        return;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;
     let i = if open(&list[tasks.current]) {
@@ -369,14 +360,12 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     // EINTR or restarts (`act_on`).
     list[i].pending |= bit(sig);
     notify();
-    Some(i)
 }
 
 /// SIGCHLD for `parent`, if it handles it: by default it is ignored.
 pub(crate) fn sigchld(parent: u32, child: u32, status: u32) {
-    if let Some(i) = send(parent, SIGCHLD, None) {
-        TASKS.get().threads[i].child = ChildExit { pid: child, status };
-    }
+    processes().find(|p| p.pid == parent).unwrap().child_exit = (child, status);
+    send(parent, SIGCHLD, None);
 }
 
 /// A write's result: EPIPE (no reader left) also sends SIGPIPE to the
