@@ -19,7 +19,7 @@ as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are a
-cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the base layer's and the stored parent's bump took `META` from 13 to 14, layers' bytes unchanged, so each image's index is rebuilt on its first run and no layer is converted again. The layout is in
+cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 15, layers' bytes unchanged, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -65,13 +65,15 @@ fails the pull with Docker Hub's 401: log in again, or remove it.
 Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
 and opaque directories in its tree; every image gets two more layers,
-ours, each converted once for all: on top, docker's `/etc/hosts` and
-`/etc/resolv.conf` (`import::etc`, `network.md`); beneath, the oldest,
-the kernel's /dev (null, zero, random, and urandom as character devices,
-`shm`, and the links into /proc/self/fd) and an empty /proc
-(`import::base`, `files.md`), so what an image has there, a name or a
-whiteout, wins (a known difference from Linux). An image's own devices (and FIFOs) aren't
-converted. The VMM never parses a layer, nor metadata. The format (`crates/image/src/lib.rs`, which describes its bytes)
+ours, each converted once for all, over the image's: the kernel's /dev
+(null, zero, random, and urandom as character devices, `shm`, and the
+links into /proc/self/fd) and /proc (cpuinfo, version, and self's exe,
+fd, maps, and task, each a record whose `off` names the kernel's file:
+`files.md`), both opaque, so an image's names there are hidden, as
+docker's mounts hide them (`import::base`, kept under `META`'s version
+too, as only metadata reads it); then, on top, docker's `/etc/hosts`
+and `/etc/resolv.conf` (`import::etc`, `network.md`). An image's own
+devices (and FIFOs) aren't converted. The VMM never parses a layer, nor metadata. The format (`crates/image/src/lib.rs`, which describes its bytes)
 is the contract between converter and kernel, which are one build, so it
 has no magic or version. Every file starts on a page boundary and has
 its pages to itself (zeros after it), so its pages map straight into

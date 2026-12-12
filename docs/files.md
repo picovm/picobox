@@ -117,14 +117,16 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 `/dev/urandom` (`getrandom`'s bytes, the same every run), `/dev/shm`,
 where glibc keeps POSIX semaphores (Python's `multiprocessing`; joblib
 falls back to serial without it), /dev's links into /proc/self/fd, and
-an empty /proc are the image's, from the layer beneath every image's
-(`import::base`, `images.md`): boot names nothing in /dev, and a name
-the image has there keeps the image's file. A device is an inode of
-type `S_IFCHR`, its number in `off` (stat's `st_rdev`), which
-`from_image` makes the kernel's device of that number. Boot names
-/proc's files a directory at once, its map of added names built from
-them (`fs::name_all`): naming each alone, a lookup before and a search
-after it and two clock reads, was a fifth of a busybox start. The devices
+/proc's own files are in the metadata, from the kernel's layer over every
+image's (`import::base`, `images.md`), its /dev and /proc opaque, so an
+image's own names there are hidden, as docker's mounts hide them: boot
+names nothing. A device is an inode of type `S_IFCHR`, its number in
+`off` (stat's `st_rdev`), which `from_image` makes the kernel's device
+of that number; a file of /proc is an inode of the type Linux gives it
+whose `off` is a number from `PROC_FILES` up, past any offset metadata
+holds, which `from_image` makes the kernel's file of that number
+(`ProcFile::numbered`), its `off` then 0. Boot only reads /proc's and
+/proc/self's inode numbers from the metadata (`pseudo::init_proc`). The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -263,8 +265,8 @@ changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`pseudo.rs`), not read from
-the image. `/proc/self/exe` is a symlink to the running program's file, by the path
+`/proc`'s files are made by the kernel (`pseudo.rs`), named by its
+layer, not read from the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute; through a symlink at its end, the
 file's own path, its directory's from the tree (`fs::path_of`), as
 Linux gives any ($ORIGIN in a venv's python's RPATH is the real
@@ -308,15 +310,16 @@ SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); each, opened, is a file of its own,
 its text made at the open's first read (`ProcFile::Text`,
-`OpenFile::make_text`; as `/proc/self/maps`, below), so a boot makes no
-frames for them and an open never read makes nothing; stat gives it no
+`OpenFile::make_text`; as `/proc/self/maps`, below), so an open never
+read makes nothing; stat gives it no
 size, as Linux's (an fstat after the first read, the text's). `/proc/self/maps`, read, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero
 (deleted)`, as Linux does; glibc finds the main thread's stack there,
 GraalVM's native images their heap). Those are the only files in
-`/proc`. `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
+`/proc`; its listing is its names in the metadata and each process's
+directory (`pseudo::proc_entries`). `renameat2` takes `RENAME_NOREPLACE` (uv installs so); neither
 it nor `rename` moves a directory under itself (EINVAL).
 
 `poll.rs` has readiness: a pipe's end, or a socket's connected in
@@ -411,7 +414,7 @@ held, and may exist as a cache (made by a lookup and kept) or as a
 directory on a resolved path. Its parent field is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, `name_all`, `from_image`),
+into (`fs::name_it`, which gives every name, and `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A

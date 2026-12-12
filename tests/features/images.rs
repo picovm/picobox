@@ -136,11 +136,11 @@ fn busybox_files() {
     assert!(names.contains(&"proc\n".into()));
     assert_eq!(vm(busybox(), &["ls", "/"]).output, names.concat());
 
-    let img = layers[1]; // busybox's, above the kernel's
+    let img = layers[0]; // busybox's, beneath the kernel's
     let child = |dir, name: &[u8]| &img.children(dir)[img.search(dir, name).unwrap()];
     let etc = img.inode(child(&img.inodes[0], b"etc"));
     let passwd = img.inode(child(etc, b"passwd"));
-    let passwd = &busybox()[1][passwd.off as usize * 4096..][..passwd.size as usize];
+    let passwd = &busybox()[0][passwd.off as usize * 4096..][..passwd.size as usize];
     let cat = vm(busybox(), &["cat", "/etc/passwd"]);
     assert_eq!((cat.output.as_bytes(), cat.exit), (passwd, Exit::Code(0)));
 }
