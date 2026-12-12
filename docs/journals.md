@@ -126,8 +126,8 @@ files), so a parent found shorter than the end is "cut short".
 
 A journal is never written over: `nook run --record FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name", `run`
-in `main.rs`; a FIFO, which holds nothing to point at, is written as
-before), and a branch's journal takes a new id. So what points at a
+in `main.rs`; a FIFO can be recorded to, as it holds nothing to point
+at, but a journal recorded to one can't be branched), and a branch's journal takes a new id. So what points at a
 journal, a branch beside it or a checkpoint anywhere, finds its prefix
 as it was for as long as the journal is there
 (`a_journal_is_never_recorded_over`). Removed, its branches and
