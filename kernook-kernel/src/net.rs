@@ -493,8 +493,8 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
 fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
-        let known = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
-        known.filter(|(_, c)| c.asked != 0)
+        let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
+        held.filter(|(_, c)| c.asked != 0)
     };
     asked().next()?;
     let (waited, responses) = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));

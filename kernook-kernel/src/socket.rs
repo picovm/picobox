@@ -1090,20 +1090,16 @@ const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
 /// also has ::1; it is left out because the guest has no IPv6. (If
 /// another container holds 172.17.0.2, add `--network container:<it>` to
 /// share its network.)
-///
-/// An RTM_GETLINK of one interface by its index (iproute2's `ip route`
-/// names a route's device so) is that interface's message of the dump,
-/// flags 0 (not one of many), cut from it by
+const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
+/// The dump's two links, lo's (its first 1,488 bytes) and eth0's (the rest
+/// but NLMSG_DONE), each alone: NLM_F_MULTI cleared, as `link` answers.
+/// Cut from it by
 ///
 /// ```sh
 /// head -c 1488 rtm_getlink.bin > rtm_getlink_1.bin
 /// tail -c +1489 rtm_getlink.bin | head -c -20 > rtm_getlink_2.bin
-/// printf '\0\0' | dd of=rtm_getlink_N.bin bs=1 seek=6 conv=notrunc
+/// for n in 1 2; do printf '\0\0' | dd of=rtm_getlink_$n.bin bs=1 seek=6 conv=notrunc; done
 /// ```
-///
-/// (lo's message is the dump's first 1,488 bytes; the `dd`, for each N,
-/// clears its NLM_F_MULTI).
-const LINKS: &[u8] = include_bytes!("../data/rtm_getlink.bin");
 const LINK_1: &[u8] = include_bytes!("../data/rtm_getlink_1.bin");
 const LINK_2: &[u8] = include_bytes!("../data/rtm_getlink_2.bin");
 const ADDRS: &[u8] = include_bytes!("../data/rtm_getaddr.bin");
