@@ -192,10 +192,10 @@ fires around such a loop either (a known difference from Linux).
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
 writes (glibc's report of a failed exec) reach the parent, which waits
-(`CLONE_VFORK`) until the thread clone made execs or exits, as Linux's:
-the child's first thread, even while its other threads live on, or with
-`CLONE_THREAD` the new thread; or until the child's process ends, from
-any of its threads; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+(`CLONE_VFORK`) until the thread clone made execs or exits (the
+child's first thread, even while its other threads live on, or with
+`CLONE_THREAD` the new thread), or the child's process ends, from any
+of its threads: it never waits for good; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
 `clone3` is `clone` with its arguments in a struct (glibc's
 `pthread_create` and `posix_spawn` call it first), its stack a range,
 and one flag more: `CLONE_CLEAR_SIGHAND`, posix_spawn's, gives the child

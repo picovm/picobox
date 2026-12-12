@@ -180,8 +180,8 @@ pub(crate) fn for_new_process(parent: &ProcessSignals, clear: bool) -> ProcessSi
 }
 
 /// A new thread's: its maker's mask, and its alternate stack but for a
-/// thread in the same memory (`own_stack`), whose stack is a new one there,
-/// its own to set, as Linux's.
+/// thread in the same memory (`own_stack`), whose stack is a new one
+/// there: it starts with none, its own to set.
 pub(crate) fn for_new_thread(maker: &ThreadSignals, own_stack: bool) -> ThreadSignals {
     let altstack = if own_stack { AltStack::default() } else { maker.altstack.clone() };
     ThreadSignals { mask: maker.mask, altstack, .. }

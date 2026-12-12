@@ -343,9 +343,9 @@ pub fn exit(code: u64) -> Result<u64> {
         // Its joiner waits on that futex; nothing else waits for it.
     }
     wait::exit(me);
-    // The thread clone made with CLONE_VFORK releases its waiter at its
-    // exit, as Linux's: a first thread leaving before the others, or a
-    // CLONE_THREAD one.
+    // Its vfork parent must not wait for good once the thread clone made
+    // is gone, though its process lives on (a first thread leaving before
+    // the others) or never was its own (a CLONE_THREAD one).
     unpark(Key::Vfork(me.tid), 1, Ok(me.tid as u64), Wake::Sync);
     if threads_of(me.pid()).next().is_some() {
         return Ok(0);
@@ -399,8 +399,8 @@ pub fn begin_new_exec() {
     for other in threads_of(p.pid).filter(|other| other.tid != t.tid) {
         wait::exit(other);
     }
-    // It goes on as the first thread, its tid the pid, as Linux's de_thread
-    // gives it (a thread other than the first may exec).
+    // The new program's one thread has the pid as its tid (gettid,
+    // tgkill(pid, pid)), whichever thread called exec.
     t.tid = p.pid;
     signal::reset_for_exec(&mut p.signals, &mut t.signals);
     // The old program's tid word is gone with it.
