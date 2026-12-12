@@ -21,10 +21,6 @@ pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Erro
 
 /// `pbox snapshot <name>`: the live environment frozen in memory.
 pub(super) fn snapshot(data: &Path, name: &str) -> Result<(), Box<dyn Error>> {
-    // A snapshot's server drops the request.
-    if Snapshot::open(data, name).is_ok() {
-        return Err("the snapshot failed".into());
-    }
     print_name(Env::open(data, name)?.snapshot()?.name())
 }
 

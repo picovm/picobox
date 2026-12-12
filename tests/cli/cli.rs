@@ -1460,10 +1460,10 @@ fn snapshot_and_branch() {
     let ran = pbox_command().args(["exec", snapshot.name(), "true"]).output().unwrap();
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(!ran.status.success() && err.contains("no such environment"), "{err}");
-    // Nor snapshots: a snapshot of one fails.
+    // Nor is it one to snapshot.
     let again = pbox_command().args(["snapshot", snapshot.name()]).output().unwrap();
     let err = String::from_utf8_lossy(&again.stderr);
-    assert!(!again.status.success() && err.contains("the snapshot failed"), "{err}");
+    assert!(!again.status.success() && err.contains("no such environment"), "{err}");
     let pid = run(&env, "echo $$; echo changed > /f");
     let id = env.name().to_owned();
     let copy = snapshot.branch().unwrap();
