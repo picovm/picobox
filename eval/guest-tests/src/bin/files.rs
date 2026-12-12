@@ -183,5 +183,15 @@ fn main() -> u64 {
         "backwards: EINVAL {}",
         -guest::syscall3(__NR_close_range, b, a, 0) == EINVAL as i64
     );
+    // dup2 onto itself changes nothing (close-on-exec stays); dup3 is EINVAL.
+    let fd = guest::open(c"data/hello.txt", O_RDONLY | O_CLOEXEC) as u64;
+    let same = guest::syscall3(__NR_dup2, fd, fd, 0);
+    let cloexec = guest::syscall3(__NR_fcntl, fd, F_GETFD as u64, 0);
+    let dup3 = guest::syscall3(__NR_dup3, fd, fd, 0);
+    println!(
+        "dup2 onto itself: {}, cloexec {cloexec}; dup3: EINVAL {}",
+        same == fd as i64,
+        -dup3 == EINVAL as i64
+    );
     0
 }

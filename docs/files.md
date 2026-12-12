@@ -25,7 +25,8 @@ The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
 process's file table (fds, working directory, umask; shared under
 `CLONE_FILES`, copied by `fork`) `fd.rs`. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
-close-on-exec flag. fd 0 is `/dev/null`, or with
+close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
+`EINVAL`). fd 0 is `/dev/null`, or with
 `wl run -i` a pipe whose reads ask the VMM (`STDIN`); the whole VM waits for
 the answer, so nothing runs meanwhile and the run doesn't depend on when
 input comes (poll says it is always readable). 1 and 2 are the VMM's

@@ -270,7 +270,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_chmod => file::fchmodat(CWD, a0, a1),
             __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),
             __NR_lchown => file::fchownat(CWD, a0, a1, a2, AT_SYMLINK_NOFOLLOW as u64),
-            __NR_dup2 => fd::dup3(a0, a1, 0),
+            __NR_dup2 => fd::dup2(a0, a1),
             __NR_getrlimit => sys::prlimit64(a0, a1),
             __NR_epoll_create => poll::epoll_create1(0),
             __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),

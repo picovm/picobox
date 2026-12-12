@@ -233,10 +233,21 @@ pub fn dup(fd: u64) -> Result<u64> {
     install(file(fd)?, 0, false)
 }
 
+/// dup2 onto the same fd changes nothing (its close-on-exec stays).
+pub fn dup2(fd: u64, new: u64) -> Result<u64> {
+    match fd == new {
+        true => file(fd).and(Ok(new)),
+        false => dup3(fd, new, 0),
+    }
+}
+
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let file = file(fd)?;
     if new >= 1024 {
         return Err(EBADF);
+    }
+    if fd == new {
+        return Err(EINVAL);
     }
     put(new as usize, file, flags as u32 & O_CLOEXEC != 0);
     Ok(new)
