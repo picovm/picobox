@@ -321,7 +321,10 @@ at once (`Reply::Taken`), and `pbox stop` then waits, however long (a journal's
 end slow to write), for `Reply::Stopped`, sent once its journal is whole and
 its API socket gone, so a harness can replay the journal, or start another
 environment of the same name, as soon as stop returns; one that ends
-without it (its journal unwritable) fails the stop. A server killed
+without it (its journal unwritable) fails the stop, its journal cut short;
+one killed for not taking it (a command too busy, or its journal's reader
+stalled before the stop's own response was written) fails too, its journal
+may be cut short. A server killed
 (SIGKILL, as an `--end-with` server's end, or the OOM killer) can't
 remove its API socket or its record (below): the next request on
 it, refused, removes both and fails as one for a name that isn't there
@@ -357,7 +360,7 @@ message, then reads the reply until the server closes:
 | branch | `b` | the copy's name (its socket `<name>.sock`); nothing if the branch failed |
 | snapshot | `k` | the snapshot's name (its socket `<name>.snap`); nothing if it failed |
 | checkpoint | `c` | the checkpoint's stream (`checkpoint.rs`), ending in `checkpoint::END`; cut short if refused (unrecorded) or failed |
-| stop | `s` | `t` once the server takes it (a server that doesn't within a second is killed: below), then `s` once the journal is whole and the socket gone |
+| stop | `s` | `t` once the server takes it (a server that doesn't within a second is killed, and the stop fails: below), then `s` once the journal is whole and the socket gone |
 
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
 init as they are (`Server::take_from_client`): the `EXEC` first, then each

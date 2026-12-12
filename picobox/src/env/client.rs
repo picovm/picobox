@@ -223,8 +223,10 @@ fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::
 /// `Snapshot::stop`), returning once its journal is whole and its socket
 /// gone (its VM torn down after), or the snapshot's memory freed. An
 /// environment busy with a command that never ends (a harness gave up on
-/// it) never takes the request: after a second without `Taken`, its
-/// process is killed. One that took it is waited for however long it
+/// it), or whose journal's reader stalls before the stop's own response
+/// is written, never takes the request: after a second without `Taken`,
+/// its process is killed, and the stop fails: its journal may be cut
+/// short. One that took it is waited for however long it
 /// takes (its journal's end slow to write), and fails if it ends without
 /// `Stopped` (that end not written).
 fn stop(socket: &Path) -> io::Result<()> {
@@ -248,7 +250,12 @@ fn stop(socket: &Path) -> io::Result<()> {
             kill(&server);
             // A pidfd reads as ready once its process has exited.
             readable(server.as_raw_fd(), -1);
-            unpublish(socket)
+            unpublish(socket)?;
+            let name = name_of(socket);
+            let why = format!(
+                "{name} didn't take the stop within a second and was killed; its journal may be cut short"
+            );
+            Err(io::Error::other(why))
         }
         Err(e) => Err(e),
     }

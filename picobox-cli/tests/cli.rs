@@ -690,6 +690,23 @@ fn a_failed_stop_fails() {
     std::fs::remove_file(&read).unwrap();
 }
 
+/// A stop the environment can't take within its second, killed then,
+/// fails: its journal is cut short. Here the journal's FIFO is full and
+/// nobody reads it during the stop, so the stop's own POLL response
+/// waits to be written, before the server takes the request.
+#[test]
+fn a_killed_stop_fails() {
+    use std::os::fd::AsRawFd;
+    let fifo = format!("{}/killed-stop-{}.pbox", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let (name, pipe, _) = recording_to_a_fifo(&fifo);
+    let size = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ) } as usize;
+    (&pipe).write_all(&vec![0; size]).unwrap();
+    let stop = pbox_command().args(["stop", &name]).output().unwrap();
+    let why = String::from_utf8_lossy(&stop.stderr);
+    assert!(!stop.status.success() && why.contains("cut short"), "{}: {why}", stop.status);
+    std::fs::remove_file(&fifo).unwrap();
+}
+
 /// A stop answers once the journal is whole, before the VM's teardown
 /// (closing KVM's VM waits for RCU, 15-20 ms), as `pbox run` exits before
 /// it: when the stop returns, the serving process still maps the VM's
