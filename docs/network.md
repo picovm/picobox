@@ -25,18 +25,27 @@ socket, hanging up its channel. A connected socket's connect is `EISCONN` (a
 datagram socket may connect again), a listening one's `EINVAL`, and so is
 listening once connected inside the guest. The type, family, own address
 once bound, and options are the socket's in every state. The end of
-`socket.rs` reads and writes addresses: their family, an internet one's
-port and IP, a Unix one's path; a program's address is at most a struct
+`socket.rs` reads and writes addresses: a program's sockaddr is read
+once, at bind and connect, into an `Addr` (a Unix socket's path, empty
+for an unnamed one, or an internet `SocketAddr`, its flow and scope 0),
+which the socket keeps as its own address and its peer's, and written
+as a sockaddr wherever one goes out (to the program, a sockaddr_in's or
+sockaddr_in6's length, or a Unix one's family, path, and NUL, whatever
+bind or connect was given, as Linux's; and to the VMM, a DIAL's peer and
+a connected datagram socket's, for its sends without an address); a
+datagram's sender from the host is
+read and written the same way. A program's address is at most a struct
 sockaddr_storage's 128 bytes (a longer one is `EINVAL` at bind, connect,
-and sendto, and cut at sendmsg, as Linux's), so none past it is copied.
+and sendto, and cut at sendmsg, as Linux's), so none past it is copied;
+a sendto's goes to the host as it is.
 
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM holds a host socket for each
 connection, so the host's TCP/IP does the protocol, and there is no
-network stack in the guest and no network card. A program's sockaddr
-goes to the host's calls as the program gave it (the VMM reads only a
-dial's family: an internet socket), and a datagram's sender comes back
-as the host's recvfrom wrote it. `nook` gives every run
+network stack in the guest and no network card. The VMM passes the
+sockaddrs it is given to the host's calls as they are (it reads only a
+dial's family: an internet socket), and a datagram's sender back as the
+host's recvfrom wrote it. `nook` gives every run
 the network, as Docker gives a container by default, and no option takes
 it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel

@@ -21,7 +21,7 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use core::net::{IpAddr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Range;
 use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
@@ -30,7 +30,7 @@ use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, MSG_CMSG_CLOEXEC, MSG_CTRUNC, MSG_DONTWAIT,
     MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_RDWR, SHUT_WR, SO_ERROR,
     SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
-    cmsghdr, in_addr, in6_addr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
+    cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
 };
 
 pub struct Socket {
@@ -38,7 +38,7 @@ pub struct Socket {
     ty: u32,
     family: u32,
     /// Its own address, once bound.
-    local: Option<Vec<u8>>,
+    local: Option<Addr>,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
     /// back as set (gRPC checks TCP_NODELAY so).
@@ -52,7 +52,7 @@ enum State {
     /// Connections waiting for `accept`.
     Listening(VecDeque<SocketRef>),
     /// Connected inside the guest (below), to `peer`.
-    Connected { ends: Ends, peer: Vec<u8> },
+    Connected { ends: Ends, peer: Addr },
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -71,10 +71,10 @@ impl Socket {
     }
 
     /// The peer's address, once connected (or connecting).
-    fn peer(&self) -> Option<&[u8]> {
+    fn peer(&self) -> Option<Addr> {
         match &self.state {
-            State::Connected { peer, .. } => Some(peer),
-            State::Host(host) => host.peer.as_deref(),
+            State::Connected { peer, .. } => Some(peer.clone()),
+            State::Host(host) => host.peer.map(Addr::Inet),
             _ => None,
         }
     }
@@ -139,7 +139,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
         if s.ty == SOCK_DGRAM {
             crate::missing!("a datagram socket's bind (datagrams to it are lost)");
         }
-        bind_port(&socket, &mut s, addr)?;
+        bind_port(&socket, &mut s, inet_addr(addr).ok_or(EAFNOSUPPORT)?)?;
     }
     Ok(0)
 }
@@ -159,8 +159,8 @@ pub fn listen(fd: u64) -> Result<u64> {
     }
     // A free port, which connects find the listener by.
     if s.local.is_none() && s.family != AF_UNIX {
-        let any = any_addr(s.family);
-        bind_port(&socket, &mut s, &any)?;
+        let any = any_ip(s.family);
+        bind_port(&socket, &mut s, any)?;
     }
     // Replacing a host socket closes it.
     s.state = State::Listening(VecDeque::new());
@@ -173,7 +173,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     let State::Listening(queue) = &mut s.state else { return Err(EINVAL) };
     let conn = queue.pop_front().ok_or(would_block(nonblock))?;
     if addr != 0 {
-        mm::write_with_len(conn.borrow().peer().unwrap(), addr, addr_len)?;
+        mm::write_with_len(&conn.borrow().peer().unwrap().bytes(), addr, addr_len)?;
     }
     install(conn, flags as u32)
 }
@@ -207,7 +207,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     }
     if s.family == AF_UNIX {
         let listener = unix_listener(&socket, addr)?;
-        connect_inside(&socket, &mut s, &listener, addr)?;
+        connect_inside(&socket, &mut s, &listener, Addr::Unix(unix_path(addr)?.to_vec()))?;
         return Ok(0);
     }
     let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
@@ -216,11 +216,11 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         && s.ty == SOCK_STREAM
         && let Some(listener) = port_listener(&socket, at)
     {
-        connect_inside(&socket, &mut s, &listener, addr)?;
+        connect_inside(&socket, &mut s, &listener, Addr::Inet(at))?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
-    host.connect(addr, nonblock)
+    host.connect(at, nonblock)
 }
 
 pub fn sendto(fd: u64, buf: u64, len: u64, flags: u64, addr: u64, addr_len: u64) -> Result<u64> {
@@ -265,7 +265,7 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let s = socket.borrow();
     let name = s.local.clone().unwrap_or_else(|| unbound_name(s.family, s.peer()));
-    mm::write_with_len(&name, addr, addr_len)?;
+    mm::write_with_len(&name.bytes(), addr, addr_len)?;
     Ok(0)
 }
 
@@ -277,7 +277,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         State::Host(host) if host.connecting => None,
         _ => s.peer(),
     };
-    mm::write_with_len(name.ok_or(ENOTCONN)?, addr, addr_len)?;
+    mm::write_with_len(&name.ok_or(ENOTCONN)?.bytes(), addr, addr_len)?;
     Ok(0)
 }
 
@@ -352,7 +352,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
     match &mut s.state {
         State::Connected { ends, peer } => {
             // An unnamed sender's address is empty, as Linux gives it.
-            let from = if *peer == UNNAMED_UNIX { Vec::new() } else { peer.clone() };
+            let from = if *peer == Addr::Unix(Vec::new()) { Vec::new() } else { peer.bytes() };
             let (n, passed) = ends.recv(out, nonblock, peek, passcred)?;
             Ok(Received { len: n as u64, from, passed })
         }
@@ -453,14 +453,13 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let inode = fs::walk_at(AT_FDCWD as u64, path, false, new)
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
-    s.local = Some([&UNNAMED_UNIX[..], path, b"\0"].concat());
+    s.local = Some(Addr::Unix(path.to_vec()));
     Ok(())
 }
 
 /// Bind `socket` (whose fields are `s`) to a port at one of the guest's
-/// own addresses, `addr`; port 0 picks a free one.
-fn bind_port(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    let at = inet_addr(addr).ok_or(EAFNOSUPPORT)?;
+/// own addresses, `at`; port 0 picks a free one.
+fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     if !is_own_addr(at) {
         return Err(EADDRNOTAVAIL);
     }
@@ -474,7 +473,7 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
         p => p,
     };
     ports.insert((s.family, port), Rc::downgrade(socket));
-    s.local = Some(with_port(addr, port));
+    s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
 
@@ -520,37 +519,42 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
         .find(|listener| can_accept(socket, listener))
 }
 
-/// Connect `socket` (whose fields are `s`) to `listener`, at `addr`: two
+/// Connect `socket` (whose fields are `s`) to `listener`, at `peer`: two
 /// pipes, one each way, and the server's end in the listener's queue for
 /// `accept`. An internet socket not bound is bound at the address it
-/// connects to, as Linux picks the source. A Unix socket's pipes carry
-/// messages, as a socketpair's, so files pass (Python's multiprocessing
-/// forkserver passes fds so), and credentials once connected with
-/// SO_PASSCRED (`setsockopt`).
+/// connects to, as Linux picks the source, and one bound to any address
+/// of the same family is from then on bound to the one it reached (Redis
+/// lets only loopback peers in). A Unix socket's pipes carry messages, as
+/// a socketpair's, so files pass (Python's multiprocessing forkserver
+/// passes fds so), and credentials once connected with SO_PASSCRED
+/// (`setsockopt`).
 fn connect_inside(
     socket: &SocketRef,
     s: &mut Socket,
     listener: &SocketRef,
-    addr: &[u8],
+    peer: Addr,
 ) -> Result<()> {
-    if s.family != AF_UNIX {
+    if let Addr::Inet(to) = peer {
         if s.local.is_none() {
-            bind_port(socket, s, &with_port(addr, 0))?;
+            bind_port(socket, s, SocketAddr::new(to.ip(), 0))?;
         }
-        fill_unspecified_ip(s.local.as_mut().unwrap(), addr);
+        let Some(Addr::Inet(local)) = &mut s.local else { unreachable!("bound") };
+        if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() {
+            local.set_ip(to.ip());
+        }
     }
     let pipe = || if s.family == AF_UNIX { Pipe::socket(false) } else { Pipe::new() };
     let (to_server, to_client) = (pipe(), pipe());
     let mut l = listener.borrow_mut();
     let server_ends = Ends { rx: Some(to_server.clone()), tx: Some(to_client.clone()) };
-    let client_address = s.local.clone().unwrap_or(UNNAMED_UNIX.to_vec());
+    let client_address = s.local.clone().unwrap_or(Addr::Unix(Vec::new()));
     let server_state = State::Connected { ends: server_ends, peer: client_address };
     let mut server = Socket::new(s.ty, s.family, server_state);
     server.local = l.local.clone();
     let State::Listening(queue) = &mut l.state else { unreachable!() };
     queue.push_back(Rc::new(RefCell::new(server)));
     let client_ends = Ends { rx: Some(to_client), tx: Some(to_server) };
-    s.state = State::Connected { ends: client_ends, peer: addr.to_vec() };
+    s.state = State::Connected { ends: client_ends, peer };
     sched::wake_all();
     Ok(())
 }
@@ -562,7 +566,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let (a, b) = (Pipe::socket(seqpacket), Pipe::socket(seqpacket));
     [(a.clone(), b.clone()), (b, a)].map(|(rx, tx)| {
         let ends = Ends { rx: Some(rx), tx: Some(tx) };
-        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: UNNAMED_UNIX.to_vec() })
+        Socket::new(ty, AF_UNIX, State::Connected { ends, peer: Addr::Unix(Vec::new()) })
     })
 }
 
@@ -745,7 +749,7 @@ const SIN6_ADDR: usize = offset_of!(sockaddr_in6, sin6_addr);
 
 /// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
 /// shorter than Linux takes: a sockaddr_in6 may leave out its scope id).
-fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
+pub(crate) fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
     let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
     let ip = match u16::from_le_bytes(*sa.first_chunk()?) as u32 {
         AF_INET if sa.len() >= size_of::<sockaddr_in>() => {
@@ -757,15 +761,43 @@ fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
-/// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
-const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+/// A socket's own address, or its peer's, read once from the program's
+/// sockaddr: a Unix socket's path (empty: unnamed, a socketpair's ends'
+/// or an unbound client's), or an internet one (a sockaddr_in6's flow and
+/// scope read as 0: the guest's own addresses have none, and a link-local
+/// peer's scope is lost, a known gap).
+#[derive(Clone, PartialEq)]
+enum Addr {
+    Unix(Vec<u8>),
+    Inet(SocketAddr),
+}
 
-/// An unnamed Unix socket's address: a socketpair's ends', or an unbound
-/// client's.
+impl Addr {
+    /// As a sockaddr: a sockaddr_un (the family alone, unnamed), a
+    /// sockaddr_in, or a sockaddr_in6.
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Addr::Unix(path) if path.is_empty() => UNNAMED_UNIX.to_vec(),
+            Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
+            Addr::Inet(at) => sockaddr(*at),
+        }
+    }
+}
+
+/// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0).
+pub(crate) fn sockaddr(at: SocketAddr) -> Vec<u8> {
+    let head = |family: u32| [(family as u16).to_le_bytes(), at.port().to_be_bytes()].concat();
+    match at.ip() {
+        IpAddr::V4(ip) => [&head(AF_INET)[..], &ip.octets(), &[0; 8]].concat(),
+        IpAddr::V6(ip) => [&head(AF_INET6)[..], &[0; 4], &ip.octets(), &[0; 4]].concat(),
+    }
+}
+
+/// A sockaddr_un's family: all of an unnamed one's address.
 const UNNAMED_UNIX: [u8; 2] = (AF_UNIX as u16).to_le_bytes();
 
 /// Whether `addr` is of `family` (AF_*).
-pub(crate) fn is_family(addr: &[u8], family: u32) -> bool {
+fn is_family(addr: &[u8], family: u32) -> bool {
     addr.get(..FAMILY_LEN) == Some(&(family as u16).to_le_bytes())
 }
 
@@ -776,58 +808,27 @@ fn is_own_addr(at: SocketAddr) -> bool {
     ip.is_loopback() || ip.is_unspecified()
 }
 
-/// Any address of `family`, port 0 (a Unix socket's: unnamed).
-fn any_addr(family: u32) -> Vec<u8> {
-    let mut addr = match family {
-        AF_UNIX => alloc::vec![0; FAMILY_LEN],
-        AF_INET => alloc::vec![0; size_of::<sockaddr_in>()],
-        _ => alloc::vec![0; size_of::<sockaddr_in6>()],
-    };
-    addr[..FAMILY_LEN].copy_from_slice(&(family as u16).to_le_bytes());
-    addr
+/// Any internet address of `family`, port 0.
+fn any_ip(family: u32) -> SocketAddr {
+    SocketAddr::new(if family == AF_INET { [0; 4].into() } else { [0; 16].into() }, 0)
 }
 
 /// The name of a socket of `family` not bound (the host's business): any
-/// address, port 0, in the form of its peer's, if any: an IPv6 socket
-/// connected to an IPv4 address has an IPv4-mapped one (glibc's
-/// getaddrinfo asserts it, sorting addresses).
-fn unbound_name(family: u32, peer: Option<&[u8]>) -> Vec<u8> {
-    let mut name = any_addr(family);
-    let mapped = SIN6_ADDR..SIN6_ADDR + V4_MAPPED.len();
-    // A dual-stack socket takes IPv4 peers as sockaddr_in or mapped.
-    let is_v4_peer = |a: &[u8]| is_family(a, AF_INET) || a.get(mapped.clone()) == Some(&V4_MAPPED);
-    if family == AF_INET6 && peer.is_some_and(is_v4_peer) {
-        name[mapped].copy_from_slice(&V4_MAPPED);
+/// address, port 0 (a Unix socket's: unnamed), in the form of its peer's,
+/// if any: an IPv6 socket connected to an IPv4 address (a sockaddr_in, or
+/// a mapped one) has an IPv4-mapped one (glibc's getaddrinfo asserts it,
+/// sorting addresses).
+fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
+    let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
+    match family {
+        AF_UNIX => Addr::Unix(Vec::new()),
+        AF_INET6 if v4_peer => Addr::Inet((Ipv4Addr::UNSPECIFIED.to_ipv6_mapped(), 0).into()),
+        _ => Addr::Inet(any_ip(family)),
     }
-    name
 }
 
 /// Where a sockaddr_un's path starts (right after the family).
 const SUN_PATH: usize = offset_of!(sockaddr_un, sun_path);
-
-/// `addr` (a sockaddr_in or sockaddr_in6) at `port`.
-fn with_port(addr: &[u8], port: u16) -> Vec<u8> {
-    let mut addr = addr.to_vec();
-    addr[SIN_PORT..SIN_PORT + 2].copy_from_slice(&port.to_be_bytes());
-    addr
-}
-
-/// A socket bound to any address (`local`) and connected to `to` is from
-/// then on bound to the address it reached, as Linux picks the source
-/// (Redis lets only loopback peers in).
-fn fill_unspecified_ip(local: &mut [u8], to: &[u8]) {
-    let ip = if is_family(local, AF_INET) {
-        SIN_ADDR..SIN_ADDR + size_of::<in_addr>()
-    } else {
-        SIN6_ADDR..SIN6_ADDR + size_of::<in6_addr>()
-    };
-    let unspecified = local[ip.clone()].iter().all(|&b| b == 0);
-    // `to` holds its family's IP (`connect` read it with `inet_addr`).
-    let same_family = local[..FAMILY_LEN] == to[..FAMILY_LEN];
-    if unspecified && same_family {
-        local[ip.clone()].copy_from_slice(&to[ip]);
-    }
-}
 
 /// Whether a sockaddr_un names an abstract socket (a NUL, then the name),
 /// which there are none of: a bind fails (EINVAL), a connect is refused.

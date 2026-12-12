@@ -13,13 +13,14 @@ use crate::socket::{self, Received};
 use crate::{Global, Result, proc, sched, vmm, would_block};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::net::SocketAddr;
 use kernook_abi::{
     DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
     HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::{POLLHUP, POLLIN, POLLOUT};
-use linux_raw_sys::net::{AF_INET, MSG_PEEK, SOCK_STREAM, sockaddr_in};
+use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
 
 /// The channels dialed, each with when it had its last edge (WAIT's
 /// EDGE), for EPOLLET: an edge on a channel ready already is new bytes
@@ -53,7 +54,7 @@ pub struct Outbound {
     pub(crate) stream: bool,
     family: u32,
     /// The peer's address, once connected (or connecting).
-    pub(crate) peer: Option<Vec<u8>>,
+    pub(crate) peer: Option<SocketAddr>,
     /// A connect whose outcome the program hasn't had yet (connect again,
     /// or SO_ERROR, tells it).
     pub(crate) connecting: bool,
@@ -93,17 +94,17 @@ impl Outbound {
     /// poll says when it is done, SO_ERROR how (requests' connect
     /// timeouts wait so); a blocking one waits for it. A datagram socket's
     /// only names the peer, for sends without an address.
-    pub fn connect(&mut self, addr: &[u8], nonblock: bool) -> Result<u64> {
+    pub fn connect(&mut self, addr: SocketAddr, nonblock: bool) -> Result<u64> {
         if !self.stream {
             self.datagram_channel()?;
-            self.peer = Some(addr.to_vec());
+            self.peer = Some(addr);
             return Ok(0);
         }
         if !self.connecting {
             // A first connect, or one after a failure: a new connection.
             self.hangup();
-            self.dial(addr)?;
-            self.peer = Some(addr.to_vec());
+            self.dial(&socket::sockaddr(addr))?;
+            self.peer = Some(addr);
             self.connecting = true;
             awaits(self.channel.unwrap(), POLLOUT);
             return Err(if nonblock { EINPROGRESS } else { crate::BLOCK });
@@ -121,8 +122,7 @@ impl Outbound {
     /// repeated connect answers it.
     pub fn connected(&mut self) -> Result<bool> {
         let id = self.channel.unwrap();
-        let peer = self.peer.clone().unwrap();
-        match vmm::call(DIAL, id, 0, DIAL_AGAIN, &[&peer]).0 {
+        match vmm::call(DIAL, id, 0, DIAL_AGAIN, &[&socket::sockaddr(self.peer.unwrap())]).0 {
             Err(EALREADY) => {
                 awaits(id, POLLOUT);
                 Ok(false)
@@ -169,9 +169,7 @@ impl Outbound {
                     let (from, bytes) = data.split_at(from_len);
                     out[got..got + n].copy_from_slice(&bytes[..n]);
                     if !self.stream {
-                        let v4 = socket::is_family(from, AF_INET);
-                        let from =
-                            from[..if v4 { size_of::<sockaddr_in>() } else { from_len }].to_vec();
+                        let from = socket::sockaddr(socket::inet_addr(from).unwrap());
                         return Ok(Received { len: n as u64, from, passed: Default::default() });
                     }
                     n
@@ -213,7 +211,7 @@ impl Outbound {
         let to = if self.stream {
             Vec::new()
         } else if to.is_empty() {
-            self.peer.clone().ok_or(EDESTADDRREQ)?
+            socket::sockaddr(self.peer.ok_or(EDESTADDRREQ)?)
         } else {
             to.to_vec()
         };

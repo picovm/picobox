@@ -1,8 +1,10 @@
 //! Internet sockets as Linux checks what programs give them: a sockaddr
 //! longer than a struct sockaddr_storage (128 bytes) is EINVAL at bind,
 //! connect, and sendto, before anything else is looked at, where sendmsg
-//! cuts it to 128. A stream never connected is hung up and writable to
-//! poll, select, and epoll, and its receive is ENOTCONN, blocking or not,
+//! cuts it to 128; a bound socket's name is its family's sockaddr,
+//! however long the one bind was given. A stream never connected is hung
+//! up and writable to poll, select, and epoll, and its receive is
+//! ENOTCONN, blocking or not,
 //! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
 //! hangup or an error unasked (but a one-shot entry once), select as
 //! readable.
@@ -41,8 +43,10 @@ fn main() -> u64 {
     let longest = syscall4(__NR_bind, server, addr, STORAGE, 0);
     println!("bind: {} bytes EINVAL {}; {STORAGE} bytes {longest}", STORAGE + 1, einval(long));
     syscall4(__NR_listen, server, 8, 0, 0);
+    // Its name is a sockaddr_in's 16 bytes, not the 128 bind was given.
     let mut len = 16u32;
     syscall4(__NR_getsockname, server, addr, &raw mut len as u64, 0);
+    println!("getsockname: {len} bytes");
     let long = syscall4(__NR_connect, client, addr, STORAGE + 1, 0);
     let fits = syscall4(__NR_connect, client, addr, 16, 0);
     println!("connect: {} bytes EINVAL {}; 16 bytes {fits}", STORAGE + 1, einval(long));

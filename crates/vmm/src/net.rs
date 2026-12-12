@@ -3,10 +3,11 @@
 //! The host's TCP/IP does the protocol, and the host socket's buffers hold
 //! what is sent and what came; the guest keeps the sockets' state as
 //! programs see it. The kernel is ours and makes its calls right; the
-//! sockaddrs its programs choose go to the host's calls as they are, the
-//! host's Linux reading them as the program's own would (only DIAL's
-//! family is ours to check: an internet socket); where they go is the
-//! host network's to say, as for a container.
+//! sockaddrs it gives go to the host's calls as they are (a datagram's
+//! sendto's as its program gave it, which the host's Linux checks as the
+//! program's own would), only DIAL's family ours to check: an internet
+//! socket; where they go is the host network's to say, as for a
+//! container.
 
 use kernook_abi::*;
 use std::collections::BTreeMap;

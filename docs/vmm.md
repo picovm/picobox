@@ -126,9 +126,10 @@ sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as
 `network.md` says, so a DIAL of one is a taken-over kernel's, and ends
 the VM (the VMM reads a DIAL's family, and makes only internet sockets).
 The rest of each sockaddr, and a datagram SEND's, which comes with each
-send, the VMM passes to the host's calls as they are, so the host's
-Linux checks them as the program's own would (a Unix socket's path is
-`EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on an IPv6 one).
+send, the VMM passes to the host's calls as they are; a sendto's is the
+program's own, which the host's Linux checks as it would the program's
+(a Unix socket's path is `EAFNOSUPPORT` on an IPv4 socket, `EINVAL` on
+an IPv6 one).
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
 the KVM VM, guest RAM, the image, and the guest's dialed channels

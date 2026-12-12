@@ -6,7 +6,9 @@
 //! MSG_NOSIGNAL spares a sender to a closed peer. Python's
 //! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
 //! so; Python's forkserver passes them on a socket bound to a path,
-//! connected; its file opens as nothing. Last, getresuid and getgroups write only their ids.
+//! connected; its file opens as nothing, and its peer's name is the path
+//! and its NUL, however long the sockaddr connect was given. Last,
+//! getresuid and getgroups write only their ids.
 
 #![no_std]
 #![no_main]
@@ -81,6 +83,11 @@ fn main() -> u64 {
     syscall6(__NR_bind, server, at, 16, 0, 0, 0);
     syscall6(__NR_listen, server, 1, 0, 0, 0, 0);
     syscall6(__NR_connect, client, at, 16, 0, 0, 0);
+    // The peer's name is the path bound and its NUL, not the 16 bytes given.
+    let mut peer = [0u8; 32];
+    let mut len = 32u32;
+    syscall6(__NR_getpeername, client, peer.as_mut_ptr() as u64, &raw mut len as u64, 0, 0, 0);
+    println!("getpeername: {len} bytes");
     let conn = syscall6(__NR_accept, server, 0, 0, 0, 0, 0) as u64;
     let (r, w) = guest::pipe(0);
     guest::write(w, b"by path");
