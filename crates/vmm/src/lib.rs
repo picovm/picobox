@@ -44,8 +44,6 @@ pub struct Run {
     pub cwd: String,
     /// The wall clock at boot, in ns since 1970.
     pub time: u64,
-    /// Whether fd 0 reads the host's stdin; otherwise it is /dev/null.
-    pub stdin: bool,
     /// RAM, in bytes: 64 MiB at least.
     pub memory: u64,
 }
@@ -64,8 +62,7 @@ pub trait Host {
     /// Kernel messages (LOG).
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
-    /// of it (asked only if the VM has it): 0 at
-    /// its end. An `Interrupted` error pauses the VM there
+    /// of it: 0 at its end, at once for a run with none. An `Interrupted` error pauses the VM there
     /// (`Exit::Paused`).
     fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
         Ok(0)
@@ -232,7 +229,6 @@ impl Vm {
             boot_time_ns: run.time,
             argc: run.cmd.len() as u32,
             envc: run.env.len() as u32,
-            stdin: run.stdin,
             log,
             memory: ram,
         };

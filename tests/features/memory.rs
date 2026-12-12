@@ -116,7 +116,7 @@ print(ctypes.string_at(base, 1))";
 fn reused_memory_reads_zero() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm = boot(python, &["sh"], &env, "/", true);
+    let mut vm = boot(python, &["sh"], &env, "/");
     let fill = "python3 -c \"bytearray(b'x' * (256 << 20))\"\n";
     let check = "python3 -c \"import mmap; print(mmap.mmap(-1, 256 << 20).find(b'x'))\"\n";
     let mut host = Captured::lines(&[fill, check]);
@@ -133,7 +133,7 @@ fn reused_memory_reads_zero() {
 #[test]
 fn an_idle_shell_is_small() {
     let busybox = image(&reference("busybox"));
-    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/", true);
+    let mut vm = boot(busybox, &["sh"], &["PATH=/bin"], "/");
     assert_eq!(vm.run(&mut Captured::lines(&[])).unwrap(), Exit::Paused);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load (a known gap): when it fails, say where.
@@ -153,7 +153,6 @@ fn files_are_in_ram() {
         env: vec!["PATH=/bin".into()],
         cwd: "/".into(),
         time: EARLIEST,
-        stdin: true,
         memory: 256 << 20,
     };
     let mut vm = host::boot(busybox, &run, host::Log::On).unwrap();
@@ -185,7 +184,7 @@ fn files_are_in_ram() {
 fn image_files_are_copied_not_written() {
     let python = image(&reference("python"));
     let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
-    let mut vm = boot(python, &["sh"], &env, "/", true);
+    let mut vm = boot(python, &["sh"], &env, "/");
     let lib = "/usr/lib/x86_64-linux-gnu/libcrypto.so.3";
     let write = format!("dd if=/dev/urandom of={lib} bs=1M count=6 conv=notrunc 2>/dev/null\n");
     let map = "python3 -c \"import mmap; f = open('/etc/passwd', 'r+b'); \
@@ -286,8 +285,7 @@ fn a_write_to_the_image_ends_the_run() {
     let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
     code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
-    let run =
-        Run { cmd: vec![], env: vec![], cwd: "/".into(), time: EARLIEST, stdin: false, memory };
+    let run = Run { cmd: vec![], env: vec![], cwd: "/".into(), time: EARLIEST, memory };
     let mut vm = Vm::new(&code, image(&reference("busybox")), &run, host::Log::Off).unwrap();
     let exit = vm.run(&mut Captured::default()).map(|_| ()).unwrap_err().to_string();
     assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
@@ -301,7 +299,7 @@ fn kernel_pages_are_global() {
     use kernook_abi::{PAGE_TABLES, PRESENT, TABLE_ENTRIES};
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
-    let vm = boot(image(&reference("busybox")), &["true"], &[], "/", false);
+    let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
     let ram = vm.memory().start;
     let table = |phys: u64| unsafe {
         std::slice::from_raw_parts((ram + phys as usize) as *const u64, TABLE_ENTRIES)

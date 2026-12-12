@@ -107,19 +107,18 @@ impl Host for Captured {
 }
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
-/// clock, the usual RAM, stdin if `stdin`, and the kernel's log (tests read it).
-pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Vm {
-    host::boot(image, &test_run(cmd, env, cwd, stdin), host::Log::On).unwrap()
+/// clock, the usual RAM, and the kernel's log (tests read it).
+pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
+    host::boot(image, &test_run(cmd, env, cwd), host::Log::On).unwrap()
 }
 
-fn test_run(cmd: &[&str], env: &[&str], cwd: &str, stdin: bool) -> Run {
+fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
     let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
     Run {
         cmd: strings(cmd),
         env: strings(env),
         cwd: cwd.into(),
         time: EARLIEST,
-        stdin,
         memory: host::RAM_SIZE,
     }
 }
@@ -141,7 +140,7 @@ pub fn vm_log(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let run = test_run(cmd, env, cwd, stdin.is_some());
+    let run = test_run(cmd, env, cwd);
     let header = Header { image: String::new(), run, log: Default::default(), base: String::new() };
     let mut journal = Vec::new();
     // Stdin all at once, or none.
@@ -163,7 +162,7 @@ pub fn vm_log(
 /// log: the outcome, and the log.
 pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Captured::default();
-    let mut vm = host::boot(image, &test_run(cmd, &[], "/", false), host::Log::Trace).unwrap();
+    let mut vm = host::boot(image, &test_run(cmd, &[], "/"), host::Log::Trace).unwrap();
     let exit = vm.run(&mut host).unwrap();
     let output = String::from_utf8_lossy(&host.output).into();
     (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())

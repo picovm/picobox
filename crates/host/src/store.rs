@@ -411,10 +411,10 @@ impl Config {
 
     /// `cmd` (`argv`'s) as `docker run` runs it on this image: in its
     /// environment and directory, the wall clock at boot when it was made,
-    /// with the usual RAM and no stdin.
+    /// with the usual RAM.
     pub fn run(self, cmd: Vec<String>) -> Run {
         let Config { env, cwd, created, .. } = self;
-        Run { cmd, env, cwd, time: created, stdin: false, memory: RAM_SIZE }
+        Run { cmd, env, cwd, time: created, memory: RAM_SIZE }
     }
 }
 

@@ -254,7 +254,6 @@ impl Served {
                 cmd: host::env::command(NONCE, &["true".into()]),
                 env: vec![format!("PATH={DEFAULT_PATH}")],
                 cwd: "/".into(),
-                stdin: true,
                 time: EARLIEST,
                 memory: host::RAM_SIZE,
             },

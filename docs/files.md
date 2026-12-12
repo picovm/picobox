@@ -114,8 +114,9 @@ close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
 leaves garbage there).
 
-fd 0 is `/dev/null`, or with `nook run -i` and in a live environment
-the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`): a read that
+fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
+its end at once for a run with none (`nook run` without `-i`:
+a known difference from Linux): a read that
 finds nothing ahead is a RECV of stdin, the guest asking for its next
 input, and the whole VM waits for its answer, so nothing runs meanwhile
 (a background job or a daemon's timer would otherwise keep a live

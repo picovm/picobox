@@ -222,7 +222,7 @@ fn directories_list_by_name() {
 #[test]
 fn stdout_and_stderr_apart() {
     let cmd = ["sh", "-c", "echo out; echo err >&2"];
-    let mut vm = boot(busybox(), &cmd, &["PATH=/bin"], "/", false);
+    let mut vm = boot(busybox(), &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::default();
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Code(0));
     assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));

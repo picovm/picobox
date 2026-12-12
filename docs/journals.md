@@ -10,8 +10,8 @@ offline, and check it.
 `nook run --record FILE` writes a journal (`journal.rs`, whose module
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
-whether it had stdin, the wall clock at boot, RAM's size, what the
-kernel logged, and its base, below); then a record per answer from outside (`R`, one kind for every call's,
+the wall clock at boot, RAM's size, what the kernel logged, and its
+base, below); then a record per answer from outside (`R`, one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given

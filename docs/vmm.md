@@ -34,7 +34,7 @@ in the VM's own RAM (the image's files mapped private and read-only after it, on
 a branch of the VM copies its files.
 At run time the guest writes output, kernel messages, and its exit, reads
 stdin (with `nook run -i`, and in a live environment, where stdin carries
-the commands), uses the network, and gives freed memory back.
+the commands; the host answers the end at once for a run with none), uses the network, and gives freed memory back.
 
 That is the VMM's whole interface: one hypercall, an `out` to the I/O
 port `HYPERCALL` (`crates/abi`). The guest puts a request in

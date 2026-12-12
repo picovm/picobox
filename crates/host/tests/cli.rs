@@ -541,6 +541,34 @@ fn one_record_per_input() {
     assert_eq!(records(&std::fs::read(journal).unwrap()), inputs);
 }
 
+/// A run without `-i` reads no stdin: fd 0 is at its end at once, even
+/// while the terminal's stays open with input in it (`cat` ends at once,
+/// having read nothing), and the end is the journal's one input.
+#[test]
+fn no_stdin_ends_at_once() {
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-stdin.nook");
+    let mut child = nook_command()
+        .args(["run", "--record", journal, &pinned("busybox"), "cat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut open = child.stdin.take().unwrap();
+    open.write_all(b"x\n").unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 10 {
+            child.kill().unwrap();
+            panic!("cat waited for stdin");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    drop(open);
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b""[..]));
+    assert_eq!(records(&std::fs::read(journal).unwrap()), [(0, vec![])]);
+}
+
 /// `nook rmi` removes an image's name, and once no name is left, the image
 /// as loaded: our layers of it and its blobs, leaving nothing in a store
 /// of its own (HOME) but the layer every image gets on top, so a harness

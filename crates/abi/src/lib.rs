@@ -137,8 +137,6 @@ pub struct Boot {
     pub boot_time_ns: u64,
     pub argc: u32,
     pub envc: u32,
-    /// Whether fd 0 reads stdin (channel STDIN); otherwise it is /dev/null.
-    pub stdin: bool,
     /// What the kernel sends on channel LOG.
     pub log: Log,
     /// RAM, in bytes.

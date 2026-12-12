@@ -3,7 +3,7 @@
 //! Its own binary, and its tests one at a time (`FORKING`), so that no
 //! other test's threads are running when the process forks.
 
-use host::{Exit, Run, Vm};
+use host::{Exit, Vm};
 use kernook_tests::{
     Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
 };
@@ -58,7 +58,7 @@ fn fork() {
         dd if=/dev/zero of=/tmp/more bs=1M count=300; cat /tmp/f; tail -1 /etc/passwd; \
         wc -c < /tmp/big";
     let cmd = ["sh", "-c", script];
-    let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/", true);
+    let mut vm = boot(busybox, &cmd, &["PATH=/bin"], "/");
     let mut host = Captured::lines(&["before\n"]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
 
@@ -134,7 +134,7 @@ for _ in range(3):
     });
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
-    let run = Run { stdin: true, ..config(&python).run(cmd) };
+    let run = config(&python).run(cmd);
     let mut vm = host::boot(image(&python), &run, host::Log::On).unwrap();
     let mut host = Captured::lines(&[]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
@@ -171,7 +171,7 @@ fn fork_keeps_the_pinned_cpuid() {
     let _one = one_at_a_time();
     let program = std::fs::read(guest("cpuid")).unwrap();
     let image = image_of("cpuid-fork", &[("prog", Content::File(&program, 0o755))]);
-    let mut vm = boot(&image, &["/prog"], &[], "/", true);
+    let mut vm = boot(&image, &["/prog"], &[], "/");
     let mut host = Captured::lines(&[]);
     assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
 

@@ -46,7 +46,6 @@ pub fn header_record(header: &Header) -> Vec<u8> {
             &strings(&run.cmd),
             &strings(&run.env),
             run.cwd.as_bytes(),
-            &[run.stdin as u8],
             &run.time.to_le_bytes(),
             &run.memory.to_le_bytes(),
             &[header.log as u8],
@@ -185,7 +184,6 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         cmd: strings(field()?)?,
         env: strings(field()?)?,
         cwd: string(field()?)?,
-        stdin: field()? == [1],
         time: u64::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
@@ -372,7 +370,6 @@ mod tests {
             cmd: vec!["sh".into()],
             env: vec!["A=b".into()],
             cwd: "/".into(),
-            stdin: true,
             time: 7,
             memory: 1 << 30,
         };

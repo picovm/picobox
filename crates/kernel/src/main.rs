@@ -124,7 +124,7 @@ extern "C" fn kmain() -> ! {
     fs::init(index);
     // pid 1 first: dev's and procfs's lookups may follow an absolute
     // symlink (some images' /dev/shm), which starts at its root.
-    proc::init(fd::init(boot.stdin));
+    proc::init(fd::init());
     dev::init();
     procfs::init();
 
