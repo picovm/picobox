@@ -67,11 +67,11 @@ impl<H> Counting<H> {
 }
 
 impl<H: Host> Host for Counting<H> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.calls.add("write");
         match channel {
-            STDOUT => self.calls.stdout += bytes.len() as u64,
-            STDERR => self.calls.stderr += bytes.len() as u64,
+            Channel::STDOUT => self.calls.stdout += bytes.len() as u64,
+            Channel::STDERR => self.calls.stderr += bytes.len() as u64,
             _ => {}
         }
         self.host.output(channel, bytes)
@@ -89,7 +89,7 @@ impl<H: Host> Host for Counting<H> {
             Hypercall::Accept { .. } => calls.add("accept"),
             Hypercall::Read { channel, peek, .. } => {
                 calls.add("read");
-                if channel.number() == CONTROL {
+                if channel == Channel::CONTROL {
                     calls.stdin += moved;
                 } else if !peek {
                     // A peek's bytes are read again.

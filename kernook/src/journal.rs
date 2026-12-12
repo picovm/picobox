@@ -139,7 +139,7 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }
 
@@ -416,7 +416,7 @@ fn diverged(what: &str) -> io::Error {
 }
 
 impl<H: Source> Host for Replay<'_, H> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }
 
@@ -470,8 +470,8 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-            if channel != LOG {
+        fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
+            if channel != Channel::CONSOLE {
                 self.output.extend(bytes);
             }
             Ok(())
@@ -502,8 +502,8 @@ mod tests {
             if n == 0 {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
-            host.output(STDOUT, b"> ")?;
-            host.output(STDOUT, &buf[..n])?;
+            host.output(Channel::STDOUT, b"> ")?;
+            host.output(Channel::STDOUT, &buf[..n])?;
         }
     }
 

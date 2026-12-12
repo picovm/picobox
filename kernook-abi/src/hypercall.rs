@@ -97,9 +97,10 @@ impl Channel {
     pub fn number(self) -> u32 {
         self.0
     }
-    /// The fixed channels the kernel names. CONSOLE is the
+    /// The fixed channels, by name. CONSOLE is the
     /// channel abi calls LOG until a later change.
     pub const CONTROL: Channel = Channel(CONTROL);
+    pub const STDOUT: Channel = Channel(STDOUT);
     pub const STDERR: Channel = Channel(STDERR);
     pub const CONSOLE: Channel = Channel(LOG);
     /// Whether the guest dialed it, rather than a fixed one.

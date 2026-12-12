@@ -18,7 +18,7 @@ mod fuzz;
 struct Input(Vec<&'static [u8]>, usize);
 
 impl Source for Input {
-    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
@@ -80,7 +80,7 @@ fn a_read_reads_stdin() {
 struct Piped(i32);
 
 impl Source for Piped {
-    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {

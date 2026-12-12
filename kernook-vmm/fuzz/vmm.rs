@@ -25,7 +25,7 @@ struct Fake<'a> {
 }
 
 impl Host for Fake<'_> {
-    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {

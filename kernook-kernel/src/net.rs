@@ -21,7 +21,7 @@ use crate::{Global, Result, frame, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
-use kernook_abi::{AWAITABLE, CONTROL, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
+use kernook_abi::{AWAITABLE, Kind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
 use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_READ, MAX_WRITE};
 use kernook_abi::{FAMILY_LEN, is_own_addr};
 use linux_raw_sys::errno::*;
@@ -95,8 +95,8 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         let read = Hypercall::Read { channel: Channel::CONTROL, most: MAX_READ, peek: false };
         let (n, data) = hypercall::call(&read);
         if n == Err(EAGAIN) {
-            known(CONTROL).response &= !POLLIN; // readable again once a POLL says so
-            awaits(CONTROL, POLLIN);
+            known(Channel::CONTROL).response &= !POLLIN; // readable again once a POLL says so
+            awaits(Channel::CONTROL, POLLIN);
             return Err(would_block(nonblock));
         }
         ahead.extend(&data[..n?]);
@@ -111,16 +111,16 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
 /// response since a read found none), awaited if not: a poll asks nothing
 /// of it, so the read before the idle wait is its last response.
 pub fn control_ready() -> bool {
-    let ready = !AHEAD.get().is_empty() || known(CONTROL).response & POLLIN != 0;
+    let ready = !AHEAD.get().is_empty() || known(Channel::CONTROL).response & POLLIN != 0;
     if !ready {
-        awaits(CONTROL, POLLIN);
+        awaits(Channel::CONTROL, POLLIN);
     }
     ready
 }
 
 /// Channel `id`'s record in `CHANNELS`.
-fn known(id: u32) -> &'static mut Known {
-    CHANNELS.get()[id as usize].as_mut().unwrap()
+fn known(id: Channel) -> &'static mut Known {
+    CHANNELS.get()[id.number() as usize].as_mut().unwrap()
 }
 
 impl HostChannel {
@@ -134,7 +134,7 @@ impl HostChannel {
         let take = |into| {
             let (accepted, from) = hypercall::call(&Hypercall::Accept { listener: self.id, into });
             if accepted == Err(EAGAIN) {
-                awaits(self.id.number(), POLLIN);
+                awaits(self.id, POLLIN);
             }
             accepted.map(|_| inet_addr(from).unwrap())
         };
@@ -152,9 +152,9 @@ impl HostChannel {
     /// Whether a connection waits on this listening channel (its response to
     /// the poll's `ask`), awaited if not.
     pub fn acceptable(&self) -> bool {
-        let waits = known(self.id.number()).response & POLLIN != 0;
+        let waits = known(self.id).response & POLLIN != 0;
         if !waits {
-            awaits(self.id.number(), POLLIN);
+            awaits(self.id, POLLIN);
         }
         waits
     }
@@ -303,7 +303,7 @@ impl Outbound {
                 *self = Outbound::Unconnected;
                 let kind = Kind::Tcp { to: addr };
                 let channel = dial(|channel| Hypercall::Dial { channel, kind })?;
-                awaits(channel.id.number(), POLLOUT);
+                awaits(channel.id, POLLOUT);
                 *self = Outbound::Connecting(channel, addr);
                 Err(if nonblock { EINPROGRESS } else { BLOCK })
             }
@@ -319,7 +319,7 @@ impl Outbound {
         let phase = core::mem::replace(self, Outbound::Unconnected);
         let Outbound::Connecting(channel, peer) = phase else { unreachable!("not connecting") };
         let again = Hypercall::Dial { channel: channel.id, kind: Kind::Tcp { to: peer } };
-        let events = known(channel.id.number()).response;
+        let events = known(channel.id).response;
         let status = match events {
             events if established(events) => Ok(0),
             events if events & POLLNVAL != 0 => Err(ECONNRESET),
@@ -327,7 +327,7 @@ impl Outbound {
         };
         let (phase, result) = match status {
             Err(EALREADY) => {
-                awaits(channel.id.number(), POLLOUT);
+                awaits(channel.id, POLLOUT);
                 (Outbound::Connecting(channel, peer), Ok(false))
             }
             Ok(_) | Err(EISCONN) => (Outbound::Connected(channel, peer), Ok(true)),
@@ -356,7 +356,7 @@ impl Outbound {
             self.awaits_channel();
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
-        if let Some(e) = known(channel.id.number()).error.take() {
+        if let Some(e) = known(channel.id).error.take() {
             return Err(e);
         }
         let from_len = if stream { 0 } else { SOCKADDR_IN6_SIZE };
@@ -379,7 +379,7 @@ impl Outbound {
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 => {
-                    awaits(channel.id.number(), POLLIN);
+                    awaits(channel.id, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
@@ -387,7 +387,7 @@ impl Outbound {
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {
-                    known(channel.id.number()).error = Some(e);
+                    known(channel.id).error = Some(e);
                     break;
                 }
             };
@@ -405,7 +405,7 @@ impl Outbound {
     /// peer: what the host's socket takes now, of what fits in one
     /// WRITE. A datagram socket's channel is for `family`.
     pub fn send(&mut self, family: u32, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
-        if let Some(e) = self.channel().and_then(|c| known(c.id.number()).error.take()) {
+        if let Some(e) = self.channel().and_then(|c| known(c.id).error.take()) {
             return Err(e);
         }
         let to = match self {
@@ -445,7 +445,7 @@ impl Outbound {
                 // a resolver's retry gets through.
                 Err(ECONNRESET) if matches!(self, Outbound::Datagram { .. }) => self.lost(),
                 Err(EAGAIN) => {
-                    awaits(channel.number(), POLLOUT);
+                    awaits(channel, POLLOUT);
                     return Err(would_block(nonblock));
                 }
                 r => return r.map(|n| n as u64),
@@ -473,7 +473,7 @@ impl Outbound {
             self.awaits_channel();
             return ((false, true), 0);
         };
-        let id = channel.id.number();
+        let id = channel.id;
         let events = known(id).response;
         // The program told its connect is done (`connected` asks nothing
         // then): connected from now on, whatever a later POLL not asking
@@ -526,20 +526,20 @@ fn datagram_to(family: u32, to: &[u8]) -> Result<Option<SocketAddr>> {
 /// A blocked thread's host channel and the POLL* events it waits for.
 #[derive(Clone, Copy)]
 pub struct Await {
-    pub channel: u32,
+    pub channel: Channel,
     events: u32,
 }
 
 /// The current syscall found `channel` not ready for `events` (or awaits
 /// its next EDGE): what its thread waits on if it blocks (`wait`), and
 /// so its key (`sched::enlist`).
-pub fn awaits(channel: u32, events: u32) {
+pub fn awaits(channel: Channel, events: u32) {
     process::current().sched.awaits.push(Await { channel, events });
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once) are ready for now, for their sockets' `ready`.
-pub fn ask(channels: impl Iterator<Item = u32>) {
+pub fn ask(channels: impl Iterator<Item = Channel>) {
     channels.for_each(|id| known(id).asked = AWAITABLE);
     wait_for(0, false);
 }
@@ -571,7 +571,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waite
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
-        if let Some(channel) = CHANNELS.get()[id as usize].as_mut().filter(|c| !c.gone) {
+        if let Some(channel) = CHANNELS.get()[id.number() as usize].as_mut().filter(|c| !c.gone) {
             channel.asked |= events;
         }
     }
@@ -625,6 +625,6 @@ fn wait_for(timeout: u64, wake: bool) -> Option<(u64, bool)> {
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket
 /// reports what is ready again once it moved.
-pub fn edges(id: u32) -> u64 {
+pub fn edges(id: Channel) -> u64 {
     known(id).edge
 }

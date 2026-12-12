@@ -43,7 +43,7 @@ pub enum Input {
 /// Where a live host's output goes and its stdin comes from, and when.
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the READ's `most`), for a READ
     /// on CONTROL: its end at once for a run with none. A source with an
     /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
@@ -96,7 +96,7 @@ impl<S> Live<S> {
 }
 
 impl<S: Source> Host for Live<S> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.source.output(channel, bytes)
     }
 
@@ -119,7 +119,7 @@ impl<S: Source> Host for Live<S> {
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
         }
         let most = match call {
-            Hypercall::Read { channel, most, .. } if channel.number() == CONTROL => most,
+            Hypercall::Read { channel, most, .. } if channel == Channel::CONTROL => most,
             _ => {
                 // No stdin fd is -1, which a poll skips.
                 let stdin = self.source.stdin_fd().unwrap_or(-1);

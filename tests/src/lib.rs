@@ -76,16 +76,16 @@ impl Captured {
 }
 
 impl Source for Captured {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         let to = match channel {
-            STDOUT => &mut self.output,
-            STDERR => &mut self.errors,
+            Channel::STDOUT => &mut self.output,
+            Channel::STDERR => &mut self.errors,
             // A served command's end (init's EXITED message, b'e', its
             // code last), shown in the output as a line of its own (the
             // real host's is out of band: `kernook::env`); init's other
             // messages (a STDIN taken) and a run's program's writes to its
             // fd 0 dropped.
-            CONTROL => {
+            Channel::CONTROL => {
                 if bytes.first() == Some(&b'e')
                     && let Some(code) = bytes.last_chunk::<4>()
                 {

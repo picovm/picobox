@@ -791,7 +791,7 @@ struct NothingYet {
 }
 
 impl Source for NothingYet {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: kernook_abi::Channel, bytes: &[u8]) -> io::Result<()> {
         self.captured.output(channel, bytes)
     }
     fn stdin(&mut self, _: &mut [u8]) -> io::Result<Input> {

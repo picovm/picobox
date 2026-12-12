@@ -272,7 +272,7 @@ struct Counted<'a> {
 }
 
 impl Host for Counted<'_> {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }
 

@@ -8,7 +8,7 @@ use super::start::{private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
-use kernook_abi::{CONTROL, STDERR, STDOUT};
+use kernook_abi::Channel;
 use kernook_init::{HEAD, SIGNAL, STDIN};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
@@ -287,13 +287,13 @@ impl Command {
 }
 
 impl Source for Server {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.log) {
-            (STDOUT, _) => self.send(Reply::Stdout, bytes),
-            (STDERR, _) => self.send(Reply::Stderr, bytes),
+            (Channel::STDOUT, _) => self.send(Reply::Stdout, bytes),
+            (Channel::STDERR, _) => self.send(Reply::Stderr, bytes),
             // Init's: a STDIN taken, or a command's end.
-            (CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
-            (CONTROL, _) => self.exited(bytes),
+            (Channel::CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
+            (Channel::CONTROL, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
         }

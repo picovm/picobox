@@ -6,7 +6,7 @@
 use kernook::journal::{self, Header, Record, Replay};
 use kernook::respond::AfterBranch;
 use kernook::{Exit, Host, Live, Ran, Run, Then, Vm};
-use kernook_abi::{CONTROL, Hypercall, Response};
+use kernook_abi::{Channel, Hypercall, Response};
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -67,12 +67,12 @@ impl Idle {
 }
 
 impl Host for Idle {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.live.output(channel, bytes)
     }
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
         match call {
-            Hypercall::Read { channel, .. } if channel.number() == CONTROL => {
+            Hypercall::Read { channel, .. } if channel == Channel::CONTROL => {
                 let pausing = self.input().front().is_none_or(Option::is_none);
                 if pausing && !std::mem::replace(&mut self.idled, true) {
                     return Ok((Response::to(&call, -libc::EAGAIN as i64, 0), 0, Then::Run));

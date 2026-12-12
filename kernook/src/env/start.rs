@@ -10,7 +10,7 @@ use crate::oci;
 use crate::respond::{Live, Source};
 use crate::store;
 use crate::{Frozen, Layer};
-use kernook_abi::HUGE_PAGE_SIZE;
+use kernook_abi::{Channel, HUGE_PAGE_SIZE};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -411,7 +411,7 @@ fn close_inherited() -> io::Result<()> {
 struct Quiet;
 
 impl Source for Quiet {
-    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
 }

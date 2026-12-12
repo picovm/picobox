@@ -284,7 +284,7 @@ impl OpenFile {
 
     /// The host channel a poll of the file asks about (`net::ask`),
     /// if any.
-    pub fn channel(&self) -> Option<u32> {
+    pub fn channel(&self) -> Option<kernook_abi::Channel> {
         match &self.target {
             Target::Socket(socket) => socket::channel(socket),
             _ => None,

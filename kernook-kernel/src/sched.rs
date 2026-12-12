@@ -304,7 +304,7 @@ fn enlist(sched: &mut Sched, threads: &mut [Thread], slot: usize) {
     threads[slot].wait_id = sched.last_wait;
     let t = &threads[slot];
     let parked = if let Run::Parked { on, .. } = t.run { Some(on) } else { None };
-    let channels = t.sched.awaits.iter().map(|a| Key::Channel(a.channel));
+    let channels = t.sched.awaits.iter().map(|a| Key::Channel(a.channel.number()));
     for on in t.sched.keys.iter().copied().chain(channels).chain(parked) {
         let list = &mut sched.waiters[bucket(on)];
         if list.len() == list.capacity() {

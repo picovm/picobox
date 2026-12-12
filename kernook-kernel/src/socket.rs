@@ -454,8 +454,8 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 
 /// An open file of the VMM's `channel` from boot, a Unix stream socket's
 /// (CONTROL, STDOUT, or STDERR: pid 1's, `fd::init`).
-pub fn boot_channel(channel: u32) -> OpenFileRef {
-    let state = State::Fixed(Channel::new(channel).unwrap());
+pub fn boot_channel(channel: Channel) -> OpenFileRef {
+    let state = State::Fixed(channel);
     let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::file::object_ino());
     crate::file::open_file(Target::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
 }
@@ -649,10 +649,10 @@ pub fn events(socket: &SocketRef) -> u64 {
 }
 
 /// The host channel a poll of `socket` asks about (`net::ask`), if any.
-pub fn channel(socket: &SocketRef) -> Option<u32> {
+pub fn channel(socket: &SocketRef) -> Option<Channel> {
     match &socket.borrow().state {
-        State::Host(host) => host.channel().map(|c| c.id.number()),
-        State::Listening { host, .. } => host.as_ref().map(|c| c.id.number()),
+        State::Host(host) => host.channel().map(|c| c.id),
+        State::Listening { host, .. } => host.as_ref().map(|c| c.id),
         _ => None,
     }
 }

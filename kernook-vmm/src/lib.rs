@@ -94,7 +94,7 @@ pub trait Host {
     /// What the guest sends out on `channel`, one from boot: the program's
     /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
     /// (LOG), or init's messages (CONTROL).
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
+    fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
     /// RELEASE, and the end): a live host's (the kernook crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
@@ -253,7 +253,7 @@ pub fn hypercall(
     // address), and pages given back: all taken, nothing from outside.
     let (response, then) = match call {
         Hypercall::Write { channel, bytes, .. } if !channel.dialed() => {
-            host.output(channel.number(), bytes)?;
+            host.output(channel, bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
         Hypercall::Release { pages } => {
@@ -854,7 +854,7 @@ mod tests {
     /// An accept answered with 0 is refused: channel 0 is CONTROL, never
     /// one an accept names.
     #[test]
-    fn an_accept_never_answers_stdin() {
+    fn an_accept_never_answers_control() {
         let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
         let accept = Hypercall::Accept { listener, into };
         assert!(check_response(&accept, &Response::to(&accept, 0, 0), 28).is_err());
