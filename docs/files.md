@@ -248,10 +248,14 @@ it nor `rename` moves a directory under itself (EINVAL).
 `poll.rs` has readiness: a pipe's end, or a socket's connected in
 the guest, is readable with data or no writers left and writable with 4
 KiB of room or no readers left (`EPIPE`; a pipe's write end then also
-reports `POLLERR`, as Linux's does, whatever was asked: asyncio learns
+reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),
-an eventfd (a counter) readable with a count, a host socket as
-`network.md` says, everything else always.
+a stream socket never connected hung up (`POLLHUP`) and writable, as
+Linux's, an eventfd (a counter) readable with a count, a host socket as
+`network.md` says, everything else always. As on Linux, poll and epoll
+report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
+epoll entry only until it reports), and select counts either as
+readable.
 `ppoll`, `poll` (x86-64's, with a timeout in ms), `pselect6`, `select`
 (x86-64's, with a timeval; neither writes back the time left; their
 sets on the stack, with `n` cut to the fd table's 1,024, as Linux cuts

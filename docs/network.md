@@ -82,6 +82,9 @@ It is an answer like any other, journaled, so a replay has the same
 edges. A connection's error comes after the bytes before it, once, as
 the host's socket gives it (one the stream's loop met after bytes is
 kept for the next receive): then reads find the end and sends `EPIPE`.
+A stream never connected (no channel) receives `ENOTCONN` and sends
+`EPIPE`, as Linux's, and polls hung up and writable (`socket::ready`),
+so a poller wakes to find it, not waits on nothing.
 On loopback or a Unix socket or a socketpair a peek copies what waits in
 the stream and leaves it (`pipe::Stream::recv`; Chromium and
 chromedriver peek so).

@@ -51,7 +51,9 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
         let events = events as u16 as u32;
         let revents = match fd {
             ..0 => 0,
-            fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & f.borrow().ready()),
+            // An error or hangup whether asked for or not, as Linux's.
+            fd => fd::get(fd as u64)
+                .map_or(POLLNVAL, |f| (events | POLLERR | POLLHUP) & f.borrow().ready()),
         };
         p[offset_of!(pollfd, revents)..].copy_from_slice(&(revents as i16).to_le_bytes());
         if revents != 0 {
@@ -82,7 +84,9 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>) -> Result<u64> {
     for fd in (0..n).filter(wanted) {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
         let ready = fd::get(fd as u64)?.borrow().ready();
-        for (i, event) in [POLLIN, POLLOUT].into_iter().enumerate() {
+        // A hangup or an error is ready to read, as Linux's (a pipe's error
+        // is writable already).
+        for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
             if want[i][byte] & bit != 0 && ready & event != 0 {
                 got[i][byte] |= bit;
                 found += 1;
@@ -139,6 +143,9 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_MOD | EPOLL_CTL_DEL if !exists => return Err(ENOENT),
         EPOLL_CTL_ADD | EPOLL_CTL_MOD => {
             let epoll_event { events, data } = mm::read_struct(event)?;
+            // An error or hangup whether asked for or not, until a
+            // one-shot entry's report disarms it, as Linux's.
+            let events = events | EPOLLERR | EPOLLHUP;
             map.insert(fd, Interest { file, events, data, reported: 0, seen: 0 });
         }
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
@@ -160,7 +167,7 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             break;
         }
         let f = interest.file.upgrade().unwrap();
-        let now = f.borrow().ready() & (interest.events | EPOLLERR | EPOLLHUP);
+        let now = f.borrow().ready() & interest.events;
         let channel = f.borrow().channel();
         let count = channel.map_or_else(sched::event_count, outbound::edges);
         let edge = interest.events & EPOLLET != 0;

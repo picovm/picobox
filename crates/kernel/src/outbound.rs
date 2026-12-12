@@ -139,7 +139,10 @@ impl Outbound {
     /// edge-triggered readers (tokio) take a short read as drained, so the
     /// VMM's per-call limit mustn't cut it short.
     pub fn recv(&mut self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
-        let Some(id) = self.channel else { return Err(would_block(nonblock)) };
+        let Some(id) = self.channel else {
+            // A stream never connected; a datagram socket waits for one sent to it.
+            return Err(if self.stream { ENOTCONN } else { would_block(nonblock) });
+        };
         if let Some(e) = self.error.take() {
             return Err(e);
         }
@@ -203,7 +206,7 @@ impl Outbound {
         let bytes = &bytes[..bytes.len().min(vmm::MAX_SEND - to.len())];
         loop {
             let id =
-                if self.stream { self.channel.ok_or(ENOTCONN)? } else { self.datagram_channel()? };
+                if self.stream { self.channel.ok_or(EPIPE)? } else { self.datagram_channel()? };
             match vmm::call(SEND, id, to.len() as u32, 0, &[&to, bytes]).0 {
                 // A branch's copy lost a datagram channel: dialed again,
                 // datagrams having no connection to lose, so a resolver's
@@ -227,7 +230,8 @@ impl Outbound {
     /// the poll's `ask`); what it can't be is kept, for `wait` (a poller
     /// that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
-        let Some(id) = self.channel else { return (self.stream, true) };
+        // A datagram socket's before it sends (a stream's is `socket::ready`'s).
+        let Some(id) = self.channel else { return (false, true) };
         let at = ASKED.get().binary_search_by_key(&id, |&(id, _)| id).unwrap();
         let events = ANSWERS.get()[at];
         awaits(id, (POLLIN | POLLOUT) & !events);

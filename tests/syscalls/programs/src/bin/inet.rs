@@ -1,20 +1,31 @@
 //! Internet sockets as Linux checks what programs give them: a sockaddr
 //! longer than a struct sockaddr_storage (128 bytes) is EINVAL at bind,
 //! connect, and sendto, before anything else is looked at, where sendmsg
-//! cuts it to 128.
+//! cuts it to 128. A stream never connected is hung up and writable to
+//! poll, select, and epoll, and its receive is ENOTCONN, blocking or not,
+//! its send EPIPE; so is a Unix stream's poll. poll and epoll report a
+//! hangup or an error unasked (but a one-shot entry once), select as
+//! readable.
 
 #![no_std]
 #![no_main]
 
-use guest::errno::EINVAL;
+use guest::errno::{EINVAL, ENOTCONN, EPIPE};
 use guest::linux::*;
-use guest::net::{AF_INET, SOCK_STREAM};
+use guest::net::{AF_INET, AF_UNIX, MSG_DONTWAIT, MSG_NOSIGNAL, SOCK_STREAM};
 use guest::{println, syscall6};
 
 guest::entry!(main);
 
 fn sys(nr: u32, a: u64, b: u64, c: u64, d: u64) -> i64 {
     syscall6(nr, a, b, c, d, 0, 0)
+}
+
+/// poll of `fd` for `events` alone, at once: its revents.
+fn poll(fd: u64, events: u32) -> u64 {
+    let mut p = [fd as u32 as u64 | (events as u64) << 32];
+    sys(__NR_poll, p.as_mut_ptr() as u64, 1, 0, 0);
+    p[0] >> 48
 }
 
 /// A struct sockaddr_storage's size: the longest address Linux takes.
@@ -48,5 +59,44 @@ fn main() -> u64 {
     let msg = [addr, STORAGE + 1, iov.as_ptr() as u64, 1, 0, 0, 0];
     let cut = sys(__NR_sendmsg, client, msg.as_ptr() as u64, 0, 0);
     println!("sendto: {} bytes EINVAL {}; sendmsg's sent {cut}", STORAGE + 1, einval(long));
+
+    // Never connected: POLLHUP whatever is asked, and POLLOUT.
+    let s = inet();
+    let unix = sys(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    let (hup, all) = (poll(s, POLLIN), poll(s, POLLIN | POLLOUT));
+    println!("unconnected poll: POLLIN {hup}, POLLIN|POLLOUT {all}; Unix {}", poll(unix, POLLOUT));
+    let mut sets = [1u64 << s, 1u64 << s];
+    let zero = [0u64; 2];
+    let (read, write) = (sets.as_mut_ptr() as u64, sets.as_mut_ptr() as u64 + 8);
+    let n = syscall6(__NR_select, s + 1, read, write, 0, zero.as_ptr() as u64, 0);
+    println!("unconnected select: {n}, read {} write {}", sets[0] >> s, sets[1] >> s);
+    let ep = sys(__NR_epoll_create1, 0, 0, 0, 0) as u64;
+    let mut events = [0u8; 12]; // a packed struct epoll_event
+    events[..4].copy_from_slice(&EPOLLIN.to_le_bytes());
+    sys(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, s, events.as_ptr() as u64);
+    let n = sys(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 1, 0);
+    let got = u32::from_le_bytes(events[..4].try_into().unwrap());
+    println!("unconnected epoll for EPOLLIN: {n}, events {got}");
+    let one = sys(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    events[..4].copy_from_slice(&(EPOLLIN | EPOLLONESHOT).to_le_bytes());
+    sys(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, one, events.as_ptr() as u64);
+    let mut both = [0u8; 24];
+    let first = sys(__NR_epoll_pwait, ep, both.as_mut_ptr() as u64, 2, 0);
+    let again = sys(__NR_epoll_pwait, ep, both.as_mut_ptr() as u64, 2, 0);
+    println!("and one EPOLLONESHOT beside it: {first}, then {again}");
+
+    // A pipe's write end with no reader: POLLERR, asked for or not.
+    let (r, w) = guest::pipe(0);
+    guest::close(r);
+    let mut sets = [1u64 << w, 0];
+    let n = syscall6(__NR_select, w + 1, sets.as_mut_ptr() as u64, 0, 0, zero.as_ptr() as u64, 0);
+    println!("readerless pipe: poll for POLLIN {}; select to read {n}", poll(w, POLLIN));
+    let mut buf = [0u8; 8];
+    let b = buf.as_mut_ptr() as u64;
+    let enotconn = |r: i64| -r == ENOTCONN as i64;
+    let recv = syscall6(__NR_recvfrom, s, b, 8, MSG_DONTWAIT as u64, 0, 0);
+    let send = syscall6(__NR_sendto, s, x, 1, MSG_NOSIGNAL as u64, 0, 0);
+    println!("unconnected: recv ENOTCONN {}, send EPIPE {}", enotconn(recv), -send == EPIPE as i64);
+    println!("unconnected: blocking read ENOTCONN {}", enotconn(guest::read(s, &mut buf)));
     0
 }

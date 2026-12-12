@@ -108,16 +108,18 @@ impl OpenFile {
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
     /// ready. A host socket's comes from its poll's `outbound::ask`.
     pub fn ready(&self) -> u32 {
-        let ((read, write), broken) = match &self.node.borrow().kind {
-            Kind::Pipe(stream) => (stream.ready(), stream.broken()),
-            Kind::Socket(socket) => (socket::ready(socket), false),
-            Kind::EventFd(eventfd) => (eventfd.ready(), false),
-            _ => ((true, true), false),
+        let ((read, write), extra) = match &self.node.borrow().kind {
+            Kind::Pipe(stream) => {
+                let broken = stream.broken() && self.writable();
+                (stream.ready(), if broken { POLLERR } else { 0 })
+            }
+            Kind::Socket(socket) => socket::ready(socket),
+            Kind::EventFd(eventfd) => (eventfd.ready(), 0),
+            _ => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
         let writable = if write && self.writable() { POLLOUT } else { 0 };
-        let error = if broken && self.writable() { POLLERR } else { 0 };
-        readable | writable | error
+        readable | writable | extra
     }
 
     /// The host channel a poll of the file asks about (`outbound::ask`),
