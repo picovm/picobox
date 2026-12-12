@@ -555,8 +555,8 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     // From a regular file on to the count a page a step (cp copies a file
     // in one call), but no more than Linux's most a call, which a sparse
     // file's huge count would pass without end; from anything else, a page.
-    let inode = input.borrow().inode().cloned();
-    let regular = inode.is_some_and(|inode| matches!(inode.borrow().body, Body::File(_)));
+    let regular =
+        input.borrow().inode().is_some_and(|inode| matches!(inode.borrow().body, Body::File(_)));
     let most = if regular { MAX_RW_COUNT } else { PAGE };
     let limit = count.min(room as u64).min(most);
     let mut buf = [0u8; PAGE as usize];

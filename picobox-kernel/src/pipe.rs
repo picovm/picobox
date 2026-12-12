@@ -88,11 +88,11 @@ impl Drop for Pipe {
     fn drop(&mut self) {
         let (Shape::Stream(messages) | Shape::Packets(messages)) = &mut self.shape else { return };
         let files = messages.drain(..).flat_map(|m| m.files);
-        if let Some(passed) = PASSED.get() {
-            passed.extend(files);
+        let outermost = PASSED.get().is_none();
+        PASSED.get().get_or_insert_default().extend(files);
+        if !outermost {
             return;
         }
-        *PASSED.get() = Some(files.collect());
         while let Some(file) = PASSED.get().as_mut().unwrap().pop() {
             drop(file);
         }
