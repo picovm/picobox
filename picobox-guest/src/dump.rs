@@ -1,4 +1,4 @@
-//! Init's tool mode: `/kernook-init dump [--changed] <path>`, run
+//! Init's tool mode: `/pbox-guest dump [--changed] <path>`, run
 //! as a command, writes a POSIX tar of what is under the path to stdout:
 //! everything, or with `--changed` only what lacks statx's NODUMP (what
 //! the run made or changed), and then each changed directory's names on
@@ -80,7 +80,7 @@ pub fn tool(args: &[*const u8]) -> ! {
 }
 
 fn usage() -> ! {
-    write_all(2, b"usage: /kernook-init dump [--changed] <path>\n");
+    write_all(2, b"usage: /pbox-guest dump [--changed] <path>\n");
     exit(2)
 }
 

@@ -150,7 +150,7 @@ start, `serve.rs` the background's loop, `spawn.rs` a command's
 process and the default variables, `sys.rs` its syscalls, `dump.rs`
 its tool mode, below in "An image of an environment"): a small static
 program of ours (`picobox::INIT`, built for the bare-metal target as
-the kernel is), a file of our layer over every image, `/kernook-init`
+the kernel is), a file of our layer over every image, `/pbox-guest`
 (`images.md`; an image's own is hidden), which the kernel boots as pid
 1 with no arguments (as `ps` and /proc/1/cmdline show it; an orphan's
 new parent, which it reaps). Every boot pays for init, about 30k guest
@@ -173,7 +173,7 @@ Init adds, after the environment's variables, Docker's defaults for
 any it lacks (one there, even empty, is set): `PATH` (`DEFAULT_PATH`),
 `HOME` (the home of uid 0's line in /etc/passwd, read to its first
 4 KiB, or `/` if none, as runc's) and `HOSTNAME` (uname's nodename,
-`kernook`, as /etc/hosts gives it; Docker's is the container's
+`picobox`, as /etc/hosts gives it; Docker's is the container's
 hostname), so every later command has them too. Init makes the
 directory if missing; then, in the foreground, it execs the program in
 its own place, pid 1 as under docker, the rest of CONTROL its stdin (no
@@ -685,7 +685,7 @@ a large journal); what comes out is output, not kept.
 
 ## An image of an environment, and copies out (`Env::image`, `pbox image`; `Env::cp`, `pbox cp`: `picobox/src/env/dump.rs`)
 
-Both run our init's tool mode, `/kernook-init dump [--changed] <path>`,
+Both run our init's tool mode, `/pbox-guest dump [--changed] <path>`,
 as an ordinary command (an EXEC), which writes a tar of the path on its
 stdout (its format: "The dump's
 format"; `picobox-guest/src/dump.rs`: init sees its arguments, where as

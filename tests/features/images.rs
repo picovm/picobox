@@ -274,7 +274,7 @@ fn boot_files() {
     let expected = "/dev:\nfd\nnull\nptmx\npts\nrandom\nshm\nstderr\nstdin\nstdout\ntty\nurandom\nzero\n\n\
         /proc:\n1\n2\ncpuinfo\nfilesystems\nmeminfo\nmounts\nnet\nself\nstat\nversion\n\n\
         /proc/self:\ncmdline\ncomm\nexe\nfd\nmaps\nmountinfo\nmounts\nstat\nstatus\ntask\n\
-        character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nmodel name\t: Kernook virtual CPU\nflags\t\t: pni\n\n\
+        character special file\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nmodel name\t: Picobox virtual CPU\nflags\t\t: pni\n\n\
         4 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
         1 lrwxrwxrwx 13 /dev/fd\n4 dr-xr-xr-x 4096 /proc\n2 dr-xr-xr-x 4096 /proc/self\n\
         1 -r--r--r-- 27 /proc/version\n/dev/null\n0\n/proc/net/dev:1\n/proc/net/route:2\n\
@@ -420,10 +420,10 @@ fn init_adds_docker_s_defaults() {
     let path = format!("PATH={}\n", picobox::oci::DEFAULT_PATH);
     let second =
         b"nobody:x:65534:65534::/nonexistent:/bin/false\nadmin:x:0:0::/home/admin:/bin/sh\n";
-    let all = format!("A=1\n{path}HOME=/home/admin\nHOSTNAME=kernook\n");
+    let all = format!("A=1\n{path}HOME=/home/admin\nHOSTNAME=picobox\n");
     assert_eq!(env_with("home-second", second, &["A=1"]), all);
     let no_root = b"nobody:x:65534:65534::/nonexistent:/bin/false\n";
-    let all = format!("{path}HOME=/\nHOSTNAME=kernook\n");
+    let all = format!("{path}HOME=/\nHOSTNAME=picobox\n");
     assert_eq!(env_with("home-none", no_root, &[]), all);
     let set = ["HOSTNAME=h", "HOME=", "PATH=/bin"];
     assert_eq!(env_with("home-set", second, &set), "HOSTNAME=h\nHOME=\nPATH=/bin\n");

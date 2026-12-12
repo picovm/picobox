@@ -302,7 +302,7 @@ own address (loopback, any address, eth0's) is `EPERM` in the guest
 (`Dialed::send`), never sent: the host's sockets would take it to the
 host's loopback. Our layer on top
 of every image (`import::ours`) puts an `/etc/hosts` naming localhost,
-and the hostname (`kernook`) at the guest's address, in place of the
+and the hostname (`picobox`) at the guest's address, in place of the
 image's, as Docker does in every container, so both resolve (sudo warns
 "unable to resolve host" when its own name doesn't).
 

@@ -1,4 +1,4 @@
-//! What init's tool mode, `/kernook-init dump [--changed] <path>` (a tar
+//! What init's tool mode, `/pbox-guest dump [--changed] <path>` (a tar
 //! of the path on stdout), gives the host: an image of an
 //! environment's changes (`Env::image`, `pbox image`), and a copy of its
 //! files (`Env::cp`, `pbox cp`).
@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Init's tool, as a command: `dump`'s argv with `args`.
 fn dump(args: &[&str]) -> Vec<String> {
-    ["/kernook-init", "dump"].iter().chain(args).map(|s| s.to_string()).collect()
+    ["/pbox-guest", "dump"].iter().chain(args).map(|s| s.to_string()).collect()
 }
 
 impl Env {

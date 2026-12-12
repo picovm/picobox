@@ -40,7 +40,7 @@ const KERNEL_STRTAB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/picobox-k
 /// KERNEL's digest (build.rs): what a samples file is checked by.
 pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-guest), built for its own target, as the kernel is: a
-/// file of our layer (`import::ours`, /kernook-init), which the kernel
+/// file of our layer (`import::ours`, /pbox-guest), which the kernel
 /// boots as pid 1.
 pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_GUEST"));
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,

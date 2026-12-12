@@ -1138,7 +1138,7 @@ fn modes(terminal: &std::fs::File) -> [libc::tcflag_t; 3] {
     [t.c_iflag, t.c_oflag, t.c_lflag]
 }
 
-/// pid 1 is our init (`/kernook-init`, as `ps` and /proc/1/cmdline show
+/// pid 1 is our init (`/pbox-guest`, as `ps` and /proc/1/cmdline show
 /// it), and an orphan's parent; the image's command runs in the background,
 /// its output dropped, the environment living on after it ends, or after
 /// one that isn't there, unsaid.
@@ -1156,12 +1156,12 @@ fn pid_1_is_our_init() {
         "-c",
         entrypoint,
     ]);
-    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /kernook-init'; \
+    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 /pbox-guest'; \
         (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
     let shown = pbox_command().args(["exec", &name, "sh", "-c", script]).output().unwrap();
     pbox(&["stop", &name]);
     let out = String::from_utf8_lossy(&shown.stdout);
-    assert_eq!(out, "/kernook-init\0\n1\nPPid:\t1\nstarted\n");
+    assert_eq!(out, "/pbox-guest\0\n1\nPPid:\t1\nstarted\n");
     assert_eq!((shown.stderr.as_slice(), shown.status.code()), (&b""[..], Some(0)));
     let none = Stopping::start(&["run", "-d", &pinned("busybox"), "nosuch"]);
     let next = pbox_command().args(["exec", &none, "echo", "next"]).output().unwrap();

@@ -217,7 +217,7 @@ mounts hide them: boot names nothing. A device is an inode of type
 `from_lower` makes a device inode (`Body::Dev`) whose reads that number chooses
 (`pseudo::dev_read`). Boot only reads /proc's and /proc/self's inode
 numbers from the metadata (`pseudo::init_proc`). Our init is there too,
-`/kernook-init` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
+`/pbox-guest` (`running.md`): `ls -l` shows it 32,768 bytes, its ELF
 then zeros to `INIT_ROOM`, so that no image's metadata changes with init's
 bytes (`images.md`); the loader reads only the ELF's segments. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
@@ -539,7 +539,7 @@ before it lists); `maps`, `fd`, and `task` are only the running
 process's (in /proc/self or its own /proc/<pid>). A process's arguments are kept with
 its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
-without it), named `Kernook virtual CPU` (xfce4-about's System tab shows it); `/proc/version` is uname's (LibreOffice's launcher takes
+without it), named `Picobox virtual CPU` (xfce4-about's System tab shows it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); `/proc/stat` is Linux's lines with
 fixed values: CPU 0's and the total's times all 0, intr and ctxt 0, btime
 1767225600 (2026-01-01, the earliest boot time: `time.md`), processes 1,

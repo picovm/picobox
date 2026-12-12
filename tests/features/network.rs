@@ -461,7 +461,7 @@ s.sendto(bytes([8, 0, 0, 0, 0, 0, 0, 3]), ('{host}', 0))
 print(s.recvfrom(100)[0][7])"
     );
     let got = vm(image(&reference("python")), &["python3", "-c", &script]);
-    let want = format!("0 b'\\x00\\x01kernook' {host}\n2\n3\n");
+    let want = format!("0 b'\\x00\\x01picobox' {host}\n2\n3\n");
     assert_eq!(got, Outcome { output: want, exit: Exit::Code(0) });
 }
 

@@ -113,7 +113,7 @@ fn exec_as_docker_does() {
     };
     let path = format!("PATH={DEFAULT_PATH}");
     // HOME and HOSTNAME init's defaults (busybox's root home, uname's name).
-    let all = ["HOME=/root", "HOSTNAME=kernook", path.as_str()];
+    let all = ["HOME=/root", "HOSTNAME=picobox", path.as_str()];
     assert_eq!(vars(""), all);
     assert_eq!(vars("/tmp"), all);
     assert_eq!(streams(env, "", &["cat"], b"abc"), ("abc".into(), String::new(), 0));
@@ -258,9 +258,9 @@ fn exec_variables_add_to_the_images() {
         got
     };
     let path = format!("PATH={DEFAULT_PATH}");
-    let all = ["A=1", "HOME=/root", "HOSTNAME=kernook", path.as_str()];
+    let all = ["A=1", "HOME=/root", "HOSTNAME=picobox", path.as_str()];
     assert_eq!(variables(&["A=1"]), all);
-    assert_eq!(variables(&["PATH=/x"]), ["HOME=/root", "HOSTNAME=kernook", "PATH=/x"]);
+    assert_eq!(variables(&["PATH=/x"]), ["HOME=/root", "HOSTNAME=picobox", "PATH=/x"]);
     served.stop();
 }
 
@@ -671,7 +671,7 @@ fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
     out
 }
 
-/// `/kernook-init dump <path>`, run as a command, writes a tar of
+/// `/pbox-guest dump <path>`, run as a command, writes a tar of
 /// the tree whole, which GNU tar and Python's tarfile read alike: modes,
 /// owners and times, a hard link, symlinks, a fifo, an empty directory,
 /// a file past the dump's 64 KiB buffer, a name and a link past ustar's
@@ -800,9 +800,9 @@ const TARFILE: &str = "import sys, tarfile
 for m in sorted(tarfile.open(sys.argv[1]), key=lambda m: m.name):
     print(m.name, m.type.decode(), oct(m.mode), m.uid, m.gid, m.size, m.linkname)";
 
-/// `/kernook-init dump` of `args`: its output, its errors, and its code.
+/// `/pbox-guest dump` of `args`: its output, its errors, and its code.
 fn dumped(env: &Env, args: &[&str]) -> (Vec<u8>, Vec<u8>, i32) {
-    let mut argv = vec!["/kernook-init".to_owned(), "dump".to_owned()];
+    let mut argv = vec!["/pbox-guest".to_owned(), "dump".to_owned()];
     argv.extend(args.iter().map(|a| a.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (code, _) =
