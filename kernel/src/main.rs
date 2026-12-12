@@ -13,7 +13,7 @@ use core::panic::PanicInfo;
 use core::{ptr, slice};
 
 /// Devices our VMM provides: MMIO addresses with no RAM behind them.
-const CONSOLE: *mut u8 = 0x1000_0000 as *mut u8; // write a byte to print it
+const CONSOLE: *mut u8 = 0x1000_0000 as *mut u8; // write 1-8 bytes to print them
 const EXIT: *mut u32 = 0x1000_0008 as *mut u32; // write a code to end the VM
 
 global_asm!(
@@ -23,27 +23,23 @@ global_asm!(
 _start:
     adr     x2, _start          // kernel stack grows down from our image
     mov     sp, x2
-    adr     x2, vectors
-    msr     vbar_el1, x2
-    mov     x2, #(3 << 20)      // CPACR_EL1.FPEN: let the program use FP/SIMD
-    msr     cpacr_el1, x2
-    msr     cntkctl_el1, xzr    // no timer/counter access from EL0
     b       kmain               // x0, x1 pass through as arguments
 
     // Exception vectors: 16 entries of 0x80 bytes, 2 KiB aligned. All of
     // them go to `trap`; handle_trap reads ESR_EL1 to see what happened.
     .balign 0x800
+    .global vectors
 vectors:
     .rept   16
     b       trap
     .balign 0x80
     .endr
 
-    // Save x0-x30 as a TrapFrame, let Rust handle it, restore, and return
-    // to the program (ELR_EL1 already points past the svc).
+    // Save the registers a Rust function may clobber (x0-x18, x30) as a
+    // TrapFrame, handle it in Rust, restore, and return to the program
+    // (ELR_EL1 already points past the svc). Rust preserves x19-x29 itself.
 trap:
-    sub     sp, sp, #256
-    stp     x0, x1, [sp, #0]
+    stp     x0, x1, [sp, #-160]!
     stp     x2, x3, [sp, #16]
     stp     x4, x5, [sp, #32]
     stp     x6, x7, [sp, #48]
@@ -52,18 +48,11 @@ trap:
     stp     x12, x13, [sp, #96]
     stp     x14, x15, [sp, #112]
     stp     x16, x17, [sp, #128]
-    stp     x18, x19, [sp, #144]
-    stp     x20, x21, [sp, #160]
-    stp     x22, x23, [sp, #176]
-    stp     x24, x25, [sp, #192]
-    stp     x26, x27, [sp, #208]
-    stp     x28, x29, [sp, #224]
-    str     x30, [sp, #240]
+    stp     x18, x30, [sp, #144]
 
     mov     x0, sp
     bl      handle_trap
 
-    ldp     x0, x1, [sp, #0]
     ldp     x2, x3, [sp, #16]
     ldp     x4, x5, [sp, #32]
     ldp     x6, x7, [sp, #48]
@@ -72,20 +61,25 @@ trap:
     ldp     x12, x13, [sp, #96]
     ldp     x14, x15, [sp, #112]
     ldp     x16, x17, [sp, #128]
-    ldp     x18, x19, [sp, #144]
-    ldp     x20, x21, [sp, #160]
-    ldp     x22, x23, [sp, #176]
-    ldp     x24, x25, [sp, #192]
-    ldp     x26, x27, [sp, #208]
-    ldp     x28, x29, [sp, #224]
-    ldr     x30, [sp, #240]
-    add     sp, sp, #256
+    ldp     x18, x30, [sp, #144]
+    ldp     x0, x1, [sp], #160
     eret
 "#
 );
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain(elf: *const u8, elf_len: usize) -> ! {
+    unsafe {
+        asm!(
+            "adr {t}, vectors",
+            "msr vbar_el1, {t}",     // exceptions (incl. svc) go to `vectors`
+            "msr cpacr_el1, {fpen}", // let the program use FP/SIMD
+            "msr cntkctl_el1, xzr",  // no timer/counter access from EL0
+            t = out(reg) _,
+            fpen = in(reg) 3u64 << 20,
+        );
+    }
+
     let elf = unsafe { slice::from_raw_parts(elf, elf_len) };
     let entry = load_elf(elf);
 
@@ -131,7 +125,8 @@ fn load_elf(elf: &[u8]) -> u64 {
         let addr = u64_at(ph + 16) as *mut u8;
         let filesz = u64_at(ph + 32) as usize;
         let memsz = u64_at(ph + 40) as usize;
-        let data = &elf[offset..offset + filesz];
+        // A .bss-only segment has filesz 0, and its offset may be past EOF.
+        let data = if filesz == 0 { &elf[..0] } else { &elf[offset..offset + filesz] };
         unsafe {
             ptr::copy_nonoverlapping(data.as_ptr(), addr, filesz);
             ptr::write_bytes(addr.add(filesz), 0, memsz - filesz);
@@ -140,10 +135,11 @@ fn load_elf(elf: &[u8]) -> u64 {
     u64_at(24) // e_entry
 }
 
-/// The program's registers x0-x30, saved by `trap`.
+/// The program's registers x0-x18 and x30, saved by `trap`.
 #[repr(C)]
 struct TrapFrame {
-    x: [u64; 31],
+    x: [u64; 19],
+    _x30: u64,
 }
 
 #[unsafe(no_mangle)]
@@ -165,10 +161,7 @@ extern "C" fn handle_trap(frame: &mut TrapFrame) {
 
 /// write(fd, buf, len): every fd goes to the console.
 fn sys_write(buf: *const u8, len: usize) -> u64 {
-    let bytes = unsafe { slice::from_raw_parts(buf, len) };
-    for &b in bytes {
-        putc(b);
-    }
+    console_write(unsafe { slice::from_raw_parts(buf, len) });
     len as u64
 }
 
@@ -177,15 +170,24 @@ fn sys_exit(code: u32) -> ! {
     loop {}
 }
 
-fn putc(b: u8) {
-    unsafe { CONSOLE.write_volatile(b) };
+/// Every MMIO write is a VM exit, so send 8 bytes per write; the VMM
+/// prints however many bytes each write carries.
+fn console_write(bytes: &[u8]) {
+    let mut words = bytes.chunks_exact(8);
+    for word in &mut words {
+        let word = u64::from_le_bytes(word.try_into().unwrap());
+        unsafe { CONSOLE.cast::<u64>().write_volatile(word) };
+    }
+    for &b in words.remainder() {
+        unsafe { CONSOLE.write_volatile(b) };
+    }
 }
 
 struct Console;
 
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.bytes().for_each(putc);
+        console_write(s.as_bytes());
         Ok(())
     }
 }

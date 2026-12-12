@@ -1,0 +1,12 @@
+[workspace]
+members = ["vmm", "kernel"]
+# Plain `cargo build` builds only the VMM; the kernel needs --target (see Makefile).
+default-members = ["vmm"]
+resolver = "3"
+
+# The kernel can't unwind; this also lets editors check it for the host target.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
