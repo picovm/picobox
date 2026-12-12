@@ -363,13 +363,6 @@ pub fn exit(code: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// exit_group: every thread ends, and so the process.
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn exit_group(code: u64) -> Result<u64> {
-    end_process(exited_with(code));
-    Ok(0)
-}
-
 /// A struct rusage, as wait4, waitid, and getrusage write one: no times or
 /// counts kept.
 const NO_USAGE: [u8; size_of::<rusage>()] = [0; size_of::<rusage>()];
@@ -429,7 +422,7 @@ pub fn begin_new_exec() {
 }
 
 /// The wait status of a process that exited with `code`.
-fn exited_with(code: u64) -> u32 {
+pub(crate) fn exited_with(code: u64) -> u32 {
     (code as u32 & 0xff) << EXIT_SHIFT
 }
 

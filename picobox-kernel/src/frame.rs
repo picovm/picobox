@@ -271,18 +271,17 @@ pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
     Some(frame)
 }
 
-/// For when no frame is freed at `end`: an untouched frame from `end`,
+/// For when no frame is freed at `pool`'s end: an untouched frame from it,
 /// still zero as the host gave it, or else (once the ends have met) one
 /// freed at the other end. This is kept apart from `try_alloc` so that the
 /// common case stays small where it is inlined.
 #[inline(never)]
-fn fresh(end: Pool, zero: bool) -> Option<u64> {
+fn fresh(pool: Pool, zero: bool) -> Option<u64> {
     let frames = RAM.get();
-    let index = match end {
-        Pool::Program => frames.untouched.next_back(),
-        Pool::Lasting => frames.untouched.next(),
+    let (index, other_end) = match pool {
+        Pool::Program => (frames.untouched.next_back(), Pool::Lasting),
+        Pool::Lasting => (frames.untouched.next(), Pool::Program),
     };
-    let other_end = if end == Pool::Program { Pool::Lasting } else { Pool::Program };
     let Some(index) = index else { return frames.pop(other_end, zero) };
     Some(RAM_START + index as u64 * PAGE)
 }

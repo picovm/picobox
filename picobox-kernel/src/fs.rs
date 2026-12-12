@@ -510,9 +510,9 @@ fn from_image(ino: u32, name: Name) -> VnodeRef {
     if is_dir(&vnode) {
         let (dirs, last) = &mut FS.get().recent;
         *last = (*last + 1) % dirs.len();
-        // The directory it replaces drops after, as its drop takes `FS`.
-        let replaced = dirs[*last].replace(vnode.clone());
-        drop(replaced);
+        // The directory it replaces drops once `dirs` is done with, as its
+        // drop takes `FS`.
+        drop(dirs[*last].replace(vnode.clone()));
     }
     vnode
 }
@@ -783,10 +783,11 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Option<u32>, vnode: VnodeRef) {
     // Its own image name (renamed away and back) is there again; its vnode
     // is still in `Fs.image_vnodes`, because a vnode with no names left
     // isn't linked.
-    let dirent = match (spot, &dir.borrow().body) {
-        (Some(at), Body::Dir(d)) if d.image[at as usize].ino() as u64 == ino => Some(at),
-        _ => None,
+    let image_ino = |at: u32| match &dir.borrow().body {
+        Body::Dir(d) => d.image[at as usize].ino() as u64,
+        _ => unreachable!("a directory"),
     };
+    let dirent = spot.filter(|&at| image_ino(at) == ino);
     vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent };
     // A change, so an image directory's kept (`pin_mut`).
     let mut n = pin_mut(dir);

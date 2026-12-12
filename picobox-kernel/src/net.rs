@@ -573,9 +573,9 @@ pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
         0 => POLLIN | POLLOUT,
         wanted => wanted,
     };
-    for Await { channel: id, events } in channels.clone() {
+    for Await { channel, events } in channels.clone() {
         let edge = if events & EPOLLET != 0 { EDGE } else { 0 };
-        readiness(id).asked |= wanted(events) | edge;
+        readiness(channel).asked |= wanted(events) | edge;
     }
     // None asked (a poll of files alone): none to await, nor walk again.
     if let Waited::NothingAwaited = poll_channels(0, false) {
@@ -586,9 +586,9 @@ pub fn poll_ready(channels: impl Iterator<Item = Await> + Clone) {
     // asked (an fd asking for an error or hangup alone, its socket ready
     // both ways) awaits its next edge rather than nothing, which no POLL
     // waits for.
-    for Await { channel: id, events } in channels {
-        let unready = wanted(events) & !readiness(id).ready;
-        wait::await_channel(id, if unready == 0 { EDGE } else { unready });
+    for Await { channel, events } in channels {
+        let unready = wanted(events) & !readiness(channel).ready;
+        wait::await_channel(channel, if unready == 0 { EDGE } else { unready });
     }
 }
 

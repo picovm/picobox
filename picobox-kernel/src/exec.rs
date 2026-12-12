@@ -95,8 +95,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: &[Vec<u8>]) -> Result<Opt
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries; with none, its base is 0.
     let ld_entry = ld.map(|ld| load_elf(&ld, ld_base).0);
-    let phnum = elf.header.e_phnum as u64;
-    let sp = build_stack(&argv, envp, &execfn, entry, phdr, phnum, ld_base);
+    let sp = build_stack(&argv, envp, &execfn, &elf, entry, phdr, ld_base);
     Ok(Some(Regs::new(ld_entry.unwrap_or(entry), sp)))
 }
 
@@ -291,14 +290,14 @@ fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
 /// and the 16 AT_RANDOM bytes above them. Build that below the stack's top,
-/// for the program's entry point, program headers, and their number.
+/// for `elf`, loaded with its entry at `entry` and program headers at `phdr`.
 fn build_stack(
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
     execfn: &[u8],
+    elf: &Elf,
     entry: u64,
     phdr: u64,
-    phnum: u64,
     interp_base: u64,
 ) -> u64 {
     let top = mm::STACK_TOP;
@@ -319,7 +318,7 @@ fn build_stack(
     let auxv = [
         (AT_PHDR, phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
-        (AT_PHNUM, phnum),
+        (AT_PHNUM, elf.header.e_phnum as u64),
         (AT_PAGESZ, frame::PAGE),
         (AT_BASE, interp_base),
         (AT_ENTRY, entry),

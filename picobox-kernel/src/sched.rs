@@ -187,12 +187,6 @@ pub(crate) fn yield_now() {
     SCHED.yielded.set(true);
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "a syscall's handler, the dispatch's shape")]
-pub fn sched_yield() -> Result<u64> {
-    yield_now();
-    Ok(0)
-}
-
 /// Yield if another thread may run; a lone yielder would wait in
 /// `idle_until_event`.
 pub fn yield_if_others() {

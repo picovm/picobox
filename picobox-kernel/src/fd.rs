@@ -96,9 +96,10 @@ pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
 
 /// dup2 onto the same fd changes nothing (its close-on-exec stays).
 pub fn dup2(fd: u64, new: u64) -> Result<u64> {
-    if number(fd) == number(new) {
+    let to = number(new);
+    if number(fd) == to {
         hold(fd)?;
-        return Ok(number(new) as u64);
+        return Ok(to as u64);
     }
     dup3(fd, new, 0)
 }

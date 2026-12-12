@@ -400,10 +400,9 @@ impl PipeEnds {
             wait::wait_on(p.borrow().read_side());
             !p.borrow().buf.is_empty()
         });
-        let write = self.room().map_or(true, |room| room >= PIPE_BUF); // EPIPE: a write fails
-        let read = if read { POLLIN } else { 0 };
-        let write = if write { POLLOUT } else { 0 };
-        read | write
+        // With no reader left (EPIPE), a write goes ahead, to fail.
+        let write = if self.room().map_or(true, |room| room >= PIPE_BUF) { POLLOUT } else { 0 };
+        (if read { POLLIN } else { 0 }) | write
     }
 
     /// Whether what this reads has no writer left, or it reads nothing
