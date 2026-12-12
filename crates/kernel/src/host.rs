@@ -9,7 +9,9 @@ use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
-use worldline_abi::{ANSWER_HEAD, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, WRITE};
+use worldline_abi::{
+    ANSWER_HEAD, Answer, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, Request, WRITE,
+};
 
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
@@ -30,20 +32,20 @@ fn end(how: u32) -> ! {
 /// the answer's data, in IO_BUF until the next request.
 pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
     let buf = unsafe { slice::from_raw_parts_mut(phys(worldline_abi::IO_BUF), IO_BUF_SIZE) };
-    worldline_abi::set_request_head(buf, op, handle);
+    worldline_abi::write_head(buf, Request { op, handle });
     let mut len = REQUEST_HEAD;
     for d in data {
         buf[len..len + d.len()].copy_from_slice(d);
         len += d.len();
     }
     unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
-    let (result, host_time, answer) = worldline_abi::answer_head(buf).unwrap();
-    time::catch_up_wall(host_time);
-    let result = match result {
-        ..0 => Err(-result as u32),
+    let answer: Answer = worldline_abi::read_head(buf);
+    time::catch_up_wall(answer.time);
+    let result = match answer.result {
+        ..0 => Err(-answer.result as u32),
         n => Ok(n as usize),
     };
-    (result, answer)
+    (result, &buf[ANSWER_HEAD..])
 }
 
 /// Bytes to the host with nothing to answer (WRITE to STDOUT, STDERR, or

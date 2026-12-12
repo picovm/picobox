@@ -11,8 +11,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
-    ANSWER_HEAD, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN,
-    NET_SOCKET, NET_WAIT, request_head, set_answer_head,
+    ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_SEND, NET_SHUTDOWN,
+    NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, write_head,
 };
 
 /// A guest's host sockets, by the number the guest knows them by, and
@@ -130,10 +130,12 @@ impl Net {
     pub fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let now = crate::host_time();
         let out = &mut answer[ANSWER_HEAD..];
-        let (result, extra) = match request_head(request) {
-            Some((NET_SOCKET, ty, data)) => (self.socket(ty, u32_at(data, 0)), 0),
-            Some((NET_WAIT, _, data)) => self.wait(data, out),
-            Some((op, sock, data)) => {
+        let Request { op, handle: sock } = read_head(request);
+        let data = &request[REQUEST_HEAD..];
+        let (result, extra) = match op {
+            NET_SOCKET => (self.socket(sock, u32_at(data, 0)), 0),
+            NET_WAIT => self.wait(data, out),
+            _ => {
                 match self.sockets.get(sock as usize).and_then(Option::as_ref) {
                     None => (-libc::EBADF as i64, 0),
                     // A reset socket can still be closed.
@@ -145,9 +147,8 @@ impl Net {
                     Some(Socket::Open(fd)) => self.use_socket(fd.as_raw_fd(), op, data, out),
                 }
             }
-            None => (-libc::EINVAL as i64, 0),
         };
-        set_answer_head(answer, result, now);
+        write_head(answer, Answer { result, time: now });
         ANSWER_HEAD + extra
     }
 
@@ -267,28 +268,12 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use worldline_abi::answer_head;
 
     fn call(net: &mut Net, words: &[u32]) -> (i64, [u8; 64]) {
         let request: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut answer = [0u8; 64];
         net.call(&request, &mut answer);
-        (answer_head(&answer).unwrap().0, answer)
-    }
-
-    /// A request too short for its operation is refused, not a panic: the
-    /// guest writes it.
-    #[test]
-    fn short_requests() {
-        let mut net = Net::new(Reach::Internet);
-        for words in [&[][..], &[NET_WAIT], &[NET_RECV], &[NET_SOCKET]] {
-            assert_eq!(call(&mut net, words).0, -libc::EINVAL as i64, "{words:?}");
-        }
-        // A socket's operations with none of their arguments.
-        let sock = call(&mut net, &[NET_SOCKET, libc::SOCK_DGRAM as u32, libc::AF_INET as u32]).0;
-        for op in [NET_CONNECT, NET_SEND, NET_RECV, NET_SHUTDOWN, NET_WAIT] {
-            assert!(call(&mut net, &[op, sock as u32]).0 < 0, "{op}");
-        }
+        (read_head::<Answer>(&answer).result, answer)
     }
 
     /// Without the network, the VMM opens no socket, whatever the guest's

@@ -122,37 +122,35 @@ pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const LOG: u32 = 3;
 pub const EXIT_PANIC: u32 = 256;
-/// A request's op and handle, before the op's data.
-pub const REQUEST_HEAD: usize = 8;
-/// An answer's result and the host's time, before the op's data.
-pub const ANSWER_HEAD: usize = 16;
-
-/// A request's op, handle, and data; None if it is shorter than its head.
-pub fn request_head(request: &[u8]) -> Option<(u32, u32, &[u8])> {
-    let (op, rest) = request.split_first_chunk()?;
-    let (handle, data) = rest.split_first_chunk()?;
-    Some((u32::from_le_bytes(*op), u32::from_le_bytes(*handle), data))
+/// A request's head: what it asks (op) and of what (handle); the op's
+/// data follows.
+#[repr(C)]
+pub struct Request {
+    pub op: u32,
+    pub handle: u32,
 }
 
-/// Start a request in `buf`: its data follows, at REQUEST_HEAD.
-pub fn set_request_head(buf: &mut [u8], op: u32, handle: u32) {
-    buf[..4].copy_from_slice(&op.to_le_bytes());
-    buf[4..REQUEST_HEAD].copy_from_slice(&handle.to_le_bytes());
+/// An answer's head: the result (or -errno) and the host's time; the op's
+/// data follows.
+#[repr(C)]
+pub struct Answer {
+    pub result: i64,
+    pub time: u64,
 }
 
-/// An answer's result, the host's time, and data; None if it is shorter
-/// than its head.
-pub fn answer_head(answer: &[u8]) -> Option<(i64, u64, &[u8])> {
-    let (result, rest) = answer.split_first_chunk()?;
-    let (time, data) = rest.split_first_chunk()?;
-    Some((i64::from_le_bytes(*result), u64::from_le_bytes(*time), data))
+pub const REQUEST_HEAD: usize = size_of::<Request>();
+pub const ANSWER_HEAD: usize = size_of::<Answer>();
+
+/// The head at the start of `buf`.
+pub fn read_head<T>(buf: &[u8]) -> T {
+    unsafe { buf[..size_of::<T>()].as_ptr().cast::<T>().read_unaligned() }
 }
 
-/// Start an answer in `buf`: its data follows, at ANSWER_HEAD.
-pub fn set_answer_head(buf: &mut [u8], result: i64, time: u64) {
-    buf[..8].copy_from_slice(&result.to_le_bytes());
-    buf[8..ANSWER_HEAD].copy_from_slice(&time.to_le_bytes());
+/// Put `head` at the start of `buf`; its data follows.
+pub fn write_head<T>(buf: &mut [u8], head: T) {
+    unsafe { buf[..size_of::<T>()].as_mut_ptr().cast::<T>().write_unaligned(head) }
 }
+
 /// Room for a sockaddr_in6, the largest internet address.
 pub const NET_ADDR_SIZE: usize = 28;
 

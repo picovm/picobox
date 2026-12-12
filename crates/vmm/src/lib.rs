@@ -13,9 +13,9 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    ANSWER_HEAD, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG,
-    NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, STDERR, STDOUT, WRITE, request_head,
-    set_answer_head,
+    ANSWER_HEAD, Answer, BOOT, Boot, CALL, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE,
+    KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE, REQUEST_HEAD, Request,
+    STDERR, STDOUT, WRITE, read_head, write_head,
 };
 
 mod arch;
@@ -255,9 +255,8 @@ impl<'a> Vm<'a> {
                 VcpuExit::MmioWrite(CALL, data) => {
                     let len = (u64::from_le_bytes(data.try_into()?) as usize).min(IO_BUF_SIZE);
                     let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
-                    let Some((op, handle, data)) = request_head(&buf[..len]) else {
-                        return Err("a request shorter than its head".into());
-                    };
+                    let Request { op, handle } = read_head(buf);
+                    let data = &buf[REQUEST_HEAD..len];
                     match (op, handle) {
                         (WRITE, STDOUT) => host.stdout(data)?,
                         (WRITE, STDERR) => host.stderr(data)?,
@@ -285,7 +284,10 @@ impl<'a> Vm<'a> {
                     }
                     // Nothing to answer: a result of 0, and no time, or the
                     // kernel would take the request's bytes for the host's.
-                    set_answer_head(&mut self.ram.as_mut_slice()[IO_BUF as usize..], 0, 0);
+                    write_head(
+                        &mut self.ram.as_mut_slice()[IO_BUF as usize..],
+                        Answer { result: 0, time: 0 },
+                    );
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
@@ -297,7 +299,7 @@ impl<'a> Vm<'a> {
     fn read(&mut self, host: &mut dyn Host, len: usize) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.ram.as_mut_slice()[IO_BUF as usize..][..IO_BUF_SIZE];
         match host.read(&mut buf[ANSWER_HEAD..][..len.min(IO_BUF_SIZE - ANSWER_HEAD)]) {
-            Ok(n) => set_answer_head(buf, n as i64, host.now()?),
+            Ok(n) => write_head(buf, Answer { result: n as i64, time: host.now()? }),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 self.paused = Some(len);
                 return Ok(false);
