@@ -33,16 +33,17 @@ const FIXTURE: &[(&str, Fixture)] = &[
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    let mut tree = Builder::default();
-    tree.insert("prog", Node::file(&fs::read(program).unwrap(), 0o755));
+    let mut tree = Builder::new().unwrap();
+    let prog = tree.file(fs::File::open(program).unwrap()).unwrap();
+    tree.insert("prog", Node::new(prog, 0o755));
     for (path, f) in FIXTURE {
         let node = match f {
-            Fixture::File(data, mode) => Node::file(data, *mode),
+            Fixture::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
             Fixture::Symlink(target) => Node::symlink(target),
         };
         tree.insert(path, node);
     }
-    vm(&tree.build(), &["/prog"])
+    vm(&tree.build().unwrap(), &["/prog"])
 }
 
 fn run_natively(program: &str) -> Outcome {

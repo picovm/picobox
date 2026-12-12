@@ -25,7 +25,7 @@ extern crate std;
 #[cfg(feature = "std")]
 mod builder;
 #[cfg(feature = "std")]
-pub use builder::{Builder, Kind, Node};
+pub use builder::{Blob, Builder, Kind, Node};
 
 pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x01";
 const HEADER: usize = 16;

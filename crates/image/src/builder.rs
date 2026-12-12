@@ -1,14 +1,25 @@
-//! Build an image from a file tree in memory.
+//! Build an image from a file tree. File contents go to a temporary spool
+//! file as they arrive, so only metadata stays in memory.
 
 use crate::{ENTRY, HEADER, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::string::String;
-use std::vec;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec::Vec;
+use std::{env, format, process, vec};
+
+/// File contents: a range of the builder's spool. Hard links share one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Blob {
+    off: u64,
+    len: u64,
+}
 
 #[derive(Clone)]
 pub enum Kind {
-    File(Vec<u8>),
+    File(Blob),
     Dir,
     Symlink(Vec<u8>),
 }
@@ -24,8 +35,14 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn file(data: &[u8], mode: u32) -> Self {
-        Self::new(Kind::File(data.into()), mode)
+    pub fn new(kind: Kind, mode: u32) -> Self {
+        Node {
+            kind,
+            mode,
+            uid: 0,
+            gid: 0,
+            mtime: 0,
+        }
     }
 
     pub fn dir(mode: u32) -> Self {
@@ -35,30 +52,13 @@ impl Node {
     pub fn symlink(target: &str) -> Self {
         Self::new(Kind::Symlink(target.into()), 0o777)
     }
-
-    fn new(kind: Kind, mode: u32) -> Self {
-        Node {
-            kind,
-            mode,
-            uid: 0,
-            gid: 0,
-            mtime: 0,
-        }
-    }
 }
 
 /// A file tree keyed by normalized path: no leading or trailing slash, the
 /// root is "".
 pub struct Builder {
     nodes: BTreeMap<String, Node>,
-}
-
-impl Default for Builder {
-    fn default() -> Self {
-        let mut nodes = BTreeMap::new();
-        nodes.insert(String::new(), Node::dir(0o755));
-        Builder { nodes }
-    }
+    spool: File,
 }
 
 /// "./usr//bin/" -> "usr/bin"
@@ -75,6 +75,29 @@ fn parent(path: &str) -> &str {
 }
 
 impl Builder {
+    pub fn new() -> io::Result<Self> {
+        // Unlinked right away: it lives as long as the open file.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("wl-spool-{}-{n}", process::id()));
+        let spool = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        fs::remove_file(&path)?;
+        let mut nodes = BTreeMap::new();
+        nodes.insert(String::new(), Node::dir(0o755));
+        Ok(Builder { nodes, spool })
+    }
+
+    /// Copy `data` to the spool, for a file node.
+    pub fn file(&mut self, mut data: impl Read) -> io::Result<Kind> {
+        let off = self.spool.seek(SeekFrom::End(0))?;
+        let len = io::copy(&mut data, &mut self.spool)?;
+        Ok(Kind::File(Blob { off, len }))
+    }
+
     pub fn get(&self, path: &str) -> Option<&Node> {
         self.nodes.get(&normalize(path))
     }
@@ -133,7 +156,13 @@ impl Builder {
         }
     }
 
-    pub fn build<'a>(&'a self) -> Vec<u8> {
+    pub fn build(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.write_to(&mut out)?;
+        Ok(out)
+    }
+
+    pub fn write_to<'a>(&'a self, out: &mut impl Write) -> io::Result<()> {
         // Lay out entries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since
         // the map is sorted by path and they share the prefix.
@@ -155,42 +184,63 @@ impl Builder {
             i += 1;
         }
 
-        let mut out = MAGIC.to_vec();
-        out.extend((order.len() as u64).to_le_bytes());
-        // Identical contents (e.g. hard links) are stored once.
-        let mut data = Vec::new();
-        let mut stored: HashMap<&'a [u8], u64> = HashMap::new();
+        // After the entries: file contents, copied from the spool (only
+        // blobs still in the tree, each once), then names and symlink
+        // targets, identical ones stored once.
         let base = (HEADER + order.len() * ENTRY) as u64;
+        let mut placed: HashMap<Blob, u64> = HashMap::new();
+        let mut blobs = Vec::new();
+        let mut end = base;
+        for path in &order {
+            if let Kind::File(b) = self.nodes[*path].kind {
+                placed.entry(b).or_insert_with(|| {
+                    blobs.push(b);
+                    end += b.len;
+                    end - b.len
+                });
+            }
+        }
+        let mut small = Vec::new();
+        let mut stored: HashMap<&'a [u8], u64> = HashMap::new();
         let mut push = |bytes: &'a [u8]| {
             *stored.entry(bytes).or_insert_with(|| {
-                data.extend_from_slice(bytes);
-                base + (data.len() - bytes.len()) as u64
+                small.extend_from_slice(bytes);
+                end + (small.len() - bytes.len()) as u64
             })
         };
+
+        out.write_all(&MAGIC)?;
+        out.write_all(&(order.len() as u64).to_le_bytes())?;
         for (i, path) in order.iter().enumerate() {
             let node = &self.nodes[*path];
             let name = &path[path.rfind('/').map_or(0, |j| j + 1)..];
             let name_off = push(name.as_bytes());
             let (ty, size, off) = match &node.kind {
-                Kind::File(bytes) => (S_IFREG, bytes.len() as u64, push(&bytes[..])),
-                Kind::Symlink(target) => (S_IFLNK, target.len() as u64, push(&target[..])),
+                Kind::File(b) => (S_IFREG, b.len, placed[b]),
+                Kind::Symlink(target) => (S_IFLNK, target.len() as u64, push(target)),
                 Kind::Dir => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])
                 }
             };
-            out.extend((ty | node.mode & 0o7777).to_le_bytes());
-            out.extend(node.uid.to_le_bytes());
-            out.extend(node.gid.to_le_bytes());
-            out.extend(parents[i].to_le_bytes());
-            out.extend(name_off.to_le_bytes());
-            out.extend((name.len() as u32).to_le_bytes());
-            out.extend(0u32.to_le_bytes());
-            out.extend(node.mtime.to_le_bytes());
-            out.extend(size.to_le_bytes());
-            out.extend(off.to_le_bytes());
+            let mut e = Vec::with_capacity(ENTRY);
+            e.extend((ty | node.mode & 0o7777).to_le_bytes());
+            e.extend(node.uid.to_le_bytes());
+            e.extend(node.gid.to_le_bytes());
+            e.extend(parents[i].to_le_bytes());
+            e.extend(name_off.to_le_bytes());
+            e.extend((name.len() as u32).to_le_bytes());
+            e.extend(0u32.to_le_bytes());
+            e.extend(node.mtime.to_le_bytes());
+            e.extend(size.to_le_bytes());
+            e.extend(off.to_le_bytes());
+            out.write_all(&e)?;
         }
-        out.extend(data);
-        out
+        let mut spool = &self.spool;
+        for b in blobs {
+            spool.seek(SeekFrom::Start(b.off))?;
+            io::copy(&mut spool.take(b.len), out)?;
+        }
+        out.write_all(&small)
     }
 }

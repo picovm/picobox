@@ -5,32 +5,36 @@
 
 use serde_json::Value;
 use std::error::Error;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
 pub fn import(dir: &Path) -> Result<Builder, Box<dyn Error>> {
     // skopeo verified every blob's digest when it fetched it.
-    let blob = |digest: &Value| -> Result<Vec<u8>, Box<dyn Error>> {
+    let blob = |digest: &Value| -> Result<File, Box<dyn Error>> {
         let digest = digest.as_str().ok_or("missing digest")?;
         let hex = digest
             .strip_prefix("sha256:")
             .ok_or("not a sha256 digest")?;
-        Ok(fs::read(dir.join("blobs/sha256").join(hex))?)
+        Ok(File::open(dir.join("blobs/sha256").join(hex))?)
     };
 
     let index: Value = serde_json::from_slice(&fs::read(dir.join("index.json"))?)?;
-    let manifest: Value = serde_json::from_slice(&blob(&index["manifests"][0]["digest"])?)?;
+    let manifest: Value = serde_json::from_reader(blob(&index["manifests"][0]["digest"])?)?;
 
-    let mut tree = Builder::default();
+    // Layers stream through: decompressed as read, file contents to the
+    // builder's spool.
+    let mut tree = Builder::new()?;
     for layer in manifest["layers"].as_array().ok_or("no layers")? {
         let media_type = layer["mediaType"].as_str().unwrap_or("");
         if !media_type.ends_with("tar+gzip") {
             return Err(format!("unsupported layer type {media_type}").into());
         }
-        let data = blob(&layer["digest"])?;
-        apply_layer(&mut tree, flate2::read::GzDecoder::new(&data[..]))?;
+        apply_layer(
+            &mut tree,
+            flate2::read::GzDecoder::new(blob(&layer["digest"])?),
+        )?;
     }
     Ok(tree)
 }
@@ -62,11 +66,7 @@ fn apply_layer(tree: &mut Builder, layer: impl Read) -> Result<(), Box<dyn Error
             .map(|t| t.into_owned())
             .unwrap_or_default();
         let kind = match ty {
-            tar::EntryType::Regular | tar::EntryType::Continuous => {
-                let mut data = Vec::new();
-                entry.read_to_end(&mut data)?;
-                Kind::File(data)
-            }
+            tar::EntryType::Regular | tar::EntryType::Continuous => tree.file(&mut entry)?,
             tar::EntryType::Directory => Kind::Dir,
             tar::EntryType::Symlink => Kind::Symlink(link),
             tar::EntryType::Link => {
