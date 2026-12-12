@@ -1,5 +1,7 @@
 //! Kani's proofs (`cargo kani -p picobox-abi -Z stubbing`): what
-//! fuzz/decode.rs samples, proved for every request up to a length.
+//! fuzz/decode.rs samples, proved for every request up to a length. Run by
+//! hand, so setup.sh leaves Kani out: `cargo install --locked
+//! kani-verifier && cargo kani setup`, here, as its setup needs a toolchain.
 
 use super::*;
 use Hypercall::*;
