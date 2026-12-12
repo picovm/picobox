@@ -40,8 +40,10 @@ the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
 image's on-disk record. Its kind (`fs::Kind`) holds what its type needs
 (a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
 a terminal); the mode holds the type (`from_image` takes the kind from
-it). A Unix socket's file (bind's) is `Kind::Socket`, which
-opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Dinode`, an
+it). A Unix socket's name (bind's) is `Kind::Socket`, holding its
+socket weakly: a connect follows the name wherever it goes (renamed,
+linked), a closed socket's name is a dead link (ECONNREFUSED, as
+Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Dinode`, an
 image inode's copied whole from the metadata when it is made, a new
 inode's set then: its mode and ids (`perm`, a place in the table of
 distinct (mode, uid, gid), below), link count, and time, a

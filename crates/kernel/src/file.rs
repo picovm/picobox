@@ -397,7 +397,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ if dir && writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's.
-        Kind::Socket => return Err(ENXIO),
+        Kind::Socket(_) => return Err(ENXIO),
         Kind::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
         _ => {}
     }

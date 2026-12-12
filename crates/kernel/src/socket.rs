@@ -68,7 +68,8 @@ enum State {
 enum Local {
     Unbound,
     /// Named but not in `BOUND`: an accepted socket, its listener's
-    /// address.
+    /// address; a Unix socket bound to a path, which its name there
+    /// holds (`fs::Kind::Socket`).
     Named(Addr),
     /// Bound, found in `BOUND` by its key until it drops.
     Bound(Addr, Key),
@@ -535,17 +536,12 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
 // and a socketpair is connected at once. Each connection is a pair of
 // pipes (`Ends`), one each way.
 
-/// The guest's bound sockets, each until it drops.
+/// The guest's sockets bound to a port, each until it drops; a Unix
+/// socket's name holds it instead (`bind_path`).
 static BOUND: Global<BTreeMap<Key, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
-/// A bound socket's place in `BOUND`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
-    /// An internet socket's: its family's port.
-    Inet { family: u32, port: u16 },
-    /// A Unix socket's: its socket file's inode.
-    Unix(u64),
-}
+/// A bound socket's place in `BOUND`: its family and port.
+type Key = (u32, u16);
 
 impl Drop for Socket {
     fn drop(&mut self) {
@@ -561,19 +557,17 @@ const EPHEMERAL: Range<u16> = 32768..61000;
 static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
-/// socket file at the path, which connects find the socket by.
+/// name at the path, holding the socket (weakly), which connects follow.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     if is_abstract_unix(addr) {
         return Err(EINVAL);
     }
     let path = unix_path(addr)?;
     let mode = S_IFSOCK | (0o777 & !proc::files().umask);
-    let inode = fs::walk_to(AT_FDCWD as u64, path)
-        .and_then(|w| fs::create(&w, mode, Kind::Socket))
+    fs::walk_to(AT_FDCWD as u64, path)
+        .and_then(|w| fs::create(&w, mode, Kind::Socket(Rc::downgrade(socket))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
-    let key = Key::Unix(inode.borrow().ino);
-    BOUND.get().insert(key, Rc::downgrade(socket));
-    s.local = Local::Bound(Addr::Unix(path.to_vec()), key);
+    s.local = Local::Named(Addr::Unix(path.to_vec()));
     Ok(())
 }
 
@@ -586,13 +580,13 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
     // 0.0.0.0 and [::] to one port).
     let bound = BOUND.get();
-    let taken = |port| bound.contains_key(&Key::Inet { family: s.family, port });
+    let taken = |port| bound.contains_key(&(s.family, port));
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    let key = Key::Inet { family: s.family, port };
+    let key = (s.family, port);
     bound.insert(key, Rc::downgrade(socket));
     s.local = Local::Bound(Addr::Inet(SocketAddr::new(at.ip(), port)), key);
     Ok(())
@@ -644,7 +638,8 @@ fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
         return Err(ECONNREFUSED);
     }
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    Ok(BOUND.get().get(&Key::Unix(inode.borrow().ino)).and_then(Weak::upgrade))
+    let Kind::Socket(socket) = &inode.borrow().kind else { return Ok(None) };
+    Ok(socket.upgrade())
 }
 
 /// The listener on `at`'s port, `at` being one of the guest's own
@@ -656,7 +651,7 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     let bound = BOUND.get();
     families
         .iter()
-        .filter_map(|&family| bound.get(&Key::Inet { family, port: at.port() })?.upgrade())
+        .filter_map(|&family| bound.get(&(family, at.port()))?.upgrade())
         .find(|listener| can_accept(socket, listener))
 }
 

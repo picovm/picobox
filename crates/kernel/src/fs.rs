@@ -75,8 +75,9 @@ pub enum Kind {
     Fifo(crate::pipe::PipeRef),
     /// /dev/pts/N: opening it gives its terminal end.
     Terminal(alloc::rc::Weak<RefCell<crate::pty::Pty>>),
-    /// A Unix socket's file (bind's): connects find the socket by it.
-    Socket,
+    /// A Unix socket's name (bind's): connects find the socket through it,
+    /// wherever the name goes (renamed, linked); a closed one's is dead.
+    Socket(alloc::rc::Weak<RefCell<crate::socket::Socket>>),
     /// /proc/self/fd/N followed, N's file an object (`file::Target`), which
     /// has no inode: one made for the walk, which ends at an inode
     /// (`object_inode`).

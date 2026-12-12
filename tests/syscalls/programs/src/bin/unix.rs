@@ -295,5 +295,44 @@ fn main() -> u64 {
     for path in [c"data/dgrm", c"data/strm"] {
         guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, path.as_ptr() as u64, 0);
     }
+    names();
     0
+}
+
+/// A socket's name follows its socket wherever the name goes (renamed,
+/// linked, its first name gone), and once the socket is closed a connect
+/// to the name is refused, the name still there.
+fn names() {
+    let socket = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0, 0, 0) as u64;
+    let addr = |path: &[u8]| {
+        let mut a = [0u8; 16];
+        a[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+        a[2..2 + path.len()].copy_from_slice(path);
+        a
+    };
+    let connect = |path: &[u8]| {
+        let (c, a) = (socket(), addr(path));
+        let r = syscall6(__NR_connect, c, a.as_ptr() as u64, 16, 0, 0, 0);
+        guest::close(c);
+        r
+    };
+    let at = AT_FDCWD as u64;
+    let two = |nr, from: &core::ffi::CStr, to: &core::ffi::CStr| {
+        let (from, to) = (from.as_ptr() as u64, to.as_ptr() as u64);
+        syscall6(nr, at, from, at, to, 0, 0)
+    };
+    let server = socket();
+    let a = addr(b"data/n1");
+    syscall6(__NR_bind, server, a.as_ptr() as u64, 16, 0, 0, 0);
+    syscall6(__NR_listen, server, 8, 0, 0, 0, 0);
+    two(__NR_renameat, c"data/n1", c"data/n2");
+    let renamed = connect(b"data/n2");
+    two(__NR_linkat, c"data/n2", c"data/n3");
+    guest::syscall3(__NR_unlinkat, at, c"data/n2".as_ptr() as u64, 0);
+    let linked = connect(b"data/n3");
+    guest::close(server);
+    let closed = connect(b"data/n3");
+    let there = guest::stat(c"data/n3", 0).is_ok();
+    println!("a name renamed {renamed}, linked {linked}; closed {closed}, the name there {there}");
+    guest::syscall3(__NR_unlinkat, at, c"data/n3".as_ptr() as u64, 0);
 }
