@@ -322,8 +322,10 @@ connections from outside the environment and servers run for others
 distributed training, and architectures and hosts other than x86-64 no
 older than Intel's Haswell or AMD's Zen 3 (no checks for older hosts). A
 failure ends the process that caused it, but for two: RAM's limit is the
-VM's (out of memory ends the run; a harness gives more with `-m`), and
-so is every thread blocked for good. The speed of preparing an image
+VM's (out of memory ends the run; a harness gives more with `-m`; a
+shared mapping's page the file can't be given is the process's SIGBUS
+instead, as Linux's past a file's end), and so is every thread blocked
+for good. The speed of preparing an image
 (pull, convert) is not a goal.
 
 What the kernel assumes of the machine and the system it presents,

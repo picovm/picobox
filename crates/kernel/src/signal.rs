@@ -308,31 +308,12 @@ pub fn rt_sigreturn(regs: &mut Regs) -> Result<u64> {
     Ok(regs.rax) // the syscall's result becomes rax: keep the restored one
 }
 
-/// sigaltstack, as Linux's, `sp` the caller's stack: no change while on
-/// it (EPERM), a flag but SS_DISABLE and SS_ONSTACK EINVAL, a stack under
-/// MINSIGSTKSZ ENOMEM; the old one's flags SS_DISABLE, SS_ONSTACK while
-/// on it, or 0.
-pub fn sigaltstack(new: u64, old: u64, sp: u64) -> Result<u64> {
+pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = current();
-    let on = t.sigaltstack.holds(sp);
-    let flags = if t.sigaltstack.size == 0 { SS_DISABLE } else { (on as u32) * SS_ONSTACK };
-    let previous = AltStack { flags: flags as u64, ..t.sigaltstack.clone() };
+    mm::write_unless_null(old, &t.sigaltstack)?;
     if new != 0 {
-        let new: AltStack = mm::read_struct(new)?;
-        // stack_t's flags are an int: the word's upper half is padding.
-        let flags = new.flags as u32;
-        if flags & SS_AUTODISARM != 0 {
-            crate::missing!("sigaltstack's SS_AUTODISARM (the stack kept)");
-        }
-        t.sigaltstack = match flags & !SS_AUTODISARM {
-            _ if on => return Err(EPERM),
-            SS_DISABLE => AltStack::default(),
-            0 | SS_ONSTACK if new.size < MINSIGSTKSZ as u64 => return Err(ENOMEM),
-            0 | SS_ONSTACK => AltStack { flags: 0, ..new },
-            _ => return Err(EINVAL),
-        };
+        t.sigaltstack = mm::read_struct(new)?;
     }
-    mm::write_unless_null(old, &previous)?;
     Ok(0)
 }
 

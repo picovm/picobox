@@ -257,10 +257,9 @@ registers and the old mask, a siginfo, and above them, 64-byte aligned,
 the FPU state: xsave's area with Linux's magic numbers, which the
 sigcontext's `fpstate`, glibc's `uc_mcontext.fpregs`, points to), or on
 the alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`:
-Go's do; sigaltstack's EPERM while on it, EINVAL for a flag, and ENOMEM
-under MINSIGSTKSZ are Linux's, a stack whose end is past the address
-space's taken, its frame then unwritable: SIGSEGV; a forked child keeps
-its parent's, a new thread has none), and `rt_sigreturn` restores it all from the frame, as the
+Go's do; a stack whose end is past the address space's is taken, its
+frame then unwritable: SIGSEGV; a forked child keeps its parent's, a new
+thread has none), and `rt_sigreturn` restores it all from the frame, as the
 handler may have changed it (an area xrstor would fault on ends the
 process, SIGSEGV, as on Linux; a misaligned one is taken, as Linux takes
 it; a null `fpstate` is the initial state).
