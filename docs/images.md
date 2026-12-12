@@ -66,7 +66,9 @@ and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `nook` shares the store) see
 whole files; `names`, which every pull and load (and `nook gc <image>`) changes, is changed
-under a lock held for that alone, and for `nook gc` (readers need none). Docker, the
+under a lock held for that alone, and for `nook gc` (readers need none). A test
+forgets the image it named by `oci::forget`, under the same lock, its files left
+for a `nook gc`. Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform

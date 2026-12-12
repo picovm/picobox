@@ -46,6 +46,15 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
     names.push((name.into(), hex.into()));
 }
 
+/// Forget the name `reference`, if it is one, and nothing else: its files
+/// stay until a `nook gc`, whose sweep a test's cleanup can't run, since
+/// it takes what another's commit or pull has stored but not yet named.
+pub fn forget(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
+    let reference = qualified(reference)?;
+    let _lock = lock_names(data)?;
+    edit_names(data, |names| names.retain(|(n, _)| *n != reference))
+}
+
 /// The names' lock, held until dropped: for each change to them, and for
 /// `gc`.
 pub(crate) fn lock_names(data: &Path) -> io::Result<File> {

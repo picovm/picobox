@@ -1,11 +1,17 @@
 //! Real images in the VM, beyond the tiers' cases: busybox's files,
 //! layers merged as the kernel sees them, two runs the same, the streams
-//! apart, and Ubuntu 26.04's uutils coreutils.
+//! apart, Ubuntu 26.04's uutils coreutils, and an environment's changes
+//! made an image (`nook image`).
 
 use kernook::{Exit, Layer};
 use kernook_image::tree::{ROOT, Tables, Tree};
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn busybox() -> &'static [Layer] {
     image(&reference("busybox"))
@@ -481,11 +487,11 @@ fn a_seed_per_run() {
 }
 
 /// An image committed of a run's changes (`nook image`) runs: over
-/// busybox, a dump (fixtures, as `dump --changed /` writes them: init's
-/// `dump` isn't built yet) of a file made, /etc/group deleted, and
-/// /etc/passwd renamed. In the new image, found by its name as `nook run`
-/// finds it, the file is there, the deleted one gone, and the renamed
-/// one's data at its new name, from the image (the dump has none of it).
+/// busybox, a dump (fixtures, as `dump --changed /` writes them) of a
+/// file made, /etc/group deleted, and /etc/passwd renamed. In the new
+/// image, found by its name as `nook run` finds it, the file is there,
+/// the deleted one gone, and the renamed one's data at its new name,
+/// from the image (the dump has none of it).
 #[test]
 fn a_committed_image_runs() {
     let data = kernook::store::data_dir();
@@ -526,4 +532,133 @@ fn a_committed_image_runs() {
         head -c 5 /etc/passwd2";
     let out = vm(&image, &["sh", "-c", script]);
     assert_eq!((out.output.as_str(), out.exit), ("hello\ngone\nmoved\nroot:", Exit::Code(0)));
+}
+
+/// An environment's changes as an image (`nook image`), all through
+/// `nook`: in an environment of busybox, a file made, one written, one
+/// chmodded, an image file and an image directory deleted, an image file
+/// renamed, an image directory moved (a file then made in it), a symlink,
+/// a hard link, an empty directory and a file past the dump's 64 KiB
+/// buffer added. The new image runs with each change; and `nook cp` of
+/// the whole tree out of the environment and out of one of the new image
+/// gives the same trees: each path's type, mode, contents, link target,
+/// and hard links' shared inode.
+#[test]
+fn an_environment_round_trips_through_an_image() {
+    let image = format!("localhost/nook-test-roundtrip:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("nook-roundtrip-{}", std::process::id()));
+    remove(&dir);
+    let mut owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    let busybox = reference("busybox");
+    let id = nook(&["run", "-d", &busybox]).trim().to_owned();
+    owned.envs.push(id.clone());
+    let change = "mkdir /new && echo made > /new/file && echo more >> /etc/group \
+        && chmod 600 /etc/passwd && rm /etc/shadow && rm -r /var/spool \
+        && mv /etc/localtime /root/zone && mv /etc/network /network \
+        && echo hook > /network/if-up.d/hook && ln -s ../etc/passwd /new/sym \
+        && ln /new/file /new/hard && mkdir /new/empty && seq 30000 > /new/big";
+    nook(&["exec", &id, "sh", "-c", change]);
+    nook(&["image", &id, &image]);
+
+    let check = "cat /new/file; tail -n 1 /etc/group; stat -c %a /etc/passwd; \
+        for p in /etc/shadow /var/spool /etc/localtime /etc/network; do \
+        [ -e $p ] || echo no $p; done; head -c 4 /root/zone; echo; ls /network; \
+        cat /network/if-up.d/hook; readlink /new/sym; [ /new/file -ef /new/hard ] && echo linked; \
+        ls -A /new/empty && echo empty; wc -c < /new/big";
+    let want = "made\nmore\n600\nno /etc/shadow\nno /var/spool\nno /etc/localtime\n\
+        no /etc/network\nTZif\nif-down.d\nif-post-down.d\nif-pre-up.d\nif-up.d\nhook\n\
+        ../etc/passwd\nlinked\nempty\n168894\n";
+    assert_eq!(nook(&["exec", &id, "sh", "-c", check]), want, "the environment");
+    assert_eq!(nook(&["run", &image, "sh", "-c", check]), want, "the new image");
+
+    let copy = nook(&["run", "-d", &image]).trim().to_owned();
+    owned.envs.push(copy.clone());
+    let [env, new] = [(&id, dir.join("env")), (&copy, dir.join("image"))].map(|(id, at)| {
+        fs::create_dir_all(&at).unwrap();
+        nook(&["cp", &format!("{id}:/"), at.to_str().unwrap()]);
+        described(&at)
+    });
+    assert!(env.contains(&"new/hard file 644 = new/file".to_owned()), "{env:?}");
+    // Each side's lines the other lacks: a few, where the whole is 400.
+    let only = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|line| !b.contains(line)).cloned().collect()
+    };
+    assert_eq!((only(&env, &new), only(&new, &env)), (vec![], vec![]));
+    drop(owned);
+    let data = kernook::store::data_dir();
+    assert_eq!(kernook::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");
+}
+
+/// `nook`'s output, once it has succeeded.
+fn nook(args: &[&str]) -> String {
+    let ran = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook")).args(args).output().unwrap();
+    assert!(ran.status.success(), "nook {args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+/// The environments a test started, the image it named, and its scratch
+/// directory: stopped, forgotten and removed when it ends, passed or
+/// failed.
+struct Owned {
+    envs: Vec<String>,
+    image: String,
+    dir: PathBuf,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let nook = env!("CARGO_BIN_FILE_KERNOOK_CLI_nook");
+        for id in &self.envs {
+            if !Command::new(nook).args(["stop", id]).status().is_ok_and(|s| s.success()) {
+                eprintln!("{id}: not stopped");
+            }
+        }
+        if let Err(e) = kernook::oci::forget(&kernook::store::data_dir(), &self.image) {
+            eprintln!("{}: not forgotten: {e}", self.image);
+        }
+        remove(&self.dir);
+    }
+}
+
+/// Remove `dir`, its directories made writable first (a tree `nook cp`
+/// unpacked keeps their modes).
+fn remove(dir: &Path) {
+    if dir.exists() {
+        let _ = Command::new("chmod").args(["-R", "u+w"]).arg(dir).status(); // in a drop: no panic
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The tree under `root`, a line a path in order: its path, type and mode,
+/// then a file's contents' sha256 (`= <path>` for a later name of an
+/// inode, the first name it had in this order) or a symlink's target;
+/// anything else (a fifo, a device) its type alone.
+fn described(root: &Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut first: HashMap<u64, String> = HashMap::new();
+    let mut paths = vec![root.to_owned()];
+    while let Some(path) = paths.pop() {
+        let name = path.strip_prefix(root).unwrap().to_str().unwrap().to_owned();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let mode = format!("{:o}", meta.mode() & 0o7777);
+        let line = if meta.is_dir() {
+            let mut children: Vec<_> =
+                fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()).collect();
+            children.sort_by(|a, b| b.cmp(a)); // popped in order
+            paths.extend(children);
+            format!("{name} dir {mode}")
+        } else if meta.is_symlink() {
+            format!("{name} symlink -> {}", fs::read_link(&path).unwrap().display())
+        } else if !meta.is_file() {
+            format!("{name} {:?} {mode}", meta.file_type())
+        } else if let Some(earlier) = first.get(&meta.ino()) {
+            format!("{name} file {mode} = {earlier}")
+        } else {
+            first.insert(meta.ino(), name.clone());
+            let data = fs::read(&path).unwrap();
+            format!("{name} file {mode} {}", kernook::oci::sha256(&data))
+        };
+        lines.push(line);
+    }
+    lines
 }
