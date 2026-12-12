@@ -186,17 +186,17 @@ copy; the old process's exit isn't waited for), and a branch of a snapshot
 (anonymous and kernel memory, in a cgroup: page tables), an idle branch of
 the same environment 0.63 MB (its KVM VM too).
 
-## Files in and out (`Env::put`, `Env::get`, `nook put`, `nook get`)
+## Files in and out
 
 An assistant's uploads and results go over the command channel, with no
-host mount: `nook put <id> <path>` writes its stdin to the file, and `nook
-get <id> <path>` prints the file, any bytes. Both are commands: a put
-is `cat > path` with the bytes as its stdin (copied with `head -c` in
-large pieces: an argument goes through the shell's `read`, a byte at a
-time, 17 us a byte, so 300 KB as `printf` arguments took 19 s, and takes
-12 ms as stdin), and a get is `cat`. The script drains what a command
-left of its stdin, so the next command is read where it starts (an
-image with a shell but no `head`, which we haven't met, would lose
-that). Either fails with the shell's message on stderr (a missing path:
-`No such file or directory`; a put into a missing directory, `can't
-create`).
+host mount, as commands: a file in is `cat > path` with the bytes as its
+stdin (`nook exec -i`), and out, `cat path`; a directory, `tar -x` and
+`tar -c` (Harbor's environment). Stdin is copied with
+`head -c` in large pieces (an argument goes through the shell's `read`,
+a byte at a time, 17 us a byte, so 300 KB as `printf` arguments took 19
+s, and takes 12 ms as stdin; 50 MB, 1 s in and 0.3 s out). The script
+drains what a command left of its stdin, so the next command is read
+where it starts (an image with a shell but no `head`, which we haven't
+met, would lose that). A missing path fails with the shell's message on
+stderr. What goes in is input, so the journal keeps it (a large upload,
+a large journal); what comes out is output, only hashed.

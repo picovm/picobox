@@ -104,7 +104,8 @@ nook exec $orig cat /tmp/name                  # orig: untouched
 nook exec $copy cat /tmp/name                  # copy
 snap=$(nook snapshot $orig)                    # keep its state
 nook exec $orig rm /tmp/name; nook restore $orig $snap  # and go back to it
-nook get $orig /tmp/name                       # orig, again (nook put writes one)
+nook exec $orig cat /tmp/name                  # orig, again
+echo data | nook exec -i $orig sh -c 'cat > /tmp/in'  # a file in: stdin
 nook stop $snap; nook stop $orig; nook stop $copy
 ```
 
@@ -234,7 +235,6 @@ host faulting pages in.
 | `nook branch <journal> --at <k>` | A new environment as a recorded one (`--record`) was after its k-th command: its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
-| `nook put <id> <path>`, `nook get <id> <path>` | Write stdin to a file in an environment, or print one; any bytes. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `nook replay --trace <file>` | The same, printing everything that crossed the boundary (stdin, output, network requests decoded) as JSON lines. |

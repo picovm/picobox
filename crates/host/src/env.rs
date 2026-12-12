@@ -530,28 +530,6 @@ impl Env {
         }
     }
 
-    /// Write `data` to the file `path` in the environment: a command
-    /// with the bytes as its stdin.
-    pub fn put(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.output(&["sh", "-c", "cat > \"$1\"", "sh", path], data).map(|_| ())
-    }
-
-    /// The file `path` in the environment, by its `cat`.
-    pub fn get(&self, path: &str) -> io::Result<Vec<u8>> {
-        self.output(&["cat", "--", path], b"")
-    }
-
-    /// A command's output; failing, an error saying what it said.
-    fn output(&self, argv: &[&str], stdin: &[u8]) -> io::Result<Vec<u8>> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        match self.exec("", &argv, stdin, &mut out, &mut err)? {
-            0 => Ok(out),
-            _ => Err(io::Error::other(String::from_utf8_lossy(&err).trim().to_owned())),
-        }
-    }
-
     /// A copy of the environment, between commands, beside it.
     pub fn branch(&self) -> io::Result<Env> {
         branch(&self.socket)

@@ -200,7 +200,7 @@ env.restore(snap)
 fresh = snap.branch()
 print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
 print(env.exec(["tr", "a-z", "A-Z"], stdin=b"hi\n"))
-env.put("/g", bytes(range(256))); print(env.get("/g") == bytes(range(256)))
+env.exec(["sh", "-c", 'cat > "$1"', "sh", "/g"], stdin=bytes(range(256))); print(env.exec(["cat", "/g"])[1] == bytes(range(256)))
 snap.stop(); fresh.stop(); copy.stop(); env.stop()
 "#;
     let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");

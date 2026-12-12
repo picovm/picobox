@@ -21,8 +21,8 @@ use std::{process, thread};
 /// journal, the original's up to the branch (branching the copy, the
 /// copy's), and its own kernel log; stopping ends
 /// each. A restore takes an environment back to a snapshot, processes
-/// included, even from a command that never ends; files go in and out,
-/// binary and all.
+/// included, even from a command that never ends; files go in and out
+/// as commands, binary and all.
 #[test]
 fn environment() {
     // Short: a socket's path has at most 107 bytes.
@@ -149,19 +149,22 @@ fn environment() {
     assert_eq!(run(&restored, "", &["cat", "/tmp/u"]), out("one\n", 0));
     one.stop().unwrap();
 
-    // Files in and out: every byte value, and a missing path either way.
+    // Files in and out as commands, `cat` with stdin and stdout: every
+    // byte value, and a missing path either way, said on stderr.
+    let put = |path: &str, data: &[u8]| {
+        run_with(&restored, "", &["sh", "-c", "cat > \"$1\"", "sh", path], data)
+    };
     let bytes: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
-    restored.put("/tmp/bin", &bytes).unwrap();
-    assert_eq!(restored.get("/tmp/bin").unwrap(), bytes);
+    assert_eq!(put("/tmp/bin", &bytes), 0);
+    assert_eq!(output(&restored, &["cat", "/tmp/bin"]), bytes);
     let text = b"--- a %s, a \\n, and more\n";
-    restored.put("/tmp/text", text).unwrap();
-    assert_eq!(run(&restored, "", &["cat", "/tmp/text"]).0.as_bytes(), text);
-    restored.put("/tmp/empty", b"").unwrap();
-    assert_eq!(restored.get("/tmp/empty").unwrap(), b"");
-    let missing = restored.get("/tmp/nosuch").unwrap_err().to_string();
-    assert!(missing.contains("No such file"), "{missing}");
-    let unwritable = restored.put("/nosuch/f", b"x").unwrap_err().to_string();
-    assert!(unwritable.contains("can't create") || unwritable.contains("No such"), "{unwritable}");
+    assert_eq!(put("/tmp/text", text), 0);
+    assert_eq!(output(&restored, &["cat", "/tmp/text"]), text);
+    assert_eq!(put("/tmp/empty", b""), 0);
+    assert_eq!(output(&restored, &["cat", "/tmp/empty"]), b"");
+    let (_, missing, code) = streams(&restored, "", &["cat", "/tmp/nosuch"], b"");
+    assert!(code != 0 && missing.contains("No such file"), "{missing}");
+    assert_ne!(put("/nosuch/f", b"x"), 0);
     restored.stop().unwrap();
     env.stop().unwrap();
     serving.join().unwrap();
@@ -262,4 +265,12 @@ impl Write for Both<'_> {
 fn run_with(env: &Env, cwd: &str, argv: &[&str], stdin: &[u8]) -> i32 {
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     env.exec(cwd, &argv, stdin, &mut io::sink(), &mut io::sink()).unwrap()
+}
+
+/// A command's output, any bytes.
+fn output(env: &Env, argv: &[&str]) -> Vec<u8> {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let mut out = Vec::new();
+    env.exec("", &argv, b"", &mut out, &mut io::sink()).unwrap();
+    out
 }
