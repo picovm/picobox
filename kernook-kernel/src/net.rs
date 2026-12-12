@@ -19,8 +19,8 @@ use crate::socket::{FAMILY_LEN, Received};
 use crate::{Global, Result, frame, hypercall, process, would_block};
 use alloc::vec::Vec;
 use core::net::SocketAddr;
+use kernook_abi::{AWAITABLE, Protocol, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
 use kernook_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
-use kernook_abi::{Protocol, SOCKADDR_IN6_SIZE, WAIT_ROOM, inet_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
@@ -189,11 +189,13 @@ pub enum Outbound {
 /// past the VMM's most listeners.
 pub fn listen(port: u16) -> Result<Option<Dialed>> {
     match dial(|channel| Hypercall::Listen { channel, port }) {
+        Ok(listener) => Ok(Some(listener)),
         Err(EMFILE) => Err(EMFILE),
         Err(EACCES) => Ok(None),
-        listened => Ok(listened
-            .inspect_err(|e| crate::missing!("a listen on the host's port {port} (errno {e})"))
-            .ok()),
+        Err(e) => {
+            crate::missing!("a listen on the host's port {port} (errno {e})");
+            Ok(None)
+        }
     }
 }
 
@@ -464,8 +466,7 @@ pub fn awaits(channel: u32, events: u32) {
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than
 /// once) are ready for now, for their sockets' `ready`.
 pub fn ask(channels: impl Iterator<Item = u32>) {
-    let all = POLLIN | POLLOUT | EDGE;
-    channels.for_each(|id| known(id).asked = all);
+    channels.for_each(|id| known(id).asked = AWAITABLE);
     wait_for(0, false);
 }
 
@@ -490,14 +491,18 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Optio
 /// edge whatever it is). Whether any was ready, or memory went back; None
 /// if none was asked about (no WAIT made).
 fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
-    let all = || CHANNELS.get().iter_mut().zip(0..).filter_map(|(c, id)| Some((id, c.as_mut()?)));
-    let asked = || all().filter(|(_, c)| c.asked != 0);
+    let asked = || {
+        let numbered = CHANNELS.get().iter_mut().zip(0..);
+        let known = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
+        known.filter(|(_, c)| c.asked != 0)
+    };
     asked().next()?;
     let (waited, responses) = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);
-        (channel.asked, channel.response) = (0, events);
+        channel.asked = 0;
+        channel.response = events;
         // A thread may wait for an edge (an EPOLLET entry, poll.rs), which
         // the VMM won't respond to again: the edge is taken.
         let edge = events & EDGE != 0;

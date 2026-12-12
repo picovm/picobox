@@ -99,7 +99,7 @@ pub const FOREVER: u64 = u64::MAX;
 /// (docs/network.md).
 pub const EDGE: u32 = 1 << 16;
 /// What a WAIT may await of a channel: Linux's POLLIN and POLLOUT, and EDGE.
-const AWAITABLE: u32 = POLLIN | POLLOUT | EDGE;
+pub const AWAITABLE: u32 = POLLIN | POLLOUT | EDGE;
 const POLLIN: u32 = 0x1;
 const POLLOUT: u32 = 0x4;
 
