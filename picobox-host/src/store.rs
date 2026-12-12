@@ -8,7 +8,7 @@
 //! `CHANGESET` bump means pulling (or loading) each image again, a
 //! build's RUN layer made again from its journal (a COPY's from the
 //! context); a blob still here (one
-//! stored when blobs were kept, until `pbox gc --blobs`) converts again from it. A
+//! stored when blobs were kept) converts again from it. A
 //! `META` bump needs no blob.
 //!
 //! ```text
@@ -324,8 +324,7 @@ pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
 /// names `images` go (none goes, nor anything else, if one isn't there);
 /// then what the names left reach at the current versions stays (their
 /// manifests, configs, and layers as pulled, our layers of them, their
-/// metadata, and our layer), but with `blobs` a layer's blob once it is
-/// converted (its changeset holds all the metadata needs); all else in
+/// metadata, and our layer); all else in
 /// the current versions' oci/, layers/, and meta/ goes: what no name
 /// reaches (an image forgotten, a pull killed part way), and the files a
 /// killed write left (`write_aside`'s). Older versions'
@@ -336,14 +335,8 @@ pub fn ours(data: &Path) -> Result<ImageFile, Box<dyn Error>> {
 /// meanwhile (a pull at once fetches again: `pull`); a blob a conversion
 /// holds the lock of (`layer`) stays, and so does what no name reached
 /// before this gc, written within `GRACE`. Returns each path that goes
-/// and its size on disk, removed (and the names forgotten) unless
-/// `dry_run`.
-pub fn gc(
-    data: &Path,
-    images: &[&str],
-    dry_run: bool,
-    blobs: bool,
-) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
+/// and its size on disk, removed (and the names forgotten).
+pub fn gc(data: &Path, images: &[&str]) -> Result<Vec<(PathBuf, u64)>, Box<dyn Error>> {
     let _lock = lock_names(data)?;
     let mut names = names(data)?;
     let mut forgotten = Vec::new();
@@ -367,12 +360,10 @@ pub fn gc(
         step_cache(data),
     ]
     .into();
-    let (reach, freed) = reached(data, &names, blobs)?;
-    keep.extend(reach);
+    keep.extend(reached(data, &names)?);
     // What a name reached until now goes at once, however young, so an
-    // eviction frees its disk: an image forgotten, a blob `blobs` frees.
-    let (mut goes_now, _) = reached(data, &forgotten, false)?;
-    goes_now.extend(freed);
+    // eviction frees its disk: an image forgotten.
+    let goes_now = reached(data, &forgotten)?;
     let young_since = SystemTime::now() - GRACE;
     let keeps = |path: &Path| -> io::Result<bool> {
         if keep.contains(path) {
@@ -384,7 +375,7 @@ pub fn gc(
         Ok(fs::symlink_metadata(path)?.modified()? > young_since)
     };
     // The names first: a gc stopped part way leaves no name whose files went.
-    if !dry_run && !images.is_empty() {
+    if !images.is_empty() {
         write_names(data, &names)?;
     }
     let mut gone = Vec::new();
@@ -400,15 +391,13 @@ pub fn gc(
     };
     for root in roots {
         if let Some(entries) = if_there(fs::read_dir(root))? {
-            sweep(entries, &dirs, &keeps, dry_run, &mut gone)?;
+            sweep(entries, &dirs, &keeps, &mut gone)?;
         }
     }
     // Environments' and snapshots' files whose servers have gone.
     if images.is_empty() {
         for path in crate::env::gone(data)? {
-            if !dry_run {
-                remove(&path)?;
-            }
+            remove(&path)?;
             gone.push((path, 0));
         }
     }
@@ -426,46 +415,34 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// The files `names` reach: each manifest, its metadata, its layers as
-/// pulled and ours, and its config; with `blobs`, a converted layer's blob
-/// apart, in the second set.
-fn reached(
-    data: &Path,
-    names: &[(String, String)],
-    blobs: bool,
-) -> Result<(HashSet<PathBuf>, HashSet<PathBuf>), Box<dyn Error>> {
-    let (mut reached, mut freed) = (HashSet::new(), HashSet::new());
+/// pulled and ours, and its config.
+fn reached(data: &Path, names: &[(String, String)]) -> Result<HashSet<PathBuf>, Box<dyn Error>> {
+    let mut reached = HashSet::new();
     for (_, hex) in names {
         reached.extend([blob(data, hex), meta_path(data, hex)]);
         for named in named(data, hex)?.unwrap_or_default() {
             let blocks = layer_path(data, &named);
-            // A config has no blocks: its blob always stays.
-            if blobs && blocks.exists() {
-                freed.insert(blob(data, &named));
-            } else {
-                reached.insert(blob(data, &named));
-            }
-            reached.extend([changeset(&blocks), blocks]);
+            reached.extend([blob(data, &named), changeset(&blocks), blocks]);
         }
     }
-    Ok((reached, freed))
+    Ok(reached)
 }
 
 /// Into `gone`, with its size on disk, each of `entries` that isn't one of
 /// `dirs` (which it sweeps in turn), one `keeps` says stays, or a file whose lock
 /// another holds (a layer's blob, while it is converted: `layer`), each
-/// removed unless `dry_run`, its lock held until then, so a gc of more
+/// removed, its lock held until then, so a gc of more
 /// files than its fd limit never holds more than one.
 fn sweep(
     entries: fs::ReadDir,
     dirs: &[PathBuf],
     keeps: &dyn Fn(&Path) -> io::Result<bool>,
-    dry_run: bool,
     gone: &mut Vec<(PathBuf, u64)>,
 ) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if dirs.contains(&path) {
-            sweep(fs::read_dir(&path)?, dirs, keeps, dry_run, gone)?;
+            sweep(fs::read_dir(&path)?, dirs, keeps, gone)?;
         } else if !keeps(&path)? {
             let lock = File::open(&path)?;
             match lock.try_lock() {
@@ -474,9 +451,7 @@ fn sweep(
                 Err(fs::TryLockError::Error(e)) => return Err(e),
             }
             gone.push((path.clone(), disk_size(&path)?));
-            if !dry_run {
-                remove(&path)?;
-            }
+            remove(&path)?;
         }
     }
     Ok(())
@@ -580,7 +555,7 @@ mod tests {
             f.write_all(b"stalled")?;
             let tmp = fs::read_dir(path.parent().unwrap())?.next().unwrap()?.path();
             aged(&tmp);
-            let gone = gc(&data, &[], false, false)?;
+            let gone = gc(&data, &[])?;
             assert!(gone.iter().all(|(gone, _)| *gone != tmp), "gc took {}", tmp.display());
             Ok(())
         })
@@ -614,7 +589,7 @@ mod tests {
             fs::write(file, b"").unwrap();
             aged(file);
         }
-        let gone = gc(&data, &[], false, false).unwrap();
+        let gone = gc(&data, &[]).unwrap();
         assert_eq!(gone.len(), left.len());
         assert!(left.iter().all(|file| !file.exists()));
         fs::remove_dir_all(&data).unwrap();
@@ -678,16 +653,10 @@ mod tests {
         fs::create_dir_all(data.join("kernel")).unwrap();
         fs::write(&stale_kernel, b"kernel").unwrap();
         aged(&stale_kernel);
-        let swept = |dry_run| {
-            let gone = gc(&data, &[&pinned(&gone)], dry_run, false).unwrap();
-            let mut gone: Vec<PathBuf> = gone.into_iter().map(|g| g.0).collect();
-            gone.sort();
-            gone
-        };
-        assert_eq!(swept(true), goes);
-        assert!(goes.iter().all(|path| path.exists()), "a dry run removed a file");
-        assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), Some(gone.clone()));
-        assert_eq!(swept(false), goes);
+        let swept = gc(&data, &[&pinned(&gone)]).unwrap();
+        let mut swept: Vec<PathBuf> = swept.into_iter().map(|g| g.0).collect();
+        swept.sort();
+        assert_eq!(swept, goes);
         assert!(goes.iter().all(|path| !path.exists()));
         assert!(meta_path(&data, &kept).exists() && layer_path(&data, &shared).exists());
         assert!(complete(&data, &kept).unwrap());
@@ -695,7 +664,7 @@ mod tests {
         assert!(stale_kernel.exists());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A name not there (now `gone`) fails the gc, the names before it kept.
-        assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)], false, false).is_err());
+        assert!(gc(&data, &[&pinned(&kept), &pinned(&gone)]).is_err());
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
         // A pull that found a layer here which is then evicted (as pulled
         // and ours) fetches again.
@@ -705,12 +674,11 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// With `blobs`, a named layer's blob goes once the layer is converted;
-    /// an unconverted one's, and a config's, stay. A blob whose lock a
-    /// conversion holds (`layer`) stays though no name reaches it, until
-    /// the conversion lets go.
+    /// A blob whose lock a conversion holds (`layer`) stays though no
+    /// name reaches it, until the conversion lets go; a named layer's blob
+    /// stays, converted or not, and a config's.
     #[test]
-    fn gc_blobs_leaves_conversions_alone() {
+    fn gc_leaves_conversions_alone() {
         let data = std::env::temp_dir().join(format!("pbox-gc-blobs-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         ours(&data).unwrap();
@@ -729,11 +697,12 @@ mod tests {
         let conversion = File::open(blob(&data, &converting)).unwrap();
         conversion.lock().unwrap();
         let paths = |gone: Vec<(PathBuf, u64)>| gone.into_iter().map(|g| g.0).collect::<Vec<_>>();
-        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &done)]);
+        assert!(paths(gc(&data, &[]).unwrap()).is_empty(), "a held blob went");
         assert!(complete(&data, &named).unwrap());
         drop(conversion);
-        assert_eq!(paths(gc(&data, &[], false, true).unwrap()), [blob(&data, &converting)]);
-        assert!([&named, &pending, &config].iter().all(|hex| blob(&data, hex).exists()));
+        assert_eq!(paths(gc(&data, &[]).unwrap()), [blob(&data, &converting)]);
+        let named_blobs = [&named, &done, &pending, &config];
+        assert!(named_blobs.iter().all(|hex| blob(&data, hex).exists()));
         fs::remove_dir_all(&data).unwrap();
     }
 
@@ -810,15 +779,12 @@ mod tests {
         goes.extend([blob(&data, &unnamed), changeset(&unnamed_blocks), unnamed_blocks, killed]);
         goes.push(stale_kernel);
         goes.sort();
-        assert!(gc(&data, &[], false, false).unwrap().is_empty(), "a young file went");
+        assert!(gc(&data, &[]).unwrap().is_empty(), "a young file went");
         goes.iter().for_each(|path| aged(path));
         aged(&ours_kernel); // kept however old
-        let mut gone: Vec<PathBuf> =
-            gc(&data, &[], true, false).unwrap().into_iter().map(|g| g.0).collect();
+        let mut gone: Vec<PathBuf> = gc(&data, &[]).unwrap().into_iter().map(|g| g.0).collect();
         gone.sort();
         assert_eq!(gone, goes);
-        assert!(goes.iter().all(|path| path.exists()), "a dry run removes nothing");
-        gc(&data, &[], false, false).unwrap();
         assert!(goes.iter().all(|path| !path.exists()));
         let kept = [blob(&data, &named), blob(&data, &config), blob(&data, &layer)];
         assert!(kept.iter().all(|path| path.exists()));

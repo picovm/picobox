@@ -5,7 +5,7 @@
 use std::error::Error;
 use std::process;
 
-pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker save's, on stdin) | pbox gc [--dry-run] [--blobs] [<image>...]
+pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker save's, on stdin) | pbox gc [<image>...]
        pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context> | pbox build --replay sha256:<hex>
        pbox run [-i] [-d] [--publish <127.x.y.z> | --no-publish] [--console] [--trace[=syscalls|summary]] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
                 [--journal <file>] [--sample <samples>] [--entrypoint <cmd>] [--end-with <pid>] <image> [args]...

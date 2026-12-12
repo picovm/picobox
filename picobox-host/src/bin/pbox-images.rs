@@ -78,23 +78,18 @@ fn images() -> Result<(), Box<dyn Error>> {
             println!("sha256:{hex}");
             Ok(())
         }
-        ["gc", rest @ ..] => {
+        ["gc", images @ ..] => {
             const MIB: f64 = (1 << 20) as f64;
-            let (flags, images): (Vec<&str>, Vec<&str>) =
-                rest.iter().partition(|arg| arg.starts_with('-'));
-            if flags.iter().any(|flag| !["--dry-run", "--blobs"].contains(flag)) {
+            if images.iter().any(|arg| arg.starts_with('-')) {
                 usage();
             }
-            let dry_run = flags.contains(&"--dry-run");
-            let blobs = flags.contains(&"--blobs");
-            let gone = store::gc(data, &images, dry_run, blobs)?;
+            let gone = store::gc(data, images)?;
             for (path, size) in &gone {
                 println!("{:>10.1} MiB  {}", *size as f64 / MIB, path.display());
             }
             let total: u64 = gone.iter().map(|(_, size)| size).sum();
             let gib = total as f64 / MIB / 1024.0;
-            let done = if dry_run { "would go" } else { "removed" };
-            println!("pbox gc: {} files or directories, {gib:.1} GiB, {done}", gone.len());
+            println!("pbox gc: {} files or directories, {gib:.1} GiB, removed", gone.len());
             Ok(())
         }
         ["cp", from, dest] => {

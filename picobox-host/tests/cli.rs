@@ -2500,12 +2500,8 @@ fn remove_an_image() {
     assert!(pbox(&["gc", "localhost/other"]).status.success());
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
     assert!(!pbox(&["run", "localhost/other", "/prog"]).status.success(), "a removed name ran");
-    // A flag gc doesn't know is refused, and a dry run removes nothing:
-    // the image still runs after both.
-    assert_eq!(pbox(&["gc", "--dryrun", "localhost/built"]).status.code(), Some(2));
-    let dry = pbox(&["gc", "--dry-run", "localhost/built"]);
-    let said = String::from_utf8_lossy(&dry.stdout);
-    assert!(dry.status.success() && said.contains("would go"), "{said}");
+    // A flag is refused (gc takes none), the image still running after.
+    assert_eq!(pbox(&["gc", "--dry-run", "localhost/built"]).status.code(), Some(2));
     assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
     // An older version's directory and meta/ are every image's, which only
     // a bare gc removes (a Harbor job's cleanup once took the shared store's).
@@ -2717,9 +2713,8 @@ fn a_server_is_not_in_its_starters_group() {
 }
 
 /// A server killed (SIGKILL, as an `--end-with` server's end is) can't
-/// remove its API socket or its record: `pbox gc` would sweep both
-/// (here only listed: `--dry-run`, the store being the user's), `pbox ps`
-/// doesn't list it and removes them, a request then says there is no
+/// remove its API socket or its record: `pbox ps` doesn't list it and
+/// removes them, a request then says there is no
 /// such environment, and nothing of it is left in run/.
 #[test]
 fn a_killed_servers_socket_is_removed() {
@@ -2747,9 +2742,6 @@ fn a_killed_servers_socket_is_removed() {
     assert!(socket.exists(), "the killed server removed its socket after all");
     let record = run.join(format!("{name}.json"));
     assert!(record.exists(), "the killed server removed its record after all");
-    let listed = pbox(&["gc", "--dry-run"]);
-    assert!(listed.contains(&*socket.to_string_lossy()), "gc doesn't sweep it: {listed}");
-    assert!(listed.contains(&*record.to_string_lossy()), "gc doesn't sweep it: {listed}");
     // `pbox ps` doesn't list it, and removes its record (and socket).
     let ps = pbox(&["ps", "--json"]);
     assert!(!ps.contains(&format!("\"{name}\"")), "listed: {ps}");
@@ -3116,11 +3108,11 @@ fn image_commands_run_pbox_images() {
     write.stdin.take().unwrap().write_all(stand_in).unwrap();
     assert!(write.wait().unwrap().success());
     let missing = format!("localhost/pbox-test-missing-{}", std::process::id());
-    for args in [&["gc", "--dry-run"][..], &["run", &missing, "true"]] {
+    for args in [&["gc"][..], &["run", &missing, "true"]] {
         let ran = Command::new(format!("{dir}/pbox")).args(args).output().unwrap();
         assert_eq!(ran.status.code(), Some(3), "{args:?}");
     }
     let asked = std::fs::read_to_string(format!("{dir}/pbox-images.args")).unwrap();
-    assert_eq!(asked, format!("gc --dry-run\nlocal {missing}\n"));
+    assert_eq!(asked, format!("gc\nlocal {missing}\n"));
     std::fs::remove_dir_all(&dir).unwrap();
 }

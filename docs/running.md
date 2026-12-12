@@ -61,8 +61,7 @@ the teardown (`busybox echo` takes 5 ms end to end).
 
 The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
-older format versions' among them (`pbox gc --dry-run` to list them
-first; `images.md`).
+older format versions' among them (`images.md`).
 
 ## A run's counts (`--stat`, `picobox-host/src/stat.rs`)
 

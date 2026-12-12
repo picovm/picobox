@@ -107,9 +107,7 @@ fn commit() -> &'static str {
 #[pyfunction]
 fn gc(py: Python<'_>, image: &str) -> PyResult<u64> {
     let data = picobox_host::store::data_dir();
-    let gone = py.detach(|| {
-        picobox_host::store::gc(&data, &[image], false, false).map_err(|e| e.to_string())
-    });
+    let gone = py.detach(|| picobox_host::store::gc(&data, &[image]).map_err(|e| e.to_string()));
     let gone = gone.map_err(Error::new_err)?;
     Ok(gone.iter().map(|(_, size)| size).sum())
 }

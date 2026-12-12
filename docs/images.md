@@ -50,7 +50,7 @@ entry finds its layer gone; a COPY's is made again from the context, a
 COPY --from's from its source image), and
 a layer whose blob a
 store still holds from before
-converts again from it until `pbox gc --blobs` takes it. A layer counts as here,
+converts again from it. A layer counts as here,
 for a pull, if either is (`oci::here`): a pull fetches only what neither
 has. A run of an image a layer of which has neither fails, saying to
 pull it again (a replay or a restore says so too). Each cached format has a version (`store.rs`):
@@ -334,11 +334,7 @@ gc (an image `gc <image>` forgets) goes at once, however young, so an
 eviction frees its disk at once; a write of the same digest meanwhile
 fails so too. Older versions' directories, other builds' kernels,
 and killed writes' files are no name's, so they wait out the grace too.
-`--blobs` sweeps too the blobs of named
-layers already converted: a changeset holds all the metadata needs, so
-only a `CHANGESET` bump needs them again, and pulls them; a config's
-blob and an unconverted layer's stay; with images too
-(`pbox gc --blobs <image>`), the names left's, at once. It holds the names' lock, so
+It holds the names' lock, so
 nothing it takes is named meanwhile (a pull at once fetches again, a
 load fails, to be run again), and writes the names before it removes a
 file; an older version's directory goes whole, so a run of an older
@@ -346,9 +342,7 @@ build (another worktree's) converting into it then fails, and its later
 runs convert again. A VM running an image keeps its mapping (the file
 is gone, not its pages); a run opening it at that very moment fails.
 Each file it removes is printed with its size, since every user of the store
-shares it. `pbox gc --dry-run` prints what
-would go, and its size on disk, forgetting and removing nothing (with
-images, as that gc would, older versions' files left out). A pull names its
+shares it. A pull names its
 manifest under the same lock, and only once
 all it names is here, else it fetches again: a layer it found here may
 have been removed since. A journal of a run on an image whose layers
