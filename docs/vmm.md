@@ -259,7 +259,7 @@ the request area, then `hypercall`, a stop gone on from as
 at its own loopback peers, through the gateway, so nothing dials out (a network namespace
 needs privileges here), and a WAIT waits a millisecond at most. Each
 step is responded to or Refused, an `Err` from the host there a bug, and the VM's sockets are all closed after. What `calls`
-found is kept in `kernook-host/tests/found` (the inputs that panicked the
+found is kept in `kernook-host/tests/fuzz/found` (the inputs that panicked the
 VMM before the checks that are now `decode`, rewritten in the new format, with a corpus covering what the target reaches),
 which the host's `calls.rs`'s `found_by_fuzzing` replays on stable in the unit
 tier; abi's unit tests round-trip every operation through `encode` and

@@ -440,14 +440,14 @@ fn the_host_only_at_the_gateway() {
 }
 
 /// What fuzzing found (kernook-vmm/fuzz's `calls` target), kept in
-/// tests/found: the inputs that panicked the VMM before `decode` (rewritten
+/// tests/fuzz/found: the inputs that panicked the VMM before `decode` (rewritten
 /// in its format), and a corpus that covers what the target reached, as
 /// a guest's steps (tests/fuzz), each responded to or the VM refused,
 /// never a panic or an error of the host's.
 #[test]
 fn found_by_fuzzing() {
     let found =
-        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/found")).unwrap();
+        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fuzz/found")).unwrap();
     for input in found {
         fuzz::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }
