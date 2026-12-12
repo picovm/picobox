@@ -295,14 +295,14 @@ The upper layer is nodes, and five invariants are its design:
   clean if its `Inode` equals the index's (40 bytes compared) and its
   delta is empty; no flag for a dozen mutators to set, and a chmod back
   to the same mode is clean. Evaluated only to enumerate or evict.
-- **I3. The upper layer is found by walking directory nodes from the
-  root:** resolving a path makes a node for every directory on the way
-  (only the last component may be node-less, (3) below), so a directory
-  with no node has nothing changed beneath it, and the walk costs what
-  the run touched, with no list of changed nodes and no table by inode.
+- **I3. Everything a path touched has a node:** resolving a path makes
+  a node for each of its components, the last too, so a directory with
+  no node has nothing changed beneath it, and the walk from the root
+  costs what the run touched, with no list of changed nodes and no table
+  by inode.
 - **I4. Clean file and symlink nodes are a cache,** droppable when only
-  `NODES` holds them; directory nodes stay (a child holds its parent
-  weakly, and I3 walks them).
+  `NODES` holds them (the sweep below); directory nodes stay (a child
+  holds its parent weakly, and I3 walks them).
 - **I5. An inode's identity is its node, names are only entries:** a
   hard link is two entries naming one node, a rename moves an entry.
 
@@ -356,7 +356,7 @@ Considered and not taken (so not proposed again without a new reason):
 - **A directory's parent and an inode's dentry position in the index**
   (`Inode._pad` is free): with directory nodes kept (I4), `..` is the
   node's parent and the dentry position is the node's; the index would
-  need it only for (3b).
+  need it only for node-less directories, dropped with (3) below.
 
 - **Done as experiments, not adopted:** step 2, directories naming
   inode numbers (a parent an inode number, every named node in a table
@@ -369,18 +369,24 @@ Considered and not taken (so not proposed again without a new reason):
   tar's whole seconds: the `tar` crate ignores PAX's fraction), and each
   dentry its inode's type (4b5e470); and the node holds it whole, no
   field dead (`Files` above), a file's `size` its length.
-- **(3), stat without a node:** stat, lstat, statx, access, and
-  readlink of an unchanged image name make no node: a lookup yields an
-  `&Inode` from the index or a node, and only calls that change or hold
-  a file make one. For reading metadata, a node existing means the file
-  was opened or changed, and its `Inode` is then the truth (the design
-  review, 2026-11-11, over the user's proposal of a node's metadata
-  copied only on its first change, an `Option`): every change already
-  makes one, and the whole `Inode` is copied when it is made. For
-  enumerating and evicting, a node may exist and be clean (I2 above). `resolve`'s
-  result is designed once for (3) and (4), e.g. `Found { Image(u32),
-  Node, Proc }`, only the last component node-less. A walk with `lstat`
-  over django's image holds 8.8 MiB of nodes today.
+- **(3), stat without a node: measured, not adopted** (2026-11-11;
+  branches): the node
+  path stays. A node is cheap to make and then reused, while the
+  plumbing that avoids it (`Found`, a lookup's result a node or an
+  index inode) is paid on every lookup: startup +1.4%, find +1.0%, git
+  +0.9% as one codegen unit, and 100 kernel lines, to save 5.8 MiB of
+  nodes on an 84,110-name walk with `lstat`. The last-prefix cache (B4)
+  was that walk's -7.8%, but alone too it costs startup, find, and git
+  about 1% (its fixed cost on every lookup, and each new prefix a miss).
+  Node-less directories go with it.
+- **The memory goal is eviction instead:** between commands, where the
+  kernel already gives frames back (`vmm::stdin_read` calls
+  `frame::give_back`), a sweep of `NODES` drops each clean file or
+  symlink node it alone holds (I2's first user, I4), about 15 lines,
+  measured as memory after django's walk and after its `git status`,
+  the instruction count unchanged. It comes after file-level copy-up (I1): until
+  then a lower file's node frees its image pages when it drops, which
+  an eviction must not do.
 - **(3b), dropped** (through the design review, 2026-11-11):
   no node for an open unchanged file either. As proposed, an open file
   is (ino, its name as parent and dentry position, position, flags), only
@@ -403,7 +409,9 @@ Considered and not taken (so not proposed again without a new reason):
   a FIFO, a bound Unix socket, a device; the tree's entry holds it, and
   the Unix sockets' table by inode goes; an open of a socket's name is
   ENXIO, as on Linux), and pseudo files (/proc, answered by a router at
-  path resolution from the process's state, no nodes made per lookup).
+  path resolution from the process's state, no nodes made per lookup:
+  one case in `resolve`, where the path enters /proc, and no lookup
+  result of a kind of its own).
   The design review's shape (2026-11-11): the tree's `Kind` is File,
   Symlink, Dir, Dev, Fifo, and the bound Socket; an OpenFile holds a node
   or an `Rc<Object>` (Pipe, Socket, EventFd, Epoll, Stdin, Out: an `Rc`,
