@@ -3,6 +3,15 @@
 //! interval timers (SIGALRM at a process's deadline). One CPU,
 //! cooperative: a thread runs until a syscall blocks, it yields, or it has
 //! made `SLICE` syscalls.
+//!
+//! Sections, in order:
+//! - Where threads are: `Run`, `Key`, and the scheduler's state.
+//! - Blocking and waking: `wait_on`, `wait_until`, `wake`, and the waiters'
+//!   lists.
+//! - Scheduling: `syscall_done`, `reschedule`, idling, and switching.
+//! - Futexes and sleeps.
+//! - Interval timers: a process's deadline.
+//! - The one CPU.
 
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
@@ -12,6 +21,8 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+// ## Where threads are
 
 /// The scheduler's own state; the threads themselves are `process::TASKS`'s.
 struct Sched {
@@ -157,8 +168,31 @@ impl Thread {
     }
 }
 
+// ## Blocking and waking
+//
 // Blocking. A syscall that must wait returns BLOCK; `syscall_done` rewinds it
 // and marks the thread, and the scheduler runs it again when it may get further.
+
+/// The current syscall's try looks at what `key` names, whatever it finds
+/// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
+/// it blocks, waits for a `wake` of it.
+pub fn wait_on(key: Key) {
+    current().keys.push(key);
+}
+
+/// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
+/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (the thread is
+/// runnable then). A retry keeps the first deadline: the callers' come
+/// from now, so would be later each time.
+pub fn wait_until(deadline: Option<u64>) -> Result<()> {
+    let t = current();
+    let deadline = t.deadline().or(deadline);
+    if deadline.is_some_and(|when| when <= time::monotonic()) {
+        return Ok(());
+    }
+    t.run = Run::Blocked { woken: false, deadline, restartable: false };
+    Err(BLOCK)
+}
 
 /// What `key` names changed (a pipe written, or read where a writer may
 /// lack room, an eventfd written, a host channel ready, an epoll's set):
@@ -166,6 +200,20 @@ impl Thread {
 pub fn wake(key: Key) {
     SCHED.get().wakes += 1;
     walk(key, u64::MAX, rouse);
+}
+
+/// Thread `i` may run now: it joins the run queue's end, unless it is
+/// there or running (a switch from it queues it if it can run). Whatever
+/// makes another thread runnable calls this: a thread made, a wake, an
+/// unpark, a signal sent; the one exception is a deadline passing
+/// (`next_runnable`).
+pub(crate) fn enqueue(i: usize) {
+    let tasks = TASKS.get();
+    let t = &mut tasks.threads[i];
+    if i != tasks.current && !t.queued {
+        t.queued = true;
+        SCHED.get().queue.push_back(i);
+    }
 }
 
 /// Blocked thread `i` looks again, if not woken already (then queued, or
@@ -204,29 +252,6 @@ fn live(w: &Waiter) -> bool {
     t.wait_id == w.wait_id && matches!(t.run, Run::Blocked { .. } | Run::Parked { .. })
 }
 
-/// Thread `i` may run now: it joins the run queue's end, unless it is
-/// there or running (a switch from it queues it if it can run). Whatever
-/// makes another thread runnable calls this: a thread made, a wake, an
-/// unpark, a signal sent; the one exception is a deadline passing
-/// (`next_runnable`).
-pub(crate) fn enqueue(i: usize) {
-    let tasks = TASKS.get();
-    let t = &mut tasks.threads[i];
-    if i != tasks.current && !t.queued {
-        t.queued = true;
-        SCHED.get().queue.push_back(i);
-    }
-}
-
-/// A number's hash, of 6 bits (a multiplicative hash's top ones).
-fn hash(n: u64) -> u64 {
-    n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
-}
-
-/// How many lists the waiters are in (`Sched.waiters`): one of 6 bits'
-/// hash.
-const BUCKETS: usize = 64;
-
 /// The list of `Sched.waiters` the threads waiting on `key` are in, with
 /// those of any other key of the same hash (`walk` matches `key`).
 fn bucket(key: Key) -> usize {
@@ -238,12 +263,14 @@ fn bucket(key: Key) -> usize {
     }) as usize
 }
 
-/// The current syscall's try looks at what `key` names, whatever it finds
-/// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
-/// it blocks, waits for a `wake` of it.
-pub fn wait_on(key: Key) {
-    current().keys.push(key);
+/// A number's hash, of 6 bits (a multiplicative hash's top ones).
+fn hash(n: u64) -> u64 {
+    n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58
 }
+
+/// How many lists the waiters are in (`Sched.waiters`): one of 6 bits'
+/// hash.
+const BUCKETS: usize = 64;
 
 /// Thread `slot`, about to wait, joins the list of each key it waits on,
 /// a list's stale waiters gone first if it would grow. Out of line: inlined
@@ -264,32 +291,18 @@ fn enlist(slot: usize, t: &mut Thread) {
     }
 }
 
-/// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
-/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (the thread is
-/// runnable then). A retry keeps the first deadline: the callers' come
-/// from now, so would be later each time.
-pub fn wait_until(deadline: Option<u64>) -> Result<()> {
-    let t = current();
-    let deadline = t.deadline().or(deadline);
-    if deadline.is_some_and(|when| when <= time::monotonic()) {
-        return Ok(());
-    }
-    t.run = Run::Blocked { woken: false, deadline, restartable: false };
-    Err(BLOCK)
-}
-
-pub fn sched_yield() -> Result<u64> {
-    SCHED.get().yielded = true;
-    Ok(0)
-}
-
-// Scheduling.
+// ## Scheduling
 
 /// A thread that never blocks lets the others run after this many
 /// syscalls, as Linux would preempt it (tox's output readers spin on a
 /// `select` that returns at once). Counted as each ends, so one that
 /// yielded at its slice's end and ran on is past it, not at it.
 const SLICE: u32 = 1000;
+
+/// How long a thread that yielded, with nothing else to run, waits for the
+/// host sockets others await before it goes on, that time passing: as on
+/// Linux, where the network's answers come while it spins.
+const YIELD_WAIT: u64 = 1_000_000;
 
 /// After a syscall: its result, or it waits (`Err(BLOCK)`) and runs again
 /// later. The thread then goes on, as nearly always, unless an alarm is
@@ -374,6 +387,11 @@ pub fn reschedule(regs: &mut Regs) {
     switch(regs, next);
 }
 
+pub fn sched_yield() -> Result<u64> {
+    SCHED.get().yielded = true;
+    Ok(0)
+}
+
 /// The next thread that can run, round robin: the run queue's first that
 /// still can (a thread queued may have exited since, or had its signal
 /// taken by another), once those past their deadlines have joined it.
@@ -396,11 +414,6 @@ fn next_runnable() -> Option<usize> {
     }
     None
 }
-
-/// How long a thread that yielded, with nothing else to run, waits for the
-/// host sockets others await before it goes on, that time passing: as on
-/// Linux, where the network's answers come while it spins.
-const YIELD_WAIT: u64 = 1_000_000;
 
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the earliest timeout or timer (time passes as long as that
@@ -496,16 +509,7 @@ fn switch(regs: &mut Regs, next: usize) {
     }
 }
 
-// Futexes and sleeps.
-
-pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
-    if op & FUTEX_PRIVATE_FLAG == 0
-        && let Some(physical) = mm::shared_phys(addr)
-    {
-        return FutexKey::Shared(physical);
-    }
-    FutexKey::Private { pid: process().pid, addr }
-}
+// ## Futexes and sleeps
 
 /// FUTEX_WAIT sleeps until a FUTEX_WAKE on the same futex (`FutexKey`), its
 /// timeout, or a signal; FUTEX_WAKE wakes up to `val` of its waiters.
@@ -547,6 +551,23 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64, bitset: u64) -> Result<
     }
 }
 
+/// Sleeping waits until its time comes; other threads run meanwhile, and
+/// if none can, time jumps there.
+pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
+    let absolute = flags as u32 & TIMER_ABSTIME != 0;
+    wait_until(time::deadline(Some(time::timespec(req)?), absolute, clock as u32))?;
+    Ok(0)
+}
+
+pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
+    if op & FUTEX_PRIVATE_FLAG == 0
+        && let Some(physical) = mm::shared_phys(addr)
+    {
+        return FutexKey::Shared(physical);
+    }
+    FutexKey::Private { pid: process().pid, addr }
+}
+
 /// Wake up to `n` threads waiting on `futex`.
 pub(crate) fn futex_wake(futex: FutexKey, n: u64) -> u64 {
     let woken = unpark(Key::Futex(futex), n, Ok(0));
@@ -575,30 +596,7 @@ pub(crate) fn unpark(what: Key, n: u64, ret: Result<u64>) -> u64 {
     })
 }
 
-/// Sleeping waits until its time comes; other threads run meanwhile, and
-/// if none can, time jumps there.
-pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
-    let absolute = flags as u32 & TIMER_ABSTIME != 0;
-    wait_until(time::deadline(Some(time::timespec(req)?), absolute, clock as u32))?;
-    Ok(0)
-}
-
-// Interval timers: a process's deadline.
-
-/// What is left of the current process's alarm.
-fn alarm_left() -> u64 {
-    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
-}
-
-pub(crate) fn set_alarm(value: u64) {
-    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
-    alarms_changed();
-}
-
-/// A process's alarm was set or cleared: find the earliest again.
-fn alarms_changed() {
-    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
-}
+// ## Interval timers: a process's deadline
 
 /// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
 /// is logged as missing). The timers of CPU time are EINVAL: it isn't
@@ -626,6 +624,21 @@ pub fn alarm(secs: u64) -> Result<u64> {
     Ok(left.div_ceil(SEC))
 }
 
+pub(crate) fn set_alarm(value: u64) {
+    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+    alarms_changed();
+}
+
+/// What is left of the current process's alarm.
+fn alarm_left() -> u64 {
+    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
+}
+
+/// A process's alarm was set or cleared: find the earliest again.
+fn alarms_changed() {
+    SCHED.get().next_alarm = processes().filter_map(|p| p.alarm).min();
+}
+
 /// SIGALRM for each alarm due. Only off the exit path's common case,
 /// which tests `next_alarm` itself.
 fn fire_alarms() {
@@ -637,15 +650,7 @@ fn fire_alarms() {
     }
 }
 
-// The one CPU.
-
-/// Every thread runs under SCHED_NORMAL, at its only priority, 0, and
-/// setting them changes nothing (ZeroMQ's threads read them and set them
-/// back, through pthread_{get,set}schedparam).
-pub fn sched_getparam(param: u64) -> Result<u64> {
-    mm::write_struct(param, &0i32)?;
-    Ok(0)
-}
+// ## The one CPU
 
 /// One CPU: CPU 0, into a mask of whole longs.
 pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
@@ -657,6 +662,14 @@ pub fn sched_getaffinity(len: u64, mask: u64) -> Result<u64> {
     out.fill(0);
     out[0] = 1;
     Ok(out.len() as u64)
+}
+
+/// Every thread runs under SCHED_NORMAL, at its only priority, 0, and
+/// setting them changes nothing (ZeroMQ's threads read them and set them
+/// back, through pthread_{get,set}schedparam).
+pub fn sched_getparam(param: u64) -> Result<u64> {
+    mm::write_struct(param, &0i32)?;
+    Ok(0)
 }
 
 /// One CPU, on node 0.
