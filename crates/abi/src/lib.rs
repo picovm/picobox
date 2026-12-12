@@ -62,8 +62,10 @@
 #![no_std]
 
 /// The host allocates only what the guest touches, but registering the
-/// memory with KVM takes time in proportion to its size (1 ms at 4 GiB).
-pub const RAM_SIZE: u64 = 1 << 30;
+/// memory with KVM takes time in proportion to its size (0.16 ms a GiB: a
+/// run starts in 6.0 ms with 8 GiB, 4.9 ms with 1 GiB). cargo building
+/// tokio or ruff needs more than 1 GiB; Docker sets no limit.
+pub const RAM_SIZE: u64 = 8 << 30;
 
 pub const PAGE_TABLES: u64 = 0x1000;
 /// The kernel's link address (see crates/kernel/build.rs).

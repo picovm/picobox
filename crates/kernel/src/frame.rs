@@ -16,7 +16,6 @@
 //! place, never counted or freed.
 
 use crate::{Global, phys};
-use alloc::vec;
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
@@ -26,16 +25,22 @@ pub const PAGE: u64 = 4096;
 const HEAP_START: u64 = 2 << 20;
 /// The heap grows a host page at a time.
 const HEAP_GROWTH: usize = 2 << 20;
-const RAM_PAGES: usize = (worldline_abi::RAM_SIZE / PAGE) as usize;
 
 /// The lowest frame handed out so far; below it, frames never were.
 static NEXT: Global<u64> = Global::new(worldline_abi::RAM_SIZE);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// FREE[..RELEASED] went back to the host: they read as zero.
 static RELEASED: Global<usize> = Global::new(0);
-/// How many mappings share each frame of RAM (a file's frame for shared
-/// mappings counts one more, the file's own: see `Node::pages`).
+/// How many mappings share each frame handed out, from the top of RAM down
+/// (it grows as they do, not with RAM's size); a file's frame for shared
+/// mappings counts one more, the file's own (see `Node::pages`).
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
+
+/// `frame`'s place in REFS; None above RAM (the image's pages).
+fn refs(frame: u64) -> Option<&'static mut u16> {
+    let below_top = worldline_abi::RAM_SIZE.checked_sub(frame + PAGE)?;
+    REFS.get().get_mut((below_top / PAGE) as usize)
+}
 
 /// It carves allocations from the bottom, which touches few host pages (a
 /// buddy allocator writes into each half it splits).
@@ -65,7 +70,6 @@ unsafe impl GlobalAlloc for KernelHeap {
 
 pub fn init() {
     unsafe { HEAP.0.get().init(phys(HEAP_START), HEAP_GROWTH) };
-    *REFS.get() = vec![0; RAM_PAGES];
 }
 
 /// RAM not in use: between the heap and the frames, and freed frames.
@@ -91,30 +95,29 @@ pub fn alloc() -> u64 {
             *next -= PAGE;
             let top = HEAP.0.get().top() as u64 - worldline_abi::DIRECT_MAP;
             assert!(*next >= top, "out of memory");
+            REFS.get().push(0);
             *next
         }
     };
-    REFS.get()[(frame / PAGE) as usize] = 1;
+    *refs(frame).unwrap() = 1;
     frame
 }
 
 /// One more mapping of `frame`.
 pub fn share(frame: u64) {
-    if let Some(refs) = REFS.get().get_mut((frame / PAGE) as usize) {
+    if let Some(refs) = refs(frame) {
         *refs += 1;
     }
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn shared(frame: u64) -> bool {
-    REFS.get()
-        .get((frame / PAGE) as usize)
-        .is_none_or(|&r| r > 1)
+    refs(frame).is_none_or(|r| *r > 1)
 }
 
 /// One mapping of `frame` fewer; the last frees it.
 pub fn release(frame: u64) {
-    if let Some(refs) = REFS.get().get_mut((frame / PAGE) as usize) {
+    if let Some(refs) = refs(frame) {
         *refs -= 1;
         if *refs == 0 {
             FREE.get().push(frame);

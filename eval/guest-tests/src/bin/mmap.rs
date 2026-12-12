@@ -18,6 +18,15 @@ fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
         |len: u64| guest::syscall6(__NR_mmap, 0, len, prot as u64, flags as u64, u64::MAX, 0);
+    // More than 1 GiB touched (cargo building tokio needs it).
+    let big = mmap(5 << 28) as *mut u8;
+    let mut i = 0;
+    while i < 5 << 28 {
+        unsafe { big.add(i).write_volatile(1) };
+        i += 4096;
+    }
+    guest::syscall3(__NR_munmap, big as u64, 5 << 28, 0);
+    guest::println!("touched 1.25 GiB");
     let base = mmap(SIZE) as *mut u64;
     let mut sum = 0;
     for i in 0..16 {
