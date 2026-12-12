@@ -30,16 +30,26 @@ no devices.*
   their reference solutions, leaving out the 24 that fail under docker
   too.
 
-Measured on a two-socket Xeon Silver 4314.
+These numbers are from a paper describing Picobox, measured on a
+two-socket Xeon Silver 4314.
+
+Citation: to appear.
 
 ## Quick start
 
-It needs an x86-64 host running Linux 6.8 or newer with KVM, and sudo
-for `./setup.sh`, which is written for Ubuntu: it installs gcc, rustup
-and the pinned toolchain, uv and Python 3.12 (the binding's tests), and
-Kani (the ABI's proofs), opens `/dev/kvm` to every user, and sets two
-sysctls (`perf_event_paranoid` 1, for counting the guest's instructions,
-and `ping_group_range`, for the guest's ping sockets).
+Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
+`./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
+
+- It installs gcc, rustup and the pinned Rust toolchain, uv, and
+  Python 3.12 (for the Python binding's tests). `./setup.sh --kani` also
+  installs Kani, for the ABI's proofs.
+- It gives `/dev/kvm` to the `kvm` group, with a udev rule, and adds you
+  to that group.
+- It writes `/etc/sysctl.d/60-picobox.conf`, which sets
+  `perf_event_paranoid` to 1, for counting the guest's instructions, and
+  opens `ping_group_range` to all groups, for the guest's ping sockets.
+- It links `./data` to `~/.local/share/picobox`, where images and live
+  environments' records are kept.
 
 ```sh
 ./setup.sh                                 # once (sudo)
@@ -84,7 +94,9 @@ env.stop()
 ```
 
 Build the module with `uv tool run maturin build --release -m picobox-py/Cargo.toml`
-and install the wheel it writes to target/wheels. [docs/running.md](docs/running.md#python-picobox-py)
+and install the wheel it writes to target/wheels. The module uses
+CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer;
+its tests run under 3.12. [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
 
 ## What runs
@@ -108,9 +120,10 @@ the output docker gives ([tests/commands](tests/commands/commands.json), [tests/
 - One vCPU per environment. Threads switch at system calls; a thread that
   spins without making one keeps the CPU until it does. CPU time is not
   counted: a program timing its own computation sees it take none.
-- Picobox implements the Linux interface that programs were found to
-  need (189 of Linux's 385 system calls), not all of it. A missing call
-  fails as an older Linux would, and is logged.
+- Picobox implements the part of the Linux interface that programs were
+  found to need, not all of it. Its kernel handles 195 of the 382 system
+  calls x86-64 Linux numbers, a few of them only by refusing. A missing
+  call fails as an older Linux would, and is logged.
 - Files an environment writes live in its memory. One user per environment:
   file permissions are kept and reported but not enforced. No inotify.
 - The VMM is the isolation boundary. Its decoding of the guest's
@@ -150,16 +163,30 @@ the output docker gives ([tests/commands](tests/commands/commands.json), [tests/
 
 ## How it works
 
-Picobox's own small kernel (about 7,800 lines of Rust) runs in a KVM VM
+Picobox runs its own small kernel, about 7,700 lines of Rust, in a KVM VM
 in place of Linux. Everything that crosses to the host (output, input,
 network sockets) goes through seven hypercalls to a VMM of about 800
-lines, with no virtual devices.
- An image is mapped into the VM's memory in place, so an
-environment's whole state is guest memory, and a branch is the host's
-copy-on-write `fork`. Because time is virtual and threads switch only
-at system calls, a journal of a run's inputs is enough to replay it.
+lines. There are no virtual devices. An image is mapped into the VM's
+memory in place, so an environment's whole state is guest memory, and a
+branch is the host's copy-on-write `fork` of the VMM's process. Because
+time is virtual and threads switch only at system calls, a journal of a
+run's inputs is enough to replay it.
+
+Line counts here are of code only, in `picobox-kernel/src` and
+`picobox-vmm/src`: not blank lines, comments, a file's tests (from
+`#[cfg(test)]` on), or Kani's proofs.
 
 [docs/design.md](docs/design.md) has the design, with a document per part.
+
+## Testing
+
+`./test.sh` runs the unit tier: the tests beside the code, and the
+repository's own checks. `./test.sh all` runs every tier, and
+`./test.sh <tier>` runs one; the script's header lists them. The other
+tiers run guests, so they need KVM. They pull their images on first
+run, into `data/`: several GB for the commands and apps tiers. The
+Python binding's tests use uv's Python 3.12, which `./setup.sh`
+installs.
 
 ## License
 
