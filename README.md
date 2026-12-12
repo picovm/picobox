@@ -53,6 +53,15 @@ little memory, fast startup.
   fork tree is a Merkle tree, and checkpoints become a disposable cache
   keyed by state ID: restore from the nearest cached ancestor and replay
   the rest. The journal stays the source of truth.
+- **The file system is disposable memory.** Its state derives from the
+  inputs, so it is never persisted: no block device, no crash consistency,
+  `fsync` is a no-op. Image layers are mapped read-only and shared between
+  VMs; each VM's writes live in its own memory, so copy-on-write fork covers
+  the file system too. Large writes need not fit in RAM: the host can swap
+  or compress guest memory. Results leave through the output channel, and
+  there are no writable host mounts (a workspace arrives in the image or as
+  input). Deterministic details: `readdir` order, inode numbers, and file
+  times from the virtual clock.
 - **Cooperative scheduling.** One vCPU; threads switch only at syscalls,
   which are deterministic points, so no instruction counting (PMU) is
   needed. Time is virtual, and sleeping takes no real time.
@@ -122,7 +131,7 @@ make run     # run the hello world test program in the VM
 
 1. MMU on, with an identity map.
 2. A static musl program, e.g. busybox `echo`.
-3. An in-memory file system from OCI layers, shared read-only between VMs.
+3. An in-memory file system: OCI layers shared read-only, private writes.
 4. A dynamically linked glibc program.
 5. `fork`, `execve`, and pipes, so `bash -c` works.
 6. `python3 -c "print(1)"` from a stock image.
