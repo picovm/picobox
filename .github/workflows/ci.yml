@@ -6,6 +6,7 @@ jobs:
     runs-on: ubuntu-24.04 # arm64 runners have no /dev/kvm
     steps:
       - uses: actions/checkout@v7
+      - run: uname -r # KVM's costs differ by host kernel (docs/memory.md)
       - run: ./setup.sh
       - uses: Swatinem/rust-cache@v2
       # Images the tests pull, compressed; flattening them again is quick.
