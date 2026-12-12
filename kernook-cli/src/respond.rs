@@ -199,30 +199,25 @@ enum Kind {
 }
 
 impl Net {
-    /// On `channel`, a TCP connection to `to`, going on in the background,
-    /// or (no `to`) a datagram socket of the family `v6` says and of
-    /// `protocol`, whose sends name where to (the host binds it at its
-    /// first); and its edges' epoll. Nothing raw: a ping socket is its
-    /// family's ICMP datagram socket.
-    fn dial(
-        &mut self,
-        channel: u32,
-        to: Option<SocketAddr>,
-        v6: bool,
-        protocol: Protocol,
-    ) -> Result<(), i64> {
-        let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
-        let ty = if to.is_some() { libc::SOCK_STREAM } else { libc::SOCK_DGRAM };
-        let icmp = if v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
-        let protocol = if protocol == Protocol::Icmp { icmp } else { 0 };
-        let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
-        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-        let e = to.map_or(0, |to| connect(fd, to));
+    /// On `channel`, a TCP connection to `to`, going on in the background;
+    /// and its edges' epoll.
+    fn dial(&mut self, channel: u32, to: SocketAddr) -> Result<(), i64> {
+        let socket = socket(to.is_ipv6(), libc::SOCK_STREAM, 0)?;
+        let e = connect(socket.as_raw_fd(), to);
         if e != 0 && e != -libc::EINPROGRESS as i64 {
             return Err(e);
         }
-        self.watch(channel, socket, if to.is_some() { Kind::Stream } else { Kind::Datagram })
+        self.watch(channel, socket, Kind::Stream)
+    }
+
+    /// On `channel`, a datagram socket of the family `v6` says and of
+    /// `protocol`, whose sends name where to (the host binds it at its
+    /// first); and its edges' epoll. Nothing raw: a ping socket is its
+    /// family's ICMP datagram socket.
+    fn datagram(&mut self, channel: u32, v6: bool, protocol: Protocol) -> Result<(), i64> {
+        let icmp = if v6 { libc::IPPROTO_ICMPV6 } else { libc::IPPROTO_ICMP };
+        let protocol = if protocol == Protocol::Icmp { icmp } else { 0 };
+        self.watch(channel, socket(v6, libc::SOCK_DGRAM, protocol)?, Kind::Datagram)
     }
 
     /// On `channel`, a TCP listener at `port` on `listen_at`, non-blocking:
@@ -236,8 +231,7 @@ impl Net {
         if listeners == MAX_LISTENERS {
             return Err(-libc::EMFILE as i64);
         }
-        let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        let socket = unsafe { OwnedFd::from_raw_fd(os(libc::socket(libc::AF_INET, ty, 0))?) };
+        let socket = socket(false, libc::SOCK_STREAM, 0)?;
         let fd = socket.as_raw_fd();
         let on: i32 = 1;
         let (level, name, len) = (libc::SOL_SOCKET, libc::SO_REUSEADDR, size_of::<i32>() as _);
@@ -283,11 +277,9 @@ impl Net {
         let reset = (-libc::ECONNRESET as i64, 0);
         let ok = |done: Result<(), i64>| (done.err().unwrap_or(0), 0);
         match call {
-            Hypercall::Connect { channel, to } => {
-                ok(self.dial(channel.number(), Some(to), to.is_ipv6(), Protocol::Udp))
-            }
+            Hypercall::Connect { channel, to } => ok(self.dial(channel.number(), to)),
             Hypercall::Datagram { channel, v6, protocol } => {
-                ok(self.dial(channel.number(), None, v6, protocol))
+                ok(self.datagram(channel.number(), v6, protocol))
             }
             Hypercall::Listen { channel, port } => ok(self.listen(channel.number(), port)),
             Hypercall::Wait { timeout, interests, .. } => self.wait(timeout, interests, out, stdin),
@@ -401,6 +393,14 @@ impl Net {
         }
         (waited.min(i64::MAX as u64) as i64, fds.len() * 4)
     }
+}
+
+/// A new non-blocking socket of the family `v6` says, `ty` and `protocol`.
+fn socket(v6: bool, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
+    let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
+    let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// A syscall's return value, or its error as a response's result.

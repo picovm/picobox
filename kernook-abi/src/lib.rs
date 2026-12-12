@@ -345,11 +345,14 @@ impl Hypercall<'_> {
         })
     }
 
-    /// Whether its response may bring input from outside (stdin, the
-    /// network): the only responses that may carry the host's time
-    /// (`Response::to`).
-    pub fn brings_input(&self) -> bool {
-        matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. })
+    /// The time rule, its one place: the host's `time` on a response to
+    /// it kept only if the response may bring input from outside (stdin,
+    /// the network), -errno or not (a live host gives an -errno none:
+    /// respond.rs); no other response carries the host's time (0).
+    pub fn time(&self, time: u64) -> u64 {
+        let brings_input =
+            matches!(self, ReadStdin { .. } | Recv { .. } | Accept { .. } | Wait { .. });
+        if brings_input { time } else { 0 }
     }
 }
 
@@ -379,13 +382,10 @@ pub struct Response {
 }
 
 impl Response {
-    /// The response to `call`, and the one place the time rule is: `time`
-    /// kept only if the call brings input (`brings_input`), -errno or not
-    /// (a live host gives an -errno none: respond.rs), so no other
-    /// response carries the host's time.
+    /// The response to `call`, its time by the time rule (`Hypercall::time`).
     pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
         let (Request { op, channel, .. }, ..) = call.parts();
-        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
+        Response { op, channel, result, time: call.time(time) }
     }
 }
 

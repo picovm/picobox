@@ -104,7 +104,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                     }
                     _ => true,
                 };
-                assert!(handed && (written.time == 0 || call.brings_input()), "{written:?}");
+                assert!(handed && written.time == call.time(written.time), "{written:?}");
             }
         }
     }

@@ -79,7 +79,8 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 /// as the guest may be handed it, a live host's or a journal's: a read's
 /// count at most what it asked, an accept's channel the one it named, a
 /// WAIT's data a word for each pair, and the host's time only where input
-/// comes (`Response::to`'s rule, which a journal's bytes must keep too).
+/// comes (`Hypercall::time`, `Response::to`'s rule, which a journal's bytes
+/// must keep too).
 /// The host and its journals are trusted: one that doesn't fit is our
 /// side's error (a corrupted journal, a bug), which ends the run loudly
 /// before the guest sees it.
@@ -91,21 +92,21 @@ pub fn check(call: &Hypercall, response: &Response, len: usize) -> Result<(), St
         Hypercall::Wait { interests, .. } => result >= 0 && len == 4 * interests.len(),
         _ => true,
     };
-    let timed = response.time == 0 || call.brings_input();
+    let timed = response.time == call.time(response.time);
     if fits && timed {
         return Ok(());
     }
     Err(format!("a response to {call:?} the guest can't be handed: {response:?}"))
 }
 
-/// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
-/// count, each on its own; it frees none of the image's, never written) in
-/// runs of adjacent ones.
+/// The guest's 2 MiB `pages` (each aligned: `decode` refuses any other;
+/// from the guest: only those in its RAM count, each on its own; it frees
+/// none of the image's, never written) in runs of adjacent ones.
 pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
     let mut pages: Vec<u64> = pages.iter().map(|page| u64::from_le_bytes(*page)).collect();
     // Each page on its own, before runs: a run's end, summed, could wrap
     // past 2^64 and pass the bound.
-    pages.retain(|&page| page % HUGE_PAGE_SIZE == 0 && page < ram && ram - page >= HUGE_PAGE_SIZE);
+    pages.retain(|&page| page < ram && ram - page >= HUGE_PAGE_SIZE);
     pages.sort_unstable();
     let runs = pages.chunk_by(|a, b| b - a == HUGE_PAGE_SIZE);
     runs.map(|run| run[0]..run[run.len() - 1] + HUGE_PAGE_SIZE).collect()
@@ -809,26 +810,29 @@ mod tests {
     }
 
     /// What `release` gives back is whole 2 MiB pages, never part of one,
-    /// which would split the host's page: a 2 MiB page's 4 KiB
-    /// frames past its first, or any address not on a 2 MiB boundary, give
-    /// nothing back.
+    /// which would split the host's page: a RELEASE naming a 2 MiB
+    /// page's 4 KiB frame past its first, or any address not on a 2 MiB
+    /// boundary, is refused (`decode`), so `runs` sees only whole pages.
     /// What the host then does with the pages (keeps them huge, splits or
     /// reclaims them under pressure) is its own; this is all of ours.
     #[test]
     fn release_only_whole_2_mib_pages() {
         let ram = 4 * HUGE_PAGE_SIZE;
-        let frames: Vec<u8> = (1..HUGE_PAGE_SIZE / PAGE_SIZE)
-            .flat_map(|i| (HUGE_PAGE_SIZE + i * PAGE_SIZE).to_le_bytes())
-            .collect();
-        assert_eq!(runs(frames.as_chunks().0, ram), vec![]);
-        let pages = [HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE];
-        let pages: Vec<u8> = pages.iter().flat_map(|p| p.to_le_bytes()).collect();
-        let whole = |r: &std::ops::Range<u64>| {
-            r.start.is_multiple_of(HUGE_PAGE_SIZE) && r.end.is_multiple_of(HUGE_PAGE_SIZE)
+        let release = |pages: &[u64]| {
+            let mut request = vec![0; REQUEST_HEAD];
+            write_head(&mut request, Request { op: RELEASE, channel: 0, arg: 0, flags: 0 });
+            request.extend(pages.iter().flat_map(|page| page.to_le_bytes()));
+            match Hypercall::decode(&request) {
+                Ok(Hypercall::Release { pages }) => Some(runs(pages, ram)),
+                _ => None,
+            }
         };
-        let runs = runs(pages.as_chunks().0, ram);
-        assert!(runs.iter().all(whole), "{runs:x?}");
-        assert_eq!(runs, vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]);
+        for frame in 1..HUGE_PAGE_SIZE / PAGE_SIZE {
+            assert_eq!(release(&[HUGE_PAGE_SIZE + frame * PAGE_SIZE]), None);
+        }
+        assert_eq!(release(&[HUGE_PAGE_SIZE, 2 * HUGE_PAGE_SIZE + PAGE_SIZE]), None);
+        let runs = release(&[HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE]);
+        assert_eq!(runs, Some(vec![HUGE_PAGE_SIZE..2 * HUGE_PAGE_SIZE, 3 * HUGE_PAGE_SIZE..ram]));
     }
 }
 
