@@ -172,7 +172,7 @@ impl Thread {
             Run::Ready => true,
             Run::Waiting { kind, woke } => {
                 let interrupted = signal && !matches!(kind, Wait::Vfork(_));
-                let past = self.deadline().is_some_and(|w| w <= time::monotonic());
+                let past = self.deadline().is_some_and(|w| w <= time::now());
                 !matches!(woke, Woke::No) || interrupted || past
             }
             Run::Exited => false,
@@ -250,7 +250,7 @@ pub(crate) fn awaited() -> impl Iterator<Item = net::Await> {
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     let t = current();
     let deadline = t.deadline().or(deadline);
-    if deadline.is_some_and(|when| when <= time::monotonic()) {
+    if deadline.is_some_and(|when| when <= time::now()) {
         return Ok(());
     }
     t.run = Run::Waiting { kind: Wait::Timed(deadline), woke: Woke::No };
@@ -463,7 +463,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             // doesn't take the thread for a waiter.
             let first = t.deadline();
             t.run = Run::Ready;
-            if first.is_some_and(|when| when <= time::monotonic()) {
+            if first.is_some_and(|when| when <= time::now()) {
                 return Err(ETIMEDOUT); // its retry, past its deadline
             }
             let word = user::read_struct::<u32>(addr)?;

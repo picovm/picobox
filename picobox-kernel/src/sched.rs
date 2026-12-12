@@ -129,9 +129,9 @@ pub fn after_rdtsc(regs: &mut Regs) {
 /// because an alarm is due, a signal it doesn't block is waiting, or its
 /// slice is up.
 fn switch_due(t: &Thread) -> bool {
-    let alarm = time::next_alarm().is_some_and(|w| w <= time::monotonic());
+    let alarm = time::next_alarm().is_some_and(|w| w <= time::now());
     let signal = t.pending() & !t.signals.mask != 0;
-    alarm || signal || time::monotonic() - SCHED.slice_start.get() >= SLICE
+    alarm || signal || time::now() - SCHED.slice_start.get() >= SLICE
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -148,7 +148,7 @@ pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = wait::wakes();
     let yielded = SCHED.yielded.take();
-    let slice_up = time::monotonic() - SCHED.slice_start.get() >= SLICE;
+    let slice_up = time::now() - SCHED.slice_start.get() >= SLICE;
     // Busy threads never let the CPU idle, so at a slice's end the awaited
     // channels (a live environment's next command, a socket's bytes) are
     // looked at, whichever threads made the slice's syscalls (a pipeline's
@@ -173,7 +173,7 @@ pub fn reschedule(regs: &mut Regs) {
         }
         let yielder_goes_on = idle_until_event(yielded);
         // No thread ran while the CPU idled, so the slice starts after it.
-        SCHED.slice_start.set(time::monotonic());
+        SCHED.slice_start.set(time::now());
         if yielder_goes_on {
             break TASKS.get().current.get();
         }
@@ -201,7 +201,7 @@ pub fn yield_if_others() {
 /// signal taken by another), once the threads past their deadlines have
 /// joined it.
 fn next_runnable() -> Option<usize> {
-    let now = time::monotonic();
+    let now = time::now();
     // Once the clock reaches `Sched.soonest`, the waiting threads past their
     // deadlines join the queue, and the soonest deadline of the rest is
     // found. Each thread is looked up afresh, because `queue` takes
@@ -242,14 +242,14 @@ fn next_runnable() -> Option<usize> {
 fn idle_until_event(yielded: bool) -> bool {
     let deadlines = TASKS.get().threads.iter().filter_map(Thread::deadline);
     let soonest = deadlines.chain(time::next_alarm()).min();
-    let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
+    let left = soonest.map(|when| when.saturating_sub(time::now()));
     if yielded {
         let wait = left.map_or(YIELD_WAIT, |left| left.min(YIELD_WAIT));
         match poll_blocked(Some(wait)) {
             net::Waited::Ready => return false,
             net::Waited::TimedOut => {}
             // Nothing is awaited, so the time passes here.
-            net::Waited::NothingAwaited => time::jump_to(time::monotonic() + wait),
+            net::Waited::NothingAwaited => time::jump_to(time::now() + wait),
         }
         return true;
     }
@@ -269,7 +269,7 @@ fn idle_until_event(yielded: bool) -> bool {
 /// blocked threads await, and wake the threads whose channels are ready
 /// (`net::poll_host`).
 fn poll_blocked(wait: Option<u64>) -> net::Waited {
-    SCHED.slice_start.set(time::monotonic());
+    SCHED.slice_start.set(time::now());
     net::poll_host(wait, wait::awaited())
 }
 

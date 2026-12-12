@@ -33,13 +33,13 @@ pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 pub const SEC: u64 = 1_000_000_000;
 
 /// The two numbers every clock is made of, in ns, and rdtsc's noise.
-#[repr(C)] // `monotonic` first, because the host's trace reads it (picobox-host/src/profile.rs)
+#[repr(C)] // `now` first, because the host's trace reads it (picobox-host/src/profile.rs)
 struct Clock {
     /// Time since boot. It advances `CHARGE` per syscall and rdtsc, so work
     /// takes time and loops waiting for time to pass still finish, and it
     /// jumps to the end of a sleep or timeout when every thread waits
     /// (sched.rs), so waits take no real time.
-    monotonic: Cell<u64> = Cell::new(0),
+    now: Cell<u64> = Cell::new(0),
     /// When the guest booted, since 1970. At first it is the boot block's
     /// (the image's creation); then the host's time in each response that
     /// brings something from outside (a POLL's that found something ready,
@@ -61,7 +61,7 @@ struct Clock {
 static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
-    let ns = monotonic() + offset(clock as u32);
+    let ns = now() + offset(clock as u32);
     user::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
@@ -92,17 +92,17 @@ pub fn clock_getres(res: u64) -> Result<u64> {
 /// clock is behind it, the boot time moves on so the wall clock reads
 /// `host_ns` now.
 pub fn catch_up_boot_time(host_ns: u64) {
-    CLOCK.boot_time.update(|boot_time| boot_time.max(host_ns.saturating_sub(monotonic())));
+    CLOCK.boot_time.update(|boot_time| boot_time.max(host_ns.saturating_sub(now())));
 }
 
-/// Time since boot now, without advancing it.
-pub fn monotonic() -> u64 {
-    CLOCK.monotonic.get()
+/// Time since boot (CLOCK_MONOTONIC), without advancing it.
+pub fn now() -> u64 {
+    CLOCK.now.get()
 }
 
 /// Time passes to `when` (a timeout ending while every thread waits).
 pub fn jump_to(when: u64) {
-    CLOCK.monotonic.update(|now| now.max(when));
+    CLOCK.now.update(|now| now.max(when));
 }
 
 /// What every syscall and every emulated rdtsc or rdtscp costs in time
@@ -120,7 +120,7 @@ pub const CHARGE: u64 = 10_000;
 /// while it waited: `sched::after_syscall`), or an rdtsc or rdtscp ran, so
 /// time since boot advances by `CHARGE`.
 pub fn advance_clock() {
-    CLOCK.monotonic.update(|now| now + CHARGE);
+    CLOCK.now.update(|now| now + CHARGE);
 }
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
@@ -128,12 +128,12 @@ pub fn advance_clock() {
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
     advance_clock();
-    monotonic() + xorshift(&CLOCK.noise) % 1000
+    now() + xorshift(&CLOCK.noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
 pub fn realtime_ns() -> i64 {
-    (monotonic() + CLOCK.boot_time.get()) as i64
+    (now() + CLOCK.boot_time.get()) as i64
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.
@@ -198,8 +198,7 @@ const NEVER: u64 = u64::MAX / 2;
 /// boot). None if there is no `ns` (no limit) or the end is at or past
 /// `NEVER`.
 pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
-    let when =
-        if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
+    let when = if absolute { ns?.saturating_sub(offset(clock)) } else { now().saturating_add(ns?) };
     (when < NEVER).then_some(when)
 }
 
@@ -252,7 +251,7 @@ pub fn set_alarm(pid: u32, value: u64) {
 /// the order the alarms were set; none once no alarm is due.
 pub fn take_due() -> Option<u32> {
     let alarms = CLOCK.alarms.get();
-    let due = alarms.iter().position(|&(_, when)| when <= monotonic())?;
+    let due = alarms.iter().position(|&(_, when)| when <= now())?;
     let (pid, _) = alarms.remove(due);
     CLOCK.next_alarm.set(alarms.iter().map(|&(_, when)| when).min());
     Some(pid)
@@ -267,5 +266,5 @@ pub fn next_alarm() -> Option<u64> {
 /// What is left of process `pid`'s alarm.
 fn alarm_left(pid: u32) -> u64 {
     let alarm = CLOCK.alarms.get().iter().find(|&&(of, _)| of == pid);
-    alarm.map_or(0, |&(_, when)| when.saturating_sub(monotonic()))
+    alarm.map_or(0, |&(_, when)| when.saturating_sub(now()))
 }

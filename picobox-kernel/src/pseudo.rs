@@ -344,7 +344,7 @@ fn meminfo() -> Result<VnodeRef> {
 /// /proc/stat's (a known difference from Linux). procps' ps exits without it ("/proc must be
 /// mounted"), and takes processes' ages from it.
 fn uptime() -> Result<VnodeRef> {
-    let hundredths = time::monotonic() / (time::SEC / 100);
+    let hundredths = time::now() / (time::SEC / 100);
     text_file(alloc::format!("{}.{:02} 0.00\n", hundredths / 100, hundredths % 100).as_bytes())
 }
 
@@ -395,7 +395,7 @@ pub fn sysinfo(info: u64) -> Result<u64> {
     // unspecified, so none is copied out.
     user::bytes_mut(info, size_of::<sysinfo>())?.fill(0);
     let at = |offset: usize| info + offset as u64;
-    user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::monotonic() / time::SEC))?;
+    user::write_struct(at(offset_of!(sysinfo, uptime)), &(time::now() / time::SEC))?;
     user::write_struct(at(offset_of!(sysinfo, totalram)), &frame::ram())?;
     user::write_struct(at(offset_of!(sysinfo, freeram)), &frame::free_bytes())?;
     user::write_struct(at(offset_of!(sysinfo, procs)), &1u16)?;

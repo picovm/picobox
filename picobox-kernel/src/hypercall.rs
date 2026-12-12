@@ -76,7 +76,7 @@ pub fn call(call: &Hypercall) -> (Result<usize>, &'static [u8]) {
     if let Hypercall::Poll { .. } = call {
         // Its result is how long the host waited: that time passes first,
         // so the wall clock catches up to the host's time at the end.
-        time::jump_to(time::monotonic() + result as u64);
+        time::jump_to(time::now() + result as u64);
     }
     time::catch_up_boot_time(now);
     let result = if result < 0 { Err(-result as u32) } else { Ok(result as usize) };
