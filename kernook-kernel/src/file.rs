@@ -23,7 +23,6 @@ use crate::fd::{self, install};
 use crate::fs::{self, Body, Found, InodeRef, inode_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
-use crate::process;
 use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::time::SEC;
@@ -602,17 +601,10 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // /proc/self/fd's: the fds open as it is read, as Linux lists them
     // (this one among them, so before it is borrowed for writing).
     let n = dir.borrow();
-    let links;
-    let names = match &n.body {
-        Body::Proc(ProcNode::Fd) => {
-            links = pseudo::fd_entries();
-            &links
-        }
-        Body::Dir(_) if let Some(which) = pseudo::proc_which(n.ino) => {
-            links = pseudo::proc_entries(which);
-            &links
-        }
-        Body::Dir(names) => names,
+    let links = pseudo::listing(&n);
+    let names = match (&links, &n.body) {
+        (Some(links), _) => links,
+        (None, Body::Dir(names)) => names,
         _ => return Err(ENOTDIR),
     };
     let f = &mut *file.borrow_mut();
@@ -788,10 +780,7 @@ fn stat_of(inode: &InodeRef) -> stat {
     };
     let mut st = stat(n.ino, &n.stat, rdev);
     if let Body::Proc(file) = n.body {
-        (st.st_size, st.st_blocks) = (0, 0);
-        if let ProcNode::Task = file {
-            st.st_nlink = 2 + process::threads_of(process::process().pid).count() as u64;
-        }
+        pseudo::proc_stat(file, &mut st);
     }
     st
 }

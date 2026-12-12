@@ -510,7 +510,7 @@ path so, and `find /proc` (busybox's) doesn't descend into its own fd
 of a directory there without end. `/proc/self/fd`, read as a directory,
 lists the fds open as it is read, each such a link (`pseudo::fd_link`;
 Chromium's crash reporter lists it, and logged an error).
-`/proc/self/task` is a directory with a link count, 2 and one per thread of the process (`file::stat_of`), as
+`/proc/self/task` is a directory with a link count, 2 and one per thread of the process (`pseudo::proc_stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists nothing (its `getdents64` is `ENOTDIR`), but a live thread's `TID` is there, an empty directory
 (`pseudo::proc_child`; Chrome's sandbox waits for a stopped thread's to

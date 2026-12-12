@@ -5,7 +5,7 @@
 //! and /proc are Linux's pseudo file systems.
 
 use crate::file::{OpenFileRef, Target, as_inode};
-use crate::fs::{self, Body, Dir, InodeRef, new_inode};
+use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
 use crate::{Global, Late, Result, fd, frame, mm, process, time, user};
 use alloc::vec::Vec;
 use core::mem::offset_of;
@@ -141,7 +141,7 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 /// with RAM full, a file whose text can't be made isn't listed). A `Dir`,
 /// not a `Result`: getdents64's `?` on it cost every directory's listing
 /// (rm conda +0.20%).
-pub fn proc_entries(which: usize) -> Dir {
+fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
         return Dir::of(process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid))));
@@ -185,9 +185,29 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
     }
 }
 
+/// What /proc's directory `n` lists as it is read, beside its names
+/// (getdents64): /proc/self/fd's fds, /proc's and /proc/self's added
+/// names; None for any other inode.
+pub fn listing(n: &Inode) -> Option<Dir> {
+    match n.body {
+        Body::Proc(ProcNode::Fd) => Some(fd_entries()),
+        Body::Dir(_) => Some(proc_entries(proc_which(n.ino)?)),
+        _ => None,
+    }
+}
+
+/// A /proc file's stat, `st` its inode's: no size, and /proc/self/task's
+/// links its threads' and two.
+pub fn proc_stat(file: ProcNode, st: &mut stat) {
+    (st.st_size, st.st_blocks) = (0, 0);
+    if let ProcNode::Task = file {
+        st.st_nlink = 2 + process::threads_of(process::process().pid).count() as u64;
+    }
+}
+
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its
 /// file (Chromium's crash reporter lists them).
-pub fn fd_entries() -> Dir {
+fn fd_entries() -> Dir {
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), fd_link(f)));
     Dir::of(fds)
 }
