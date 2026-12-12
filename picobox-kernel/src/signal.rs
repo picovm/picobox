@@ -378,8 +378,11 @@ const MC_ERR: usize = MC_SEGMENTS + 1;
 const MC_FPSTATE: usize = UC_MCONTEXT + 23;
 const UC_SIGMASK: usize = UC_MCONTEXT + 32;
 const UCONTEXT_SIZE: u64 = (UC_SIGMASK as u64 + 1) * 8;
+/// The handler's return address (the restorer), as a call would push it.
+const RETURN_ADDRESS: u64 = 8;
+const SIGINFO_SIZE: u64 = 128;
 /// The signal frame: the return address, the ucontext, a siginfo.
-const SIGFRAME_SIZE: u64 = 8 + UCONTEXT_SIZE + 128;
+const SIGFRAME_SIZE: u64 = RETURN_ADDRESS + UCONTEXT_SIZE + SIGINFO_SIZE;
 /// Above it, 64-byte aligned, the FPU state (the fpstate the sigcontext
 /// points to): xsave's area, Linux's software bytes in its legacy part
 /// saying it is one (struct _fpx_sw_bytes: magic1, the size with magic2,
@@ -389,7 +392,16 @@ const FPSTATE_SIZE: usize = XSAVE_SIZE + 4;
 /// alternate stack it skips no red zone): the FPU state, aligned down to
 /// 64, then the frame, aligned down to 16 and 8 below that. exec's
 /// AT_MINSIGSTKSZ, which glibc's sysconf(_SC_MINSIGSTKSZ) reports.
-pub const MAX_FRAME_SIZE: u64 = FPSTATE_SIZE as u64 + 63 + SIGFRAME_SIZE + 15 + 8;
+pub const MAX_FRAME_SIZE: u64 =
+    FPSTATE_SIZE as u64 + (FPSTATE_ALIGN - 1) + SIGFRAME_SIZE + (STACK_ALIGN - 1) + RETURN_ADDRESS;
+/// xsave's area must be 64-byte aligned.
+const FPSTATE_ALIGN: u64 = 64;
+/// The x86-64 ABI's stack alignment at a call; the handler is entered as
+/// if called, so its return address sits just below an aligned address.
+const STACK_ALIGN: u64 = 16;
+/// The bytes below a function's stack pointer it may use without moving
+/// it (the x86-64 ABI's red zone), which a signal frame must skip.
+const RED_ZONE: u64 = 128;
 const SW_BYTES: usize = 464;
 const XSAVE_HEADER: usize = 512;
 const FP_XSTATE_MAGIC1: u32 = 0x4650_5853;
@@ -507,11 +519,12 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> bool {
         // then the frame can't be written below.
         alt.sp.wrapping_add(alt.size)
     } else {
-        regs.rsp.wrapping_sub(128) // below the red zone
+        regs.rsp.wrapping_sub(RED_ZONE)
     };
-    let fp = top.wrapping_sub(FPSTATE_SIZE as u64) & !63;
-    let sp = (fp.wrapping_sub(SIGFRAME_SIZE) & !15).wrapping_sub(8);
-    let uc = sp.wrapping_add(8);
+    let fp = top.wrapping_sub(FPSTATE_SIZE as u64) & !(FPSTATE_ALIGN - 1);
+    let aligned = fp.wrapping_sub(SIGFRAME_SIZE) & !(STACK_ALIGN - 1);
+    let sp = aligned.wrapping_sub(RETURN_ADDRESS);
+    let uc = sp.wrapping_add(RETURN_ADDRESS);
     let info = uc.wrapping_add(UCONTEXT_SIZE);
     let mut words = [0u64; SIGFRAME_SIZE as usize / 8];
     words[0] = restorer;
