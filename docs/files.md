@@ -353,8 +353,12 @@ write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits if it may
 not block or is over 1 MiB (`pipe::WHOLE_WRITE`), and all of it, past
 the 64 KiB, if it may and there is room (a known difference from Linux: a syscall can't
-wait halfway, and Wine's client fails on a short write to its server); with no bound on what waits for room, a
-writer running ahead of its reader filled memory, and
+wait halfway, and Wine's client fails on a short write to its
+server). A buffer such a write grew past 256 KiB shrinks back to 64 KiB
+once a read leaves it under that, its room back to the heap (a pipe
+used to keep its largest buffer); past 256 KiB only, so a pipeline's
+writes don't grow and shrink it each time it fills. With no bound on
+what waits for room, a writer running ahead of its reader filled memory, and
 `yes | head` never let `head` run (the scheduler switches only when a thread
 blocks). Writing with no readers left is `EPIPE` and SIGPIPE to the
 writer (`signal::sigpipe`; a `send` with `MSG_NOSIGNAL` gets none); a

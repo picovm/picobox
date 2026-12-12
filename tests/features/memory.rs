@@ -96,6 +96,32 @@ print(a - free())";
     assert!(kib < 256, "the kernel kept {kib} KiB for 6,000 closed sockets");
 }
 
+/// A pipe read empty again after a write past its 64 KiB (one up to 1 MiB
+/// goes in whole) gives back the room it took: 16 pipes so, kept open,
+/// leave the free memory (sysinfo's) where it was, but for their 64 KiB
+/// each; a pipe kept its largest buffer, 1 MiB each. Prints the KiB lost.
+#[test]
+fn a_pipe_gives_back_a_large_write() {
+    let script = "import os
+def free():
+    return os.sysconf('SC_AVPHYS_PAGES') * 4
+data = b'x' * (1 << 20)
+def burst():
+    r, w = os.pipe()
+    os.write(w, data)
+    got = 0
+    while got < len(data):
+        got += len(os.read(r, 1 << 16))
+    return r, w
+burst()
+a = free()
+pipes = [burst() for _ in range(16)]
+print(a - free())";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    let kib: i64 = out.output.trim().parse().unwrap();
+    assert!(kib < 4096, "16 pipes once 1 MiB full kept {kib} KiB");
+}
+
 /// An epoll set never waited on doesn't keep the files closed in it (an
 /// event loop that adds and closes connections before its first wait):
 /// sets of 1,000 files each added, then all closed, then one more added,

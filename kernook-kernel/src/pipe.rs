@@ -300,6 +300,14 @@ impl PipeEnd {
             }
         }
         buf.drain(..taken);
+        // A write going in whole (up to WHOLE_WRITE) grows the buffer past
+        // CAPACITY; one grown past 4 CAPACITY shrinks back once read under
+        // CAPACITY, or a pipe kept its largest buffer for good. Below that
+        // bar, a pipeline's writes (tar's 10 KiB, cat's 128 KiB) would grow
+        // and shrink it, copying 64 KiB, each time it fills.
+        if buf.capacity() > 4 * CAPACITY && buf.len() <= CAPACITY {
+            buf.shrink_to(CAPACITY);
+        }
         if writer_may_wait {
             pipe.reads += 1;
             sched::wake(room);
