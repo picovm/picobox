@@ -1,5 +1,6 @@
 //! Virtual time: the clocks programs read, and the deadlines of waits,
-//! the same every run (randomness is pseudo.rs's). The scheduler advances
+//! the same every run (randomness is pseudo.rs's, on `xorshift` and
+//! `GOLDEN` here: the lowest layer that uses them, for rdtsc's noise). The scheduler advances
 //! it when every thread waits (sched.rs). Two numbers make every clock,
 //! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
 //! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
@@ -7,10 +8,21 @@
 //!
 //! Sections, in order: clocks; timeouts and deadlines.
 
-use crate::pseudo::{GOLDEN, xorshift};
 use crate::{Global, Result, user};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+/// xorshift64's next state: cheap, and looks random.
+pub fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
+/// (Fibonacci hashing).
+pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 // ## Clocks
 
