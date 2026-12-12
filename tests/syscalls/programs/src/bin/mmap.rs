@@ -322,6 +322,24 @@ fn main() -> u64 {
     guest::println!("shared file mapping: {first}, {around} pages mapped, the file {}", file[0]);
     guest::close(fd);
 
+    // Reads at the last page a 2 MiB page table maps and at the first the
+    // next one does, each faulting the window around it in, which stays in
+    // its own table (page i of the file holds i % 251 + 1).
+    const TABLE: u64 = 2 << 20;
+    let pages = TABLE / 4096 + 8;
+    let fd = guest::open(c"data/across", O_RDWR | O_CREAT) as u64;
+    for i in 0..pages {
+        guest::write(fd, &[(i % 251) as u8 + 1; 4096]);
+    }
+    let start = (mmap(3 * TABLE) as u64).next_multiple_of(TABLE);
+    let fixed = (MAP_PRIVATE | MAP_FIXED) as u64;
+    guest::syscall6(__NR_mmap, start, pages * 4096, PROT_READ as u64, fixed, fd, 0);
+    let read = |i: u64| unsafe { ((start + i * 4096) as *const u8).read_volatile() };
+    let edges = [read(TABLE / 4096 - 1), read(TABLE / 4096), read(0), read(pages - 1)];
+    let all = (0..pages).all(|i| read(i) == (i % 251) as u8 + 1);
+    guest::println!("a file mapping across page tables: {edges:?}, every page as written: {all}");
+    guest::close(fd);
+
     // A shared mapping of a file from the image: a write through it is in
     // the file; unlinked, it still takes writes. One of a file the run
     // made, cut to nothing and grown again, reads zeros (one of a file from
