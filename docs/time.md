@@ -81,7 +81,8 @@ the same inputs:
 
 - `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
   (`pseudo::random`, beside the devices it answers) from a fixed state,
-  so every run, and its replay, draws the same stream. A write to
+  so every run, and its replay, draws the same stream, each step's
+  eight bytes (a call's last step's leftover dropped). A write to
   `/dev/random` or `/dev/urandom` mixes its bytes into the state, as
   Linux's does (`pseudo::dev_write`: each byte XORed in, then a multiply
   by the golden ratio; a state left at 0 is set to 1), so writing a number there gives a running

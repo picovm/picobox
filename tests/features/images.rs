@@ -513,7 +513,7 @@ fn a_write_to_urandom_reseeds() {
         first.0.output
     };
     let unwritten = urandom("");
-    assert_eq!(unwritten, " 66 d4 6d 1b 8f a2 a9 88\n"); // after init's exec drew its AT_RANDOM
+    assert_eq!(unwritten, " d0 de 7d 9d 85 5e 1f 10\n"); // after init's exec drew its AT_RANDOM
     let written = urandom("echo 1 >/dev/urandom;");
     assert_ne!(written, unwritten);
     assert_eq!(urandom("echo 1 >/dev/urandom;"), written);

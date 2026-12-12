@@ -61,11 +61,13 @@ pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
 }
 
 /// The same bytes every run (but for writes, `dev_write`), for getrandom,
-/// /dev/urandom, and AT_RANDOM, a page at a time (`pages`).
+/// /dev/urandom, and AT_RANDOM, a page at a time (`pages`): each step's
+/// eight bytes, a call's last step's leftover dropped.
 pub fn random(out: &mut [u8]) {
     for page in pages(out) {
-        for b in page {
-            *b = xorshift(RANDOM.get()) as u8;
+        for bytes in page.chunks_mut(8) {
+            let step = xorshift(RANDOM.get()).to_le_bytes();
+            bytes.copy_from_slice(&step[..bytes.len()]);
         }
     }
 }
