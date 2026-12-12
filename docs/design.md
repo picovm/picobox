@@ -158,9 +158,7 @@ image's creation and only steps forward to the host's time an answer
 carries (`time.md` has how).
 
 What this costs: CPU time is not counted, so a computation that doesn't
-read the clock appears to take no time. Counting guest instructions
-(deterministic: the benchmarks rely on it) would fix that, and would give
-deterministic preemption too.
+read the clock appears to take no time.
 
 ### Journals hold inputs, and a hash
 
