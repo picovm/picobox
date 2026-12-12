@@ -495,7 +495,25 @@ fn main() -> u64 {
         id(r) == id(r2),
         st.st_mode & S_IFMT == S_IFIFO
     );
-    for fd in [eventfd, other, dup, epoll, r2, w2, dup2, reader] {
+    // A socket's number is its own, its dup's and its link's; its fstat a
+    // socket's; its /dev/fd doesn't open (ENXIO), as Linux's.
+    let mut pair = [0u32; 2];
+    let (unix, stream) = (guest::net::AF_UNIX as u64, guest::net::SOCK_STREAM as u64);
+    guest::syscall4(__NR_socketpair, unix, stream, 0, pair.as_mut_ptr() as u64);
+    let (s0, s1) = (pair[0] as u64, pair[1] as u64);
+    let dup3 = guest::syscall3(__NR_dup, s0, 0, 0) as u64;
+    let linked =
+        fd_link(s0 as i64, &mut target) == guest::path!("socket:[{}]", id(s0).1).cstr().to_bytes();
+    let opened = guest::open(guest::path!("/dev/fd/{s0}").cstr(), O_RDONLY);
+    guest::syscall3(__NR_fstat, s0, &raw mut st as u64, 0);
+    let fchmod = guest::syscall3(__NR_fchmod, s0, 0o644, 0);
+    println!(
+        "a socket's number: its dup's {}, its peer's {}, its link's {linked}; a socket {}; its /dev/fd opens {opened}; fchmod {fchmod}",
+        id(dup3) == id(s0),
+        id(s1) == id(s0),
+        st.st_mode & S_IFMT == S_IFSOCK
+    );
+    for fd in [eventfd, other, dup, epoll, r2, w2, dup2, reader, s0, s1, dup3] {
         guest::close(fd);
     }
     // From the fd directory itself; its "." is a directory, no link.

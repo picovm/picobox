@@ -166,16 +166,19 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory (its inode, position,
 and listing's last name, `Target::Dir`; the kind fixed at the open), or
 an object no path names, which has no inode,
-no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; an eventfd; an epoll; a later change moves the
+no record, and no inode number (a VMM channel's end, fd 0 to 2's; a pipe's end; a socket; an eventfd; an epoll; a later change moves the
 others a kind at a time). An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_record`): a channel a
 pipe of its own (`S_IFIFO` 0600, its link `pipe:[N]`), a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: the
 pipe's address in the kernel's heap, the same in every run and replay,
-since the heap's allocations come in one order), an eventfd
+since the heap's allocations come in one order), a socket its own
+(`S_IFSOCK` 0777, its address too, its link `socket:[N]`), an eventfd
 or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
-or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's.
+or time (`fchmod`, `fchown`, `futimens`) is `EOPNOTSUPP`, as Linux's,
+but a socket's, which Linux's sockfs takes, succeeds and keeps nothing
+(logged, a known difference from Linux).
 An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its target, then a tree file's on its inode's kind, and call that kind's own code, beside its
@@ -335,7 +338,8 @@ on as `/dev/fd/N`), and `/dev/fd`,
 object's is an inode made for the walk (`fs::object_inode`), whose stat
 is the object's fstat; a channel's (`/dev/stdout`) opens the channel
 again, a pipe end's a new end of its pipe as the open asks (a write end's
-to read too, as Linux's); an eventfd's or an epoll's doesn't open (`EACCES`, as Linux's
+to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
+an eventfd's or an epoll's (`EACCES`, as Linux's
 anonymous inode).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a

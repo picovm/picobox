@@ -73,7 +73,6 @@ pub enum Kind {
     Dev,
     /// A pipe's end.
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
-    Socket(crate::socket::SocketRef),
     /// A file of /proc the kernel answers when it is used (/proc/self's for
     /// the process using it).
     Proc(ProcFile),
