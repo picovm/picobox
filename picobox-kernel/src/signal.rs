@@ -280,7 +280,7 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
     // blocks it again first (its ppoll's mask back) leaves it to another,
     // with no retarget at a mask change as Linux's.
     let open = |t: &Thread| live(t) && t.signals.mask & bit(sig) == 0;
-    let me = &list[tasks.current];
+    let me = &list[tasks.current.get()];
     let current_takes = open(me) && matches!(me.run, Run::Ready);
     if !current_takes {
         // Each thread looked at afresh, as `enqueue` takes the table.

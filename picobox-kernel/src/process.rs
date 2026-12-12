@@ -21,7 +21,7 @@ use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
 use crate::{Global, Result, fd, hypercall, mm, paging, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
@@ -76,7 +76,7 @@ pub(crate) struct Thread {
     /// older entry look live, which costs a retry, never a wrong wake, as
     /// `unpark` checks the key the thread is parked on.
     pub(crate) wait_id: u32 = 0,
-    /// In the run queue (`sched.rs`'s `QUEUE`).
+    /// In the run queue (`sched.rs`'s `Sched.queue`).
     pub(crate) queued: bool = false,
     /// Its name (comm), NUL-padded: its creator's, then the basename of the
     /// path exec was given (a script's, not its interpreter's: pgrep finds
@@ -110,14 +110,14 @@ impl Thread {
 #[repr(C)] // `current` first: the host's trace reads it (picobox-host/src/profile.rs)
 pub(crate) struct Tasks {
     /// The running thread's slot in `threads`.
-    pub(crate) current: usize = 0,
+    pub(crate) current: Cell<usize> = Cell::new(0),
     /// Every thread in a slot it keeps for life, so `current` stays valid;
     /// an exited thread's slot is free for a new one once out of the run
     /// queue (`Thread.queued`).
     pub(crate) threads: Vec<Thread> = Vec::new(),
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef> = Vec::new(),
-    next_tid: u32 = 2,
+    next_tid: Cell<u32> = Cell::new(2),
 }
 
 pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks { .. });
@@ -138,7 +138,7 @@ pub fn init(files: fd::Files) {
 /// The running thread.
 pub(crate) fn current() -> &'static mut Thread {
     let tasks = TASKS.get();
-    &mut tasks.threads[tasks.current]
+    &mut tasks.threads[tasks.current.get()]
 }
 
 /// The running thread's process.
@@ -204,8 +204,8 @@ const PID_WRAP: u32 = 300;
 /// checks its children's), so the count wraps.
 fn new_tid(tasks: &mut Tasks) -> u32 {
     loop {
-        let tid = tasks.next_tid;
-        tasks.next_tid = if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 };
+        let tid = tasks.next_tid.get();
+        tasks.next_tid.set(if tid + 1 == PID_MAX { PID_WRAP } else { tid + 1 });
         let thread_holds = tasks.threads.iter().any(|t| t.live() && t.tid == tid);
         let mut processes = tasks.processes.iter().map(|p| p.get());
         let process_holds = processes.any(|p| p.pid == tid || p.pgid == tid);
@@ -259,7 +259,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     let forked = if !has(CLONE_THREAD) && !has(CLONE_VM) { Some(mm::fork()) } else { None };
     let tasks = TASKS.get();
     let tid = new_tid(tasks);
-    let me = &mut tasks.threads[tasks.current]; // not `current()`: `tasks` is held
+    let me = &mut tasks.threads[tasks.current.get()]; // not `current()`: `tasks` is held
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
             missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");

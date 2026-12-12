@@ -57,7 +57,7 @@ and a program's fault to `signal::fault`, and a syscall to `main.rs`'s
 `handle_syscall`) and where they read or write the program's memory
 (`arch.rs`'s look at a faulting instruction), through `user.rs`. Threads
 and processes (`TASKS`) are touched only in `process.rs`, `sched.rs`,
-and `signal.rs`, the scheduler's (`SCHED`, `QUEUE`) only in `sched.rs`;
+and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`;
 the rest go through their functions.
 
 Shared kernel state is a table and a number where a thing's identity
@@ -106,11 +106,12 @@ unconnected socket names none, and is always ready (`POLLHUP`).
 ## Where state lives
 
 The kernel's state is its statics (`Global`s, each file's in one place, a
-struct a part where a file has several: `Frames`, `Fs`, `Clock`),
+struct a part where a file has several: `Frames`, `Fs`, `Clock`; the
+scheduler's, `SCHED`, is `Cell`s and `Global`s of its own instead),
 and what they hold; "boot" is set at boot and never reset, only changed
 as the run goes. A state struct's fields carry their starting values
 (the unstable `default_field_values`: rust-toolchain.toml), so its static
-is `Global::new(Sched { .. })`; so do the fields of any struct whose
+is `Global::new(Tasks { .. })`; so do the fields of any struct whose
 start is constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
@@ -123,7 +124,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::ThreadSched`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), alarm (`Process.alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`, `QUEUE`) | `sched.rs` | the run queue (`QUEUE`, its own static, as a walk of the waiters queues those it wakes) and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`) and the waiters' lists, each a `Global` of its own (a walk of the waiters queues those it wakes), and as `Cell`s the soonest deadline, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -168,7 +169,8 @@ blocks, by what they touch:
   heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
-Besides: `unsafe impl Sync for Global` and `GlobalAlloc for KernelHeap`
+Besides: `unsafe impl Sync for Global` (and for `Sched`, on the same
+grounds) and `GlobalAlloc for KernelHeap`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 (asm alone, typed as functions) and `_start`'s `no_mangle` and
@@ -220,13 +222,15 @@ compiler update or an inlining change could end, not a guarantee.
   list of `Sched.waiters` while `rouse` and `unpark` queued threads
   through `enqueue`, which took `SCHED` again for the run queue; and
   `send` and `next_runnable` held the task table across `enqueue`,
-  which takes it. Fixed: the run queue is a static of its own
-  (`QUEUE`), and those loops take the table afresh for each thread.
+  which takes it. Fixed: the run queue is a `Global` of its own
+  (`Sched.queue`), and those loops take the table afresh for each thread.
 - `syscall_done` held `SCHED` and its thread across `enlist`, which
   took `SCHED` again and, sweeping a full list, read the table. Fixed:
-  `enlist` works on the `SCHED` and table its caller holds (`live`
-  reads the table it is given), and `syscall_done` takes its thread
-  again after it.
+  `SCHED` is no `Global`, its scalars `Cell`s and its lists `Global`s
+  of their own, so a `&mut` reaches one list at a time, never the whole
+  of it; `enlist` works on
+  the table its caller holds (`live` reads the table it is given), and
+  `syscall_done` takes its thread again after it.
 - Two live `&mut` to the task table, `SCHED`, or a process at once:
   clone held the table while `current()` took it again; switch held its
   thread across `enqueue`; reschedule held the table and `SCHED` across
@@ -235,8 +239,8 @@ compiler update or an inlining change could end, not a guarantee.
   `end_process` held its process across `set_alarm` and across
   `processes()`, which yields it too. Fixed: clone takes its thread from the table it
   holds; `fire_alarms` finds each due process afresh; the others use
-  what they hold before the call (reschedule `SCHED` only up to its
-  slice's count, `end_process` a copy of its pid and its own exit,
+  what they hold before the call (reschedule reads `SCHED`'s cells
+  before them, `end_process` a copy of its pid and its own exit,
   switch its thread, enqueued last) and take the state again after it.
 - Overlapping buffers of one syscall alias as `&'static mut` slices.
   Stands: sound only while each syscall reads its inputs
