@@ -75,11 +75,13 @@ at about 500 sockets. A client the server can't accept (out of fds at
 the hard limit) waits while the guest runs on, not ending the
 environment.
 
-Our init serves the commands (`kernook-init`): a small static
-program of ours (`kernook::INIT`, built for the bare-metal target as
-the kernel is), a file of our layer over every image, `/kernook-init`
-(`images.md`; an image's own is hidden), which the kernel boots as pid
-1 with no arguments (as
+Our init serves the commands (`kernook-init`: `main.rs` its
+start, `serve.rs` the background's loop, `spawn.rs` a command's
+process, `sys.rs` its syscalls): a small static program of ours
+(`kernook::INIT`, built for the bare-metal target as the kernel is), a
+file of our layer over every image, `/kernook-init` (`images.md`; an
+image's own is hidden), which the kernel boots as pid 1 with no
+arguments (as
 `ps` and /proc/1/cmdline show it; an orphan's new parent, which it
 reaps). Every boot pays for init, about 25k guest instructions
 (the measurements, "Costs kept on purpose", have the parts); its memory

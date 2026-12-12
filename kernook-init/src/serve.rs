@@ -1,0 +1,256 @@
+//! `nook run -d`'s pid 1: the commands, their stdin and signals, and the
+//! orphans' reaping.
+
+use crate::Memory;
+use crate::spawn::*;
+use crate::sys::*;
+use kernook_init::*;
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
+
+/// The command running: its pid, its stdin's pipe while it is open, and
+/// the STDIN message on its way to that pipe.
+struct Child {
+    pid: isize,
+    stdin: Option<usize>,
+    feeding: Feeding,
+}
+
+/// A STDIN message on its way to a pipe: its bytes still on CONTROL, and
+/// the part of `chunk` read and not yet written.
+#[derive(Clone, Copy, Default)]
+struct Feeding {
+    left: usize,
+    at: usize,
+    end: usize,
+}
+
+impl Feeding {
+    fn going(&self) -> bool {
+        self.left > 0 || self.at < self.end
+    }
+}
+
+/// `nook run -d`'s pid 1: the entrypoint in the background, then each
+/// EXEC's command, its end said on CONTROL, STDIN messages fed to it;
+/// orphans reaped; at CONTROL's end (a stop), the VM's end at once.
+pub fn serve(memory: &mut Memory) -> ! {
+    // SIGCHLD ends ppoll's wait (with a handler: ignored, it wouldn't);
+    // SIGPIPE a write to a pipe whose command has gone. Both blocked but
+    // in ppoll; a child unblocks them before its exec.
+    let blocked: u64 = 1 << (SIGCHLD - 1) | 1 << (SIGPIPE - 1);
+    syscall(__NR_rt_sigprocmask, [SIG_BLOCK as usize, &raw const blocked as usize, 0, 8, 0, 0]);
+    let action =
+        [nothing as *const () as usize, SA_RESTORER as usize, restorer as *const () as usize, 0];
+    syscall(__NR_rt_sigaction, [SIGCHLD as usize, action.as_ptr() as usize, 0, 8, 0, 0]);
+    syscall(__NR_fcntl, [CONTROL, F_SETFL as usize, O_NONBLOCK as usize, 0, 0, 0]);
+    let flags = (O_RDWR | O_CLOEXEC) as usize;
+    let null = syscall(__NR_open, [c"/dev/null".as_ptr() as usize, flags, 0, 0, 0, 0]) as usize;
+    let (argv, base_env) = (memory.argv.as_ptr(), memory.base_env.as_ptr());
+    let cwd = c"".as_ptr().cast();
+    let entry = Spawn { argv, envp: base_env, cwd, stdio: Stdio::Null(null) };
+    spawn(&entry, &mut memory.stack);
+    let base_envc = memory.base_env.iter().position(|&p| p == 0).unwrap();
+    let mut running: Option<Child> = None;
+    loop {
+        let mut status = 0u32;
+        loop {
+            let options = WNOHANG as usize;
+            let pid = syscall(__NR_wait4, [!0, &raw mut status as usize, options, 0, 0, 0]);
+            if pid <= 0 {
+                break;
+            }
+            if let Some(mut command) = running.take_if(|command| command.pid == pid) {
+                // Its stdin's pipe closed and the rest of a STDIN message
+                // for it dropped, so CONTROL's next byte is the next
+                // message's.
+                end_input(&mut command);
+                drop_bytes(command.feeding.left, &mut memory.chunk);
+                let code = match status & 0x7f {
+                    0 => (status >> 8) & 0xff,
+                    sig => 128 + sig,
+                };
+                exited(code);
+            }
+        }
+        // CONTROL read before any wait, so that its READ's none yet is the
+        // last response before the idle wait; read while a STDIN message is
+        // fed too, so a SIGNAL never waits behind stdin a command doesn't
+        // take (the host sends the next STDIN only once this one is taken).
+        let feeding = running.as_ref().is_some_and(|command| command.feeding.going());
+        let mut head = [0u8; HEAD];
+        let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
+        if got == 0 {
+            exit(0)
+        }
+        if got > 0 {
+            read_exact(&mut head[got as usize..]);
+            let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+            match (head[0], &mut running) {
+                (EXEC, None) => running = start(memory, len, base_envc, null),
+                (STDIN, Some(command)) if len == 0 => {
+                    end_input(command);
+                    taken();
+                }
+                (STDIN, Some(command)) if !feeding => {
+                    command.feeding = Feeding { left: len, ..Feeding::default() };
+                    feed(command, &mut memory.chunk);
+                }
+                (SIGNAL, Some(command)) if len == 4 => {
+                    let mut signal = [0u8; 4];
+                    read_exact(&mut signal);
+                    signal_group(command.pid, u32::from_le_bytes(signal) as usize);
+                }
+                _ => drop_bytes(len, &mut memory.chunk),
+            }
+            continue;
+        }
+        // Nothing yet (EAGAIN): wait for it, room in the pipe, or a child's
+        // end (EINTR).
+        let pipe = running.as_ref().filter(|_| feeding).and_then(|command| command.stdin);
+        let mut fds =
+            [pollfd(CONTROL as i32, POLLIN), pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT)];
+        let unmasked: u64 = 0;
+        syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 2, 0, &raw const unmasked as usize, 8, 0]);
+        if fds[1].revents != 0
+            && let Some(command) = &mut running
+        {
+            feed(command, &mut memory.chunk);
+        }
+    }
+}
+
+/// `signal` to the process group `pid` leads, and to `pid` itself if it
+/// has left that group (once, so a handler runs once).
+fn signal_group(pid: isize, signal: usize) {
+    syscall(__NR_kill, [-pid as usize, signal, 0, 0, 0, 0]);
+    if syscall(__NR_getpgid, [pid as usize, 0, 0, 0, 0, 0]) != pid {
+        syscall(__NR_kill, [pid as usize, signal, 0, 0, 0, 0]);
+    }
+}
+
+/// An EXEC's command started, its message `len` long: None if it can't be
+/// (its strings past an exec's room, or more of them than its pointer
+/// arrays hold: E2BIG's 126; a message shorter than its counts, or whose
+/// counts don't hold: 126 too; no process).
+fn start(memory: &mut Memory, len: usize, base_envc: usize, null: usize) -> Option<Child> {
+    if !(FLAGS + COUNTS..=memory.exec.len()).contains(&len) {
+        drop_bytes(len, &mut memory.chunk);
+        exited(126);
+        return None;
+    }
+    read_exact(&mut memory.exec[..len]);
+    let payload = &memory.exec[FLAGS..len];
+    let (argc, envc, strings) = command(payload);
+    // More pointers than its arrays hold, the environment's variables too.
+    let too_many = argc >= memory.argv.len() || envc + base_envc >= memory.envp.len();
+    // Counts of more strings than it holds (each NUL-ended, the directory
+    // first).
+    let nuls = strings.iter().filter(|&&b| b == 0).count();
+    if too_many || nuls < 1 + argc + envc {
+        exited(126);
+        return None;
+    }
+    let (cwd, envc) = parse(payload, &mut memory.argv, &mut memory.envp);
+    // Its variables, then the environment's it doesn't set.
+    let mut n = envc;
+    for i in 0..base_envc {
+        let var = cstr(memory.base_env[i] as *const u8);
+        let name = &var[..var.iter().position(|&b| b == b'=').map_or(var.len(), |i| i + 1)];
+        let ours = &memory.envp[..envc];
+        if !ours.iter().any(|&p| cstr(p as *const u8).starts_with(name)) {
+            memory.envp[n] = memory.base_env[i];
+            n += 1;
+        }
+    }
+    memory.envp[n] = 0;
+    // Its stdin a pipe init feeds (or /dev/null if none can be made).
+    let mut ends = [0u32; 2];
+    let flags = (O_CLOEXEC | O_NONBLOCK) as usize;
+    let piped = syscall(__NR_pipe2, [ends.as_mut_ptr() as usize, flags, 0, 0, 0, 0]) == 0;
+    let [read, write] = ends.map(|fd| fd as usize);
+    if piped {
+        // Its read end blocking, as a shell's pipe is.
+        syscall(__NR_fcntl, [read, F_SETFL as usize, 0, 0, 0, 0]);
+    }
+    let stdio = Stdio::Stdin(if piped { read } else { null });
+    let (argv, envp) = (memory.argv.as_ptr(), memory.envp.as_ptr());
+    let mut command = Child {
+        pid: spawn(&Spawn { argv, envp, cwd, stdio }, &mut memory.stack),
+        stdin: None,
+        feeding: Feeding::default(),
+    };
+    if piped {
+        close(read);
+        command.stdin = Some(write);
+    }
+    if command.pid < 0 {
+        end_input(&mut command);
+        exited(126);
+        return None;
+    }
+    Some(command)
+}
+
+/// Write what the pipe takes of the STDIN message being fed, read from
+/// CONTROL a chunk at a time; if none can go (its reader gone, or no pipe),
+/// the pipe closed and the message's rest read and dropped.
+fn feed(child: &mut Child, chunk: &mut [u8]) {
+    let feeding = &mut child.feeding;
+    let written = match child.stdin {
+        Some(pipe) => {
+            if feeding.at == feeding.end {
+                let n = feeding.left.min(chunk.len());
+                read_exact(&mut chunk[..n]);
+                *feeding = Feeding { left: feeding.left - n, at: 0, end: n };
+            }
+            let rest = &chunk[feeding.at..feeding.end];
+            syscall(__NR_write, [pipe, rest.as_ptr() as usize, rest.len(), 0, 0, 0])
+        }
+        None => -(EPIPE as isize),
+    };
+    if written > 0 {
+        feeding.at += written as usize;
+    }
+    if written < 0 && written != -(EAGAIN as isize) {
+        let left = core::mem::take(feeding).left;
+        end_input(child);
+        drop_bytes(left, chunk);
+    }
+    if !child.feeding.going() {
+        taken();
+    }
+}
+
+/// A STDIN message taken, said on CONTROL (an empty STDIN of init's): the
+/// host's next may come.
+fn taken() {
+    write_all(CONTROL, &head(STDIN, 0));
+}
+
+/// The child's input ended: its pipe closed.
+fn end_input(child: &mut Child) {
+    if let Some(pipe) = child.stdin.take() {
+        close(pipe);
+    }
+}
+
+/// `len` bytes of CONTROL read and dropped, through `chunk`.
+fn drop_bytes(mut len: usize, chunk: &mut [u8]) {
+    while len > 0 {
+        let n = len.min(chunk.len());
+        read_exact(&mut chunk[..n]);
+        len -= n;
+    }
+}
+
+/// The command's end, `code`, on CONTROL.
+fn exited(code: u32) {
+    let mut message = [0u8; HEAD + 4];
+    message[..HEAD].copy_from_slice(&head(EXITED, 4));
+    message[HEAD..].copy_from_slice(&code.to_le_bytes());
+    write_all(CONTROL, &message);
+}
+
+/// SIGCHLD's handler: nothing, but there, so the signal ends ppoll's wait.
+extern "C" fn nothing() {}
