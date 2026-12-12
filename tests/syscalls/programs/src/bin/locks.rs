@@ -3,7 +3,8 @@
 //! F_GETLK who holds it and signals that pid, and a second server's
 //! F_SETLK fails, so it doesn't start beside the first. A lock is the
 //! holder's until it unlocks, closes the file, or exits; F_SETLKW waits
-//! for that.
+//! for that. Locks are of byte ranges, as SQLite's: one process's own
+//! merge, split, and convert, and an unlock lets go of its range alone.
 
 #![no_std]
 #![no_main]
@@ -16,24 +17,47 @@ guest::entry!(main);
 
 /// struct flock: l_type and l_whence (i16), l_start and l_len (i64), l_pid
 /// (i32), padded to 32 bytes.
-fn flock(l_type: u32, start: i64, len: i64) -> [u8; 32] {
+fn flock(l_type: u32, whence: u32, start: i64, len: i64) -> [u8; 32] {
     let mut lock = [0u8; 32];
     lock[..2].copy_from_slice(&(l_type as i16).to_le_bytes());
-    lock[2..4].copy_from_slice(&(SEEK_SET as i16).to_le_bytes());
+    lock[2..4].copy_from_slice(&(whence as i16).to_le_bytes());
     lock[8..16].copy_from_slice(&start.to_le_bytes());
     lock[16..24].copy_from_slice(&len.to_le_bytes());
     lock
 }
 
 fn lock(fd: u64, cmd: u32, l_type: u32, start: i64, len: i64) -> i64 {
-    let mut lock = flock(l_type, start, len);
+    lock_from(fd, cmd, l_type, SEEK_SET, start, len)
+}
+
+fn lock_from(fd: u64, cmd: u32, l_type: u32, whence: u32, start: i64, len: i64) -> i64 {
+    let mut lock = flock(l_type, whence, start, len);
     syscall3(__NR_fcntl, fd, cmd as u64, lock.as_mut_ptr() as u64)
+}
+
+/// F_GETLK of [start, start + len) for a lock of `l_type`: what is in the
+/// way, as "type start+len".
+fn in_the_way(fd: u64, l_type: u32, start: i64, len: i64) {
+    let mut lock = flock(l_type, SEEK_SET, start, len);
+    syscall3(__NR_fcntl, fd, F_GETLK as u64, lock.as_mut_ptr() as u64);
+    let found = match i16::from_le_bytes([lock[0], lock[1]]) as u32 {
+        F_UNLCK => "nothing",
+        F_RDLCK => "read",
+        _ => "write",
+    };
+    let start = i64::from_le_bytes(lock[8..16].try_into().unwrap());
+    let len = i64::from_le_bytes(lock[16..24].try_into().unwrap());
+    if found == "nothing" {
+        println!("  {start}: nothing");
+    } else {
+        println!("  {start}: {found} {start}+{len}");
+    }
 }
 
 /// F_GETLK of [start, start + len) for a write lock: the type in the way
 /// and its holder's pid.
 fn holder(fd: u64, start: i64, len: i64) -> (u32, i32) {
-    let mut lock = flock(F_WRLCK, start, len);
+    let mut lock = flock(F_WRLCK, SEEK_SET, start, len);
     syscall3(__NR_fcntl, fd, F_GETLK as u64, lock.as_mut_ptr() as u64);
     let l_type = i16::from_le_bytes([lock[0], lock[1]]) as u32;
     (l_type, i32::from_le_bytes(lock[24..28].try_into().unwrap()))
@@ -58,6 +82,7 @@ fn main() -> u64 {
         guest::exit(0);
     }
     guest::wait(-1);
+    ranges(fd);
     // Closed, the server's locks are gone: another process takes one, and
     // the server's F_SETLKW waits until it lets go.
     guest::close(fd);
@@ -99,4 +124,45 @@ fn waits_for(release: &str) {
     for end in [taken, taken_w, done, done_w] {
         guest::close(end);
     }
+}
+
+/// SQLite's PENDING byte and SHARED range (sqlite3.c's PENDING_BYTE,
+/// SHARED_FIRST, SHARED_SIZE).
+const PENDING: i64 = 0x4000_0000;
+const SHARED: i64 = PENDING + 2;
+const SHARED_SIZE: i64 = 510;
+
+/// The holder's ranges as another process's F_GETLK finds them: SQLite's
+/// way to SHARED (read-lock PENDING, then SHARED, then unlock PENDING)
+/// leaves SHARED held; a write lock with a read lock inside it splits in
+/// three; a lock from the end (SEEK_END) or the position (SEEK_CUR) is of
+/// the bytes there; a length of 0 is to the end, however far.
+fn ranges(fd: u64) {
+    lock(fd, F_SETLK, F_RDLCK, PENDING, 1);
+    lock(fd, F_SETLK, F_RDLCK, SHARED, SHARED_SIZE);
+    lock(fd, F_SETLK, F_UNLCK, PENDING, 1);
+    lock(fd, F_SETLK, F_WRLCK, 100, 10);
+    lock(fd, F_SETLK, F_RDLCK, 103, 2);
+    lock_from(fd, F_SETLK, F_WRLCK, SEEK_END, -1, 1); // hello.txt's 12th byte
+    syscall3(__NR_lseek, fd, 5, SEEK_SET as u64);
+    lock_from(fd, F_SETLK, F_WRLCK, SEEK_CUR, 2, 1);
+    lock(fd, F_SETLK, F_WRLCK, 1 << 41, 0);
+    if guest::fork() == 0 {
+        let fd = open();
+        println!("ranges, as another process finds them:");
+        in_the_way(fd, F_WRLCK, PENDING, 1);
+        in_the_way(fd, F_WRLCK, SHARED + 100, 1);
+        in_the_way(fd, F_RDLCK, SHARED, 1);
+        in_the_way(fd, F_WRLCK, 99, 3);
+        in_the_way(fd, F_WRLCK, 104, 1);
+        in_the_way(fd, F_RDLCK, 104, 1);
+        in_the_way(fd, F_WRLCK, 108, 5);
+        in_the_way(fd, F_WRLCK, 11, 1);
+        in_the_way(fd, F_WRLCK, 7, 1);
+        in_the_way(fd, F_WRLCK, 6, 1);
+        in_the_way(fd, F_WRLCK, 1 << 40, 1);
+        in_the_way(fd, F_WRLCK, 1 << 42, 1);
+        guest::exit(0);
+    }
+    guest::wait(-1);
 }
