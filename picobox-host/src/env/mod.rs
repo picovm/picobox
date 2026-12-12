@@ -39,5 +39,5 @@ pub(crate) use list::listed;
 pub use list::{Status, list, read_doing};
 pub use picobox_init::TERMINAL;
 pub use protocol::{COUNTED, Exited, argv};
-pub use server::{Server, doing_of, serve};
+pub use server::{Server, doing_of, readable, serve};
 pub use start::{Addr, Options, full, journal, plan, random_hex, replay, restore, start};

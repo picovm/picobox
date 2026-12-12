@@ -146,6 +146,44 @@ fn console_only_when_asked() {
     assert!(stderr(&["--console"]).contains("missing /proc/no-such-file"));
 }
 
+/// `pbox run -i`'s guest waits for stdin in POLL, not in its RECV on
+/// CONTROL: while a reader waits, another process sleeps and writes
+/// (part of a line, which reaches stdout as it is written), and only
+/// then does the input come.
+#[test]
+fn an_interactive_run_waits_for_stdin_in_poll() {
+    let script = "(sleep 1; printf slept) & read line; echo \" got $line\"; wait";
+    let mut command = pbox_command();
+    command.args(["run", "-i", &pinned("busybox"), "sh", "-c", script]);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().map(Owned::new).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (chunks, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 64];
+        while let Ok(n @ 1..) = io::Read::read(&mut stdout, &mut buf) {
+            let _ = chunks.send(buf[..n].to_vec());
+        }
+    });
+    // stdout so far once it is `want`, or what came in 30 s.
+    let mut out = Vec::new();
+    let mut until = |want: &[u8]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while out != want {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let Ok(chunk) = read.recv_timeout(left) else { break };
+            out.extend(chunk);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    assert_eq!(until(b"slept"), "slept");
+    stdin.write_all(b"hi\n").unwrap();
+    assert_eq!(until(b"slept got hi\n"), "slept got hi\n");
+    drop(stdin);
+    assert!(child.wait_with_output().unwrap().status.success());
+}
+
 /// `--trace` prints a line per syscall, which `--console` doesn't, and a
 /// journal recorded without it replays with it (`a_trace_changes_nothing`);
 /// an environment (`-d`) refuses it, as it does `--sample`.

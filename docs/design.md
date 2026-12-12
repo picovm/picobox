@@ -183,9 +183,8 @@ interception.
   nothing ready brought nothing, so its response carries no host time
   and its event holds only its channel count (`journals.md`): the journal holds what the
   outside decided. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV on CONTROL; `pbox run -i`'s
-  host responds when input comes, the VM waiting); with none yet in a
-  live environment (-EAGAIN), the thread waits as a host socket's reader does, other
+  asks the host for the next input (a RECV on CONTROL); with none yet
+  (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's POLL awaits CONTROL among the
   sockets. Nothing preempts the guest, so it takes an input
   only at a kernel entry: where input arrives is a journaled response at

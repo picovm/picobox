@@ -278,11 +278,9 @@ next command finds its pages whole (a 300 MiB toucher after 3 s idle
 took 275 ms, 147 with none), and memory still goes back soonest.
 Whole pages only: a 4 KiB frame given back splits the host's 2 MiB page
 it is in, and the next step pays an EPT fault for each 4 KiB of it (a
-300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one. A run whose stdin
-is a terminal or a file
-(`pbox run -i`, a one-shot run) waits for its input in the host, not
-in a POLL, so it never gives back: left idle it keeps its memory
-(`pbox run -d` for a long-lived one). The VMM frees
+300 MiB toucher's second run 70,000 of them, 352 ms against 167); a page given back whole costs one. A run that reads its
+stdin (`pbox run -i`) waits for its input in a POLL
+too, so it gives back as an environment does. The VMM frees
 the pages lazily (`madvise(MADV_FREE)`): the host takes them when it is short
 of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They

@@ -727,7 +727,7 @@ fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd
 
 /// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
 /// as it takes; false if a signal cut the wait short).
-pub(super) fn readable(fd: i32, ms: i32) -> bool {
+pub fn readable(fd: i32, ms: i32) -> bool {
     let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd, `ready`.
     unsafe { libc::poll(&mut ready, 1, ms) > 0 }

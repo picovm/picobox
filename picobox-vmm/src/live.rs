@@ -63,7 +63,7 @@ pub trait Source {
     /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
     /// on CONTROL: its end at once for a run with none. A source with an
     /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
-    /// blocks (the VM waits), and is never `NoneYet`.
+    /// (a run with no stdin, a test's) responds at once too, never `NoneYet`.
     fn stdin(&mut self, _buf: &mut [u8]) -> io::Result<Input> {
         Ok(Input::Read(0))
     }
@@ -362,7 +362,7 @@ impl Net {
             })
             .collect();
         // Not worked out from the fds (CONTROL's awaiting only an edge are -1
-        // too). CONTROL with no fd to poll, a source's that blocks, is
+        // too). CONTROL with no fd to poll, a source's never `NoneYet`, is
         // answered at once as a channel gone is: ready for what it awaits.
         // With one, CONTROL awaiting its edge alone (it has none, and the
         // kernel awaits it with POLLIN only) waits out the timeout.
@@ -561,7 +561,7 @@ mod tests {
 
     /// CONTROL with an fd to poll is no channel gone: awaiting only its edge
     /// (it has none), a POLL's response for it is nothing, not POLLNVAL|EDGE
-    /// (a gone channel's). With none (its source blocks), it is ready at
+    /// (a gone channel's). With none (its source never `NoneYet`), it is ready at
     /// once for what it awaits.
     #[test]
     fn stdin_with_an_fd_is_never_gone() {

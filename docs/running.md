@@ -336,8 +336,8 @@ taking real time to the soonest deadline, so a job in the background
 runs while the model thinks, its sleeps taking real time; with nothing
 in the background the VM sleeps in that one POLL, and 10 s into it
 with no command the host takes its free memory back (`memory.md`).
-`pbox run -i` reads its stdin in the host, so an
-interactive run left idle keeps its memory: `-d` for a long-lived one. A busy job is no bar:
+`pbox run -i` waits for its stdin in the same POLL, so an
+interactive run left idle gives its memory back too. A busy job is no bar:
 every 1,000 syscalls, a thread's or those of threads that hand the CPU
 to each other (a pipeline's ends), the scheduler looks at the awaited
 channels (a POLL with a timeout of 0, a journal event each while a
