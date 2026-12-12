@@ -60,7 +60,8 @@ fn commands() {
     assert_eq!(run(env, "", &printf), out("a\\b|two\nlines|", 0));
     assert_eq!(run(env, "", &["nosuch"]).1, 127);
     // Programs left running, on a timer (a daemon's heartbeat) or busy,
-    // don't keep the next command waiting: the VM waits for it.
+    // don't keep the next command out: the heartbeat's sleeps wait beside
+    // the wait for it, and the busy one's slices look for it.
     let heartbeat = ["sh", "-c", "(while :; do sleep 1; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &heartbeat), out("", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];

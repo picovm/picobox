@@ -458,8 +458,8 @@ mod tests {
             Ok(())
         }
         fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-            let stdin = read_head::<Request>(request).channel == STDIN;
-            let result = if stdin { self.0.remove(0) } else { 0 };
+            let Request { op, channel, .. } = read_head(request);
+            let result = if (op, channel) == (RECV, STDIN) { self.0.remove(0) } else { 0 };
             write_head(answer, Answer { result, time: 0 });
             Ok(size_of::<Answer>())
         }
@@ -478,9 +478,6 @@ mod tests {
         let mut rec = Record::new(host, &mut journal, &header()).unwrap();
         for op in [RECV, WAIT, RECV, WAIT, RECV, RECV, RECV] {
             let channel = if op == RECV { STDIN } else { 0 };
-            if (op, channel) == (RECV, STDIN) && rec.host.0.is_empty() {
-                break;
-            }
             rec.call(&mut Net::default(), &request(op, channel), &mut [0; 64]).unwrap();
         }
         rec.finish(&Exit::Code(0)).unwrap();
@@ -492,7 +489,7 @@ mod tests {
             }
             tags.push(tag);
         }
-        assert_eq!(tags, b"CRRRRCRRE");
+        assert_eq!(tags, b"CRRRRRCRRE");
     }
 
     /// A replay that diverged into another call at the step it pauses at

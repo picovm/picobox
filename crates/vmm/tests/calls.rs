@@ -1,7 +1,8 @@
 //! The calls as the host answers them (`Host::call`): stdin, and the
-//! dialed channels as host sockets (`Net`). Only a WAIT waits for time,
-//! only a RECV of stdin for input, and only answers that bring something
-//! from outside carry the host's time.
+//! dialed channels as host sockets (`Net`). A WAIT waits, for time or a
+//! channel (STDIN too); a RECV of stdin is answered by `Host::read` (here
+//! at once, -EAGAIN for none yet); only answers that bring something from
+//! outside carry the host's time.
 
 use kernook_abi::*;
 use kernook_vmm::{Host, Net};

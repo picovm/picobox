@@ -8,11 +8,12 @@ use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
-use linux_raw_sys::general::POLLIN;
 use kernook_abi::{
     ANSWER_HEAD, Answer, EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD,
     Request, SEND, STDIN, WAIT,
 };
+use linux_raw_sys::errno::EAGAIN;
+use linux_raw_sys::general::POLLIN;
 
 /// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
 /// time (it must not take past the line), and a RECV each cost 17 µs a
@@ -138,15 +139,15 @@ pub fn give_back(frames: &[u8]) {
 pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
+        // The program waits for input (a live environment's server, for
+        // its next command): a time to give memory back.
+        frame::give_back();
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
-        let Ok(n) = n else {
-            // The program waits for input (a live environment's server, for
-            // its next command): a time to give memory back.
-            frame::give_back();
+        if n == Err(EAGAIN) {
             net::awaits(STDIN, POLLIN);
             return Err(crate::BLOCK);
-        };
-        ahead.extend(&data[..n]);
+        }
+        ahead.extend(&data[..n.unwrap()]);
     }
     let n = buf.len().min(ahead.len());
     crate::copy_front(ahead, &mut buf[..n]);

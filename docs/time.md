@@ -59,7 +59,10 @@ cached bytecode behave across steps as under docker. Hosts that keep no
 real time (tests) give 0, and nothing moves. These answers and times
 are journaled, so a replay sees the same times. Only the
 wall clock steps; the boot clocks don't, so timeouts and durations in
-progress are untouched (as when NTP sets a Linux clock at boot).
+progress are untouched (as when NTP sets a Linux clock at boot). But
+between a live environment's commands the boot clocks move too: the
+guest waits for the next in a WAIT, which takes real time
+(`running.md`).
 
 CPU time is not counted: a loop that never reads the clock or makes a
 syscall takes no time. There is no vDSO, so libc asks the kernel.

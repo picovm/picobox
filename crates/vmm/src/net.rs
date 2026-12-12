@@ -133,11 +133,13 @@ impl Net {
             .map(|entry| {
                 let [channel, events] = read_head::<[u32; 2]>(entry);
                 // A channel gone is -1, which poll skips: answered below.
-                // Stdin is `stdin` alone, with no edges.
-                let (socket, edges) = match self.channels.get(&channel) {
-                    _ if channel == STDIN => (stdin, -1),
-                    Some((socket, edges, _)) => (socket.as_raw_fd(), edges.as_raw_fd()),
-                    None => (-1, -1),
+                let (socket, edges) = if channel == STDIN {
+                    (stdin, -1) // no edges
+                } else {
+                    let fds = |(socket, edges, _): &(OwnedFd, OwnedFd, bool)| {
+                        (socket.as_raw_fd(), edges.as_raw_fd())
+                    };
+                    self.channels.get(&channel).map_or((-1, -1), fds)
                 };
                 // Awaiting only an edge, its socket's hangup is no answer.
                 let socket = if events as i16 == 0 { -1 } else { socket };

@@ -80,7 +80,8 @@ taking real time to the soonest deadline, so a job in the background
 runs while the model thinks, its sleeps taking real time; with nothing
 in the background the VM sleeps in that one WAIT. A busy job is no bar:
 between slices of 1,000 syscalls the scheduler looks at the awaited
-channels (a WAIT of no timeout). What a background job writes to the
+channels (a WAIT with a timeout of 0, a journal record each while a
+busy job runs beside the wait). What a background job writes to the
 console between commands goes to the next command's output. A command a
 client gave up on (a harness's timeout) runs to its end, its output
 dropped, and the commands after it wait. One that never ends (a server,

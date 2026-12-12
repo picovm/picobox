@@ -294,9 +294,9 @@ pub fn reschedule(regs: &mut Regs) {
             return;
         }
         sched.syscalls = 0;
-        // Between slices the outside is looked at too: a command comes,
-        // or a socket's bytes, beside a busy loop that never lets the CPU
-        // idle.
+        // A busy thread never lets the CPU idle: the channels awaited (a
+        // live environment's next command, a socket's bytes) are looked at
+        // between its slices too.
         look(Some(0));
         if let Some(i) = next_runnable() {
             switch(regs, i);
@@ -347,7 +347,8 @@ fn next_runnable() -> Option<usize> {
 /// Linux, where the network's answers come while it spins.
 const YIELD_WAIT: u64 = 1_000_000;
 
-/// No thread can run: wait for the host sockets programs wait on, up to the
+/// No thread can run: wait for the host channels programs wait on (sockets,
+/// stdin), up to the
 /// earliest timeout or timer (time passes as long as that took), or else
 /// jump to it; then None, to look again. A yielding thread
 /// waits on them `YIELD_WAIT` at most and goes on, time jumping only if

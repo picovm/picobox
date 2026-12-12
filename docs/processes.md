@@ -45,7 +45,7 @@ only once the clock has reached the soonest it knows (`Sched.soonest`,
 lowered as a thread with a deadline is switched from, found again
 when the clock reaches it), and those past theirs join the run queue
 (below). When no thread can
-run and a program waits for a socket, the VMM waits for the network, up
+run and a program waits for a socket or stdin, the VMM waits for it, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
 for good: the run ends, as killed (137), as a harness's timeout would
@@ -129,7 +129,10 @@ wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
 thread never getting to run. And a thread that doesn't block lets the
-others run after 1,000 syscalls (`SLICE`), as Linux would preempt it:
+others run after 1,000 syscalls (`SLICE`), as Linux would preempt it,
+and there the scheduler looks, without waiting, at the host channels
+blocked threads await (`sched::look`: a live environment's next command
+gets in beside a busy job):
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
 (SWE-bench's sphinx tasks run their tests through tox).

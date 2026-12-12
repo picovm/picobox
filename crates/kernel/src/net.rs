@@ -283,7 +283,8 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// pass. The ready ones' keys (`sched::wake_bit`; 0: none), whose waiters the
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
-    // A gone channel's reset, taken, was all it had (an EPOLLET entry awaits more).
+    // A gone channel's reset, taken, was all it had (an EPOLLET entry
+    // awaits more). STDIN is never in CHANNELS.
     let known = |id| id == STDIN || CHANNELS.get().get(&id).is_some_and(|&e| e != GONE);
     let awaited = awaited.filter(|&(id, _)| known(id));
     let ready = wait_for(timeout.unwrap_or(FOREVER), awaited);

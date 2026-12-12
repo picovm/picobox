@@ -149,8 +149,9 @@ interception.
   the VMM, in the calls' answers: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (WAIT), for time
   to pass or for a host channel. A read of stdin with nothing read ahead
-  asks the host for the next input (a RECV of stdin, answered at once);
-  with none yet, the thread waits as a host socket's reader does, other
+  asks the host for the next input (a RECV of stdin; `nook run -i`'s
+  host answers when input comes, the VM waiting); with none yet in a
+  live environment (-EAGAIN), the thread waits as a host socket's reader does, other
   threads running, and the idle wait's WAIT awaits STDIN among the
   sockets. The guest has no preemption, so it takes an input only
   at a kernel entry: where input arrives is a journaled answer at a

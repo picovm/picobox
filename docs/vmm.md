@@ -77,8 +77,9 @@ shutdown or close, the kernel's sockets each one call from the host's;
 output is a SEND on a channel from boot, so a program's stdout and a
 connection's bytes cross the same way; RELEASE gives memory back, the
 one thing the host takes that isn't bytes; and EXIT ends the VM
-(`EXIT_PANIC` makes `nook` exit 255). No RECV waits, so the VM waits
-in one place only, WAIT. WAIT's `EDGE` is
+(`EXIT_PANIC` makes `nook` exit 255). A connection's RECV never waits,
+so the VM waits only in WAIT, and in a RECV of stdin from a host that
+reads it blocking (`nook run -i`). WAIT's `EDGE` is
 EPOLLET's edges, from an epoll per host socket (`network.md`).
 
 A call on a channel the host doesn't know (a branch's copy's, or one a

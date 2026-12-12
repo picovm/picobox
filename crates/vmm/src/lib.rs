@@ -56,9 +56,9 @@ pub trait Host {
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
-    /// of it, at once: 0 at its end (at once for a run with none), or
-    /// `WouldBlock` for nothing yet, which the guest then awaits in a WAIT
-    /// (`input`). An `Interrupted` error pauses the VM there
+    /// of it: 0 at its end (at once for a run with none). A host with an
+    /// `input` answers at once, `WouldBlock` for nothing yet, which the
+    /// guest then awaits in a WAIT; one without blocks (the VM waits). An `Interrupted` error pauses the VM there
     /// (`Exit::Paused`).
     fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
         Ok(0)
@@ -68,7 +68,7 @@ pub trait Host {
     fn input(&self) -> i32 {
         -1
     }
-    /// Whether a RECV of stdin now waits for a command (a live
+    /// Whether a RECV of stdin now asks for a command (a live
     /// environment's between commands): a step, which a recording marks.
     fn waits(&self) -> bool {
         false
@@ -94,7 +94,8 @@ pub trait Host {
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
         let n = match self.read(&mut bytes[..arg as usize]) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            // A host with nothing to poll (`input`) has no "none yet".
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && self.input() >= 0 => {
                 write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
                 return Ok(ANSWER_HEAD);
             }
