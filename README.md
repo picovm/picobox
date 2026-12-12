@@ -80,13 +80,15 @@ host faulting pages in.
 ## Quick start
 
 ```sh
-./setup.sh                      # what's missing (gcc, curl, skopeo, rustup), then builds wl
-wl run busybox:musl echo hello  # pulls the image, runs it: hello
+./setup.sh                             # what's missing: gcc, curl, skopeo, rustup
+cargo build --release                  # target/release/wl
+export PATH="$PWD/target/release:$PATH"
+wl run busybox:musl echo hello         # pulls the image, runs it: hello
 ```
 
-`setup.sh` puts `wl` in `~/.local/bin` (a link to the build, so a rebuild
-is what runs). Images go in `~/.local/share/worldline`, pulled on first
-use; `data` in the checkout links there.
+Images go in `~/.local/share/worldline`, pulled on first use; `data` in
+the checkout links there. `./setup.sh --all` adds the runtimes
+`./test.sh --all` and the benchmark compare against: podman and gVisor.
 
 ## Examples
 

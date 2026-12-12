@@ -5,11 +5,11 @@
 # With --all (after changing containers.json, the importer, or the kernel
 # in depth), also the slow container cases and podman's checks of the
 # cases' expected outputs and of each image's flattened tree (a minute;
-# podman comes with the benchmarks' setup).
+# podman comes with ./setup.sh --all).
 set -e
 cd "$(dirname "$0")"
 if [ "$1" = --all ] && ! command -v podman >/dev/null; then
-	echo "--all needs podman: bench/setup.sh" >&2
+	echo "--all needs podman: ./setup.sh --all" >&2
 	exit 1
 fi
 cargo fmt --all --check
