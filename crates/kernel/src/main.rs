@@ -46,7 +46,7 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
-use kernook_abi::{UTS_RELEASE, UTS_VERSION};
+use kernook_abi::*;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
 /// (by its threads), its space (by vfork children). Safe to hand out as

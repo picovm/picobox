@@ -9,7 +9,7 @@ pub mod cases;
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Ran, Reply, Run, Vm};
-use kernook_abi::{STDERR, STDOUT};
+use kernook_abi::*;
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};

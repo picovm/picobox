@@ -2,7 +2,8 @@
 //! half (1 GiB pages) comes from the boot page tables.
 
 use core::arch::asm;
-use kernook_abi::{BOOT_PAGE_TABLES, GLOBAL, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
+use kernook_abi::TABLE_ENTRIES as ENTRIES;
+use kernook_abi::*;
 use linux_raw_sys::general::*;
 
 /// A page-table entry's bit (with kernook-abi's).

@@ -11,7 +11,7 @@
 //! journal, and checks only that the run asks for as many answers as were
 //! recorded and exits as it did. Neither output nor requests are kept.
 
-use kernook_abi::{Answer, RECV, Request, STDIN, read_head};
+use kernook_abi::*;
 use kernook_vmm::{Exit, Host, Log, Net, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -283,7 +283,6 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernook_abi::{LOG, STDOUT, WAIT, write_head};
     use kernook_vmm::Ran;
 
     /// Stands in for a VM's host: what comes in from a list, output kept.

@@ -16,7 +16,7 @@
 //! build: one from another may misbehave (by design).
 
 use crate::journal::{self, Header};
-use kernook_abi::PAGE_SIZE;
+use kernook_abi::*;
 use kernook_vmm::{Mmap, Snapshot, State};
 use std::error::Error;
 use std::fs::File;

@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_abi::Log;
+use kernook_abi::*;
 use kernook_image::meta::{Dinode, Meta, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;

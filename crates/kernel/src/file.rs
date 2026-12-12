@@ -25,7 +25,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use kernook_abi::STDIN;
+use kernook_abi::*;
 use kernook_image::meta::Dinode;
 use kernook_image::{DEV_PTMX, DEV_TTY};
 use linux_raw_sys::errno::*;

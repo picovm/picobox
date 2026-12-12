@@ -2,7 +2,7 @@
 //! half, see kernook-abi), starting with `_start` (the .boot section), so the
 //! first byte of the image is the entry point.
 
-use kernook_abi::{KERNEL_ADDR, KERNEL_VIRT};
+use kernook_abi::*;
 
 fn main() {
     let addr = KERNEL_VIRT + KERNEL_ADDR;

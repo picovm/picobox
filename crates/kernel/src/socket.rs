@@ -23,7 +23,7 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ops::Range;
-use kernook_abi::HYPERCALL_BUF_SIZE;
+use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;

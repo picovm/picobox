@@ -7,8 +7,7 @@
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
-use kernook_abi::{KERNEL_CS, MSR_LSTAR, MSR_SFMASK, MSR_STAR, XCR0};
-use kernook_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
+use kernook_abi::*;
 use linux_raw_sys::general::*;
 
 /// A selector names a GDT entry: its index times 8, with the privilege it

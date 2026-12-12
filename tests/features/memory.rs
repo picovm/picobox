@@ -501,7 +501,7 @@ fn a_write_to_the_image_ends_the_run() {
 /// trip between two takes 24% fewer guest cycles.
 #[test]
 fn kernel_pages_are_global() {
-    use kernook_abi::{BOOT_PAGE_TABLES, PRESENT, TABLE_ENTRIES};
+    use kernook_abi::*;
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");

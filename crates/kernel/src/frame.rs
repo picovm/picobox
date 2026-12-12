@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 use core::slice;
-use kernook_abi::{FRAME_LIST_BYTES, FRAME_LISTS, INODE_SLOT_BYTES, MEMORY_MAX};
+use kernook_abi::*;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 /// Where the kernel heap is mapped: a top-level page table entry of its

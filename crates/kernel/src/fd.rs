@@ -7,7 +7,7 @@ use crate::fs::{self, InodeRef};
 use crate::proc::files;
 use crate::{Result, mm};
 use alloc::vec::Vec;
-use kernook_abi::{STDERR, STDIN, STDOUT};
+use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;

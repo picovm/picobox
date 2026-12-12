@@ -4,7 +4,7 @@
 
 use host::Exit;
 use host::journal::Header;
-use kernook_abi::{Request, WAIT, read_head};
+use kernook_abi::*;
 use kernook_tests::{Captured, Outcome, image, record, reference, replay, run_on, vm};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

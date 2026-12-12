@@ -8,7 +8,7 @@ use crate::proc::{State, TASKS, Thread, child_info, current, end_process, proces
 use crate::sched::{Run, enqueue, reschedule, wait_until, wake_all};
 use crate::{Result, mm, time};
 use alloc::vec::Vec;
-use kernook_abi::{XCR0, XSAVE_SIZE};
+use kernook_abi::*;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 

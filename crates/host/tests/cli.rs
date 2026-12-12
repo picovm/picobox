@@ -59,7 +59,7 @@ fn trace_only_when_asked() {
 /// (the measurements, "How it's measured").
 #[test]
 fn profile_leaves_the_run_unchanged() {
-    use kernook_abi::{BOOT, KERNEL_ADDR, KERNEL_VIRT};
+    use kernook_abi::*;
     let image = pinned("busybox");
     let tmp = env!("CARGO_TARGET_TMPDIR");
     let (file, counted) = (format!("{tmp}/samples"), format!("{tmp}/samples.perf"));

@@ -11,7 +11,7 @@ pub mod journal;
 pub mod profile;
 pub mod store;
 
-use kernook_abi::{BOOT, KERNEL_ADDR};
+use kernook_abi::*;
 pub use kernook_vmm::{Exit, Host, Log, Mmap, Net, Ran, Reply, Run, Snapshot, Vm};
 use std::error::Error;
 
