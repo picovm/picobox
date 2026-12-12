@@ -49,6 +49,16 @@ by hand cost +181 lines). Existing types
 move to the right side when their code is next rewritten, not for their
 own sake.
 
+Looked at from scratch and kept (the design reviewer, 2026-11-12), so not
+reopened without a new reason: blocking by rewinding and retrying the
+syscall (SA_RESTART needs the rewind anyway; a kernel stack or a state
+machine per blocked call adds an allocation or a second code shape to
+every syscall); VMAs beside the page tables (Go's and V8's reservations
+of hundreds of GB can't be pre-marked in page tables); Linux's signal
+frame and ucontext (the layout is the interface, Go reads it); and a
+program's memory borrowed in place by a syscall rather than copied in and
+out (why hot paths don't allocate; its rule follows).
+
 `Global::get` hands out `&'static mut`, and `user::bytes` `&'static`
 slices of the program's memory, on one rule the compiler doesn't check:
 no such reference is held across a call that can reach the same state,
