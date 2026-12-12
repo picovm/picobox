@@ -1,9 +1,11 @@
 //! Scheduling and waiting: where a thread is (`Run`), blocking and waking,
-//! choosing the next thread and switching to it, futexes, and sleeps. One
-//! CPU, cooperative: a thread runs until a syscall blocks, it yields, or
-//! it has made `SLICE` syscalls.
+//! choosing the next thread and switching to it, futexes, sleeps, and
+//! interval timers (SIGALRM at a process's deadline). One CPU,
+//! cooperative: a thread runs until a syscall blocks, it yields, or it has
+//! made `SLICE` syscalls.
 
 use super::*;
+use crate::time::SEC;
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.
@@ -151,7 +153,7 @@ const SLICE: u32 = 1000;
 /// this too, so spinning on sched_yield lets a sleeper wake.
 pub fn reschedule(frame: &mut TrapFrame) {
     let tasks = TASKS.get();
-    signal::fire_timers();
+    fire_timers();
     let now = time::monotonic();
     for t in tasks.threads.iter_mut().filter(|t| t.deadline().is_some_and(|w| w <= now)) {
         time_out(t);
@@ -205,7 +207,7 @@ fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let threads = tasks.threads.iter().enumerate();
     let earliest = threads.filter_map(|(i, t)| Some((t.deadline()?, i))).min();
-    let timer = signal::next_timer();
+    let timer = next_timer();
     let soonest = [earliest.map(|(when, _)| when), timer].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     // A yielding thread may wait on no socket: look, but don't wait.
@@ -220,7 +222,7 @@ fn idle(yielded: bool) -> Option<usize> {
     // A timer first: time jumps to it, and its signal may wake someone.
     if let Some(when) = timer.filter(|&t| earliest.is_none_or(|(w, _)| t <= w)) {
         time::jump_to(when);
-        signal::fire_timers();
+        fire_timers();
         return None;
     }
     if let Some((when, i)) = earliest {
@@ -337,6 +339,61 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
     let deadline = time::deadline(time::timespec(req)?, absolute, clock as u32);
     cur().run = Run::Sleep { deadline };
     Err(BLOCK)
+}
+
+// Interval timers: a process's deadline.
+
+/// What is left of the current process's timer.
+fn timer() -> u64 {
+    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
+}
+
+fn arm(value: u64) {
+    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
+}
+
+/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
+/// is logged as missing). The timers of CPU time are EINVAL: it isn't
+/// counted.
+pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
+    if which != ITIMER_REAL as u64 {
+        return Err(EINVAL);
+    }
+    // struct itimerval: the interval, then the value, as timevals.
+    let left = timer();
+    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
+    if new != 0 {
+        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
+        if is != 0 || ius != 0 {
+            vmm::missing(format_args!("setitimer's interval (fires once)"));
+        }
+        arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
+    }
+    Ok(0)
+}
+
+/// alarm: the seconds left of the timer before, rounded up.
+pub fn alarm(secs: u64) -> Result<u64> {
+    let left = timer();
+    arm(secs as u32 as u64 * SEC);
+    Ok(left.div_ceil(SEC))
+}
+
+/// SIGALRM for each timer due.
+fn fire_timers() {
+    let now = time::monotonic();
+    if next_timer().is_none_or(|when| when > now) {
+        return; // on every syscall: mostly no timer at all
+    }
+    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
+        p.alarm = None;
+        signal::send(p.pid, SIGALRM, None);
+    }
+}
+
+/// When the next timer fires.
+fn next_timer() -> Option<u64> {
+    processes().filter_map(|p| p.alarm).min()
 }
 
 /// Every thread runs under SCHED_NORMAL, at its only priority, 0, and

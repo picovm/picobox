@@ -11,9 +11,9 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `main.rs` | `kmain`, and the syscall dispatch: a table of contents, each group naming its file | here |
 | `vmm.rs` | the VMM as the kernel reaches it: requests, output, stdin, the end, the log | here, `vmm.md` |
 | `proc.rs` | threads and processes: clone, exit, wait, ids of process and group; limits, usage, and `prctl` (fixed answers) | `processes.md` |
-| `proc/sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps; the one CPU's affinity | `processes.md` |
+| `proc/sched.rs` | where a thread is (`Run`), blocking and waking, the scheduler and switching, futexes, sleeps, interval timers; the one CPU's affinity | `processes.md` |
 | `proc/exec.rs` | starting a program: its ELF file and first stack; `execve` | here |
-| `proc/signal.rs` | signals and interval timers | `processes.md` |
+| `proc/signal.rs` | signals | `processes.md` |
 | `proc/cred.rs` | user and group ids | `processes.md` |
 | `frame.rs` | physical frames and the kernel heap; `sysinfo` (RAM, free and total) | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |

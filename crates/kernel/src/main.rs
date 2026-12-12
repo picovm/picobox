@@ -236,13 +236,15 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_madvise => mm::madvise(a0, a1, a2),
         __NR_mincore => mm::mincore(a0, a1, a2),
 
-        // Time and randomness: time.rs; sleeping, proc/sched.rs
+        // Time and randomness: time.rs; sleeping and timers, proc/sched.rs
         __NR_clock_gettime => time::clock_gettime(a0, a1),
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
         __NR_clock_nanosleep => proc::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => proc::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
+        __NR_setitimer => proc::setitimer(a0, a1, a2),
+        __NR_alarm => proc::alarm(a0),
         __NR_getrandom => time::getrandom(a0, a1),
 
         // Processes and threads: proc.rs, proc/sched.rs, proc/exec.rs
@@ -282,7 +284,7 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getgroups => Ok(0), // no supplementary groups (cred::setgroups)
         __NR_setgroups => cred::setgroups(),
 
-        // Signals and timers: proc/signal.rs
+        // Signals: proc/signal.rs
         __NR_rt_sigaction => signal::rt_sigaction(a0, a1, a2),
         __NR_rt_sigprocmask => signal::rt_sigprocmask(a0, a1, a2),
         __NR_rt_sigreturn => signal::rt_sigreturn(frame),
@@ -293,8 +295,6 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_kill => signal::kill(a0, a1),
         __NR_tgkill => signal::tkill(a1, a2),
         __NR_tkill => signal::tkill(a0, a1),
-        __NR_setitimer => signal::setitimer(a0, a1, a2),
-        __NR_alarm => signal::alarm(a0),
 
         // Sockets: net.rs
         __NR_socket => net::socket(a0, a1, a2),

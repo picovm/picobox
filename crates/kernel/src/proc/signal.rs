@@ -3,7 +3,6 @@
 //! process.
 
 use super::*;
-use crate::time::SEC;
 use crate::user;
 
 /// A thread's stack for handlers (sigaltstack's stack_t, a word per
@@ -305,7 +304,7 @@ fn fatal(sig: u32) -> bool {
 /// else the first. Returns that thread's index, or None if the signal is
 /// dropped: unblocked, and ignored (explicitly or by default) or, for pid
 /// 1, fatal by default (Linux spares a namespace's init).
-fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
+pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
     let live = |t: &Thread| t.live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
@@ -362,42 +361,6 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// What is left of the current process's timer.
-fn timer() -> u64 {
-    process().alarm.map_or(0, |when| when.saturating_sub(time::monotonic()))
-}
-
-fn arm(value: u64) {
-    process().alarm = if value == 0 { None } else { Some(time::monotonic().saturating_add(value)) };
-}
-
-/// setitimer(ITIMER_REAL): SIGALRM in virtual time, once (a repeating timer
-/// is logged as missing). The timers of CPU time are EINVAL: it isn't
-/// counted.
-pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
-    if which != ITIMER_REAL as u64 {
-        return Err(EINVAL);
-    }
-    // struct itimerval: the interval, then the value, as timevals.
-    let left = timer();
-    user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
-    if new != 0 {
-        let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new)?;
-        if is != 0 || ius != 0 {
-            crate::vmm::missing(format_args!("setitimer's interval (fires once)"));
-        }
-        arm(vs.saturating_mul(SEC).saturating_add(vus.saturating_mul(1000)));
-    }
-    Ok(0)
-}
-
-/// alarm: the seconds left of the timer before, rounded up.
-pub fn alarm(secs: u64) -> Result<u64> {
-    let left = timer();
-    arm(secs as u32 as u64 * SEC);
-    Ok(left.div_ceil(SEC))
-}
-
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
 pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
@@ -412,23 +375,6 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     }
     wait_until(time::timeout(timeout)?)?;
     Err(EAGAIN)
-}
-
-/// SIGALRM for each timer due.
-pub(super) fn fire_timers() {
-    let now = time::monotonic();
-    if next_timer().is_none_or(|when| when > now) {
-        return; // on every syscall: mostly no timer at all
-    }
-    for p in processes().filter(|p| p.alarm.is_some_and(|when| when <= now)) {
-        p.alarm = None;
-        send(p.pid, SIGALRM, None);
-    }
-}
-
-/// When the next timer fires.
-pub(super) fn next_timer() -> Option<u64> {
-    processes().filter_map(|p| p.alarm).min()
 }
 
 /// kill: a signal for a process (pid > 0), the caller's group (0), or group
