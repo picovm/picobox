@@ -229,25 +229,19 @@ fn user_cstr(addr: u64) -> Result<&'static [u8]> {
     Ok(user_bytes(addr, len))
 }
 
-/// Every MMIO write is a VM exit, so send 8 bytes per write; the VMM
-/// prints however many bytes each write carries.
-fn mmio_write(reg: *mut u8, bytes: &[u8]) {
-    let (words, rest) = bytes.as_chunks::<8>();
-    for word in words {
-        unsafe { reg.cast::<u64>().write_volatile(u64::from_le_bytes(*word)) };
-    }
-    for &b in rest {
-        unsafe { reg.write_volatile(b) };
+/// Output to CONSOLE or LOG goes through OUT_BUF: each write of its length
+/// is one VM exit.
+fn out(reg: *mut u8, bytes: &[u8]) {
+    for chunk in bytes.chunks(worldline_abi::OUT_BUF_SIZE) {
+        unsafe {
+            phys(worldline_abi::OUT_BUF).copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
+            reg.cast::<u64>().write_volatile(chunk.len() as u64);
+        }
     }
 }
 
 fn console_write(bytes: &[u8]) {
-    for chunk in bytes.chunks(worldline_abi::CONSOLE_BUF_SIZE) {
-        unsafe {
-            phys(worldline_abi::CONSOLE_BUF).copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
-            CONSOLE.cast::<u64>().write_volatile(chunk.len() as u64);
-        }
-    }
+    out(CONSOLE, bytes);
 }
 
 /// After a write to EXIT or PANIC the VMM stops the VM; this never runs.
@@ -261,7 +255,7 @@ pub struct Log;
 
 impl Write for Log {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        mmio_write(LOG, s.as_bytes());
+        out(LOG, s.as_bytes());
         Ok(())
     }
 }

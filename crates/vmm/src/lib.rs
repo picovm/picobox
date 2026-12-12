@@ -13,7 +13,8 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
 use worldline_abi::{
-    BOOT, BOOT_PROFILE, CONSOLE, CONSOLE_BUF, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE,
+    BOOT, BOOT_PROFILE, CONSOLE, EXIT, IMAGE, KERNEL_ADDR, LOG, OUT_BUF, OUT_BUF_SIZE, PANIC,
+    RAM_SIZE,
 };
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
@@ -38,6 +39,10 @@ pub struct Mmap {
     ptr: *mut u8,
     len: usize,
 }
+
+// An image is mapped read-only, so VMs on several threads can share it.
+unsafe impl Send for Mmap {}
+unsafe impl Sync for Mmap {}
 
 impl Mmap {
     /// Zeroed memory of at least `len` bytes.
@@ -86,11 +91,10 @@ impl Drop for Mmap {
 }
 
 /// Run `cmd` (argv) with environment `env` in a fresh VM whose file system
-/// is `image` (worldline-image format), sending its output to `console`.
-/// Kernel messages go to `log`. An image from `Mmap::image` is used in
-/// place; any other is copied into page-aligned memory first.
+/// is `image` (worldline-image format), sending its output to `console`
+/// and kernel messages to `log`.
 pub fn run(
-    image: &[u8],
+    image: &Mmap,
     cmd: &[&str],
     env: &[&str],
     console: &mut dyn Write,
@@ -101,14 +105,6 @@ pub fn run(
     let mut ram = Mmap::anon(RAM_SIZE as usize)?;
     let ram_ptr = ram.ptr;
     let ram = ram.as_mut_slice();
-    let mut copy: Mmap;
-    let image: &[u8] = if image.as_ptr() as usize % 4096 == 0 && image.len() % 4096 == 0 {
-        image
-    } else {
-        copy = Mmap::anon(image.len())?;
-        copy.as_mut_slice()[..image.len()].copy_from_slice(image);
-        &copy
-    };
 
     ram[KERNEL_ADDR as usize..][..KERNEL.len()].copy_from_slice(KERNEL);
     let mut boot = (image.len() as u64).to_le_bytes().to_vec();
@@ -148,12 +144,14 @@ pub fn run(
     let mut vcpu = arch::create_vcpu(&kvm, &vm, ram, KERNEL_ADDR)?;
     loop {
         match vcpu.run()? {
-            VcpuExit::MmioWrite(CONSOLE, data) => {
+            VcpuExit::MmioWrite(reg @ (CONSOLE | LOG), data) => {
                 let len = u64::from_le_bytes(data.try_into()?) as usize;
-                let len = len.min(worldline_abi::CONSOLE_BUF_SIZE);
-                console.write_all(&ram[CONSOLE_BUF as usize..][..len])?
+                let bytes = &ram[OUT_BUF as usize..][..len.min(OUT_BUF_SIZE)];
+                match reg {
+                    CONSOLE => console.write_all(bytes)?,
+                    _ => log.write_all(bytes)?,
+                }
             }
-            VcpuExit::MmioWrite(LOG, data) => log.write_all(data)?,
             VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
             VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
             exit => return Err(format!("unexpected VM exit: {exit:?}").into()),

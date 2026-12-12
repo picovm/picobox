@@ -1,7 +1,7 @@
 //! Shared by the tests that run programs in the VM.
 
 use std::process::Command;
-use worldline_vmm::Exit;
+use worldline_vmm::{Exit, Mmap};
 
 const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -12,12 +12,12 @@ pub struct Outcome {
 }
 
 /// Run `cmd` on `image` in the VM twice; both runs must match exactly.
-pub fn vm(image: &[u8], cmd: &[&str]) -> Outcome {
+pub fn vm(image: &Mmap, cmd: &[&str]) -> Outcome {
     vm_log(image, cmd).0
 }
 
 /// The same, with the kernel's messages.
-pub fn vm_log(image: &[u8], cmd: &[&str]) -> (Outcome, String) {
+pub fn vm_log(image: &Mmap, cmd: &[&str]) -> (Outcome, String) {
     let run = || {
         let (mut output, mut log) = (Vec::new(), Vec::new());
         let exit = worldline_vmm::run(image, cmd, &[PATH], &mut output, &mut log, false).unwrap();

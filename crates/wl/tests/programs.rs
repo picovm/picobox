@@ -8,12 +8,11 @@
 mod common;
 
 use common::{Outcome, native, vm};
-use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
 use worldline_image::{Builder, Node};
-use worldline_vmm::Exit;
+use worldline_vmm::{Exit, Mmap};
 
 /// Path of a test program, e.g. `program!("hello")`.
 macro_rules! program {
@@ -34,7 +33,10 @@ const FIXTURE: &[(&str, Fixture)] = &[
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    let mut tree = Builder::new(Cursor::new(Vec::new())).unwrap();
+    // Written to a file and mapped, as wl run does with images.
+    let name = program.rsplit('/').next().unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.image"));
+    let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     let prog = tree.file(fs::File::open(program).unwrap()).unwrap();
     tree.insert("prog", Node::new(prog, 0o755));
     for (path, f) in FIXTURE {
@@ -44,7 +46,8 @@ fn run_in_vm(program: &str) -> Outcome {
         };
         tree.insert(path, node);
     }
-    vm(&tree.finish().unwrap().into_inner(), &["/prog"])
+    tree.finish().unwrap();
+    vm(&Mmap::image(&path).unwrap(), &["/prog"])
 }
 
 fn run_natively(program: &str) -> Outcome {

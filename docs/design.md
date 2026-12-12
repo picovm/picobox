@@ -19,8 +19,8 @@ The VMM's whole interface is four MMIO registers (`crates/abi`):
 
 | Register | Meaning |
 |---|---|
-| `CONSOLE` | output: the u64 written is a length of `CONSOLE_BUF` (guest RAM) |
-| `LOG` | kernel messages, 1-8 bytes per write, to stderr |
+| `CONSOLE` | output: the u64 written is how much of `OUT_BUF` (guest RAM) to print |
+| `LOG` | kernel messages, the same way, to stderr |
 | `EXIT` | the program exited; the byte written is its code |
 | `PANIC` | the kernel panicked, after logging why |
 
@@ -31,9 +31,9 @@ leaves (on AMD, RDRAND still works; see the README's risks).
 ## Memory map and boot
 
 Guest physical memory (`crates/abi`): RAM (256 MiB) at 0, MMIO at 1 GiB,
-the image at 4 GiB (a read-only memory slot; `wl run` maps the image file,
-so its pages load on first touch and VMs share them in the host's page
-cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
+the image at 4 GiB (a read-only memory slot: the VMM gets the image file
+mapped, so its pages load on first touch and VMs share them in the host's
+page cache). The VMM writes boot page tables at `PAGE_TABLES` that map the
 kernel at `KERNEL_VIRT` (the top 2 GiB) and all physical memory at
 `DIRECT_MAP`, and starts the vCPU in 64-bit mode at the kernel's entry.
 The lower half of every address space belongs to the program.
@@ -46,7 +46,7 @@ the kernel emulates it from virtual time.
 ## Physical memory (`frame.rs`)
 
 RAM below 16 MiB holds the boot page tables, the kernel and its stack, the
-boot block, and `CONSOLE_BUF`; then a 64 MiB kernel heap
+boot block, and `OUT_BUF`; then a 64 MiB kernel heap
 (`buddy_system_allocator`), which holds the file tree and written file
 data; the rest is page frames. Frames come off a LIFO free list, so the
 same run gets the same addresses, and carry a reference count, since fork
