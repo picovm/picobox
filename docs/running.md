@@ -1,0 +1,86 @@
+# Running: `wl run`, live environments, and fork
+
+`wl` runs images as `docker run` does, keeps environments alive for
+harnesses as `docker run -d` and `docker exec` do, and copies a live
+environment, copy-on-write, between two commands.
+
+## Running an image
+
+`wl run` starts an image as `docker run` would: its config (read from
+`data/oci` by `store::config`; the kernel never sees it) gives the
+entrypoint and command, which `--entrypoint` and the command line
+override, the environment (with Docker's default `PATH` and `HOME` when
+missing), and the working directory, which the boot block passes to the
+kernel (created if missing). Destroying a VM takes about 10 ms (KVM waits
+for RCU grace periods), so `wl run` exits first: a child inherits the VM
+and tears it down once `wl` is gone (`busybox echo` takes 5 ms end to
+end).
+
+## Live environments (`crates/wl/src/env.rs`)
+
+Agent harnesses start a container and run many commands in it, as
+`docker run -d` and `docker exec` do, so `wl` takes the same arguments
+(`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
+forks a process that boots the VM and listens on `data/run/<id>.sock`,
+and prints the id once the VM is up; the child lets go of the terminal at
+once, since harnesses read `docker run -d`'s output until it closes (with
+`WL_LOG=1`, the kernel's messages go to `data/run/<id>.log`).
+
+The kernel knows nothing of this: the VM's program is a small POSIX `sh`
+script, the command server, which starts the environment's own command
+in the background (its output dropped, as `docker run -d` keeps it out of
+`exec`'s) and then reads commands on its stdin and runs each in a subshell
+with stdin empty and stderr merged into stdout (what mini-swe-agent and
+SWE-bench's evaluator read). A command comes as lines (the directory, the
+argument count, the arguments, with `\` and newline escaped); after its
+output the script prints a random per-environment nonce and the exit
+code, which the host strips. `wl exec` sends a command over the socket
+and gets its output in chunks, then its exit code, which becomes its
+own; `-e` runs the command under `env`. So a command is the VM's stdin
+and its output the VM's output: `--record` journals an environment like
+any run, and `wl replay` replays it with no server at all.
+
+The environment lives until `wl stop`, whatever its own command does, as
+E2B's and Modal's sandboxes do: under docker a container ends with its
+main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
+/dev/null`). We accept that and run it, but need none: `wl run -d
+python:3-slim` is enough, the image's `python3` exiting at once.
+
+Commands run one at a time, in arrival order. While the server waits for
+the next one, the whole VM waits (a read of stdin is a call to the host),
+so nothing in the background runs between commands, and virtual time
+doesn't pass; a command a client gave up on (a harness's timeout) runs
+to its end, its output dropped.
+
+## Fork (`Vm::fork`, `wl fork`)
+
+`wl fork <id>` copies a live environment between commands: the copy is a
+new environment, with a new id and socket, in the state the original was
+in, and the two go on apart. The environment pauses at the server's read
+of its next command (its `Env` answers the read with `Interrupted`), and
+`Vm::fork` forks the host process: the copy's guest RAM is the host's
+copy-on-write copy, so forking copies nothing, and a page is copied when
+either side writes it. KVM keeps a VM to the process that made it, so the
+copy makes its own KVM VM over that RAM and a vCPU in the original's
+state: registers, segment and control registers, the `xsave` area, XCR0,
+and the syscall MSRs. They are read after one more `KVM_RUN` with
+`immediate_exit`, which completes the read's MMIO write first.
+
+What lives outside the VM is the copy's to sort out. Host sockets stay
+the original's, since a connection can't be in two places: the copy's
+`Net` answers `ECONNRESET` for them, and a wait finds them ready at once.
+The journal (with `--record`) is copied as it stands to `<file>.<id>`,
+which the copy goes on writing, so each branch's journal replays it from
+the start; a journal is written a record at a time, so the copy has all
+of it.
+
+Costs (`cargo test --release --test fork -- --ignored --nocapture`):
+the original's `fork` takes 0.3 ms, to 0.7 ms with 256 MB of guest memory
+in use (the host copies page tables; guest RAM is in 2 MiB pages, so
+they are few), and the copy is ready 0.8 ms after (a new KVM VM and
+vCPU). The price comes after: the first write to a shared page copies it,
+4 KiB at a time, about 6.5 µs each with the exits, in the original as in
+the copy. Writing 16 MB takes 9 ms before a fork and 63 ms after, and
+leaves each side with about 33 MB of its own; reading costs nothing
+extra. So a copy costs what it writes, and an original that only serves
+as a template, never run again, costs nothing.

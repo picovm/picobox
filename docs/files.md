@@ -1,0 +1,61 @@
+# Files
+
+The file system a program sees is the image plus its own writes, in
+guest memory: a tree that starts as the image and fills in on first use,
+copying a file only when it is written. No overlay, no host files, and
+since it is guest memory, it forks with the VM. Pipes, sockets' readiness,
+and polling live here too.
+
+## Files (`fs.rs`, `file.rs`, `fd.rs`)
+
+One in-memory tree that starts as the image and fills in lazily: a
+directory's entries are read from the image the first time it is used, and
+a file's data points into the image until its first write copies it into
+the heap. Deleting removes the node, so there is no overlay and no
+whiteouts; a hard link is a second name for the same node, which counts
+its names, and the tree, being guest memory, will fork with the VM. Inode
+numbers are image entry indices (a hard link's are its first entry's),
+then a counter; directory order is by
+name, and `getdents64` resumes after the last name it returned, so
+entries removed meanwhile (`rm -r` deleting as it reads) don't make it
+skip others. `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom` (`getrandom`'s
+bytes, the same every run) are added at boot.
+
+The tree is `fs.rs`; open files and their syscalls are `file.rs`, and each
+process's fd table and working directory `fd.rs`. Open files are shared by
+`dup` and `fork`, offset included, as in Linux; each fd also has a
+close-on-exec flag. fd 0 is `/dev/null`, or with
+`wl run -i` a pipe whose reads ask the VMM (`READ`); the whole VM waits for
+the answer, so nothing runs meanwhile and the run doesn't depend on when
+input comes (poll says it is always readable). 1 and 2 share the console,
+which looks like a pipe, as under `docker run` without `-t`.
+`readv` and `writev` take the buffers in turn and stop at a short
+transfer, as Linux does: a socket takes what it can, and the program
+writes the rest. Pipes have unbounded buffers, so writers never block, and writing with no
+readers left is `EPIPE` (no `SIGPIPE` yet); a read blocks while the pipe
+is empty and has writers (or fails with `EAGAIN` with `O_NONBLOCK`, set at
+open, by `fcntl`, or by `ioctl(FIONBIO)`). `ioctl` says nothing is a
+terminal. A `socketpair` (Unix, stream) is two pipes, one each way: an end
+(a `Stream`) reads one buffer and writes the other, where a pipe's read
+end has only the first and its write end only the second. Some answers are fixed: `flock` and `fcntl`'s record
+locks always succeed (one environment, few contenders; `F_GETLK` finds
+nothing in the way), `statfs` describes a tmpfs, `fallocate` is
+unsupported (callers fall back), and `utimensat` only checks that the file
+exists (a file's time is its creation's). `chown` and `chmod` change the
+node as for root, with no permission checks (none are made anywhere,
+but on changing ids). A thread has a user and a group id, each real,
+effective, and saved, and supplementary groups (root at first, copied by
+`clone`); the set*id calls follow Linux's rules, so a process that drops
+root can switch back only while an id it kept is 0 (apt drops to `_apt`
+and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
+program's file, the only file in `/proc` so far.
+
+`poll.rs` has readiness: a pipe's or socketpair's end is readable with
+data or no writers left and writable with readers left, an eventfd (a
+counter) readable with a count, an internet socket as the network section
+says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
+in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
+the time left), and `epoll_pwait` report it, and wait (blocking, with a timeout in
+virtual time) when nothing is ready; epoll's `EPOLLET` entries report only
+what became ready since their last report, and `EPOLLONESHOT` ones report
+once.

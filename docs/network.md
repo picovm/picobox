@@ -1,0 +1,54 @@
+# The network
+
+The guest has no network stack: its socket calls go to the VMM, which
+makes them on host sockets, so the host's TCP/IP does the protocol.
+Loopback stays inside the guest. The VMM decides where the guest may go.
+
+## How it works
+
+Internet sockets go to the VMM at the socket level, as gVisor's host
+network and libkrun's TSI do: the VMM makes the calls on host sockets, so
+the host's TCP/IP does the protocol, and there is no network stack in the
+guest and no network card. `wl` gives every run the network, as Docker
+gives a container by default; each guest socket has a host socket; the VMM's connect blocks (the whole VM waits), and its sends and
+receives don't. A send can name an address and a receive reports the
+sender, so UDP works connected or not; `sendmmsg` and `recvmsg` (the
+resolvers' calls) are `sendto` and `recvfrom` over iovecs. The kernel
+keeps what programs see: the fd, the addresses, and readiness: poll and
+epoll ask the VMM (a wait with no time to wait), and what a program found
+not ready (a poll, or a receive or send that would block) is what the VMM
+waits for when no thread can run. Options are accepted and ignored.
+A VMM without the network (`Net::default()`, in tests and replays)
+opens no host socket, whatever the kernel asks (a program could take over
+the kernel, so the kernel can't be what decides), and the kernel's socket
+then reaches only the guest's own loopback.
+
+Loopback stays in the guest, as a container's
+own localhost does: binding is to a loopback address or any address (port
+0 picks one from 32768), `listen` makes a queue, and a connect to that
+port at 127.0.0.1, ::1, or any address puts a connection in it: two
+pipes, one each way (`Stream`), the same as a socketpair. With nothing
+listening there, the connect goes to the VMM, which refuses it
+(`ECONNREFUSED`); a VMM without the network refuses it too, and other
+addresses are `ENETUNREACH`. The kernel puts an `/etc/hosts` naming localhost in place
+of the image's at boot, as Docker does, so `localhost` resolves.
+
+The VMM is the boundary, so it decides where the guest may go: the
+internet only. Loopback and unspecified addresses answer
+`ECONNREFUSED`, as a container's own localhost does with nothing
+listening, and link-local (cloud metadata at 169.254.169.254), private,
+and shared (CGNAT) addresses `ENETUNREACH`. Every connect and every send
+naming an address is checked.
+(`Net::new`'s `host` lets a test's guest reach a server on the host's
+loopback.)
+
+DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
+UDP), so it needs only that file: the kernel puts one in place of the
+image's at boot, naming Docker's fallback resolvers, Google's 8.8.8.8 and
+8.8.4.4. Docker copies the host's instead, but those are often private
+addresses (a cloud network's resolver), which the policy would have to
+let through; public ones need no exception, and every run, wherever
+recorded, has the same file.
+
+Open connections are host state, outside the VM: they won't survive a
+fork of the VM, and a replay never opens them (the journal answers).

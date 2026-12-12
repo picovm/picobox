@@ -1,0 +1,55 @@
+# Memory
+
+Guest RAM is one pool the kernel splits between its heap and page
+frames, and each process gets an address space whose pages arrive on
+first touch: zeroed, copied, or, for the image's own pages, mapped in
+place. `fork` shares everything copy-on-write. Allocation is in a fixed
+order, so the same run gets the same addresses.
+
+## Physical memory (`frame.rs`)
+
+The host backs guest RAM with 2 MiB pages and zeroes each the first time
+it is touched, so the layout keeps a run's memory together. The first
+2 MiB hold the boot page tables, the kernel and its stack, the boot block,
+and `IO_BUF`; the kernel gets 512 KiB, which the VMM checks at compile
+time (an unoptimized kernel would outgrow it, so debug builds compile it
+with `opt-level = 1`). The rest is one pool: the kernel heap
+(`linked_list_allocator`, which carves allocations from the bottom; a
+buddy allocator writes into every half it splits), holding the file tree
+and written file data, grows up from 2 MiB, 2 MiB at a time, and page
+frames are handed out from the top of RAM down; RAM runs out (a panic)
+when they meet, whatever the mix. Never used frames need no zeroing, and
+freed ones are reused first, so the same run gets the same addresses;
+they carry a reference count, since fork shares them. The image's pages
+are mapped in place and never counted. `busybox true` touches 3 of the host's 2 MiB pages.
+
+## Virtual memory (`mm.rs`, `arch/paging.rs`)
+
+A process's address space (`Space`) is its page table plus a sorted `Vec`
+of VMAs: a range, its protection, and optionally a file and offset (for
+`mmap` of a file), which is a snapshot of the file: nothing else writes it
+meanwhile, we assume. A writable `MAP_SHARED` file mapping copies its
+touched pages back into the file when it is unmapped (`munmap`, exit,
+exec), which is enough for Go's linker, which writes its output that way;
+a `read` before then sees the old data, and a forked child's copy is
+private. Pages are allocated on first touch, in the page fault
+handler:
+
+- anonymous: a zeroed frame;
+- a file page whose data in the image is a whole, page-aligned page: the
+  image's own frame, mapped read-only (a write copies it);
+- any other file page: a copy of the data (the tail past the end of the
+  file reads as zero).
+
+`fork` shares every mapped page, read-only in both processes; a write fault
+on a shared page copies it, or just makes it writable if no one else maps
+it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
+stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
+`mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
+place, or moves its page table entries to a new range. Unmapping walks the page tables and skips
+missing ones; exit and exec free the page tables too.
+
+Layout: a program linked at a fixed address lives there; a
+position-independent one at `0x5555_5555_4000`, as Linux does without
+address randomization, with its brk heap after it; its ELF interpreter
+wherever `mmap` puts it.

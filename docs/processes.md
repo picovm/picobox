@@ -1,0 +1,60 @@
+# Processes and threads
+
+One vCPU, and threads switch only at syscalls: this is where determinism
+starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
+the `syscall` instruction and is retried when something has happened, so
+the kernel needs no threads of its own and one stack.
+
+## Processes and threads (`proc.rs`, `arch/trap.rs`)
+
+One vCPU and cooperative scheduling: a thread runs until a syscall blocks
+or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
+with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
+it rewinds the program's instruction pointer to its `syscall` instruction
+and marks the thread blocked; when the thread runs again, it simply
+retries (a thread woken from a futex, or a sleep that timed out, returns
+the result it was given instead; a poll that timed out retries once more
+without waiting, so it reports what is ready by then, and select empties
+its sets). So there are no kernel threads and one kernel stack
+serves all. Which blocked threads are worth retrying comes from an event
+count, bumped whenever a pipe or an eventfd is written, a pipe is closed,
+a thread or process exits, a socket becomes ready, or a connection waits
+to be accepted. Waits with a timeout end when virtual time
+reaches it (a retried wait keeps its first deadline). When no thread can
+run and a program waits for a socket, the VMM waits for the network, up
+to the earliest timeout, and time moves as far as that took; otherwise
+time jumps to the earliest timeout, and with none it is a deadlock and the
+kernel panics. A thread that yields (`sched_yield`) while no other can run
+counts as waiting too, until something happens: time jumps to the
+earliest timeout, so a thread spinning on `sched_yield` until a sleeper
+wakes doesn't spin forever; it only looks at the network, without
+waiting, since what it waits for may be no socket. (A thread woken by a
+ready socket runs: it is not yielding, though no other thread can run.)
+
+A process is a group of threads (its pid is its first thread's tid)
+sharing an address space and fd table. An address space has an id and a
+count of the processes using it (more than one after a `CLONE_VM` clone,
+i.e. vfork); a thread names its space by id, and the last process to exit
+or exec frees it. The running thread's space and fd table live in `mm` and
+`file`; `mm` parks the other spaces, and `proc` the other processes' fd
+tables. The syscall entry saves all
+of a thread's registers (`TrapFrame`); with the FPU, SSE, and AVX state
+(saved by `xsave`) and the TLS pointer (`Cpu`), that is all of its CPU
+state. After each syscall, if
+the current thread can't go on (blocked, exited, a vfork parent, or it
+yielded), the next one that can runs, in round-robin order; switching to
+another process swaps the address space and fd table too.
+
+`fork` creates a process with a copy of the memory; `vfork` and
+`posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
+writes (glibc's report of a failed exec) reach the parent, which waits
+until the child execs or exits; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+`futex` wait and wake work per process; a thread's exit zeroes and wakes
+its `CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
+ends the process; `exit_group` ends them all. `execve` replaces the
+program after checking it can (errors leave the old one), ends the other
+threads, and closes fds marked close-on-exec. An exited process stays a
+zombie for `wait4`; when pid 1 exits, the VM does, as a container does
+with its main process. `setsid` returns the pid (there is one session).
+There are no signals yet (`sigaltstack` and `tgkill` are accepted), and a
+fault in a program panics the kernel.

@@ -1,8 +1,8 @@
 # Design
 
 What Worldline is, how it differs from what exists, and the ideas that
-make it work. `internals.md` has the mechanisms, part by part; the README
-has how to use it.
+make it work. Each part has its own document, below; the README has how
+to use it; the rest is left for later.
 
 ## The problem
 
@@ -184,6 +184,21 @@ the protocol (as gVisor's host network and libkrun's TSI do). Loopback
 stays in the guest, as a container's localhost does. The VMM decides
 where the guest may go: the internet, not the host's own addresses,
 private networks, or cloud metadata.
+
+## The parts
+
+| Document | What | Code |
+|---|---|---|
+| `vmm.md` | the boundary: five registers, memory map, boot | `crates/vmm`, `crates/abi` |
+| `kernel.md` | how syscalls are answered; starting programs | `crates/kernel/src/main.rs`, `exec.rs` |
+| `memory.md` | frames, address spaces, page faults, copy-on-write | `frame.rs`, `mm.rs` |
+| `processes.md` | threads, scheduling at syscalls, blocking | `proc.rs` |
+| `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `file.rs`, `fd.rs`, `poll.rs` |
+| `time.md` | virtual time; real time from the network | `time.rs` |
+| `network.md` | sockets at the VMM, loopback, egress policy, DNS | `net.rs`, `crates/vmm/src/net.rs` |
+| `images.md` | pulling, flattening, the image format | `crates/image`, `crates/wl/src/{store,import}.rs` |
+| `journals.md` | record and replay | `crates/wl/src/journal.rs` |
+| `running.md` | `wl run`, live environments, fork | `crates/wl` |
 
 ## Limits
 

@@ -1,0 +1,35 @@
+# Time and randomness
+
+Time inside the VM is virtual, so runs repeat; real time enters only
+through the network, where it is needed (certificates, signed package
+lists), and is journaled with the network's answers, so replays repeat
+too. Randomness is seeded. Why it is done this way, and what it costs:
+`design.md`.
+
+## How time works
+
+Time inside the VM is virtual, so runs repeat; real time enters only
+through the network, the one place it matters.
+
+Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
+counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
+`time`, emulated `rdtsc`, a new file's mtime), so loops waiting for time
+to pass still end. Sleeping (`nanosleep`, `clock_nanosleep`) and every
+wait with a timeout let other threads run, and when none can, the
+counter jumps to the earliest deadline: waits take no real time.
+
+The wall clock (`CLOCK_REALTIME`) is that counter plus an offset. It
+starts at the image's creation (its config's `created`, but not before
+2026-01-01; the boot block carries it), so no file in the image is from
+the future and a run with no network repeats exactly. Every network
+answer carries the host's time, and the offset moves forward (never
+back) to it. What comes from outside has real dates (TLS certificates'
+validity, signed package lists, tokens, servers checking our clock), and
+by the time any of it is checked, the first DNS answer has set the clock.
+Those answers are journaled, so a replay sees the same times. Only the
+wall clock steps; the boot clocks don't, so timeouts and durations in
+progress are untouched (as when NTP sets a Linux clock at boot).
+
+CPU time is not counted: a loop that never reads the clock or makes a
+syscall takes no time. There is no vDSO, so libc asks the kernel.
+`getrandom` and `AT_RANDOM` give the same bytes every run.

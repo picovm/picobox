@@ -1,0 +1,35 @@
+# The kernel
+
+`crates/kernel` is a small Linux-compatible kernel, `no_std` Rust, that
+runs unmodified Linux programs: it implements the syscalls real programs
+use, as they use them, and nothing else. It trusts the program (it is not
+the boundary: see `vmm.md`), which keeps it simple. Its parts:
+`memory.md` (`frame.rs`, `mm.rs`), `processes.md` (`proc.rs`),
+`files.md` (`fs.rs`, `file.rs`, `fd.rs`, `poll.rs`), `time.md`
+(`time.rs`), `network.md` (`net.rs`); here, how syscalls are answered and
+how a program is started.
+
+## Syscalls (`main.rs`, `sys.rs`)
+
+`handle_syscall` dispatches on the number; x86-64's older calls (`open`,
+`stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
+calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
+Each one is real, a fixed answer (`uname`, `prlimit64`), a no-op
+(`madvise`, `fsync`), or the error Linux would give in our situation
+(`rseq`; `socket` without the network; the `*xattr` calls, as on a file
+system without extended attributes) when programs cope with it.
+Anything else returns `ENOSYS` and logs it, once per syscall (programs
+often try one and fall back, as glibc does from `clone3` to `clone`).
+Numbers, errno values, and structs come from `linux-raw-sys`.
+
+## Programs (`exec.rs`)
+
+`exec` finds the program (on `PATH` for the boot command), follows a `#!`
+line to its interpreter, and loads the ELF file: each segment is mapped
+from the file with its protections, like `mmap` (pages load on first touch,
+in place when they are whole image pages), with the rest of its last file
+page zeroed when `.bss` starts there; segments sharing a page are not
+supported. If it names an interpreter (`PT_INTERP`, the image's own
+`ld.so`), that is loaded too and runs first, doing the dynamic linking with
+ordinary syscalls. The initial stack has argv, envp, and an
+auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
