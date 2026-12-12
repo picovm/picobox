@@ -40,13 +40,13 @@ Citation: to appear.
 Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 `./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
 
-- It installs gcc, rustup and the pinned Rust toolchain.
-  `./setup.sh --dev` also installs Kani and cargo-fuzz, for the proofs
-  and the fuzzer, and `./setup.sh host` makes only the settings below.
-- It adds you to the `kvm` group, which owns `/dev/kvm`.
-- It writes `/etc/sysctl.d/60-picobox.conf`, which sets
-  `perf_event_paranoid` to 1, for counting the guest's instructions, and
-  lets the kvm group open ping sockets, which a guest's ping uses.
+- It installs gcc, rustup and the pinned Rust toolchain; `./setup.sh
+  --dev` also installs Kani and cargo-fuzz, for the proofs and the fuzzer.
+- On the host it adds a udev rule giving you `/dev/kvm` by an ACL
+  (`/etc/udev/rules.d/99-picobox-kvm.rules`), and two sysctls
+  (`/etc/sysctl.d/60-picobox.conf`): `perf_event_paranoid` 1, for counting
+  the guest's instructions, and `ping_group_range` admitting your group,
+  for a guest's ping.
 
 Images and live environments' records are kept in `~/.local/share/picobox`.
 
@@ -96,8 +96,8 @@ Install the module into a virtual environment with
 `python3 -m venv .venv && .venv/bin/pip install ./picobox-py` (pip builds
 it with maturin; Ubuntu's python3 needs its `python3-venv` package for
 `venv`). The module uses
-CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer;
-its tests need 3.12 or newer. [docs/running.md](docs/running.md#python-picobox-py)
+CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer,
+as do its tests. [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
 
 ## What runs
@@ -188,7 +188,7 @@ proofs, the fuzzers, and Trinity, and `./test.sh <tier>` runs one; the
 script's header lists them. Every tier runs guests, the unit tier too,
 so each needs KVM. Images are pulled on first use into the tests' own
 store, `~/.local/share/picobox-test-store`: several GB for the images
-tier. The Python binding's tests need Python 3.12 or newer.
+tier. The Python binding's tests need python3, 3.9 or newer.
 
 ## License
 
