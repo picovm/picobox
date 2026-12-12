@@ -328,7 +328,7 @@ const BUCKETS: usize = 256;
 
 /// A signal was sent that the threads `open` names don't block. The
 /// current thread, running and open, takes it before its mask can change,
-/// as Linux's prefers it. Else each open one is queued, its wait ending
+/// as on Linux: an alarm while a thread runs goes to it (sigshared). Else each open one is queued, its wait ending
 /// (`Thread::runnable`); the first to run takes it and the rest are passed
 /// over (`next_runnable`), so one that blocks it again first (its ppoll's
 /// mask back) leaves it to another, with no retarget at a mask change as
