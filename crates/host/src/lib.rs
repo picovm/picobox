@@ -52,7 +52,6 @@ pub struct Run {
 }
 
 impl Run {
-    /// The VM's RAM, `memory` rounded up to a page.
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
     pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {

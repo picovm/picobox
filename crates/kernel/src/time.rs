@@ -2,7 +2,7 @@
 //! and randomness: both the same every run. Two numbers make every clock,
 //! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
 //! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
-//! comes in only through answers the journal records.
+//! comes in only through responses the journal records.
 
 use crate::{Global, Result, mm};
 use linux_raw_sys::errno::EINVAL;
@@ -16,10 +16,10 @@ pub const SEC: u64 = 1_000_000_000;
 static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// When the guest booted, in ns since 1970: at first the boot block's
 /// (the image's creation), then moved on, never back, by the host's time
-/// in each answer that brings something from outside (a WAIT's, a RECV's
+/// in each response that brings something from outside (a WAIT's, a RECV's
 /// of stdin or a connection; less time since boot), so that what comes from outside (certificates,
 /// signed package lists) is not from the future. Only those
-/// answers bring real time in, and they are journaled: runs stay
+/// responses bring real time in, and they are journaled: runs stay
 /// reproducible.
 static BOOT_TIME_NS: Global<u64> = Global::new(0);
 /// rdtsc's noise's own state, so that how often a program reads rdtsc
@@ -35,7 +35,7 @@ pub fn init(boot_time: u64, seed: u32) {
     *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
 }
 
-/// An answer from outside came at `host_ns` (ns since 1970): the boot
+/// A response from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
     let boot_time = BOOT_TIME_NS.get();

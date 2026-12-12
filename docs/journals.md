@@ -1,7 +1,7 @@
 # Journals: record and replay
 
 A journal holds what a run took in (the calls' responses that come from
-outside: stdin, the network, the host's time) and how it exited; since
+outside: stdin, the network, the host's time), not how it exited; since
 the guest is deterministic, that is enough to run it again, offline.
 
 ## How journals work
