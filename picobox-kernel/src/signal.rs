@@ -222,10 +222,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pid = pid as i32;
     let pids: Vec<u32> = match pid {
         1.. => find(pid as u32).map(|p| p.pid).into_iter().collect(),
-        -1 => {
-            missing!("kill(-1)");
-            Vec::new()
-        }
+        -1 => return Err(missing!(ESRCH, "kill(-1)")),
         _ => {
             let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
             let live =

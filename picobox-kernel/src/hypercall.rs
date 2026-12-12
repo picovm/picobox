@@ -15,7 +15,7 @@ use picobox_abi::{HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response};
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if $crate::hypercall::logging() {
+        if $crate::hypercall::CALLS.get().logging {
             let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
         }
     }};
@@ -51,11 +51,6 @@ pub struct Calls {
 }
 
 pub static CALLS: Global<Calls> = Global::new(Calls { .. });
-
-/// Whether the kernel logs (`Calls.logging`).
-pub fn logging() -> bool {
-    CALLS.get().logging
-}
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in `Shared::response` until the next call; the wall clock catches
