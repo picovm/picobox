@@ -125,12 +125,22 @@ impl StopReply {
     }
 }
 
+/// What paused the VM (`Server::paused_by`): the asks a forked child
+/// answers (`respond`).
+#[derive(Clone, Copy, PartialEq)]
+enum Pause {
+    Branch,
+    Snapshot,
+    Checkpoint,
+}
+
 /// The host side of a live environment: commands from clients become the
 /// VM's stdin, and its output goes back to the client that asked.
 pub struct Server {
     listener: UnixListener,
-    /// The control socket's path, removed when the environment is gone.
-    path: PathBuf,
+    /// The control socket's path, removed when the environment is gone;
+    /// none in a forked child until it owns one (`disown`, `own`).
+    path: Option<PathBuf>,
     /// What the guest hasn't read yet of the current command.
     request: Vec<u8>,
     /// The client of the command running, if it is still there.
@@ -140,7 +150,7 @@ pub struct Server {
     stopper: Option<UnixStream>,
     /// What paused the VM, a branch, snapshot, or checkpoint, and the
     /// client that asked, answered by the copy.
-    paused_by: Option<(Ask, UnixStream)>,
+    paused_by: Option<(Pause, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
     log: Option<File>,
     /// With `--addr`, what holds the address for this environment alone
@@ -174,7 +184,7 @@ impl Server {
             wait: waits(&listener, owner.as_ref())?,
             owner,
             listener,
-            path,
+            path: Some(path),
             request: Vec::new(),
             client: None,
             stopper: None,
@@ -188,6 +198,13 @@ impl Server {
     /// Whether the owner (`--end-with`'s) has ended.
     fn orphaned(&self) -> bool {
         self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
+    }
+
+    /// Nothing yet, and the VM stops for `pause`, which `client` asked
+    /// for: it goes on waiting after.
+    fn pause(&mut self, pause: Pause, client: UnixStream) -> Input {
+        self.paused_by = Some((pause, client));
+        Input::Pause
     }
 
     fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
@@ -262,11 +279,9 @@ impl Source for Server {
                     self.stopper = Some(client);
                     return Ok(Input::Read(0)); // end of input: the server exits, and the VM
                 }
-                Some(ask @ (Ask::Branch | Ask::Snapshot | Ask::Checkpoint)) => {
-                    // Nothing yet, and the VM stops: it goes on waiting.
-                    self.paused_by = Some((ask, client));
-                    return Ok(Input::Pause);
-                }
+                Some(Ask::Branch) => return Ok(self.pause(Pause::Branch, client)),
+                Some(Ask::Snapshot) => return Ok(self.pause(Pause::Snapshot, client)),
+                Some(Ask::Checkpoint) => return Ok(self.pause(Pause::Checkpoint, client)),
                 None => {}
             }
         }
@@ -287,7 +302,9 @@ impl Source for Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = unpublish(&self.path);
+        if let Some(path) = &self.path {
+            let _ = unpublish(path);
+        }
     }
 }
 
@@ -308,24 +325,19 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
             break;
         }
-        let (ask, client) = host.host().source.paused_by.take().expect("paused by a client");
-        let kind = if ask == Ask::Branch { "sock" } else { "snap" };
-        let ready = (|| -> Result<_, Box<dyn Error>> {
-            let path = host.host().source.path.with_file_name(format!("{}.{kind}", random_hex(6)?));
-            Ok((path, vm.save()?))
-        })();
+        let (pause, client) = host.host().source.paused_by.take().expect("paused by a client");
         // A request that fails fails alone: its client, dropped
         // unanswered, hears so, and the environment goes on.
-        let Ok((path, state)) = ready else { continue };
+        let Ok(state) = vm.save() else { continue };
         // Both copies give back their free memory at once, dropping it
         // (`AfterBranch`); a checkpoint's child writes it out and exits.
-        if ask != Ask::Checkpoint {
+        if pause != Pause::Checkpoint {
             host.host().after_branch = AfterBranch::Cut;
         }
         // SAFETY: the server is one thread, so the child has every lock and
         // allocator state as it was.
         if unsafe { libc::fork() } == 0 {
-            respond(ask, vm.freeze(state), host, record.clone(), path, client)
+            respond(pause, vm.freeze(state), host, record.clone(), client)
         } // the parent's client dropped: the child's responds, or none did
     }
     let mut env = host.finish()?;
@@ -340,28 +352,27 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
     Ok(())
 }
 
-/// A paused VM's forked child: answers `ask` (a copy, a snapshot, or a
-/// checkpoint, which only a recorded environment has: unanswered, the
+/// A paused VM's forked child: answers `pause` (a copy, a snapshot, or
+/// a checkpoint, which only a recorded environment has: unanswered, the
 /// client fails) and exits, never returning into the parent's code
 /// with its socket to remove. `from`: the journal (if any), which `host`
 /// has recorded up to the pause.
 fn respond(
-    ask: Ask,
+    pause: Pause,
     snapshot: kernook_vmm::Frozen,
     host: Served,
     from: Option<String>,
-    path: PathBuf,
     mut client: UnixStream,
 ) -> ! {
-    let done = match (ask, from) {
-        (Ask::Branch, from) => copy(snapshot, host, from, path, client),
-        (Ask::Snapshot, from) => keep(snapshot, host, from, path, client),
-        (_, Some(name)) => {
+    let done = match (pause, from) {
+        (Pause::Branch, from) => copy(snapshot, host, from, client),
+        (Pause::Snapshot, from) => keep(snapshot, host, from, client),
+        (Pause::Checkpoint, Some(name)) => {
             let journal = host.so_far(&name);
             let written = checkpoint::write(&mut client, host.header(), &journal, &snapshot);
             written.map_err(Into::into)
         }
-        (_, None) => Err("not recorded".into()),
+        (Pause::Checkpoint, None) => Err("not recorded".into()),
     };
     process::exit(if done.is_ok() { 0 } else { 1 })
 }
@@ -369,33 +380,35 @@ fn respond(
 /// In a forked child, first: the parent's socket is not ours to remove
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
-/// a channel dialed before is ECONNRESET). Returns what the copy's record
-/// names as its source (`publish`): the parent's id and position.
-fn disown(host: &mut Served) -> (String, u64) {
+/// a channel dialed before is ECONNRESET). Returns a new control socket's
+/// path beside the parent's, `<id>.<kind>` for a new id, and what the
+/// copy's record names as its source (`publish`): the parent's id and
+/// position.
+fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
     let live = host.host();
-    let parent = (id(&live.source.path).to_owned(), live.source.at);
-    live.source.path = PathBuf::new();
+    let theirs = live.source.path.take().expect("the parent's socket");
+    let parent = (id(&theirs).to_owned(), live.source.at);
     live.source.address = None;
     live.net = Net::default(); // a copy's servers are its own (no address)
-    parent
+    Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
 }
 
-/// A forked child's copy: `snapshot` a VM again, serving `path`, a new
-/// socket, until it is stopped.
+/// A forked child's copy: `snapshot` a VM again, serving a new socket,
+/// `<id>.sock`, until it is stopped.
 fn copy(
     snapshot: kernook_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
-    path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
-    let parent = disown(&mut host);
+    let (path, parent) = disown(&mut host, "sock")?;
     let vm = snapshot.resume()?;
+    // Its own, not interleaved with the original's.
+    let log = path.with_extension("log");
     let journal = own(&mut host, from, path, client, parent)?;
     let server = &mut host.host().source;
     if server.log.is_some() {
-        // Its own, not interleaved with the original's.
-        server.log = Some(File::create(server.path.with_extension("log"))?);
+        server.log = Some(File::create(log)?);
     }
     serve(vm, host, journal)
 }
@@ -418,7 +431,7 @@ fn own(
     let id = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = &mut host.host().source;
     server.listener = published(&path, &server.image, Some(parent))?;
-    server.path = path; // its socket's, which it removes from here on
+    server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
         Some(from) => {
@@ -434,7 +447,7 @@ fn own(
 
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
-/// `path`, `<id>.snap` beside the environment's control socket: `b` makes a new
+/// `<id>.snap` beside the environment's control socket: `b` makes a new
 /// environment from it, and `s` ends it. Each copy resumes in a child, so
 /// the snapshot stays for the next. It has no journal: `from`
 /// is the environment's, `host` its recording as far as the snapshot,
@@ -444,10 +457,9 @@ fn keep(
     snapshot: kernook_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
-    path: PathBuf,
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
-    let parent = disown(&mut host);
+    let (path, parent) = disown(&mut host, "snap")?;
     own(&mut host, None, path, client, parent)?;
     loop {
         let server = &host.host().source;
@@ -473,12 +485,10 @@ fn keep(
         };
         match one {
             Some(Ask::Branch) => {
-                let Ok(id) = random_hex(6) else { continue };
-                let path = host.host().source.path.with_file_name(format!("{id}.sock"));
                 // The child answers (or fails to fork: nothing).
                 // SAFETY: as `serve`'s fork.
                 if unsafe { libc::fork() } == 0 {
-                    respond(Ask::Branch, snapshot, host, from, path, client)
+                    respond(Pause::Branch, snapshot, host, from, client)
                 }
             }
             Some(Ask::Stop) => {
