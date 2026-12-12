@@ -538,9 +538,7 @@ Decided (moved from the known gaps, 2026-11-14):
 Not now (the user's), beside what is out of scope above: new suites
 until the five are done (famous ones with ground
 truth, one at a time): τ³-bench, ClawsBench, PinchBench, GAIA, SWE-bench
-Pro, Multi-SWE-bench, and OSWorld-Verified
-beyond the 15 tasks of the sample, which run in a container without
-its VM (reopened); the RL training
+Pro, Multi-SWE-bench; the RL training
 sets. Multiple vCPUs; preemption; `timer_create`; budgets in guest instructions;
 Firecracker beyond the benchmark harness; lazy or shared image layers; an OCI runtime
 shim; re-grading recorded episodes; a journal replayed on a second kind
