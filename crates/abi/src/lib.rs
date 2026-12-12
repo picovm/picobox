@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! 0x00_0000_0000  RAM, RAM_SIZE bytes
-//!   0x0000_1000    x86-64: the boot page tables, written by the VMM
+//!   0x0000_1000    the boot page tables, written by the VMM
 //!   0x0010_0000    kernel, a flat binary; its stack grows down from here
 //!   0x0018_0000    BOOT: boot information, written by the VMM (up to IO_BUF)
 //!   0x001c_0000    IO_BUF: what crosses the boundary, IO_BUF_SIZE bytes
@@ -22,7 +22,7 @@
 //! 0x60_0000_0000  IMAGE: the file system image (worldline-image), read-only
 //! ```
 //!
-//! On x86-64 the kernel runs in the higher half: it is linked at
+//! The kernel runs in the higher half: it is linked at
 //! KERNEL_VIRT + KERNEL_ADDR, and reaches physical address p at
 //! DIRECT_MAP + p. The lower half belongs to the program.
 //!

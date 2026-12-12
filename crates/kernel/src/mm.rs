@@ -1,9 +1,9 @@
 //! A process's virtual memory: virtual memory areas (VMAs) in its own
 //! page tables, with pages allocated on first touch, shared copy-on-write
 //! after fork, and image pages mapped in place. The program has the lower
-//! half: a program linked at a fixed address
-//! (ET_EXEC) lives there, a position-independent one at PIE_BASE, with the
-//! brk heap after it; mmap grows down from below the stack.
+//! half: one linked at a fixed address (ET_EXEC) lives there, a
+//! position-independent one at PIE_BASE, with the brk heap after it; mmap
+//! grows down from below the stack.
 
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
