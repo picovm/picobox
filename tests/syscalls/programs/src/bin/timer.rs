@@ -37,6 +37,14 @@ fn main() -> u64 {
     let after = rdtsc();
     guest::println!("rdtscp between rdtsc's reads: {}", before < t && t < after);
     guest::println!("rdtscp's CPU: {cpu}");
+    // The emulation steps past all 3 of rdtscp's bytes: its last, f9, is
+    // stc on its own, so a step of 2 would leave the carry flag set.
+    let carry: u8;
+    unsafe {
+        core::arch::asm!("clc", "rdtscp", "setc {}", out(reg_byte) carry,
+            out("eax") _, out("edx") _, out("ecx") _)
+    };
+    guest::println!("rdtscp leaves the carry flag: {}", carry == 0);
     // Virtual time: within a millisecond of the monotonic clock, as the
     // kernel answers it (trapped by CR4.TSD), where a real TSC counts cycles
     // since the host booted.
