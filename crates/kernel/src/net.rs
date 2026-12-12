@@ -574,21 +574,35 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 }
 
 pub fn shutdown(fd: u64, how: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd)?;
-    let mut s = socket.borrow_mut();
-    if let Some(stream) = &mut s.stream {
-        // Closing a direction is dropping that half of the stream.
+    // Closing a direction is dropping that half of the stream.
+    let close = |stream: &mut Stream| {
         let (rd, wr) = (how as u32 != SHUT_WR, how as u32 != SHUT_RD);
         drop(Stream { rx: stream.rx.take_if(|_| rd), tx: stream.tx.take_if(|_| wr) });
-        return Ok(0);
+    };
+    match peer(fd, 0)? {
+        Peer::Pair(file, _) => {
+            if let Kind::Pipe(stream) = &mut file.borrow().node.borrow_mut().kind {
+                close(stream);
+            }
+        }
+        Peer::Inet(socket, _) => {
+            let mut s = socket.borrow_mut();
+            if let Some(stream) = &mut s.stream {
+                close(stream);
+            } else {
+                let host = s.host.ok_or(ENOTCONN)?;
+                call(NET_SHUTDOWN, host, &[&(how as u32).to_le_bytes()]).0?;
+            }
+        }
     }
-    call(NET_SHUTDOWN, s.host.ok_or(ENOTCONN)?, &[&(how as u32).to_le_bytes()]).0?;
     Ok(0)
 }
 
-/// Options are accepted and ignored: the host socket keeps its defaults.
+/// Options are kept, for getsockopt to read back, and change nothing: the
+/// host socket keeps its defaults. A socketpair's end keeps none (Chrome
+/// sets SO_PASSCRED on one, and stops if it can't).
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
-    let (socket, _) = socket_of(fd)?;
+    let Peer::Inet(socket, _) = peer(fd, 0)? else { return Ok(0) };
     if len >= 4 {
         let value = u32::from_le_bytes(user_bytes(val, 4).try_into().unwrap());
         socket.borrow_mut().options.insert((level as u32, name as u32), value);

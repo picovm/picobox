@@ -78,7 +78,9 @@ has only the first and its write end only the second; the send and
 receive calls (`sendmsg`, `recvmsg`, ...) read and write it as the file
 it is, and `getsockname`, `getpeername`, and `getsockopt(SO_TYPE)` answer
 for an unnamed Unix stream socket (Python's asyncio wraps its self-pipe's
-ends as sockets, and asks). Some answers are fixed: `flock` and `fcntl`'s record
+ends as sockets, and asks); `setsockopt` succeeds and keeps nothing, and
+`shutdown` drops the end's halves it names, as a loopback stream's (Chrome
+does both on its sandbox host's socket). Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), but a write lock on a file open only to read, or a
 read lock on one open only to write, is `EBADF`, as on Linux (SQLite,

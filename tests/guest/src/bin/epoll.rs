@@ -7,8 +7,8 @@
 use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
-    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, SO_REUSEADDR, SO_TYPE, SOCK_SEQPACKET,
-    SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
+    AF_INET, AF_UNIX, IPPROTO_TCP, MSG_DONTWAIT, SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_TYPE,
+    SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, TCP_NODELAY,
 };
 use guest::{println, syscall3};
 
@@ -109,6 +109,13 @@ fn main() -> u64 {
         0,
     );
     println!("SO_TYPE {r}: {}", ty == SOCK_STREAM);
+    // An option set on an end, and an end shut for writing, still open: the
+    // other reads its end (Chrome's sandbox host does both).
+    let one = 1u32;
+    let (level, name) = (SOL_SOCKET as u64, SO_PASSCRED as u64);
+    let set = guest::syscall6(__NR_setsockopt, a, level, name, &raw const one as u64, 4, 0);
+    let shut = sys(__NR_shutdown, b, SHUT_WR as u64, 0, 0);
+    println!("SO_PASSCRED {set}; shutdown {shut}, then a reads {}", guest::read(a, &mut buf));
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
 
