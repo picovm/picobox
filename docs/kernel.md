@@ -61,7 +61,7 @@ nothing goes wrong today; the places known to break it are in the known gaps.
 
 ## Where state lives
 
-The kernel's state is its statics (`Global`s, each file's at its top),
+The kernel's state is its statics (`Global`s, each file's in one place),
 and what they hold; "boot" is set at boot and never reset, only changed
 as the run goes:
 

@@ -22,6 +22,11 @@ static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// answers bring real time in, and they are journaled: runs stay
 /// reproducible.
 static BOOT_TIME_NS: Global<u64> = Global::new(0);
+/// rdtsc's noise's own state, so that how often a program reads rdtsc
+/// doesn't change what getrandom gives.
+static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
+/// `random`'s generator.
+static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
 
 pub fn init(boot_time: u64) {
     *BOOT_TIME_NS.get() = boot_time;
@@ -50,10 +55,6 @@ pub fn read_clock() -> u64 {
     *MONOTONIC_NS.get() += 1000;
     *MONOTONIC_NS.get()
 }
-
-/// rdtsc's noise's own state, so that how often a program reads rdtsc
-/// doesn't change what getrandom gives.
-static NOISE: Global<u64> = Global::new(0x9e37_79b9_7f4a_7c15);
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
@@ -160,9 +161,8 @@ pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
 /// The same bytes every run (from a fixed seed, until there is a seed per
 /// environment), for getrandom, /dev/urandom, and AT_RANDOM.
 pub fn random(out: &mut [u8]) {
-    static STATE: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
     for b in out {
-        *b = xorshift(STATE.get()) as u8;
+        *b = xorshift(RANDOM.get()) as u8;
     }
 }
 

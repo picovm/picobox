@@ -13,6 +13,17 @@ use kernook_abi::{
     Request, SEND, STDIN, WAIT,
 };
 
+/// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
+/// time (it must not take past the line), and a RECV each cost 17 µs a
+/// byte of a live environment's command.
+static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
+
+/// What the kernel logs (the boot block's `log`; main.rs's `trace` for
+/// `Log::Trace`'s lines).
+pub static LOG_LEVEL: Global<kernook_abi::Log> = Global::new(kernook_abi::Log::Off);
+/// What `missing` has logged.
+static SEEN: Global<BTreeSet<String>> = Global::new(BTreeSet::new());
+
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
 pub fn exit(code: u64) -> ! {
@@ -113,11 +124,6 @@ pub fn give_back(frames: &[u8]) {
     }
 }
 
-/// Stdin that came and isn't read yet: a shell's `read` takes a byte at a
-/// time (it must not take past the line), and a RECV each cost 17 µs a
-/// byte of a live environment's command.
-static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
-
 /// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits
 /// (a RECV of STDIN, which the host answers when input comes), so nothing
 /// else runs meanwhile, a background job or a timer neither, and the run
@@ -137,15 +143,10 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
     n
 }
 
-/// What the kernel logs (the boot block's `log`; main.rs's `trace` for
-/// `Log::Trace`'s lines).
-pub static LOG_LEVEL: Global<kernook_abi::Log> = Global::new(kernook_abi::Log::Off);
-
 /// Something a program asked for that isn't there (a syscall, a path under
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    static SEEN: Global<BTreeSet<String>> = Global::new(BTreeSet::new());
     if *LOG_LEVEL.get() != kernook_abi::Log::Off && SEEN.get().insert(alloc::format!("{what}")) {
         log!("missing {what}");
     }
