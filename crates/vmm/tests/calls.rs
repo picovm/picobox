@@ -7,8 +7,10 @@
 use kernook_abi::*;
 use kernook_vmm::{Host, Net};
 use std::io::{self, Read, Write};
-use std::net::{SocketAddrV4, TcpListener, UdpSocket};
+use std::net::{SocketAddrV4, TcpListener};
 use std::os::fd::AsRawFd;
+
+mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
 /// reads counted, at time 7.
@@ -193,7 +195,7 @@ fn a_failed_dial_makes_no_channel() {
 /// The VMM is the boundary: it makes only internet sockets. A datagram
 /// to a Unix socket's path fails as the host's sendto answers it
 /// (EAFNOSUPPORT); a DIAL of one, which the kernel never sends, ends the
-/// VM.
+/// VM, with an error.
 #[test]
 fn only_internet_addresses() {
     let (mut host, mut net) = (Input(vec![], 0), Net::default());
@@ -203,10 +205,10 @@ fn only_internet_addresses() {
     unix[..8].copy_from_slice(&[&(libc::AF_UNIX as u16).to_le_bytes()[..], b"/run/x"].concat());
     assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
     assert_eq!(call(SEND, 0, &[&unix[..], b"x"].concat()).0, -libc::EAFNOSUPPORT as i64);
-    let dial = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        call(DIAL, DIAL_STREAM, &unix);
-    }));
-    assert!(dial.is_err());
+    let mut request = [&[0; REQUEST_HEAD][..], &unix].concat();
+    write_head(&mut request, Request { op: DIAL, channel: 4, arg: 0, flags: DIAL_STREAM });
+    let dial = host.call(&mut net, &request, &mut vec![0; HYPERCALL_BUF_SIZE]);
+    assert!(dial.unwrap_err().to_string().contains("never makes"));
 }
 
 /// A connection the peer accepted, wrote to, and reset before the guest
@@ -242,78 +244,14 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
     assert_eq!(call(RECV, 64, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
-/// A number from xorshift64, below `n`: random, and the same each run.
-fn random(seed: &mut u64, n: u64) -> u64 {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 7;
-    *seed ^= *seed << 17;
-    *seed % n
-}
-
-/// A random length below 64, below twice the hypercall buffer's size (to
-/// either side of its bounds), or below `most`, each as often.
-fn length(seed: &mut u64, most: u64) -> u64 {
-    let band = random(seed, 3) as usize;
-    random(seed, [64, most.min(2 * HYPERCALL_BUF_SIZE as u64), most][band])
-}
-
-/// The VMM is the boundary: whatever the guest asks (here, 500 network
-/// calls of random heads, lengths, and bytes, on stdin, two streams and a
-/// datagram channel with bytes to take, and ones not dialed), the call
-/// is answered, a count, a time, or -errno, a RECV's data as long as it
-/// says, or the VMM panics (on a slice past its end, or a DIAL of no
-/// internet address), which ends the VM.
-/// (RELEASE, which `Vm::run` answers itself, is lib.rs's unit test's.)
-/// The bytes start with zeros, so a WAIT doesn't wait (its timeout is 0)
-/// and a sockaddr isn't an internet one (nothing dials out).
+/// What fuzzing found (fuzz/'s cargo-fuzz target), kept in tests/found:
+/// the inputs that panicked the VMM before `well_made`, and a corpus that
+/// covers what the target reached, as calls (tests/fuzz), each answered
+/// or the VM's end with an error, never a panic.
 #[test]
-fn random_requests() {
-    const ZEROS: usize = size_of::<u64>();
-    const MAX_UDP: usize = 65_507; // over IPv4
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
-    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let to = sockaddr_of(&udp.local_addr().unwrap().to_string());
-    let (mut host, mut net) = (Input(vec![b""; 500], 0), Net::default());
-    let mut call = |op, channel, arg, flags, data: &[u8]| {
-        call(&mut host, &mut net, op, channel, arg, flags, data).0
-    };
-    // Bytes for RECVs to take, on each channel more than the answer holds
-    // (4, 5) or less than asked for (6, 5).
-    let mut stream = |channel, bytes: usize| {
-        assert_eq!(call(DIAL, channel, 0, DIAL_STREAM, &at), 0);
-        listener.accept().unwrap().0.write_all(&vec![7; bytes]).unwrap();
-    };
-    stream(4, 100_000);
-    stream(6, 10);
-    assert_eq!(call(DIAL, 5, 0, DIAL_DATAGRAM, &to), 0);
-    assert_eq!(call(SEND, 5, to.len() as u32, 0, &[&to[..], b"x"].concat()), 1);
-    let (_, five) = udp.recv_from(&mut [0]).unwrap();
-    for size in [MAX_UDP, 1].repeat(30) {
-        udp.send_to(&vec![7; size], five).unwrap();
+fn found_by_fuzzing() {
+    let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/found")).unwrap();
+    for input in found {
+        fuzz::calls(&std::fs::read(input.unwrap().path()).unwrap());
     }
-    let (mut seed, mut answered) = (1, 0);
-    for _ in 0..500 {
-        let op = random(&mut seed, 8) as u32;
-        let channel = [STDIN, 4, 5, 6, random(&mut seed, 8) as u32][random(&mut seed, 5) as usize];
-        let (arg, flags) = (length(&mut seed, 1 << 32) as u32, random(&mut seed, 1 << 32) as u32);
-        let mut request = vec![0; REQUEST_HEAD + ZEROS];
-        let most = (HYPERCALL_BUF_SIZE - request.len()) as u64;
-        request.extend((0..length(&mut seed, most)).map(|_| random(&mut seed, 256) as u8));
-        write_head(&mut request, Request { op, channel, arg, flags });
-        let mut answer = vec![0; HYPERCALL_BUF_SIZE];
-        let answered_len = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host.call(&mut net, &request, &mut answer).unwrap()
-        }));
-        let Ok(n) = answered_len else { continue }; // the VM's end
-        let Answer { result, .. } = read_head(&answer);
-        assert!(result >= -4095, "{op} {channel} {arg} {flags}: {result}");
-        if op == RECV && result >= 0 {
-            let sender = if channel == 5 { SOCKADDR_IN6_SIZE } else { 0 };
-            assert_eq!(n, ANSWER_HEAD + sender + result as usize);
-            assert!(result <= arg as i64);
-        }
-        answered += 1;
-    }
-    assert!(answered > 100, "{answered}");
 }

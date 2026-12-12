@@ -86,6 +86,7 @@ pub trait Host {
     /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The answer goes in `answer`;
     /// returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+        net::well_made(request)?;
         let Request { op, channel, arg, .. } = read_head(request);
         if (op, channel) != (RECV, STDIN) {
             return Ok(net.call(request, answer, self.input()));

@@ -60,16 +60,44 @@ fn connect_again(fd: i32, at: &[u8]) -> i64 {
     if reset { 0 } else { connect(fd, at) }
 }
 
+/// Whether `request` is one the kernel makes, in all the VMM reads of it:
+/// an op it knows, a SEND's sockaddr within its data, a RECV's most
+/// within the answer, a WAIT's timeout, and a DIAL's family an internet
+/// one (the VMM is the boundary: it makes only internet sockets; the
+/// kernel checks a program's address first). The kernel is ours, but a
+/// program may have taken it over: any other request ends the VM, with
+/// an error, before any of it is used (fuzz/ holds the calls to that).
+/// `request` has its head: `Vm::run`, the one caller, slices one first
+/// (a shorter length panics there: a known gap). A DIAL_AGAIN's sockaddr
+/// goes unchecked: only to connect(2), on a socket `dial` made, an
+/// internet one, which the host's Linux checks it for.
+pub(crate) fn well_made(request: &[u8]) -> io::Result<()> {
+    let Request { op, channel, arg, flags } = read_head(request);
+    let data = &request[REQUEST_HEAD..];
+    let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
+    let internet = matches!(family, Some(libc::AF_INET | libc::AF_INET6));
+    let made = match op {
+        DIAL => flags == DIAL_AGAIN || internet,
+        SEND => arg as usize <= data.len(),
+        RECV => arg as usize <= MAX_RECV,
+        WAIT => data.len() >= size_of::<u64>(),
+        HANGUP => true,
+        _ => false,
+    };
+    if made {
+        return Ok(());
+    }
+    let len = data.len();
+    let what = format!("op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes");
+    Err(io::Error::other(format!("a request the kernel never makes: {what}")))
+}
+
 impl Net {
     /// On `channel`, a TCP connection to the sockaddr `at`, going on in
     /// the background, or a UDP socket of `at`'s family, whose sends name
     /// where to (the host binds it at its first); and its edges' epoll.
     fn dial(&mut self, channel: u32, kind: u32, at: &[u8]) -> Result<(), i64> {
-        // The VMM is the boundary: whatever the guest asks, it makes only
-        // internet sockets. The kernel checks a program's address first, so
-        // a DIAL of another family is a bad kernel's, and ends its VM.
-        let family = u16::from_le_bytes(*at.first_chunk().unwrap()) as i32;
-        assert!(matches!(family, libc::AF_INET | libc::AF_INET6), "a DIAL of family {family}");
+        let family = u16::from_le_bytes(*at.first_chunk().unwrap()) as i32; // `well_made`
         let datagram = kind == DIAL_DATAGRAM;
         let ty = if datagram { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
         let fd =
