@@ -10,6 +10,6 @@ if ! command -v rustup >/dev/null; then
 	. "$HOME/.cargo/env"
 fi
 rustup default stable
-rustup target add aarch64-unknown-none-softfloat
+rustup target add aarch64-unknown-none-softfloat aarch64-unknown-none
 
 [ -w /dev/kvm ] || echo "warning: no access to /dev/kvm; run: sudo usermod -aG kvm $USER (then log in again)"
