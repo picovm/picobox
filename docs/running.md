@@ -13,8 +13,10 @@ override, the environment (with Docker's default `PATH` and `HOME` when
 missing), and the working directory, which the boot block passes to the
 kernel (created if missing). Destroying a VM takes about 10 ms (KVM waits
 for RCU grace periods), so `wl run` exits first: a child inherits the VM
-and tears it down once `wl` is gone (`busybox echo` takes 5 ms end to
-end).
+and tears it down once `wl` is gone. The child shares `wl`'s memory
+(`CLONE_VM`; a fork copied guest RAM's page tables, 2 ms), and `wl`
+closes its stdio before making it, so a harness reading the output until
+it closes doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 
 ## Live environments (`crates/wl/src/env.rs`)
 

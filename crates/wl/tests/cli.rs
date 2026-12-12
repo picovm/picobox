@@ -78,3 +78,29 @@ fn commands_bring_the_time() {
     let now = now.unwrap().as_secs();
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
 }
+
+/// Once `wl run` has exited, its output is at its end: the VM's teardown,
+/// which goes on after it, holds no copy of it (a harness reads output
+/// until it closes, and would wait out the teardown).
+#[test]
+fn output_ends_with_wl() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args(["run", &busybox(), "echo", "hi"])
+        .current_dir(root)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let mut out = child.stdout.take().unwrap();
+    unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    let mut all = Vec::new();
+    let read = out.read_to_end(&mut all);
+    assert_eq!(
+        (read.ok(), &all[..]),
+        (Some(3), &b"hi\n"[..]),
+        "output still open"
+    );
+}

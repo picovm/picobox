@@ -102,16 +102,15 @@ impl Config {
     }
 }
 
-/// The config of `reference`, which must have been pulled. Docker's
-/// defaults fill in what it leaves out: PATH, HOME, and `/`.
-pub fn config(data: &Path, reference: &str) -> Result<Config, Box<dyn Error>> {
-    let hex = resolve(data, reference)?.ok_or_else(|| format!("{reference} not pulled"))?;
+/// The config of manifest `hex`. Docker's defaults fill in what it leaves
+/// out: PATH, HOME, and `/`.
+pub fn config(data: &Path, hex: &str) -> Result<Config, Box<dyn Error>> {
     let blob = |hex: &str| -> Result<Value, Box<dyn Error>> {
         Ok(serde_json::from_slice(&fs::read(
             data.join("oci/blobs/sha256").join(hex),
         )?)?)
     };
-    let manifest = blob(&hex)?;
+    let manifest = blob(hex)?;
     let digest = manifest["config"]["digest"]
         .as_str()
         .ok_or("manifest without a config")?;
@@ -164,13 +163,15 @@ fn unix_ns(time: &str) -> Option<u64> {
     Some(u64::try_from(secs).ok()? * 1_000_000_000 + ns)
 }
 
-/// Our image of `reference`: pulled and flattened on first use.
-pub fn image(data: &Path, reference: &str) -> Result<PathBuf, Box<dyn Error>> {
+/// The manifest digest of `reference` and our image of it: pulled and
+/// flattened on first use.
+pub fn image(data: &Path, reference: &str) -> Result<(String, PathBuf), Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
         None => pull(data, reference)?,
     };
-    flatten(data, &hex)
+    let path = flatten(data, &hex)?;
+    Ok((hex, path))
 }
 
 /// Flatten manifest `hex` into images/, unless already there.

@@ -31,6 +31,12 @@ pub fn data() -> PathBuf {
     wl::store::data_dir()
 }
 
+/// The config of `reference`, which must have been pulled.
+pub fn config(reference: &str) -> wl::store::Config {
+    let hex = wl::store::resolve(&data(), reference).unwrap().unwrap();
+    wl::store::config(&data(), &hex).unwrap()
+}
+
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into data/ on first use, flattened, and
 /// mapped, as `wl run` does; once per process.
@@ -38,7 +44,7 @@ pub fn image(reference: &str) -> &'static Mmap {
     static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
-        let path = wl::store::image(&data(), reference).unwrap();
+        let (_, path) = wl::store::image(&data(), reference).unwrap();
         Box::leak(Box::new(Mmap::image(&path).unwrap()))
     })
 }
