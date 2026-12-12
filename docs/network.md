@@ -244,7 +244,7 @@ binding is to a loopback address, eth0's (below), or any address (others
 is free for TCP, as on Linux; port 0 picks the next free one in
 32768-60999 after the last it picked, so a port bound and closed isn't
 picked again at once: Jupyter finds free ports so) in the bound
-sockets' table (`BOUND`: each socket held weakly, by family, type, and
+sockets' names (`NAMES`: each socket held weakly, by family, type, and
 port, until its
 `Drop`, so one bound and closed leaves nothing; a Unix socket bound to a
 path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and a stream's connect to that port at
@@ -368,7 +368,7 @@ once (`files.md` has the rest); any other family or type is `EOPNOTSUPP`,
 logged as missing. An unnamed sender (a socketpair's end,
 an unbound client) has an empty address in a receive. An abstract name
 (a leading NUL, as long as the address says) is bound in a namespace of
-its own, `ABSTRACT`, beside the files' paths, of all types: a second bind
+its own, `NAMES` (`Name::Abstract`, beside the ports), apart from the files' paths, of all types: a second bind
 of it is `EADDRINUSE` while its socket lives, and connects and sends find
 it there (systemd 245's NSS module binds one as a lock, and glibc aborts
 useradd if that bind fails; Xvfb binds one beside its path, and libxcb

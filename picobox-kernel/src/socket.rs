@@ -45,8 +45,9 @@ pub struct Socket {
     ty: u32,
     family: u32,
     /// Its own address, once bound or accepted: a Unix socket's path,
-    /// which its name there holds (`fs::Body::Socket`); a port, which
-    /// `BOUND` holds too until it drops; an accepted socket's listener's.
+    /// which its file there holds (`fs::Body::Socket`); a port or an
+    /// abstract name, which `NAMES` holds until it drops; an accepted
+    /// socket's listener's.
     local: Option<Addr>,
     state: State,
     /// Options set, by level and name: they change nothing here, but read
@@ -685,22 +686,21 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 // and a socketpair is connected at once. Each connection is a pair of
 // pipes (`PipeEnds`), one each way.
 
-/// The guest's sockets bound to a port, each until it drops; a Unix
-/// socket's name holds it instead (`bind_path`).
-static BOUND: Unchecked<BTreeMap<Port, Weak<RefCell<Socket>>>> = Unchecked::new(BTreeMap::new());
+/// The guest's sockets bound to a name, each until it drops; a Unix
+/// socket bound at a path is held by its file there instead (`bind_path`).
+static NAMES: Unchecked<BTreeMap<Name, Weak<RefCell<Socket>>>> = Unchecked::new(BTreeMap::new());
 
-/// The guest's Unix sockets bound to an abstract name (its leading NUL
-/// kept): Linux's abstract namespace, of all types. A name is free once its
-/// socket drops, and its entry goes at the next bind.
-static ABSTRACT: Unchecked<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> =
-    Unchecked::new(BTreeMap::new());
+/// A bound socket's key in `NAMES`.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Name {
+    /// Its family, type, and port, as each protocol has its own ports.
+    Port(u32, u32, u16),
+    /// A Unix socket's abstract name (its leading NUL kept): Linux's
+    /// abstract namespace, of all types.
+    Abstract(Vec<u8>),
+}
 
-/// A bound socket's key in `BOUND`: its family, type, and port, as each
-/// protocol has its own ports (an alias, as clippy finds the map's type
-/// too complex without it).
-type Port = (u32, u32, u16);
-
-/// A socket bound to a port lets it go as it drops: the port's entry is its
+/// A socket bound to a name lets it go as it drops: the name's entry is its
 /// own if dead now (an `Rc`'s count is 0 while its value drops, and only a
 /// dropping socket's entry can be dead), where an accepted socket's (named
 /// as its listener) is the listener's, alive.
@@ -710,11 +710,14 @@ impl Drop for Socket {
         if matches!(self.state, State::Listening { .. }) {
             wait::wake(wait::Key::PipeRoom(self.ino), wait::Wake::Sync);
         }
-        let Some(Addr::Inet(at)) = &self.local else { return };
-        let bound = BOUND.get();
-        let port = (self.family, self.ty, at.port());
-        if bound.get(&port).is_some_and(|entry| entry.strong_count() == 0) {
-            bound.remove(&port);
+        let name = match &self.local {
+            Some(Addr::Inet(at)) => Name::Port(self.family, self.ty, at.port()),
+            Some(Addr::Unix(path)) if is_abstract(path) => Name::Abstract(path.clone()),
+            _ => return,
+        };
+        let names = NAMES.get();
+        if names.get(&name).is_some_and(|entry| entry.strong_count() == 0) {
+            names.remove(&name);
         }
     }
 }
@@ -728,18 +731,18 @@ const EPHEMERAL: Range<u16> = 32768..61000;
 static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
-/// name at the path, or an abstract one in `ABSTRACT` (systemd 245's NSS
+/// name at the path, or an abstract one in `NAMES` (systemd 245's NSS
 /// module binds one as a lock in a group lookup, and glibc aborts useradd
 /// if that bind fails), holding the socket (weakly), which connects follow.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
-        let names = ABSTRACT.get();
-        names.retain(|_, entry| entry.strong_count() > 0);
-        if names.contains_key(path) {
+        let name = Name::Abstract(path.to_vec());
+        let names = NAMES.get();
+        if names.contains_key(&name) {
             return Err(EADDRINUSE);
         }
-        names.insert(path.to_vec(), Rc::downgrade(socket));
+        names.insert(name, Rc::downgrade(socket));
     } else {
         let mode = S_IFSOCK | fd::umasked(0o777);
         fs::walk_to(AT_FDCWD as u64, path)
@@ -758,14 +761,14 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
     }
     // Per family, as Linux keeps them when IPv6 is IPv6 only (Redis binds
     // 0.0.0.0 and [::] to one port), and per type.
-    let bound = BOUND.get();
-    let taken = |port| bound.contains_key(&(s.family, s.ty, port));
+    let names = NAMES.get();
+    let taken = |port| names.contains_key(&Name::Port(s.family, s.ty, port));
     let port = match at.port() {
         0 => free_port(taken)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
-    bound.insert((s.family, s.ty, port), Rc::downgrade(socket));
+    names.insert(Name::Port(s.family, s.ty, port), Rc::downgrade(socket));
     s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
@@ -805,7 +808,8 @@ fn unix_datagram(socket: &SocketRef, own: &PipeEnds, addr: &[u8]) -> Result<Opti
 fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
     let path = unix_path(addr)?;
     if is_abstract(path) {
-        return Ok(ABSTRACT.get().get(path).and_then(Weak::upgrade));
+        let name = Name::Abstract(path.to_vec());
+        return Ok(NAMES.get().get(&name).and_then(Weak::upgrade));
     }
     let vnode = fs::lookup_at(AT_FDCWD as u64, path, true)?;
     let Body::Socket(socket) = &vnode.borrow().body else { return Ok(None) };
@@ -818,10 +822,10 @@ fn port_listener(socket: &SocketRef, at: SocketAddr) -> Option<SocketRef> {
     // An IPv6 listener takes IPv4 connections too, as Linux's do unless
     // IPv6 only.
     let families: &[u32] = if at.is_ipv4() { &[AF_INET, AF_INET6] } else { &[AF_INET6] };
-    let bound = BOUND.get();
+    let names = NAMES.get();
     families
         .iter()
-        .filter_map(|&family| bound.get(&(family, SOCK_STREAM, at.port()))?.upgrade())
+        .filter_map(|&family| names.get(&Name::Port(family, SOCK_STREAM, at.port()))?.upgrade())
         .find(|listener| can_accept(socket, listener))
 }
 
