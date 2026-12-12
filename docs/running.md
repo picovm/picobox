@@ -523,13 +523,14 @@ its steps on one time axis (left to right, each mark at its time, at
 least 2% after the one before), a branch a lane leaving its source's at
 the step it came after, with an elbow, in one card with its source; a
 snapshot a hollow labelled mark on its source's lane, never a lane; a
-live lane ending at "now". Each lane's label has its name and state in
+live lane ending at "now". Each lane's label has its name (a recording's with its journal's last two
+path parts beside it, the whole in its title) and state in
 words ("running a command", "idle", "recording, ended"), where it came from
 ("branch of ui-agent after step 2"), its image and private memory
 (RssAnon: the shared image pages aren't its own); a desktop's (`screen`)
 has "Take screen", its screen taken on demand, and "Open screen", noVNC's
 `vnc_lite.html` at `/vnc/<name>`. The header has the host, the data
-directory, the counts (live, running a command, snapshots, private
+directory (the host's first label and the directory's last two parts, the whole in its title), the counts (live, running a command, snapshots, private
 memory, journal bytes), and a labelled filter (name, image, command).
 Picking a mark fills the inspector: the step ("After <command>"), its
 exit and time, its journal range, its output or screen there (a frame,
@@ -540,8 +541,8 @@ three reads with no input (~90 B) to the journal; replay is unchanged"
 (a known gap); a frame replayed from a journal adds nothing to it, and
 interacting through noVNC is input, so journaled. The page polls only
 while it is shown. A live lane's name opens its environment view
-(`#env=<name>`): "Now", its screen (taken on demand; "Open the live
-screen here" embeds noVNC) or the command it runs; "Machine", its
+(`#env=<name>`): "Now", its screen (taken on demand, or once "Open the
+live screen here" embeds noVNC, that alone) or the command it runs; "Machine", its
 private memory, shared pages, CPU (its process's, all its threads', the
 rate between two reads) and limit; "Connections", as the host sees them; and
 "Journal", its size against its memory, the network's bytes against the
