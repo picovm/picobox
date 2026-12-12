@@ -8,8 +8,9 @@
 //! `PBOX_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `PBOX_CASE=golang cargo test --release --test images`.
 
-use crate::{Outcome, image, root, vm_console};
+use crate::{Outcome, image, root, vm_header};
 use picobox_host::Exit;
+use picobox_host::env::{Options, plan};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -104,13 +105,14 @@ fn run(cases: Vec<Case>, chosen: impl Fn(&Case) -> bool) {
 /// its row of the table.
 fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let args: Vec<&str> = case.cmd.iter().map(String::as_str).collect();
-    let mapped = image(&case.reference); // pulls it, before its config is read
-    let config = crate::config(&case.reference);
-    let cmd = config.argv(&args, case.entrypoint.as_deref());
-    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
-    let env: Vec<&str> = config.env.iter().map(String::as_str).collect();
+    image(&case.reference); // pulls it, once for all its cases
+    let data = picobox_host::store::data_dir();
+    let stored = picobox_host::store::local(&data, &case.reference).unwrap().unwrap();
+    // `pbox run [--entrypoint E] IMAGE CMD...`'s run.
+    let opts = Options { entrypoint: case.entrypoint.as_deref(), ..Options::default() };
+    let (mapped, header) = plan(&data, stored, &args, &opts).unwrap();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
-    let (got, log) = vm_console(mapped, &cmd, &env, &config.cwd, stdin);
+    let (got, log) = vm_header(&mapped, &header, stdin);
     let missing = crate::missing(&log);
     let passed = got == case.want;
     let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };
@@ -121,6 +123,6 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
         fs::write(file("want"), show(&case.want)).unwrap();
     }
     let result = if passed { "pass".into() } else { format!("FAIL: {got:?}") };
-    let command = cmd.join(" ").replace('|', "\\|").replace('\n', " ");
+    let command = header.run.cmd.join(" ").replace('|', "\\|").replace('\n', " ");
     (passed, format!("| {} | `{command}` | {result} | {} |", full_name(case), missing.join(" ")))
 }

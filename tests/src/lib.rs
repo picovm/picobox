@@ -183,17 +183,22 @@ pub fn vm_console(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let run = test_run(cmd, env, cwd);
-    let header = Header { image: String::new(), run };
+    let header = Header { image: String::new(), run: test_run(cmd, env, cwd) };
+    vm_header(image, &header, stdin)
+}
+
+/// The same, of the run `header` (`pbox run`'s plan, say).
+pub fn vm_header(image: &[ImageFile], header: &Header, stdin: Option<&[u8]>) -> (Outcome, String) {
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
-    let (first, journal) = record(image, &header, host, true);
+    let (first, journal) = record(image, header, host, true);
     let again = replay(image, &journal, true);
-    assert_eq!(first, again, "{cmd:?}: a run in the VM and its replay differ");
+    let cmd = header.run.cmd.join(" ");
+    assert_eq!(first, again, "{cmd}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
-    print!("$ {}\n{}{log}[{:?}]\n", cmd.join(" "), out.output, out.exit);
+    print!("$ {cmd}\n{}{log}[{:?}]\n", out.output, out.exit);
     first
 }
 
