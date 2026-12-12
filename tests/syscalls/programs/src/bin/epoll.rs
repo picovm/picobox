@@ -399,5 +399,8 @@ fn main() -> u64 {
     let data = |e: &[u8]| u64::from_le_bytes(e[4..12].try_into().unwrap());
     let sum: u64 = events.chunks(12).take(n as usize).map(data).sum();
     println!("150 pipes, 50 closed: {n} ready, their data summing to {sum}");
+    // An epoll fd is neither read nor written: EINVAL.
+    let (read, written) = (guest::read(ep5, &mut events), guest::write(ep5, b"12345678"));
+    println!("an epoll fd's read {read}, write {written}");
     0
 }

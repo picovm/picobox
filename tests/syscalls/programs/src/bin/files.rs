@@ -408,5 +408,9 @@ fn main() -> u64 {
     }
     fds[..count].sort_unstable();
     println!("/proc/self/fd: {:?}", &fds[..count]);
+    // A directory of /proc's is one: EISDIR to read, or to open to write.
+    let read = guest::read(dir, &mut dents);
+    let write = guest::open(c"/proc/self/fd", O_WRONLY);
+    println!("/proc/self/fd's read {read}, open to write {write}");
     0
 }

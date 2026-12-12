@@ -101,7 +101,10 @@ reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its node's kind, and call that kind's own code, beside its
 type: a regular file's `Node` methods over its `Data` in `fs.rs`, a
 device's `Dev` in `dev.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
-`socket.rs`, an eventfd's `EventFd` in `poll.rs`. Open files are shared by
+`socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
+fails as Linux's (a directory's read, /proc's too, and an open to write
+are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
+of file or a write taken. Open files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half

@@ -61,8 +61,9 @@ impl OpenFile {
             Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
-            Kind::Dir(_) => return Err(EISDIR),
-            _ => 0,
+            Kind::Epoll(_) => return Err(EINVAL),
+            // A directory, /proc's too (the other kinds open as another).
+            _ => return Err(EISDIR),
         };
         Ok(n as u64)
     }
@@ -91,7 +92,8 @@ impl OpenFile {
             }
             Kind::Socket(socket) => socket::send_to(socket, nonblock, bytes, &[], Vec::new(), 0)?,
             Kind::EventFd(eventfd) => eventfd.write(bytes)? as u64,
-            _ => bytes.len() as u64,
+            // An epoll fd's (a directory isn't opened to write).
+            _ => return Err(EINVAL),
         };
         Ok(n)
     }
@@ -196,7 +198,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW.
         Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
-        Kind::Dir(_) if writable => return Err(EISDIR),
+        _ if dir && writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         Kind::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
         _ => {}
