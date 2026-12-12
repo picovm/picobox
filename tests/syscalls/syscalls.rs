@@ -142,18 +142,20 @@ fn hot_paths_allocate_nothing() {
     assert!(allocating.is_empty(), "{allocating:#?}");
 }
 
-/// A wait that timed out, its thread waiting its turn behind a running
-/// one, doesn't make each of that one's syscalls look at every thread's
-/// deadline again: timedout.rs's 500 between its two getppid calls, the
-/// threads looked at counted in its debug build's trace.
+/// A wait past its deadline ends once, with its result, and isn't tried
+/// again on the scheduler's later passes: timedout.rs's poll (0 ready) and
+/// futex wait (ETIMEDOUT), each thread's tries in the trace (then each
+/// waits for good).
 #[test]
-fn a_timed_out_wait_is_looked_at_once() {
+fn a_timed_out_wait_ends_once() {
     let Some(lines) = marked("timedout") else { return };
-    let scanned = |l: &str| -> u64 {
-        l.split(" scanned ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
-    };
-    let looked = scanned(lines.last().unwrap()) - scanned(&lines[0]);
-    assert!(looked <= 2 * 2, "{looked} looked at: {lines:#?}");
+    // A line: time, tid, number, three arguments, "=", the result.
+    let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
+    let others = fields.filter(|f| f[1] != "1");
+    let tries: Vec<String> = others.map(|f| format!("{} {} {}", f[1], f[2], f[7])).collect();
+    // tid, then ppoll (271) or futex (202), and its result.
+    let expected = ["2 271 0x0", "2 202 wait", "3 202 -110", "3 202 wait"];
+    assert_eq!(tries, expected, "{lines:#?}");
 }
 
 /// A change wakes the threads waiting on what changed, not every blocked

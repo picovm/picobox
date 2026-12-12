@@ -76,7 +76,7 @@ as the run goes:
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
 | The VMM's side | `vmm.rs` | stdin read ahead, the log level, what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
-| Debug counters | `sched.rs`, `frame.rs`, `main.rs` | for the trace line and the tests: threads scanned, allocations, frames taken, allocations traced | boot |
+| Debug counters | `frame.rs`, `main.rs` | for the trace line and the tests: allocations, frames taken, allocations traced | boot |
 
 Pipes, sockets, and open file descriptions are no static's: their
 holders' `Rc`s keep them. A checkpoint or a branch carries all of it,
@@ -146,10 +146,9 @@ the tests); otherwise `log!` and `missing` do nothing, not even format
 their message. At `Trace` (`--log=trace`) `handle_syscall` logs a line per syscall: virtual time
 in ns, the thread, the number, the first three arguments in hex, and the
 result (an errno negative, `wait` for a syscall that must wait, each
-retry a line of its own, but for a futex wait's end, a wake's or a
-timeout's, which has none; execve's and rt_sigreturn's show the frame
-they loaded), and in a debug build the threads looked at for a passed
-deadline so far (`scanned`: `processes.md`) and the heap allocations
+retry a line of its own, but for a futex wait a wake ends, which has
+none; execve's and rt_sigreturn's show the frame they loaded), and in a
+debug build the frames taken so far (`frames`) and the heap allocations
 since the previous line, the page faults' between them included
 (`allocs 0`: `memory.md`), in one SEND. The log isn't journaled, so a
 journal recorded without the trace replays with it.

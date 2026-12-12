@@ -170,7 +170,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 /// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
 /// thread, the number, the first three arguments, and the result (an errno
 /// negative; "wait" if it must wait, as each retry is a line of its own,
-/// but for a futex wait's end, which has none),
+/// but for a futex wait a wake ends, which has none),
 /// and in debug builds the heap allocations since the previous line (the
 /// syscall's, and those of the page faults before it) and the frames taken
 /// so far (`frame::TAKEN`). Read from the frame
@@ -189,8 +189,8 @@ fn trace(frame: &TrapFrame, ret: Result<u64>) {
     let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
     let mut line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}");
     if cfg!(debug_assertions) {
-        let (scanned, taken) = (*sched::SCANNED.get(), *frame::TAKEN.get());
-        line += &alloc::format!(" scanned {scanned} frames {taken} allocs {allocs}");
+        let taken = *frame::TAKEN.get();
+        line += &alloc::format!(" frames {taken} allocs {allocs}");
     }
     line.push('\n');
     vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several

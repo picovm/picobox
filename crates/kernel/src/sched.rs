@@ -7,7 +7,7 @@
 use crate::arch::TrapFrame;
 use crate::proc::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, mm, outbound, signal, vmm};
+use crate::{BLOCK, Result, mm, outbound, signal, vmm};
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -22,15 +22,16 @@ use linux_raw_sys::general::*;
 pub(crate) enum Run {
     /// Running, or ready to.
     Ready,
-    /// Its frame is at a syscall that blocked, to run again once `woken`:
-    /// by a `notify_key` of what it waits on, a switch to it, or its
-    /// deadline passing. A retried wait keeps its first `deadline`.
+    /// Its frame is at a syscall that blocked, to run again once `woken`
+    /// (by a `notify_key` of what it waits on, or a switch to it) or past
+    /// its `deadline`, which a retried wait keeps (its first).
     /// `restarts`: a handler with SA_RESTART runs it again, as a read; a
     /// wait for an event or a time (`wait_until`'s) ends, EINTR.
     Blocked { woken: bool, deadline: Option<u64>, restarts: bool },
-    /// Its frame at a syscall woken only by `unpark`, which writes its
-    /// result: a futex wait's by a wake of it, its deadline (ETIMEDOUT), or
-    /// a signal; a vfork parent's by its child's exec or exit.
+    /// Its frame at a syscall woken by `unpark`, which writes its result: a
+    /// futex wait's by a wake of it, a vfork parent's by its child's exec
+    /// or exit. A futex wait also runs again past its deadline (its retry
+    /// returns ETIMEDOUT) or for a signal.
     Parked { on: On, deadline: Option<u64> },
     /// Gone from the table at the next switch.
     Exited,
@@ -55,12 +56,17 @@ impl Thread {
     /// Whether it can run.
     fn runnable(&self) -> bool {
         // A signal it doesn't block ends any wait but a vfork parent's;
-        // signal::act_on then ends the syscall, EINTR, or restarts it.
+        // signal::act_on then ends the syscall, EINTR, or restarts it. A
+        // wait past its deadline runs again to see it (a futex's ETIMEDOUT,
+        // a poll's report of what is ready by now).
         let signal = self.pending & !self.sigmask != 0;
+        let past = |deadline: Option<u64>| deadline.is_some_and(|w| w <= time::monotonic());
         match self.run {
             Run::Ready => true,
-            Run::Blocked { woken, .. } => signal || woken,
-            Run::Parked { on, .. } => signal && !matches!(on, On::Vfork { .. }),
+            Run::Blocked { woken, deadline, .. } => signal || woken || past(deadline),
+            Run::Parked { on, deadline } => {
+                signal && !matches!(on, On::Vfork { .. }) || past(deadline)
+            }
             Run::Exited => false,
         }
     }
@@ -143,9 +149,9 @@ pub fn syscall_done() {
 }
 
 /// A wait (poll's, sigtimedwait's, a sleep's) until `deadline` (none: no
-/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (`expire`
-/// retries the thread then). A retry keeps the first deadline: the
-/// callers' come from now, so would be later each time.
+/// limit): `Err(BLOCK)` to wait, `Ok` once it has passed (the thread is
+/// runnable then). A retry keeps the first deadline: the callers' come
+/// from now, so would be later each time.
 pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     let t = current();
     let deadline = t.deadline().or(deadline);
@@ -155,17 +161,8 @@ pub fn wait_until(deadline: Option<u64>) -> Result<()> {
     if deadline.is_some() && t.waits == 0 {
         t.waits = TIME_ONLY;
     }
-    wait_as(Run::Blocked { woken: false, deadline, restarts: false });
+    t.run = Run::Blocked { woken: false, deadline, restarts: false };
     Err(BLOCK)
-}
-
-/// The current thread waits as `run` says: every wait with a deadline
-/// starts here, so `reschedule` knows the soonest.
-fn wait_as(run: Run) {
-    let t = current();
-    t.run = run;
-    let soonest = &mut TASKS.get().soonest;
-    *soonest = t.deadline().map_or(*soonest, |when| when.min(*soonest));
 }
 
 pub fn sched_yield() -> Result<u64> {
@@ -186,7 +183,7 @@ const SLICE: u32 = 1000;
 /// this too, so spinning on sched_yield lets a sleeper wake.
 pub fn reschedule(frame: &mut TrapFrame) {
     let tasks = TASKS.get();
-    expire(frame);
+    fire_timers();
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
     if current().runnable() && !yielded {
@@ -209,54 +206,12 @@ pub fn reschedule(frame: &mut TrapFrame) {
         if current().runnable() && !(yielded && tasks.events == events_before) {
             break tasks.current;
         }
-        if let Some(i) = idle(yielded, frame) {
+        if let Some(i) = idle(yielded) {
             break i;
         }
     };
     switch(frame, next);
 }
-
-/// Time has passed (a syscall's clock reads, or a jump): SIGALRM for each
-/// timer due, and each wait past its deadline ends (`frame`: the running
-/// thread's registers).
-// Inlined: a call on every syscall cost find +0.98% of its guest
-// instructions (13 a syscall), as one codegen unit.
-#[inline(always)]
-fn expire(frame: &mut TrapFrame) {
-    let tasks = TASKS.get();
-    fire_timers();
-    let now = time::monotonic();
-    if tasks.soonest <= now {
-        if cfg!(debug_assertions) {
-            *SCANNED.get() += tasks.threads.len() as u64;
-        }
-        let current = tasks.current;
-        for (i, t) in tasks.threads.iter_mut().enumerate() {
-            match &mut t.run {
-                // A futex wait ends, ETIMEDOUT in its registers (`frame`'s,
-                // if it is the running thread).
-                Run::Parked { deadline: Some(when), .. } if *when <= now => {
-                    t.run = Run::Ready;
-                    let regs = if i == current { &mut *frame } else { &mut t.frame };
-                    regs.finish_syscall(Err(ETIMEDOUT));
-                }
-                // A `wait_until`'s runs again, its deadline past (a poll
-                // reports what is ready by now, select also emptying its sets).
-                Run::Blocked { woken, deadline: Some(when), .. } if *when <= now => *woken = true,
-                _ => {}
-            }
-        }
-        // Not the deadlines passed, which those waits keep until they run
-        // again (to see they passed): each syscall would look again.
-        let later = tasks.threads.iter().filter_map(Thread::deadline).filter(|&w| w > now);
-        tasks.soonest = later.min().unwrap_or(u64::MAX);
-    }
-}
-
-/// The threads `reschedule` has looked at for a passed deadline, counted
-/// in debug builds only (0 in release), for the trace: once a deadline
-/// passes, they are looked at once, not again until the next.
-pub static SCANNED: Global<u64> = Global::new(0);
 
 /// The next thread after the current one, round robin, that can run.
 fn next_runnable() -> Option<usize> {
@@ -273,7 +228,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 
 /// No thread can run: wait for the host sockets programs wait on, up to the
 /// earliest timeout or timer (time passes as long as that took), or else
-/// jump to it and `expire`; then None, to look again. A yielding thread
+/// jump to it; then None, to look again. A yielding thread
 /// waits on them `YIELD_WAIT` at most and goes on, time jumping only if
 /// none is awaited (it may be waiting on none): jumping to the soonest
 /// deadline after a look timed out a read whose bytes were real
@@ -282,7 +237,7 @@ const YIELD_WAIT: u64 = 1_000_000;
 /// no timeout, every thread is blocked for good (nothing will wake them):
 /// the run ends, as killed, as a harness's timeout would end it (decided,
 /// as running out of memory is: the repository's rules).
-fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
+fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
     let soonest = [earliest, next_timer()].into_iter().flatten().min();
@@ -290,7 +245,7 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
     let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    let Some(ready) = outbound::wait(wait, awaited) else { return jump(yielded, soonest, frame) };
+    let Some(ready) = outbound::wait(wait, awaited) else { return jump(yielded, soonest) };
     if ready != 0 {
         notify_key(ready);
         return None; // a socket is ready
@@ -298,15 +253,15 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     if yielded {
         return Some(tasks.current);
     }
-    jump(yielded, soonest, frame)
+    jump(yielded, soonest)
 }
 
 /// Nothing came (or nothing was awaited): time jumps to the soonest
 /// deadline, or a yielder goes on, or every thread is blocked for good.
-fn jump(yielded: bool, soonest: Option<u64>, frame: &mut TrapFrame) -> Option<usize> {
+fn jump(yielded: bool, soonest: Option<u64>) -> Option<usize> {
     if let Some(when) = soonest {
         time::jump_to(when);
-        expire(frame);
+        fire_timers();
         return None;
     }
     if yielded {
@@ -380,6 +335,9 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let t = current();
             let first = t.deadline();
             t.run = Run::Ready;
+            if first.is_some_and(|when| when <= time::monotonic()) {
+                return Err(ETIMEDOUT); // its retry, past its deadline
+            }
             let word = mm::read_struct::<u32>(addr)?;
             if word != val as u32 {
                 return Err(EAGAIN);
@@ -391,7 +349,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
             let clock = if realtime { CLOCK_REALTIME } else { CLOCK_MONOTONIC };
             let deadline =
                 first.or(time::deadline(time::timeout(timeout)?, cmd != FUTEX_WAIT, clock));
-            wait_as(Run::Parked { on: On::Futex(futex_at(addr, op)), deadline });
+            current().run = Run::Parked { on: On::Futex(futex_at(addr, op)), deadline };
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),

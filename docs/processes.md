@@ -12,11 +12,11 @@ or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
 with nothing ready, a futex wait, a sleep) doesn't wait inside the kernel:
 it rewinds the program's instruction pointer to its `syscall` instruction
 and marks the thread blocked; when the thread runs again, it simply
-retries (a futex wait that a wake or its timeout ends doesn't: its
-result is written into its registers, past the `syscall`, and it goes on
-from there; a poll or a sleep that timed out retries once more without
-waiting, so a poll reports what is ready by then, and select empties its
-sets). So there are no kernel threads and one kernel stack
+retries (a futex wait that a wake ends doesn't: its result is written
+into its registers, past the `syscall`, and it goes on from there; a
+wait past its deadline retries once more without waiting: a futex wait
+returns ETIMEDOUT before it reads its word, a poll reports what is ready
+by then, and select empties its sets). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from the wake
 mask (`Thread::waits`): a bit per object its syscall found not ready, a
 pipe, an eventfd, a host channel, hashed by `sched::key`, which a change
@@ -29,15 +29,13 @@ thread whose syscall found nothing it names not ready (`wait4`,
 with a deadline that found nothing not ready, a sleep, has the one bit
 no object has, so it wakes only at its deadline, for a signal, or for a
 notify without a key. Woken (a blocked `Run`'s `woken`: by a change it
-waits on, a switch to it, or its deadline), it retries. Every notify
+waits on, or a switch to it), or past its deadline, it retries. Every notify
 also moves an event count, which only says whether anything happened:
 a yield's (below), an epoll edge's (`files.md`). Waits with a timeout end when virtual time
-reaches it (a retried wait keeps its first deadline); the scheduler keeps
-the soonest deadline as each wait starts (`wait_as`), and looks at the
-threads only once it has passed, not after every syscall; then it keeps
-the soonest still to come, not the passed deadlines that timed-out waits
-keep until they run again (keeping those, every syscall while one waited
-its turn looked at every thread again: `sched::SCANNED`). When no thread can
+reaches it (a retried wait keeps its first deadline): a thread waiting
+past its deadline is runnable, as one woken is, so the scheduler looks
+at deadlines only where it looks for a thread to run, never after a
+syscall that goes on. When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
@@ -78,11 +76,12 @@ own, which no program has, is logged as missing). A thread (`Thread`) holds what
 and pending signals, alternate stack, and where it
 is (`Run`), which the scheduler and everything that wakes a thread match
 on: ready; blocked at a syscall to retry once woken (by a change it
-waits on, once switched to, or past its deadline), with the deadline its
+waits on, or once switched to) or past its deadline, with the deadline its
 retries keep (a sleep is such a wait, with only a deadline); parked,
-woken only by name, with its syscall's result (`sched::unpark`): a futex
-wait by a wake of its futex, its deadline, or a signal, a vfork parent
-by its child's exec or exit, with the child's pid; or exited, gone from
+woken by name, with its syscall's result (`sched::unpark`): a futex
+wait by a wake of its futex, a vfork parent by its child's exec or
+exit, with the child's pid (a futex wait also runs again past its
+deadline, to return ETIMEDOUT, or for a signal); or exited, gone from
 the table at the next switch. The syscall entry saves all
 of a thread's registers (`TrapFrame`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on

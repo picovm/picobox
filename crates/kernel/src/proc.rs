@@ -4,7 +4,7 @@
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
 //! or its exit status. A `Thread` is its own registers, signal mask, and
-//! where it is (`Run`): ready, blocked, waiting, woken, or exited.
+//! where it is (`Run`): ready, blocked, parked, or exited.
 
 use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
@@ -121,9 +121,6 @@ pub(crate) struct Tasks {
     pub(crate) yielded: bool,
     /// Syscalls since the running thread was switched to (see `SLICE`).
     pub(crate) syscalls: u32,
-    /// No thread's wait ends before this (`wait_as`; u64::MAX: none waits),
-    /// so a syscall looks for one only once it has passed.
-    pub(crate) soonest: u64,
     /// The earliest process's alarm (`alarms_changed`).
     pub(crate) alarm: Option<u64>,
 }
@@ -136,7 +133,6 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     events: 0,
     yielded: false,
     syscalls: 0,
-    soonest: u64::MAX,
     alarm: None,
 });
 
