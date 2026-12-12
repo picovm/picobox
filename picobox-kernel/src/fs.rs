@@ -369,7 +369,7 @@ pub fn is_dir(vnode: &VnodeRef) -> bool {
 /// an image file's vnode's pinned from now on. An object's, by its fd or walked to
 /// through /proc/self/fd/N, is never pinned: the call changes a vnode made
 /// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
-pub fn change(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
+pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
     let mut n = vnode.borrow_mut();
     if let Body::Anon(_) = n.body {
         core::hint::cold_path();
@@ -394,7 +394,7 @@ impl Vnode {
         self.perm().mode
     }
 
-    /// Its mode and owner now `perm` (a vnode to change: `change`'s).
+    /// Its mode and owner now `perm` (a vnode to change: `pin_mut`'s).
     pub fn set_perm(&mut self, perm: Perm) {
         self.stat.perm_index = intern_perm(perm);
     }
@@ -439,7 +439,7 @@ impl Drop for Vnode {
         // image inode while it lives (and none once its last name is gone).
         if let Some(slot) = FS.get().image_vnodes.get_mut(self.ino as usize) {
             // One not pinned is made again as the image has it: a change made
-            // without pinning it (`change`, `copy_to_ram`) would be lost.
+            // without pinning it (`pin_mut`, `copy_to_ram`) would be lost.
             // (A closure, so that a release build reads nothing.)
             let image = || image_inode(self.ino as u32).stat;
             let copied = match &self.body {
@@ -896,8 +896,8 @@ fn found_image(ino: u32, dirent: u32, ty: u32) -> Found {
 /// names one more for a directory's "..", its time now.
 fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
     vnode.borrow_mut().name = Name::In { dir: dir.clone(), dirent: Cell::new(UNSEARCHED) };
-    // A change, so an image directory's kept (`change`).
-    let mut n = change(dir);
+    // A change, so an image directory's kept (`pin_mut`).
+    let mut n = pin_mut(dir);
     n.stat.mtime = crate::time::realtime_ns();
     if is_dir(&vnode) {
         n.stat.nlink += 1;
@@ -919,7 +919,7 @@ fn name_it(dir: &VnodeRef, bytes: &[u8], spot: Spot, vnode: VnodeRef) {
 /// Take away `dir`'s name `name`, at `spot`, which names a directory if
 /// `is_dir`: its time now.
 fn unname(dir: &VnodeRef, name: &[u8], spot: Spot, is_dir: bool) {
-    let mut n = change(dir); // as name_it's
+    let mut n = pin_mut(dir); // as name_it's
     n.stat.mtime = crate::time::realtime_ns();
     if is_dir {
         n.stat.nlink -= 1;
@@ -1226,7 +1226,7 @@ pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
         return Err(ENOENT);
     }
     name_it(&w.dir(), w.name, spot, vnode.clone());
-    change(vnode).stat.nlink += 1;
+    pin_mut(vnode).stat.nlink += 1;
     Ok(())
 }
 
@@ -1420,7 +1420,7 @@ fn set_mtime<T>(vnode: VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64))
         0 => (0, UTIME_NOW as i64),
         _ => modified(user::read_struct(second)?),
     };
-    let mut n = change(&vnode);
+    let mut n = pin_mut(&vnode);
     // On the whole i64: one past 32 bits is no UTIME_* (Linux's EINVAL,
     // taken here).
     match nsec {
@@ -1434,7 +1434,7 @@ fn set_mtime<T>(vnode: VnodeRef, times: u64, modified: impl Fn(T) -> (i64, i64))
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
 /// ignores it).
 pub fn chmod(vnode: &VnodeRef, mode: u64) -> Result<u64> {
-    let mut n = change(vnode);
+    let mut n = pin_mut(vnode);
     let perm = n.perm();
     if perm.mode & S_IFMT == S_IFLNK {
         return Err(EOPNOTSUPP);
@@ -1445,7 +1445,7 @@ pub fn chmod(vnode: &VnodeRef, mode: u64) -> Result<u64> {
 
 /// No permission checks, as for root; -1 leaves an id as it is.
 pub fn chown(vnode: &VnodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let mut n = change(vnode);
+    let mut n = pin_mut(vnode);
     let mut perm = n.perm();
     for (id, new) in [(&mut perm.uid, uid as u32), (&mut perm.gid, gid as u32)] {
         if new != u32::MAX {

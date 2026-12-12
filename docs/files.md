@@ -168,9 +168,9 @@ clearing the slot, and the next lookup makes it again from its image inode.
 A directory none holds is freed so too, unless it has changed. A
 file at its first change from the image, and a directory at its (a name
 added or removed, its time: `name_it` and `unname` go through
-`change`), is held by its slot too (`Vnode::pin`), until its last name goes (a directory, its
+`pin_mut`), is held by its slot too (`Vnode::pin`), until its last name goes (a directory, its
 one name): a change goes through one of two places, `copy_to_ram` for its
-data and `fs::change` for its stat (mode, ids, time, count of names),
+data and `fs::pin_mut` for its stat (mode, ids, time, count of names),
 and in a debug build a vnode freed unkept that differs from the image's
 (its stat, pages copied to RAM, or a directory's changed names) panics, so
 a path that forgot is caught. The last 16 image directories made are held
@@ -730,7 +730,7 @@ whatever its kind:
 | a file's data | its extent, by the `meta::Inode`'s `off` and `size` (`Pages::Image`) | its first change, a write, a truncate, or a write to a shared mapping (`Vnode::copy_to_ram`) | its pages, copied at once (a truncate's, those it keeps: `Pages::Ram`) |
 | a directory's names | its range of dirents | a name added or removed | a flag byte per image name removed, and a map of the names added |
 | a symlink's target | its target in the names | never: a new target is a new symlink | a new symlink's target |
-| its `Stat` | the image inode's, copied whole into the `Vnode` as it is made | its first change: a chmod, chown, time, or count of names (`fs::change`), a write's or truncate's size and time (`copy_to_ram`); both pin it | the `Vnode`'s, kept from then on |
+| its `Stat` | the image inode's, copied whole into the `Vnode` as it is made | its first change: a chmod, chown, time, or count of names (`fs::pin_mut`), a write's or truncate's size and time (`copy_to_ram`); both pin it | the `Vnode`'s, kept from then on |
 
 A vnode the run made has nothing in the image. A vnode is one
 `Vnode`, and names are only entries: a hard link is two entries naming
