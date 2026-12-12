@@ -6,6 +6,7 @@
 //! grows down from below the stack. Syscalls reach the program's memory
 //! here too, in place, a fault at a bad address absorbed.
 
+use crate::arch::TASK_SIZE_MAX;
 use crate::frame::{self, PAGE};
 use crate::fs::{InodeRef, Kind, Pages, new_inode};
 use crate::{Global, Result, paging};
@@ -22,7 +23,6 @@ pub const PIE_BASE: u64 = 0x5555_5555_4000;
 pub const STACK_TOP: u64 = 0x7fff_ffff_f000;
 pub const STACK_SIZE: u64 = 8 << 20;
 pub const MMAP_TOP: u64 = STACK_TOP - STACK_SIZE;
-const USER_END: u64 = 1 << 47;
 const RW: u32 = PROT_READ | PROT_WRITE;
 /// A read fault in a file mapping maps the file's pages in this aligned
 /// window around it, as Linux's fault-around does (Linux's 16 pages took
@@ -230,7 +230,7 @@ fn mapped(addr: u64, len: u64, write: bool) -> bool {
 /// EFAULT unless [addr, addr + len) is in the program's half, past NULL
 /// (an empty range may come with a NULL pointer).
 fn check(addr: u64, len: usize) -> Result<()> {
-    let end = addr.checked_add(len as u64).filter(|&end| end <= USER_END);
+    let end = addr.checked_add(len as u64).filter(|&end| end <= TASK_SIZE_MAX);
     if len == 0 || (addr != 0 && end.is_some()) { Ok(()) } else { Err(EFAULT) }
 }
 
@@ -324,7 +324,7 @@ pub fn path(addr: u64) -> Result<&'static [u8]> {
 /// before the syscall acts on it.
 pub fn cstr(addr: u64, max: usize, too_long: u32) -> Result<&'static [u8]> {
     check(addr, 1)?;
-    let room = (USER_END - addr).min(max as u64) as usize;
+    let room = (TASK_SIZE_MAX - addr).min(max as u64) as usize;
     let at = addr as *const u8;
     match (0..room).position(|i| unsafe { at.add(i).read() } == 0) {
         Some(_) if absorbed() => Err(EFAULT),
@@ -483,7 +483,7 @@ static ABSORBED: Global<Absorbed> =
 /// the program's half.
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
-    if a.syscall.is_none() || addr >= USER_END {
+    if a.syscall.is_none() || addr >= TASK_SIZE_MAX {
         return false;
     }
     let scratch = *a.scratch.get_or_insert_with(frame::alloc);
@@ -558,7 +558,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     let start = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
-        let end = addr.checked_add(len).filter(|&e| e <= USER_END).ok_or(EINVAL)?;
+        let end = addr.checked_add(len).filter(|&e| e <= TASK_SIZE_MAX).ok_or(ENOMEM)?;
         // Wine's loader places its shared user data so, at 0x7ffe0000.
         if flags & MAP_FIXED_NOREPLACE != 0 && !overlapping(&mm().vmas, addr, end).is_empty() {
             return Err(EEXIST);
@@ -655,7 +655,7 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
 /// and the end be in the program's half.
 fn page_end(addr: u64, len: u64) -> Result<u64> {
     let end = len.checked_next_multiple_of(PAGE).and_then(|l| addr.checked_add(l));
-    end.filter(|&e| addr.is_multiple_of(PAGE) && e <= USER_END).ok_or(EINVAL)
+    end.filter(|&e| addr.is_multiple_of(PAGE) && e <= TASK_SIZE_MAX).ok_or(EINVAL)
 }
 
 /// Shrink a mapping, grow it in place, or move it elsewhere if allowed;

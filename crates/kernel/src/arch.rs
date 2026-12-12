@@ -282,7 +282,9 @@ extern "C" fn syscall_entry() -> ! {
 /// do: the syscall instruction put them there); else (back from a
 /// signal handler, or a new program) by iret, which pops rip, cs,
 /// rflags, rsp, and ss from the stack, as from an exception. Linux
-/// decides so too.
+/// decides so too. rip is always canonical, which sysret needs (else it
+/// faults in the kernel, on the program's stack): no mapping passes
+/// `TASK_SIZE_MAX` (`mm::mmap`), and `rt_sigreturn` canonicalizes rip.
 #[unsafe(naked)]
 extern "C" fn syscall_return() -> ! {
     naked_asm!(

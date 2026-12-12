@@ -71,6 +71,56 @@ fn edges() {
     guest::println!("edges: {parent} and {child} of 15 kept, writes faulted {faulted:#b}");
 }
 
+// getpid by a `syscall` at rdi, from which the program falls off into the
+// page after; the SIGSEGV handler `back` returns here.
+core::arch::global_asm!(".global syscall_at", "syscall_at:", "mov eax, 39", "call rdi", "ret");
+unsafe extern "C" {
+    fn syscall_at(at: u64) -> u64;
+}
+
+extern "C" fn back(_: i32, _: *const u64, uc: *mut u64) {
+    // mcontext's rsp and rip: pop the return address `call` pushed.
+    unsafe {
+        let rsp = uc.add(5 + 15);
+        *uc.add(5 + 16) = *(*rsp as *const u64);
+        *rsp += 8;
+    }
+}
+
+/// The program's half ends a page short of 2^47, as Linux's: the page
+/// below 2^47 can't be mapped (a syscall at its end would return to a rip
+/// past the half, which sysret faults on in the kernel), and a syscall at
+/// the end of the page before returns.
+fn top() {
+    const LAST: u64 = (1 << 47) - 4096;
+    let (rwx, anon) = (PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS);
+    let fixed = (anon | MAP_FIXED) as u64;
+    let past = guest::syscall6(__NR_mmap, LAST, 4096, rwx as u64, fixed, u64::MAX, 0);
+    // The page before: the stack's top here, likely free on the host.
+    let page = LAST - 4096;
+    let mut resident = [0u8];
+    let mapped = guest::syscall3(__NR_mincore, page, 4096, resident.as_mut_ptr() as u64) == 0;
+    if mapped {
+        guest::syscall3(__NR_mprotect, page, 4096, rwx as u64);
+    } else {
+        guest::syscall6(__NR_mmap, page, 4096, rwx as u64, fixed, u64::MAX, 0);
+    }
+    let at = (LAST - 2) as *mut [u8; 2];
+    let kept = unsafe { at.read() };
+    unsafe { at.write([0x0f, 0x05]) }; // syscall
+    guest::sigaction(SIGSEGV, back as *const () as u64, SA_SIGINFO);
+    let pid = unsafe { syscall_at(at as u64) };
+    guest::sigaction(SIGSEGV, 0, 0); // SIG_DFL
+    unsafe { at.write(kept) };
+    if mapped {
+        guest::syscall3(__NR_mprotect, page, 4096, (PROT_READ | PROT_WRITE) as u64);
+    } else {
+        guest::syscall3(__NR_munmap, page, 4096, 0);
+    }
+    let ok = pid as i64 == guest::syscall3(__NR_getpid, 0, 0, 0);
+    guest::println!("the last page: mapped {past}; a syscall at the end of the one before: {ok}");
+}
+
 fn main() -> u64 {
     let (prot, flags) = (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
     let mmap =
@@ -515,5 +565,7 @@ fn main() -> u64 {
     guest::read(r, &mut bytes);
     let after = unsafe { (off as *const u64).read() };
     guest::println!("splice with its offset in a mapping of the file: {n} {bytes:?}, at {after}");
+    // Last: it leaves the stack in two mappings here (a known gap).
+    top();
     0
 }

@@ -297,8 +297,12 @@ exception entry clears the direction flag a program may have set
 kernel's copies would run backwards. A
 syscall returns by `iretq` when rcx and r11 must keep their own values
 (`sysretq` loads rip and rflags from them), as Linux decides: back from a
-handler, into one, or a new program. A rip the program sets that isn't
-canonical becomes 0, where it faults.
+handler, into one, or a new program. sysret needs a canonical rip (one
+that isn't faults in the kernel, on the program's stack, on Intel), and
+rip always is: a rip the program sets that isn't canonical becomes 0,
+where it faults, and the program's half ends a page short of 2^47
+(`arch::TASK_SIZE_MAX`), as Linux's, so the page below 2^47 can't be
+mapped (`ENOMEM`) and no `syscall` returns to 2^47.
 
 `kill` sends a signal to a process or a group (`ESRCH` when none is
 there; signal 0 only checks; one past 64 is `EINVAL`), `tgkill` and
