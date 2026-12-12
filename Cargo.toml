@@ -5,6 +5,10 @@ members = ["vmm", "kernel", "tests"]
 default-members = ["vmm"]
 resolver = "3"
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
 # The kernel and tests can't unwind; this also lets editors check them for
 # the host target.
 [profile.dev]
