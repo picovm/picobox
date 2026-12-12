@@ -5,7 +5,7 @@
 
 use crate::task::{TASKS, Thread, current, process};
 use crate::time::{self, GOLDEN};
-use crate::{OneCpu, Result, Unchecked, mm, net, sched, user};
+use crate::{Errno, OneCpu, Result, Unchecked, mm, net, sched, user};
 use alloc::collections::VecDeque;
 use core::cell::Cell;
 use linux_raw_sys::errno::*;
@@ -213,11 +213,11 @@ impl Thread {
 // Blocking. A syscall that must wait returns BLOCK; `after_syscall` rewinds it
 // and marks the thread, and the scheduler runs it again when it may get further.
 
-/// Not an errno: the syscall must wait.
-pub const BLOCK: u32 = u32::MAX;
+/// In an errno's place, but none: the syscall must wait.
+pub const BLOCK: Errno = u32::MAX;
 
 /// What a call that would block does: fail, or wait.
-pub fn would_block(nonblock: bool) -> u32 {
+pub fn would_block(nonblock: bool) -> Errno {
     if nonblock { EAGAIN } else { BLOCK }
 }
 

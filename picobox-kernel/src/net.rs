@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::socket::Received;
 use crate::wait::{self, BLOCK, Key, would_block};
-use crate::{OneCpu, Result, Unchecked, hypercall};
+use crate::{Errno, OneCpu, Result, Unchecked, hypercall};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -75,7 +75,7 @@ pub struct HostChannel {
     pub(crate) id: Channel,
     /// An error a stream's receive took after bytes, for the next receive
     /// or send.
-    error: Cell<Option<u32>>,
+    error: Cell<Option<Errno>>,
 }
 
 /// What came on CONTROL and isn't read yet: first its first message, from

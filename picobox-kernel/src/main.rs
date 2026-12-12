@@ -110,8 +110,11 @@ impl<T> Unchecked<T> {
     }
 }
 
+/// A syscall's error: Linux's errno, as a program sees it.
+pub type Errno = u32;
+
 /// A syscall's result: a value or an errno.
-pub type Result<T> = core::result::Result<T, u32>;
+pub type Result<T> = core::result::Result<T, Errno>;
 
 // ## Boot and the syscalls
 
