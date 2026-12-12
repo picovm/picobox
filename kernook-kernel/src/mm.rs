@@ -517,9 +517,8 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
         frame::put(frame);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
-        let image = |index| {
-            (index < image_pages as u64).then(|| frame::ram() + (first_page as u64 + index) * PAGE)
-        };
+        let image =
+            |index| (index < image_pages as u64).then(|| frame::image_page(first_page, index));
         match image((offset + page - v.start) / PAGE) {
             Some(_) if !write => map_around(leaf, page, v, offset, image),
             src => {

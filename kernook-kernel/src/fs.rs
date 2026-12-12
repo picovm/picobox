@@ -532,7 +532,7 @@ impl Inode {
             }
             let copy = |index| {
                 let frame = frame::alloc_to_overwrite(frame::Pool::Kept);
-                frame::bytes(frame).copy_from_slice(frame::bytes(image_page(first, index)));
+                frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
                 frame
             };
             *self.data_mut() = Pages::Upper((0..pages).map(copy).collect());
@@ -607,15 +607,10 @@ impl Inode {
     pub fn pages(&self) -> impl Fn(u64) -> Option<u64> + '_ {
         let (data, size) = (self.data(), self.stat.size);
         move |index| match *data {
-            Pages::Lower(first) => (index * PAGE < size).then(|| image_page(first, index)),
+            Pages::Lower(first) => (index * PAGE < size).then(|| frame::image_page(first, index)),
             Pages::Upper(ref frames) => frames.get(index as usize).copied().filter(|&f| f != 0),
         }
     }
-}
-
-/// Page `index` in the image of a lower file whose pages start at `first`.
-fn image_page(first: u32, index: u64) -> u64 {
-    frame::ram() + (first as u64 + index) * PAGE
 }
 
 /// `Inode::read` into the program's memory: the inode is borrowed to find

@@ -151,6 +151,11 @@ pub fn in_image(frame: u64) -> bool {
     frame >= ram()
 }
 
+/// Page `index` in the image of a lower file whose pages start at `first`.
+pub fn image_page(first: u32, index: u64) -> u64 {
+    ram() + (first as u64 + index) * PAGE
+}
+
 /// A frame's bytes, for its owner (the entry or table that holds it, the
 /// heap, the scratch page) to use while it holds the frame.
 pub fn bytes(frame: u64) -> &'static mut [u8] {
