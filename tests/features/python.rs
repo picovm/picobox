@@ -464,6 +464,7 @@ fn scratch(name: &str) -> PathBuf {
 /// from the tests' store (beside it, on its file system, a short path
 /// for the sockets), its metadata made as it starts.
 fn store_of(reference: &str) -> PathBuf {
+    picobox_tests::image(reference); // pulled, if the tests' store lacks it
     let shared = picobox_host::store::data_dir();
     let hex = picobox_host::oci::resolve(&shared, reference).unwrap().unwrap();
     // The test binary's data directory links the store's directories.
