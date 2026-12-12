@@ -59,13 +59,13 @@ handler:
   file reads as zero).
 
 `fork` shares every mapped page, read-only in both processes (but a shared
-mapping's, which stay writable); a write fault
+mapping's, which stay writable), with one TLB flush; a write fault
 on a shared page copies it, or just makes it writable if no one else maps
 it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
 `mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
-place, or moves its page table entries to a new range. Unmapping walks the page tables and skips
-missing ones; exit and exec free the page tables too. `madvise(MADV_DONTNEED)`
+place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
+`mprotect`) visit only the entries in their range and skip missing tables; exit and exec free the page tables too. `madvise(MADV_DONTNEED)`
 (and `MADV_FREE`) drops a private mapping's pages, so they read as zeros,
 or the file, again, as allocators expect (jemalloc checks); `mincore`
 says which pages are present, and `ENOMEM` past a mapping (GNU grep finds

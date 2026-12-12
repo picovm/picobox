@@ -131,17 +131,16 @@ pub fn fork() -> u32 {
     (new.brk_start, new.brk) = (cur.brk_start, cur.brk);
     new.vmas = cur.vmas.clone();
     for v in &cur.vmas {
-        let prot = if v.shared {
-            v.prot
-        } else {
-            v.prot & !PROT_WRITE
-        };
-        for (addr, frame) in arch::pages(cur.pml4, v.start, v.end) {
-            frame::share(frame);
-            arch::map(new.pml4, addr, frame, prot);
-            arch::protect(cur.pml4, addr, prot);
-        }
+        arch::fork(
+            cur.pml4,
+            new.pml4,
+            v.start,
+            v.end,
+            v.shared,
+            &mut frame::share,
+        );
     }
+    arch::activate(cur.pml4); // flush the TLB of the pages made read-only
     let id = new.id;
     PARKED.get().insert(id, new);
     id

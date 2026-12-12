@@ -69,13 +69,16 @@ pub fn frame(pml4: u64, addr: u64) -> Option<u64> {
 }
 
 /// Call `f` with the address and entry of each page mapped in [start,
-/// end) of the program's half, skipping tables that aren't there.
+/// end) of the program's half, visiting only the entries in range.
 fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u64, &mut u64)) {
     let size = 1u64 << (12 + 9 * level);
     let entries = if level == 3 { 256 } else { 512 }; // the top level: the program's half
-    for (i, e) in table(t)[..entries].iter_mut().enumerate() {
+    let first = (start.saturating_sub(base) / size) as usize;
+    let last = (end.saturating_sub(base).div_ceil(size) as usize).min(entries);
+    for i in first..last {
+        let e = &mut table(t)[i];
         let lo = base + i as u64 * size;
-        if *e & PRESENT == 0 || lo + size <= start || lo >= end {
+        if *e & PRESENT == 0 {
             continue;
         }
         match level {
@@ -83,6 +86,19 @@ fn walk(t: u64, level: u32, base: u64, start: u64, end: u64, f: &mut dyn FnMut(u
             _ => walk(*e & FRAME, level - 1, lo, start, end, f),
         }
     }
+}
+
+/// Map the pages of [start, end) in `from` in `to` too, calling `share`
+/// with each frame; read-only in both unless `writable` (a shared mapping),
+/// for fork, whose writes then copy. The caller flushes the TLB.
+pub fn fork(from: u64, to: u64, start: u64, end: u64, writable: bool, share: &mut dyn FnMut(u64)) {
+    walk(from, 3, 0, start, end, &mut |addr, e| {
+        if !writable {
+            *e &= !WRITABLE;
+        }
+        share(*e & FRAME);
+        *entry(to, addr, true).unwrap() = *e;
+    });
 }
 
 /// The address and frame of each page mapped in [start, end).
