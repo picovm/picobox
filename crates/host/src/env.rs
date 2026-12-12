@@ -438,7 +438,7 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 }
 
 /// A client of a live environment, what `nook exec`, `nook branch`, `nook stop`,
-/// and the others are (and a benchmark client's `_exec` speaks): each call a
+/// and the others are: each call a
 /// request on its socket, `<id>.sock`, or a snapshot's (`snapshot`),
 /// `<id>.snap`, which runs nothing but branches, checkpoints, and
 /// stops.
