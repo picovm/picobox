@@ -1,11 +1,23 @@
 //! The commands of environments and snapshots but `run`, `exec`, and `stop`:
-//! snapshot, branch, checkpoint, restore, `replay --at`, and ps.
+//! snapshot, branch, checkpoint, restore, `replay --at`, ps, and cp.
 
 use super::args::usage;
 use super::{pid, print_name};
 use picobox_host::env::{Env, Owner, Snapshot, branches};
 use std::error::Error;
 use std::path::Path;
+
+/// `pbox cp <name>:<path> <dest>`: the environment's `path` copied out
+/// (`Env::download`). As docker cp: into a directory there under the
+/// path's name, but a `dir/.`'s contents into it.
+pub(super) fn cp(data: &Path, from: &str, dest: &str) -> Result<(), Box<dyn Error>> {
+    let Some((env, path)) = from.split_once(':') else { usage() };
+    let file_name = Path::new(path).file_name().unwrap_or_default();
+    let dest = Path::new(dest);
+    let into = dest.is_dir() && !path.ends_with("/.");
+    let dest = if into { dest.join(file_name) } else { dest.to_owned() };
+    Env::open(data, env)?.download(path, &dest)
+}
 
 /// `pbox snapshot <name>`: the live environment frozen in memory.
 pub(super) fn snapshot(data: &Path, name: &str) -> Result<(), Box<dyn Error>> {

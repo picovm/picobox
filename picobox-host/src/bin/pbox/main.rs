@@ -57,6 +57,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
         ["run", rest @ ..] => run::run_command(data, rest),
         ["exec", rest @ ..] => exec::exec_command(data, rest),
         ["stop", name] | ["rm", "-f", name] => Ok(stop(&api_socket(data, name)?)?),
+        ["cp", from, dest] => envs::cp(data, from, dest),
         ["ps" | "ls"] => envs::ps(data, false),
         ["ps" | "ls", "--json"] => envs::ps(data, true),
         // Snapshots and branches
@@ -76,7 +77,7 @@ fn pbox() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// The commands of images (pull, load, build, gc, and cp): exec
+/// The commands of images (pull, load, build, local, and gc): exec
 /// `pbox-images`, so `pbox` links none of their code (running.md).
 fn images() -> Result<(), Box<dyn Error>> {
     use std::os::unix::process::CommandExt;

@@ -1,12 +1,11 @@
 //! `pbox-images`: the commands of images (`pbox pull`, `load`, `build`,
-//! `gc` and `cp`), which `pbox` execs, and runs for a pull of an image not
+//! `local` and `gc`), which `pbox` execs, and runs for a pull of an image not
 //! here. Apart, so `pbox`, which serves every VM, links none of their
 //! code: TLS, HTTP, archives (running.md).
 
 mod args;
 
 use args::{memory, reference, usage, value};
-use picobox_host::env::Env;
 use picobox_host::{oci, store};
 use std::error::Error;
 use std::io;
@@ -85,16 +84,6 @@ fn images() -> Result<(), Box<dyn Error>> {
             let gib = total as f64 / MIB / 1024.0;
             println!("pbox gc: {} files or directories, {gib:.1} GiB, removed", gone.len());
             Ok(())
-        }
-        ["cp", from, dest] => {
-            let Some((env, path)) = from.split_once(':') else { usage() };
-            // As docker cp: into a directory there under the path's name, but
-            // a `dir/.`'s contents into it.
-            let file_name = Path::new(path).file_name().unwrap_or_default();
-            let dest = Path::new(dest);
-            let into = dest.is_dir() && !path.ends_with("/.");
-            let dest = if into { dest.join(file_name) } else { dest.to_owned() };
-            Env::open(data, env)?.download(path, &dest)
         }
         _ => usage(),
     }

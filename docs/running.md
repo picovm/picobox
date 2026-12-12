@@ -11,7 +11,7 @@ checkpoint, restore, and replay to an index) is in
 `pbox` is two binaries of one build (`cargo install --path picobox-host`
 installs both, side by side): `pbox` runs, drives and reads
 environments and serves every VM; `pbox-images` beside it has the
-commands of images (pull, load, build, gc, local, and cp), which `pbox`
+commands of images (pull, load, build, local, and gc), which `pbox`
 execs in its own place, as `pbox run` does for an image not here whole.
 So the process a guest talks to links no TLS, HTTP, archive, or build
 code. Both are linked statically and load no libraries, but
