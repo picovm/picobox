@@ -1,22 +1,25 @@
 //! FUTEX_WAKE_OP (VLC's GUI): each op on a word nobody waits on, with its
 //! new value (an argument shifted to a bit, a negative one); then with a
 //! thread waiting on each of two words, a wake whose test fails wakes the
-//! first's waiter only, and one whose test holds wakes the second's; then
+//! first's waiter only, and one whose test holds wakes the second's; a
+//! private wake in a shared mapping wakes a private waiter there; then
 //! its errors: the second word misaligned, an op or a test unknown
 //! (unmapped: badptr's).
 
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
 
 guest::entry!(main);
 
-static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
+static mut STACKS: [[u64; 2048]; 4] = [[0; 2048]; 4];
 static WORDS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static WOKEN: AtomicU32 = AtomicU32::new(0);
+/// The word each waiter waits on.
+static AT: [AtomicPtr<u32>; 4] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 4];
 
 /// Linux's encoding of the op (FUTEX_OP in linux/futex.h).
 fn encode(op: u32, arg: i32, cmp: u32, cmparg: i32) -> u32 {
@@ -29,7 +32,7 @@ fn wake_op(addr: u64, val: u64, val2: u64, addr2: u64, op: u32) -> i64 {
 }
 
 fn waiter(i: usize) {
-    guest::futex(WORDS[i].as_ptr(), FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, 0);
+    guest::futex(AT[i].load(SeqCst), FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, 0);
     WOKEN.fetch_or(1 << i, SeqCst);
 }
 
@@ -39,6 +42,14 @@ extern "C" fn first() {
 
 extern "C" fn second() {
     waiter(1);
+}
+
+extern "C" fn third() {
+    waiter(2);
+}
+
+extern "C" fn fourth() {
+    waiter(3);
 }
 
 /// Long enough, natively, for the waiters to be waiting.
@@ -62,6 +73,8 @@ fn main() -> u64 {
         println!("{name}: {got}, word {:#x}", unsafe { (&raw const word).read_volatile() });
     }
 
+    AT[0].store(WORDS[0].as_ptr(), SeqCst);
+    AT[1].store(WORDS[1].as_ptr(), SeqCst);
     guest::thread(unsafe { &raw mut STACKS[0] }, first);
     guest::thread(unsafe { &raw mut STACKS[1] }, second);
     settle();
@@ -75,6 +88,26 @@ fn main() -> u64 {
     let got = wake_op(one, 1, 1, two, encode(FUTEX_OP_ADD, 1, FUTEX_OP_CMP_LT, 8));
     settle();
     println!("test holds: {got}, woken {:#b}, word {}", WOKEN.load(SeqCst), WORDS[1].load(SeqCst));
+
+    // The private flag holds for both words: in a shared mapping, a
+    // private waiter on each is woken by a private wake.
+    let prot = (PROT_READ | PROT_WRITE) as u64;
+    let flags = (MAP_SHARED | MAP_ANONYMOUS) as u64;
+    let shared = syscall6(__NR_mmap, 0, 4096, prot, flags, u64::MAX, 0) as *mut u32;
+    let shared2 = shared.wrapping_add(1);
+    AT[2].store(shared, SeqCst);
+    AT[3].store(shared2, SeqCst);
+    guest::thread(unsafe { &raw mut STACKS[2] }, third);
+    guest::thread(unsafe { &raw mut STACKS[3] }, fourth);
+    settle();
+    let (one, two) = (shared as u64, shared2 as u64);
+    let got = wake_op(one, 1, 1, two, encode(FUTEX_OP_SET, 0, FUTEX_OP_CMP_EQ, 0));
+    settle();
+    println!("shared mapping: {got}, woken {:#b}", WOKEN.load(SeqCst));
+    // Those not woken let go (not printed, so a miss above shows once).
+    guest::futex(shared, FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1, 0);
+    guest::futex(shared2, FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1, 0);
+    settle();
 
     let set = encode(FUTEX_OP_SET, 0, FUTEX_OP_CMP_EQ, 0);
     println!("misaligned: {}", wake_op(addr, 1, 1, addr + 1, set));

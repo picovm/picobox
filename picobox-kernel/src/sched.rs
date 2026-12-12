@@ -635,11 +635,11 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
             }
             // val3 (`bitset`): the op, its argument, the test, the test's
             // argument; the arguments are signed 12-bit numbers.
-            let op = bitset >> 28;
+            let wake_op = bitset >> 28;
             let arg = (bitset << 8) as i32 >> 20;
-            let arg = if op & FUTEX_OP_OPARG_SHIFT != 0 { 1 << (arg & 31) } else { arg };
+            let arg = if wake_op & FUTEX_OP_OPARG_SHIFT != 0 { 1 << (arg & 31) } else { arg };
             let old = user::read_struct::<i32>(addr2)?;
-            let new = match op & 7 {
+            let new = match wake_op & 7 {
                 FUTEX_OP_SET => arg,
                 FUTEX_OP_ADD => old.wrapping_add(arg),
                 FUTEX_OP_OR => old | arg,

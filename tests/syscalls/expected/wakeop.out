@@ -6,6 +6,7 @@ andn 1: 0, word 0x14
 xor 0xff: 0, word 0xeb
 test fails: 1, woken 0b1, word 7
 test holds: 1, woken 0b11, word 8
+shared mapping: 2, woken 0b1111
 misaligned: -22
 op 7: -38
 test 9: -38
