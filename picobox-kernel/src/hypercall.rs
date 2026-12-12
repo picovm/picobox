@@ -94,7 +94,7 @@ pub fn boot_block() -> &'static [u8] {
 /// error or a hangup counts as what it awaits, for whoever reads or writes
 /// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed).
-pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
+pub fn poll(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
     let pairs = CALLS.pairs.get();
     pairs.clear();
     pairs.extend(channels.map(picobox_abi::pair));

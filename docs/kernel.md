@@ -396,7 +396,7 @@ VMM through `hypercall.rs`: a guest makes hypercalls, of eight kinds,
 each written by abi's `encode`,
 one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's console,
-and waits (`hypercall::wait`); CONTROL's reads,
+and waits (`hypercall::poll`); CONTROL's reads,
 kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves

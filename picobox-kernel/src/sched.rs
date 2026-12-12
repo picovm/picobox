@@ -117,7 +117,7 @@ pub(crate) enum Key {
 /// would pad it past 1,216 bytes.
 pub(crate) struct Waits {
     /// What its syscall found not ready, host channels and POLL* events:
-    /// while it is blocked, what it waits on (`net::wait`). Cleared
+    /// while it is blocked, what it waits on (`net::poll_host`). Cleared
     /// (`reset_waits`) as it goes back to the program, so it keeps its
     /// room.
     pub(crate) awaits: alloc::vec::Vec<net::Await> = alloc::vec::Vec::new(),
@@ -465,7 +465,7 @@ fn next_runnable() -> Option<usize> {
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the earliest timeout or timer (time passes as long as that
 /// took), or else jump to it. True when the yielder goes on, false to look
-/// again (a channel ready, or memory given back: `net::wait`). A
+/// again (a channel ready, or memory given back: `net::poll_host`). A
 /// yielding thread lets `YIELD_WAIT` pass at most (or less, to the soonest
 /// deadline), waiting on the channels if any are awaited, and goes on unless
 /// one is ready: a jump to the deadline would time out a read whose bytes
@@ -500,11 +500,11 @@ fn idle(yielded: bool) -> bool {
 }
 
 /// Wait up to `wait` (none: no limit) for the host channels blocked
-/// threads await, waking those ready (`net::wait`).
+/// threads await, waking those ready (`net::poll_host`).
 fn look(wait: Option<u64>) -> net::Waited {
     SCHED.syscalls.set(0);
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    net::wait(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))
+    net::poll_host(wait, blocked.flat_map(|t| t.waits.awaits.iter().copied()))
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

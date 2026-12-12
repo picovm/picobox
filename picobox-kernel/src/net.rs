@@ -5,7 +5,7 @@
 //!
 //! What a syscall found not ready (a poll, or a receive, send, or connect
 //! that would block) is kept for its thread while it blocks, and when no
-//! thread can run, `wait` asks the VMM to wait for what the blocked
+//! thread can run, `poll_host` asks the VMM to wait for what the blocked
 //! threads wait on, so only such channels make time pass for real; with
 //! none, time jumps as usual.
 //!
@@ -58,7 +58,7 @@ struct Readiness {
     /// The VMM no longer knows it (a branch's copy of one): its reset's
     /// EDGE was its last edge. Every POLL's response after that awaits its
     /// EDGE says EDGE for it, which leaves `edge` as it is, so an EPOLLET entry sees the
-    /// reset once; `wait` leaves it out.
+    /// reset once; `poll_host` leaves it out.
     gone: bool,
     /// The events the next POLL awaits of it, every waiter's together (0:
     /// the next POLL doesn't ask of it).
@@ -536,7 +536,7 @@ pub struct Await {
 }
 
 /// The current syscall found `channel` not ready for `events` (or awaits
-/// its next EDGE): what its thread waits on if it blocks (`wait`), and
+/// its next EDGE): what its thread waits on if it blocks (`poll_host`), and
 /// so its key (`sched::enlist`).
 pub fn awaits(channel: Channel, events: u32) {
     process::current().waits.awaits.push(Await { channel, events });
@@ -548,7 +548,7 @@ pub fn awaits(channel: Channel, events: u32) {
 /// a writable socket is then a timeout, not an answer (network.md). An
 /// EPOLLET entry's takes its edge too. The calling thread then awaits,
 /// for each fd, what that fd asked and the channel isn't ready for: what
-/// it waits on if it blocks (`wait`).
+/// it waits on if it blocks (`poll_host`).
 pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     // Asked for neither (an error or hangup alone), the host is asked both.
     let wanted = |events| match events & (POLLIN | POLLOUT) {
@@ -560,7 +560,7 @@ pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
         readiness(id).asked |= wanted(events) | edge;
     }
     // None asked (a poll of files alone): none to await, nor walk again.
-    if wait_for(0, false).is_none() {
+    if poll_channels(0, false).is_none() {
         return;
     }
     // Walked again, each fd read anew: a program changing its pollfds
@@ -570,7 +570,7 @@ pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     }
 }
 
-/// What a `wait` came to.
+/// What a `poll_host` came to.
 pub enum Waited {
     /// A channel was ready: look again, for the time left.
     Ready,
@@ -583,7 +583,7 @@ pub enum Waited {
 /// When no thread can run: wait until a channel the blocked threads wait
 /// on (`awaited`, theirs together) is ready, or `timeout` ns (if any)
 /// pass, waking the ready ones' waiters.
-pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
+pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waited {
     for Await { channel: id, events } in awaited {
         // Hung up since; or gone, its reset, taken, all it had (an EPOLLET
         // entry awaits more).
@@ -591,7 +591,7 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waite
             channel.asked |= events;
         }
     }
-    let Some(ready) = wait_for(timeout.unwrap_or(FOREVER), true) else {
+    let Some(ready) = poll_channels(timeout.unwrap_or(FOREVER), true) else {
         return Waited::NothingAwaited;
     };
     if ready { Waited::Ready } else { Waited::TimedOut }
@@ -601,14 +601,14 @@ pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> Waite
 /// responses kept, and the ready ones' waiters woken if `wake` (those of an
 /// edge whatever it is). Whether any was ready; None if none was asked
 /// about (no POLL made).
-fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
+fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
         held.filter(|(_, c)| c.asked != 0)
     };
     asked().next()?;
-    let responses = hypercall::wait(timeout, asked().map(|(id, c)| (id, c.asked)));
+    let responses = hypercall::poll(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
         let events = u32::from_le_bytes(*response);

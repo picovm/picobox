@@ -189,7 +189,7 @@ saying writable (x11vnc's, most of a desktop's journal). What a
 syscall found not ready (a poll, or a receive, send, or connect that
 would block) is what its
 thread waits on while it blocks, and the VMM waits for what the blocked
-threads wait on when no thread can run (`wait`: a POLL with the earliest
+threads wait on when no thread can run (`net::poll_host`: a POLL with the earliest
 timeout, so time passes for real only while a program waits on a
 channel; each channel once, for all its threads' events). There are
 only as many channels as one POLL carries, 8,191, CONTROL among them (a
