@@ -778,3 +778,148 @@ fn close_with_reset(conn: TcpStream) {
     let (level, name, value) = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
     assert_eq!(unsafe { libc::setsockopt(conn.as_raw_fd(), level, name, value, len) }, 0);
 }
+
+/// A free port on the host's 127.0.0.1, for a guest to listen on.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// A connection to the guest's listener on `port`, once it listens on
+/// the host's 127.0.0.1 (refused till then), within 20 s.
+fn connect_to_guest(port: u16) -> TcpStream {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(conn) => return conn,
+            Err(_) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => panic!("the guest's listener on {port} never reached the host: {e}"),
+        }
+    }
+}
+
+/// An HTTP/1.0 GET of `/` on `conn` (sent first) and its status line.
+fn status(mut conn: TcpStream) -> String {
+    let mut response = String::new();
+    conn.read_to_string(&mut response).unwrap();
+    response.lines().next().unwrap_or_default().to_string()
+}
+
+/// A guest's TCP listener is one on the host's 127.0.0.1 too:
+/// Python's http.server in the guest answers curl on the host, and two
+/// clients at once (the second answered while the first's request is yet
+/// to come). Recorded with its incoming connections, and replayed the
+/// same (`vm`).
+#[test]
+fn a_guest_server_is_reached_from_the_host() {
+    let port = free_port();
+    let server = format!(
+        "import http.server
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer.daemon_threads = False
+s = http.server.ThreadingHTTPServer(('', {port}), Quiet)
+s.timeout = 30
+for _ in range(3): s.handle_request()
+s.server_close()
+print('served')"
+    );
+    let clients = thread::spawn(move || {
+        drop(connect_to_guest(port)); // listening: a connection with no request
+        let (first, mut second) = (connect_to_guest(port), connect_to_guest(port));
+        second.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+        let second = status(second);
+        let mut first = first;
+        first.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+        (status(first), second)
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    let (first, second) = clients.join().unwrap();
+    assert_eq!((first.as_str(), second.as_str()), ("HTTP/1.0 200 OK", "HTTP/1.0 200 OK"));
+    assert_eq!(got, Outcome { output: "served\n".into(), exit: Exit::Code(0) });
+}
+
+/// The same, fetched by curl on the host from `python -m http.server`
+/// (an IPv6 listener taking IPv4 too, as its own dual-stack server is),
+/// until the server logs curl's request.
+#[test]
+fn curl_on_the_host_fetches_from_python_m_http_server() {
+    let port = free_port();
+    let server = format!(
+        "import subprocess
+p = subprocess.Popen(['python3', '-m', 'http.server', '{port}'], stderr=subprocess.PIPE, text=True)
+for line in p.stderr:
+    if 'GET /etc/passwd' in line: break
+p.kill()
+print('served')"
+    );
+    let curl = thread::spawn(move || {
+        drop(connect_to_guest(port));
+        let url = format!("http://127.0.0.1:{port}/etc/passwd");
+        let args = ["-s", "-o", "/dev/null", "-w", "%{http_code}", &url];
+        let out = std::process::Command::new("curl").args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    assert_eq!(curl.join().unwrap(), "200");
+    assert_eq!(got, Outcome { output: "served\n".into(), exit: Exit::Code(0) });
+}
+
+/// A guest client's connect to the guest's own listener stays inside,
+/// whether or not the listener is the host's too; and a port the host
+/// has taken leaves the guest's listen working inside, the host's
+/// listener getting nothing, logged as missing.
+#[test]
+fn a_guest_listen_on_a_port_the_host_has_stays_inside() {
+    let inside = |port: u16| {
+        format!(
+            "import socket
+l = socket.create_server(('', {port}))
+c = socket.create_connection(('127.0.0.1', {port}))
+a, _ = l.accept()
+c.sendall(b'inside')
+print(a.recv(6).decode())"
+        )
+    };
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
+    let python = image(&reference("python"));
+    let free = inside(free_port());
+    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &free], &env, "/", None);
+    assert_eq!(got, want, "{log}");
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let script = inside(taken.local_addr().unwrap().port());
+    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &script], &env, "/", None);
+    assert_eq!(got, want, "{log}");
+    taken.set_nonblocking(true).unwrap();
+    assert!(taken.accept().is_err(), "the guest's connect reached the host's listener");
+    let missing = kernook_tests::missing(&log);
+    assert!(missing.iter().any(|m| m.contains("listen")), "{missing:?}");
+}
+
+/// Closing a guest's listener closes the host's: once the guest closed
+/// it (an accepted connection still open), the host binds its port.
+#[test]
+fn closing_a_guest_listener_releases_the_host_port() {
+    let port = free_port();
+    let server = format!(
+        "import socket
+l = socket.create_server(('', {port}))
+l.settimeout(30)
+a, _ = l.accept()
+l.close()
+a.sendall(b'closed\\n')
+print(a.recv(10).decode())"
+    );
+    let host = thread::spawn(move || {
+        let mut conn = connect_to_guest(port);
+        let mut closed = [0; 7];
+        conn.read_exact(&mut closed).unwrap();
+        let bound = TcpListener::bind(("127.0.0.1", port)).map(drop);
+        conn.write_all(if bound.is_ok() { b"bound" } else { b"in use" }).unwrap();
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &server]);
+    host.join().unwrap();
+    assert_eq!(got, Outcome { output: "bound\n".into(), exit: Exit::Code(0) });
+}
