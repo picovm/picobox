@@ -9,6 +9,7 @@
 #![no_main]
 
 use guest::linux::*;
+use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{Path, path, println, syscall3, syscall4};
 
 guest::entry!(main);
@@ -180,7 +181,40 @@ fn main() -> u64 {
     println!("moved {} {}", ino(&path!("made/slashed")) != 0, ino(&path!("made/moved")) != 0);
     println!("rmdir {}", at(__NR_unlinkat, &path!("made/moved///"), AT_REMOVEDIR as u64));
     println!("gone {}", ino(&path!("made/moved")) != 0);
+    dots();
     0
+}
+
+/// Calls that make or move a name whose path ends in "." or "..": none
+/// makes an entry (`fs::last_name` gives the dot itself). Rename's errno
+/// isn't printed: EINVAL here, EBUSY on Linux (a known gap).
+fn dots() {
+    let p = |name: &str| path!("made/dots/{name}");
+    at(__NR_mkdirat, &path!("made/dots"), 0o755);
+    write_file(&p("f"), b"f\n");
+    println!("mkdir .: {}", at(__NR_mkdirat, &p("."), 0o755));
+    println!("mkdir ..: {}", at(__NR_mkdirat, &p(".."), 0o755));
+    println!("mknod .: {}", at(__NR_mknodat, &p("."), (S_IFIFO | 0o644) as u64));
+    let target = c"f".as_ptr() as u64;
+    println!(
+        "symlink .: {}",
+        syscall3(__NR_symlinkat, target, AT_FDCWD as u64, p(".").cstr().as_ptr() as u64)
+    );
+    println!("link ..: {}", two(__NR_linkat, &p("f"), &p("..")));
+    println!("rename to .. fails: {}", two(__NR_renameat2, &p("f"), &p("..")) < 0);
+    println!("rename . fails: {}", two(__NR_renameat2, &p("."), &p("g")) < 0);
+    let s = syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
+    let mut addr = [0u8; 32]; // sockaddr_un: the family, then the path
+    addr[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    addr[2..14].copy_from_slice(b"made/dots/..");
+    println!("bind ..: {}", syscall3(__NR_bind, s, addr.as_ptr() as u64, addr.len() as u64));
+    guest::close(s);
+    let fd = guest::open(path!("made/dots").cstr(), O_RDONLY | O_DIRECTORY) as u64;
+    let (mut dents, mut names) = ([0u8; 4096], 0);
+    let n = syscall3(__NR_getdents64, fd, dents.as_mut_ptr() as u64, dents.len() as u64);
+    records(&dents, n.max(0) as usize, |_, _| names += 1);
+    guest::close(fd);
+    println!("dots: {names} names, f there: {}", ino(&p("f")) != 0);
 }
 
 fn names(dir: &str) {

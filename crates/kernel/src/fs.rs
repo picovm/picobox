@@ -995,7 +995,10 @@ fn nameless(w: Walk) -> Result<Walk<'static>> {
 }
 
 /// The last name in `path`, as `walk` takes it: the slashes at the end
-/// aside ("" for "/").
+/// aside ("" for "/"). A dot name (".", "..", "") is never made or
+/// moved: the walk ends there with `found` set and `place` EINVAL, so
+/// `free` gives EEXIST (create, link) and `rename`/`remove` stop at
+/// `place` before the name is used (dirs.rs's `dots`).
 fn last_name(path: &[u8]) -> &[u8] {
     path.rsplit(|&b| b == b'/').find(|name| !name.is_empty()).unwrap_or_default()
 }
