@@ -14,12 +14,20 @@ a layer in the host's page cache, whatever image they run.
 `~/.local/share/kernook` (`store::data_dir`, the same whatever
 directory `nook` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
-by their digest) are the source of truth, kept in `oci/`: `blobs/sha256/`
+by their digest) are kept in `oci/`: `blobs/sha256/`
 as an OCI image layout has them, and `names`, a line per reference: the
 reference in full, a space, and its manifest's digest (our own format, not
 an OCI layout's index.json, which a run's lookup had to search as text);
-our layers are a
-cache, one per layer blob, and metadata per image (per manifest), versioned by `LAYER` (and metadata by `META`) in their file names, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
+our layers are one per layer blob, and once a layer is converted its
+blob is removed (`store::layers`; 2026-11-13: the
+blobs were 74 GB on this host, beside 156 GB of our layers), so our layer is its only copy (a conversion at once of the same layer
+that finds its blob gone maps the one that finished first); a
+layer counts as here, for a pull or a load, if either is (`store::here`):
+a pull fetches only what neither has, and a load skips a blob already
+converted. So a bump of `LAYER` costs a pull of every image again (and,
+for an image built here, its `docker save | nook load` again), and until
+then a run of it fails, saying so; a bump of `META` costs nothing more,
+as metadata is made from our layers. Our layers are versioned by `LAYER` in their file names, and the metadata, one per image (per manifest), by `LAYER` and `META`, so a format bump's files are made on first use and the old ones are left: the kernel's layer over the image's, with /proc's files, took `META` from 14 to 16 (15 its branch's first form, whose files this host's store keeps), folding our two layers into one, 16 to 17, and /proc's names out of our layer, 18 to 20 (19 its branch's first form), layers' bytes unchanged each time, so each image's metadata is rebuilt on its first run and no layer is converted again. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
 `run/` beside it (`running.md`).
 
@@ -145,7 +153,7 @@ The image's config (entrypoint, command, environment, working directory,
 and creation time) is read on the host by `store::config` and passed in
 the boot block; the kernel never sees it.
 
-Nothing is deleted on its own. `nook rmi` (`store::untag`), by which
+Nothing but a converted layer's blob is deleted on its own. `nook rmi` (`store::untag`), by which
 the Harbor environment removes an image it built for a
 trial, removes the name, as `docker rmi`, and the image only once no
 other name has it (a trial's build of a task had taken the same image's
@@ -157,8 +165,9 @@ moment fails). All of it is under the names' lock, the name and the
 files at once: a pull naming the same manifest in between once lost its
 name and blobs. A pull names its manifest under the same lock, and only
 once all it names is here, else it fetches again: a layer it found here
-may have been removed since. A journal of a run on an image whose blobs
-are gone replays only once the image is pulled again.
+may have been removed since. A journal of a run on an image whose layers
+are gone (removed, or of an older `LAYER`) replays only once the image is
+pulled (or loaded) again.
 
 ## Design notes
 

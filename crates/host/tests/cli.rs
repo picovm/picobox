@@ -844,8 +844,12 @@ fn no_stdin_ends_at_once() {
 fn remove_an_image() {
     let pinned = pinned("busybox");
     let hex = pinned.rsplit(':').next().unwrap();
-    let blobs = host::store::data_dir().join("oci/blobs/sha256");
     let home = std::env::temp_dir().join(format!("nook-rmi-{}", std::process::id()));
+    // The blobs as pulled, unconverted, in a store of the test's own: the
+    // shared store keeps a layer's blob only until it is converted.
+    let pulled = home.join("pulled");
+    host::store::pull(&pulled, &pinned).unwrap();
+    let blobs = pulled.join("oci/blobs/sha256");
     let layout = home.join("layout");
     std::fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
     let manifest = std::fs::read(blobs.join(hex)).unwrap();

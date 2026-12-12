@@ -398,6 +398,31 @@ mod tests {
         }
     }
 
+    /// Our layer is a layer's only copy: its blob goes once converted, the
+    /// image still maps, and once our layer is gone too, it says to pull
+    /// the image again.
+    #[test]
+    fn a_converted_layer_is_the_only_copy() {
+        let dir = scratch("only-copy");
+        let manifest = layout(&dir, GZIP, &[tar_layer(|t| file(t, "a", b"x"))]);
+        let named: serde_json::Value =
+            serde_json::from_slice(&fs::read(crate::store::blob(&dir, &manifest)).unwrap())
+                .unwrap();
+        let hex = named["layers"][0]["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap();
+        crate::store::layers(&dir, &manifest).unwrap();
+        assert!(!crate::store::blob(&dir, hex).exists(), "the layer's blob is kept");
+        crate::store::layers(&dir, &manifest).unwrap();
+        for file in fs::read_dir(dir.join("layers")).unwrap() {
+            let path = file.unwrap().path();
+            if path.file_name().unwrap().to_str().unwrap().starts_with(hex) {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let error = crate::store::layers(&dir, &manifest).err().unwrap().to_string();
+        assert!(error.contains("pull the image again"), "{error}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn layers_and_whiteouts() {
         let lower = tar_layer(|t| {

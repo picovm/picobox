@@ -1,18 +1,20 @@
 //! The data directory (`data_dir`): images pulled from their registries,
-//! each file as the registry serves it and named by its digest (the source
-//! of truth: compressed, layers stored once), and our layers converted from
-//! them (a cache, each layer once, whatever images share it), with each
-//! image's metadata, which merges its layers.
+//! each file as the registry serves it and named by its digest, and our
+//! layers converted from them (each layer once, whatever images share it),
+//! with each image's metadata, which merges its layers. A layer's blob is
+//! removed once it is converted (2026-11-13: the blobs were
+//! a third of the store), so our layer is its only copy, and a `LAYER` bump
+//! pulls (or loads) the image again.
 //!
 //! ```text
 //! oci/
 //!   names                a line per reference: it in full (docker.io/
 //!                        library/busybox:musl), a space, and its
 //!                        manifest's digest (hex)
-//!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
+//!   blobs/sha256/<hex>   manifests, configs, and layers not yet
+//!                        converted, by their digest
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
-//!                        version <v> (`LAYER`) writes it: a cache,
-//!                        rebuilt when it changes
+//!                        version <v> (`LAYER`) writes it
 //! layers/ours.<i>.<v>    our layer over every image (`import::ours`), kept
 //!                        under `META` too, as only metadata reads its records
 //! layers/<hex>.meta.<v>.<i>   the metadata of the image of manifest <hex>:
@@ -115,6 +117,9 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
     let _lock = lock_names(data)?;
     for entry in fs::read_dir(layout.join("blobs/sha256"))? {
         let entry = entry?;
+        if converted(data, entry.file_name().to_str().ok_or("a blob's name")?).exists() {
+            continue; // a layer already ours: its blob would only be kept
+        }
         fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
@@ -140,7 +145,12 @@ fn digest(descriptor: &Value) -> Result<&str, Box<dyn Error>> {
 /// Whether manifest `hex` and all it names are here.
 fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     let named = named(data, hex)?;
-    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| blob(data, h).exists())))
+    Ok(named.is_some_and(|hexes| hexes.iter().all(|h| here(data, h))))
+}
+
+/// Whether blob `hex` is here: as pulled, or, a layer, as we converted it.
+fn here(data: &Path, hex: &str) -> bool {
+    blob(data, hex).exists() || converted(data, hex).exists()
 }
 
 /// An image, named as docker names it: its registry if the name's first
@@ -295,15 +305,7 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
         let digest = amd64.and_then(|m| m["digest"].as_str()).ok_or("no linux/amd64 image")?;
         (bytes, hex, manifest) = get(digest)?;
     }
-    let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
-    let mut missing = Vec::new();
-    for descriptor in layers.iter().chain([&manifest["config"]]) {
-        let digest = digest(descriptor)?;
-        let path = blob(data, sha256_hex(digest)?);
-        if !path.exists() {
-            missing.push((digest, path));
-        }
-    }
+    let missing = missing(data, &manifest)?;
     thread::scope(|s| {
         let fetches: Vec<_> = (missing.into_iter())
             .map(|(digest, path)| {
@@ -316,6 +318,24 @@ fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dyn Error>> {
     // The manifest last: one in blobs/ has all it names.
     write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
     Ok(hex)
+}
+
+/// The config and layers `manifest` names that aren't here (`here`), each
+/// a digest and where its blob goes.
+fn missing<'a>(
+    data: &Path,
+    manifest: &'a Value,
+) -> Result<Vec<(&'a str, PathBuf)>, Box<dyn Error>> {
+    let layers = manifest["layers"].as_array().ok_or("manifest without layers")?;
+    let mut missing = Vec::new();
+    for descriptor in layers.iter().chain([&manifest["config"]]) {
+        let digest = digest(descriptor)?;
+        let hex = sha256_hex(digest)?;
+        if !here(data, hex) {
+            missing.push((digest, blob(data, hex)));
+        }
+    }
+    Ok(missing)
 }
 
 /// Blob `digest` into `path`, if it is what the digest says.
@@ -375,7 +395,12 @@ fn write_aside(
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let mut tmp = OsString::from(path);
     tmp.push(format!(".tmp{}-{}", process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    write(&mut File::create(&tmp)?)?;
+    // A conversion that loses a race to one at once fails part way: its
+    // file goes, not left beside ours.
+    if let Err(e) = write(&mut File::create(&tmp)?) {
+        fs::remove_file(&tmp)?;
+        return Err(e);
+    }
     Ok(fs::rename(&tmp, path)?)
 }
 
@@ -514,10 +539,21 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
     let ours = ours(data)?;
     let mut files = Vec::new();
     for descriptor in manifest["layers"].as_array().ok_or("manifest without layers")? {
-        let path = converted(data, sha256_hex(digest(descriptor)?)?);
+        let hex = sha256_hex(digest(descriptor)?)?;
+        let path = converted(data, hex);
         if !path.exists() {
+            // The blob first: one converted at once removes it after its rename.
+            if !blob(data, hex).exists() && !path.exists() {
+                let error = format!("layer {hex} gone: pull the image again (or load its build)");
+                return Err(error.into());
+            }
             eprintln!("nook: converting a layer to our format (once per layer)");
-            write_aside(&path, |f| import::layer(data, descriptor, f))?;
+            let written = write_aside(&path, |f| import::layer(data, descriptor, f));
+            // A conversion at once may have won, and removed the blob.
+            if !path.exists() {
+                written?;
+            }
+            if_there(fs::remove_file(blob(data, hex)))?;
         }
         files.push(Mmap::layer(&path)?);
     }
@@ -682,6 +718,36 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
+    /// A layer converted is here though its blob is gone: a pinned pull of
+    /// an image whose layers are all ours stays offline (this digest isn't on
+    /// Docker Hub), and one sharing a layer with it fetches only the layer
+    /// neither has.
+    #[test]
+    fn converted_layers_need_no_blob() {
+        let data = std::env::temp_dir().join(format!("nook-converted-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        fs::create_dir_all(data.join("layers")).unwrap();
+        let config = sha256(b"{}");
+        fs::write(blob(&data, &config), b"{}").unwrap();
+        let (shared, own, other) = (sha256(b"shared"), sha256(b"own"), sha256(b"other"));
+        for hex in [&shared, &own] {
+            fs::write(converted(&data, hex), b"").unwrap();
+        }
+        let manifest = |layers: &[&str]| {
+            let layers: Vec<Value> =
+                layers.iter().map(|h| json!({ "digest": format!("sha256:{h}") })).collect();
+            json!({"layers": layers, "config": { "digest": format!("sha256:{config}") }})
+        };
+        let first = serde_json::to_vec(&manifest(&[&shared, &own])).unwrap();
+        let hex = sha256(&first);
+        fs::write(blob(&data, &hex), &first).unwrap();
+        assert_eq!(pull(&data, &format!("busybox@sha256:{hex}")).unwrap(), hex);
+        let second = manifest(&[&shared, &other]);
+        let missing: Vec<&str> = missing(&data, &second).unwrap().iter().map(|m| m.0).collect();
+        assert_eq!(missing, [format!("sha256:{other}")]);
+        fs::remove_dir_all(&data).unwrap();
+    }
+
     /// Removing an image keeps what another image needs: its name, its
     /// manifest, and the layer they share, as pulled and ours.
     #[test]
@@ -719,8 +785,10 @@ mod tests {
         assert!(complete(&data, &kept).unwrap());
         assert_eq!(resolve(&data, &pinned(&gone)).unwrap(), None);
         assert_eq!(resolve(&data, &pinned(&kept)).unwrap(), Some(kept.clone()));
-        // A pull that found a layer here which is then evicted fetches again.
+        // A pull that found a layer here which is then evicted (as pulled
+        // and ours, as `untag` removes it) fetches again.
         fs::remove_file(blob(&data, &shared)).unwrap();
+        fs::remove_file(converted(&data, &shared)).unwrap();
         assert!(!complete(&data, &kept).unwrap());
         fs::remove_dir_all(&data).unwrap();
     }
@@ -800,7 +868,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "6898ba624fe04ed2"));
-        assert_eq!((META, digest(&meta).as_str()), (22, "b94faff0d413a47b"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "9293196ea5d5b542"));
+        assert_eq!((META, digest(&meta).as_str()), (22, "4556eb7974922744"));
     }
 }
