@@ -15,9 +15,9 @@ a layer in the host's page cache, whatever image they run.
 directory `nook` runs in), and converts its layers to our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept in `oci/`: `blobs/sha256/`
-as an OCI image layout has them, and an index.json that names each
-reference's manifest by its digest alone (no OCI-layout conformance: no
-`oci-layout` file, no media types or sizes, only what the store reads);
+as an OCI image layout has them, and `names`, a line per reference: the
+reference in full, a space, and its manifest's digest (our own format, not
+an OCI layout's index.json, which a run's lookup had to search as text);
 our layers are a
 cache, one per layer blob, and an index per image (per manifest), versioned by `LAYER` in their file names. The layout is in
 `store.rs`'s module comment; live environments' sockets and logs go in
@@ -36,7 +36,7 @@ served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
 renamed into place, so pulls at once (every `nook` shares the store) see
-whole files; index.json, which every pull (and `nook rmi`) changes, is changed
+whole files; `names`, which every pull (and `nook rmi`) changes, is changed
 under a lock held for that alone, and for `nook rmi` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
@@ -46,7 +46,7 @@ manifest the image's, its layers gzip), which `store::adopt` takes in, its
 blobs moved into the store's and its manifest named as a pull names it
 (the kernel benchmarks' images, the benchmark harness's `from_docker`, and
 the Harbor environment's builds, `nook load`); not unpacked straight into the
-store's `oci/`, whose index.json it would replace. Other registries, and logins to
+store's `oci/`, which takes only blobs from it. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
@@ -138,7 +138,7 @@ other name with it, by its digest): its manifest and our index of it,
 and its config and layers, as pulled and as converted, that no other
 manifest there names (images share layers; a VM running one keeps its
 mapping: the file is gone, not its pages; a run opening it at that very
-moment fails). All of it is under index.json's lock, the name and the
+moment fails). All of it is under the names' lock, the name and the
 files at once: a pull naming the same manifest in between once lost its
 name and blobs. A pull names its manifest under the same lock, and only
 once all it names is here, else it fetches again: a layer it found here

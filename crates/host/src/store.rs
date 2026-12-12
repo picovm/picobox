@@ -6,8 +6,9 @@
 //!
 //! ```text
 //! oci/
-//!   index.json           each reference in full (docker.io/library/
-//!                        busybox:musl) and its manifest's digest
+//!   names                a line per reference: it in full (docker.io/
+//!                        library/busybox:musl), a space, and its
+//!                        manifest's digest (hex)
 //!   blobs/sha256/<hex>   manifests, configs, layers, by their digest
 //! layers/<hex>.<v>       our layer of the layer blob <hex>, as conversion
 //!                        version <v> (`LAYER`) writes it: a cache,
@@ -20,12 +21,12 @@
 //!
 //! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
-//! index.json, which every pull changes, is changed under a lock
-//! (index.lock), held only for that and for `untag`.
+//! the names, which every pull changes, are changed under a lock
+//! (names.lock), held only for that and for `untag`.
 
 use crate::{Mmap, RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsString;
@@ -57,48 +58,52 @@ pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
         let hex = fetch(data, &reference)?;
         // An eviction at once (`untag`) may have taken a layer the fetch
         // found here: then it fetches again.
-        let _lock = lock_index(data)?;
+        let _lock = lock_names(data)?;
         if complete(data, &hex)? {
-            edit_index(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
+            edit_names(data, |manifests| name(manifests, &reference.qualified(), &hex))?;
             return Ok(hex);
         }
     }
 }
 
-/// The key index.json names a manifest by: an OCI layout's name annotation.
-const REF_NAME: &str = "org.opencontainers.image.ref.name";
-
-/// Name manifest `hex` `name` in index.json's `manifests`, in place of
-/// what had that name.
-fn name(manifests: &mut Vec<Value>, name: &str, hex: &str) {
-    manifests.retain(|m| m["annotations"][REF_NAME] != name);
-    manifests.push(json!({ "annotations": { REF_NAME: name }, "digest": format!("sha256:{hex}") }));
+/// Name manifest `hex` `name`, in place of what had that name.
+fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
+    names.retain(|(n, _)| n != name);
+    names.push((name.into(), hex.into()));
 }
 
-/// index.json's lock, held until dropped: for each change to it, and for
+/// The names' lock, held until dropped: for each change to them, and for
 /// `untag`.
-fn lock_index(data: &Path) -> io::Result<File> {
-    let lock = File::create(data.join("oci/index.lock"))?;
+fn lock_names(data: &Path) -> io::Result<File> {
+    let lock = File::create(data.join("oci/names.lock"))?;
     lock.lock()?;
     Ok(lock)
 }
 
-/// Change the manifests index.json names with `edit` (its lock held).
-fn edit_index(data: &Path, edit: impl FnOnce(&mut Vec<Value>)) -> Result<(), Box<dyn Error>> {
-    // None before the first pull.
-    let mut index = match if_there(fs::read_to_string(data.join("oci/index.json")))? {
-        Some(index) => serde_json::from_str(&index)?,
-        None => json!({"manifests": []}),
-    };
-    edit(index["manifests"].as_array_mut().unwrap());
-    write_aside(&data.join("oci/index.json"), |f| Ok(f.write_all(&serde_json::to_vec(&index)?)?))
+/// The names, each a reference and its manifest's hex (none before the
+/// first pull).
+fn names(data: &Path) -> io::Result<String> {
+    Ok(if_there(fs::read_to_string(data.join("oci/names")))?.unwrap_or_default())
+}
+
+/// Change the names with `edit` (their lock held).
+fn edit_names(
+    data: &Path,
+    edit: impl FnOnce(&mut Vec<(String, String)>),
+) -> Result<(), Box<dyn Error>> {
+    let names = names(data)?;
+    let split = |line: &str| line.split_once(' ').map(|(n, h)| (n.into(), h.into())).unwrap();
+    let mut names: Vec<(String, String)> = names.lines().map(split).collect();
+    edit(&mut names);
+    let text: String = names.iter().map(|(name, hex)| format!("{name} {hex}\n")).collect();
+    write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
 }
 
 /// Take in the image another tool wrote as an OCI layout of its own at
 /// `layout` (`nook load`'s, or the benchmarks' from `docker save`, whose one
 /// manifest it is):
 /// its blobs move into the store's and its manifest is named `reference`,
-/// as a pull names it, under the index's lock (so an eviction at once
+/// as a pull names it, under the names' lock (so an eviction at once
 /// can't take a blob moved in before it is named).
 pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
@@ -106,12 +111,12 @@ pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn 
     let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
     let hex = sha256_hex(digest)?;
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
-    let _lock = lock_index(data)?;
+    let _lock = lock_names(data)?;
     for entry in fs::read_dir(layout.join("blobs/sha256"))? {
         let entry = entry?;
         fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
     }
-    edit_index(data, |manifests| name(manifests, &reference, hex))
+    edit_names(data, |manifests| name(manifests, &reference, hex))
 }
 
 /// The blobs (hex) manifest `hex` names, its config and layers; None if
@@ -157,7 +162,7 @@ impl Reference {
             DOCKER_HUB if !name.contains('/') => format!("library/{name}"),
             _ => name.to_owned(),
         };
-        // It goes into registry URLs and index.json: plain names only.
+        // It goes into registry URLs and the names: plain names only.
         let plain = |s: &str| {
             !s.is_empty()
                 && !s.starts_with('.')
@@ -343,7 +348,7 @@ pub(crate) fn sha256_hex(digest: &str) -> Result<&str, Box<dyn Error>> {
     hex.ok_or_else(|| format!("not a sha256 digest: {digest}").into())
 }
 
-/// `reference` in full (`docker.io/library/busybox:musl`), as the index names it.
+/// `reference` in full (`docker.io/library/busybox:musl`), as the names have it.
 pub fn qualified(reference: &str) -> Result<String, Box<dyn Error>> {
     Ok(Reference::parse(reference)?.qualified())
 }
@@ -366,19 +371,10 @@ fn write_aside(
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// The manifest digest of `reference`, if pulled. Every run asks, so its
-/// name is looked for in index.json's text, not parsed out of it (parsed,
-/// 2,320 images took 2.5 ms): as `name` and serde_json write it, an
-/// entry's annotations are its name alone, and its first key (keys
-/// sorted), its digest after them.
+/// The manifest digest of `reference`, if pulled.
 pub fn resolve(data: &Path, reference: &str) -> Result<Option<String>, Box<dyn Error>> {
-    let annotations = json!({ REF_NAME: Reference::parse(reference)?.qualified() }).to_string();
-    let Some(index) = if_there(fs::read_to_string(data.join("oci/index.json")))? else {
-        return Ok(None);
-    };
-    let Some(at) = index.find(&annotations) else { return Ok(None) };
-    let (_, digest) = index[at..].split_once(r#""digest":""#).unwrap();
-    Ok(Some(sha256_hex(digest.split('"').next().unwrap())?.to_owned()))
+    let name = Reference::parse(reference)?.qualified() + " ";
+    Ok(names(data)?.lines().find_map(|line| Some(line.strip_prefix(&name)?.to_owned())))
 }
 
 /// How an image says to start it (the OCI image config).
@@ -534,19 +530,18 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
 /// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
 /// left, the image: the manifest, then its config and layers (as pulled,
 /// and as we converted them) that no other manifest named there needs
-/// (`images.md` says why that is safe). All under index.json's lock, so a
+/// (`images.md` says why that is safe). All under the names' lock, so a
 /// pull naming the same manifest at once keeps its name and blobs.
 pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
-    let _lock = lock_index(data)?;
+    let _lock = lock_names(data)?;
     let hex = resolve(data, &reference)?.ok_or(format!("no image {reference}"))?;
-    let digest = format!("sha256:{hex}");
     let mut others = Vec::new();
-    edit_index(data, |manifests| {
-        manifests.retain(|m| m["annotations"][REF_NAME] != reference.as_str());
-        others = manifests.iter().map(|m| m["digest"].as_str().unwrap().to_owned()).collect();
+    edit_names(data, |names| {
+        names.retain(|(name, _)| *name != reference);
+        others = names.iter().map(|(_, hex)| hex.clone()).collect();
     })?;
-    if others.contains(&digest) {
+    if others.contains(&hex) {
         return Ok(()); // another name has it
     }
     let ours = named(data, &hex)?.unwrap_or_default();
@@ -556,7 +551,7 @@ pub fn untag(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     remove(blob(data, &hex))?;
     let mut kept = HashSet::new();
     for other in &others {
-        kept.extend(named(data, sha256_hex(other)?)?.unwrap_or_default());
+        kept.extend(named(data, other)?.unwrap_or_default());
     }
     for hex in ours.iter().filter(|h| !kept.contains(*h)) {
         remove(converted(data, hex))?;
@@ -577,6 +572,7 @@ fn if_there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// Another tool's layout is named as a pull names it, its blobs in the
     /// store's.
@@ -595,7 +591,7 @@ mod tests {
         fs::remove_dir_all(&tmp).unwrap();
     }
 
-    /// Pulls at once each name their image in index.json, and none is lost
+    /// Pulls at once each name their image, and none is lost
     /// (it is changed under a lock).
     #[test]
     fn names_at_once_all_land() {
@@ -606,11 +602,11 @@ mod tests {
             for i in 0..32 {
                 let data = &data;
                 s.spawn(move || {
-                    let name_it = |m: &mut Vec<Value>| {
+                    let name_it = |m: &mut Vec<(String, String)>| {
                         name(m, &qualified(&format!("busybox:{i}")).unwrap(), &hex(i))
                     };
-                    let _lock = lock_index(data).unwrap();
-                    edit_index(data, name_it).unwrap()
+                    let _lock = lock_names(data).unwrap();
+                    edit_names(data, name_it).unwrap()
                 });
             }
         });
@@ -632,7 +628,7 @@ mod tests {
         fs::create_dir_all(data.join("oci")).unwrap();
         let hex = |i: usize| format!("{i:064x}");
         let n = 2500;
-        edit_index(&data, |m| {
+        edit_names(&data, |m| {
             for i in 0..n {
                 name(m, &qualified(&format!("sweb.eval:{i}")).unwrap(), &hex(i));
             }
@@ -648,10 +644,9 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
     }
 
-    /// A pull pinned to a manifest already stored names it in index.json
-    /// without asking the registry (this digest isn't on Docker Hub, so a
-    /// request would fail); index.json says only the name and the digest,
-    /// and the store is no OCI layout.
+    /// A pull pinned to a manifest already stored names it without asking
+    /// the registry (this digest isn't on Docker Hub, so a request would
+    /// fail), as a line of the name and the digest.
     #[test]
     fn pinned_and_here_pulls_offline() {
         let data = std::env::temp_dir().join(format!("nook-pinned-{}", process::id()));
@@ -667,13 +662,8 @@ mod tests {
         let pinned = format!("busybox@sha256:{hex}");
         assert_eq!(pull(&data, &pinned).unwrap(), hex);
         assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex.clone()));
-        let index = fs::read_to_string(data.join("oci/index.json")).unwrap();
-        let named = json!({"manifests": [{
-            "annotations": { REF_NAME: qualified(&pinned).unwrap() },
-            "digest": format!("sha256:{hex}"),
-        }]});
-        assert_eq!(index, named.to_string());
-        assert!(!data.join("oci/oci-layout").exists());
+        let names = fs::read_to_string(data.join("oci/names")).unwrap();
+        assert_eq!(names, format!("{} {hex}\n", qualified(&pinned).unwrap()));
         fs::remove_dir_all(&data).unwrap();
     }
 
