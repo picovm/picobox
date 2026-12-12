@@ -1,4 +1,4 @@
-# test.sh's unit and syscalls tiers on each push and pull request to
+# test.sh's lint, unit and syscalls tiers on each push and pull request to
 # main: formatting, clippy, the unit tests, the repository's checks, and
 # each system call program against the host's own output. The other
 # tiers (images, features, kani, trinity, the fuzzer) need a host
@@ -22,6 +22,7 @@ jobs:
       # rust-toolchain.toml's pinned nightly, with its target.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - run: ./test.sh lint
       - run: sg kvm -c './test.sh unit'
       # GitHub's runners expose no PMU: the tests needing perf's
       # instruction counter or the trace skip themselves (has_pmu).

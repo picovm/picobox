@@ -1,6 +1,7 @@
 #!/bin/sh
-# ./test.sh [tier]: fmt, clippy, then one tier (unit by default; all: every
-# tier but kani, fuzz and trinity).
+# ./test.sh [tier]: one tier (unit by default; all: every tier but kani,
+# fuzz and trinity).
+#   lint          fmt and clippy, the guest's code too            1 min
 #   unit          the crates' own tests and the docs' links       1 min
 #   syscalls      test programs in the VM against native Linux    1 min
 #   images        commands and applications in real images        20 s
@@ -16,7 +17,7 @@ cd "$(dirname "$0")"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300 $PWD/tests/data.sh"
 tier=${1:-unit}
 case $tier in
-all | unit | syscalls | images | features) ;;
+all | lint | unit | syscalls | images | features) ;;
 kani)
 	cargo kani --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
 	exec cargo kani -p picobox-abi -Z stubbing
@@ -33,14 +34,16 @@ fuzz)
 	;;
 trinity) exec tests/trinity.sh "${2:-60}" ;;
 *)
-	echo "usage: ./test.sh [unit | syscalls | images | features | kani | fuzz [seconds] | trinity [seconds]]" >&2
+	echo "usage: ./test.sh [lint | unit | syscalls | images | features | kani | fuzz [seconds] | trinity [seconds]]" >&2
 	exit 2
 	;;
 esac
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
-cargo fmt --all --check
-cargo clippy --release --all-targets -- -D warnings
-cargo clippy -p picobox-kernel -p picobox-syscall-programs --target x86_64-unknown-none -- -D warnings
+if on lint; then
+	cargo fmt --all --check
+	cargo clippy --release --all-targets -- -D warnings
+	cargo clippy -p picobox-kernel -p picobox-syscall-programs --target x86_64-unknown-none -- -D warnings
+fi
 if on unit; then
 	cargo test --release --lib --bins --test docs --test calls
 	cargo test --lib
