@@ -58,7 +58,8 @@ threads, and closes fds marked close-on-exec. An exited process stays a
 zombie for `wait4`; when pid 1 exits, the VM does, as a container does
 with its main process. `setsid` returns the pid (there is one session),
 and `getpgrp` and `getpgid` 1 (one process group).
-Signals go as far as a shell's `wait` needs: `rt_sigaction` records a
+Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
+go as far as programs have needed: `rt_sigaction` records a
 process's handlers (shared by its threads, copied by `fork`, reset by
 `exec` but for ignored ones), `rt_sigprocmask` each thread's mask, and a
 child's exit makes SIGCHLD pending on its parent if it has a handler. On
