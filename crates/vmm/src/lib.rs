@@ -16,7 +16,7 @@ use worldline_abi::{
     BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE,
     READ,
 };
-pub use worldline_abi::{BOOT_NET, BOOT_PROFILE, BOOT_STDIN};
+pub use worldline_abi::{BOOT_NET, BOOT_STDIN};
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]
@@ -131,7 +131,7 @@ impl<'a> Vm<'a> {
     /// with environment `env` in directory `cwd` (created if missing), on
     /// the file system `image` (worldline-image format), with `resolv_conf`
     /// as /etc/resolv.conf unless empty. `flags` are `BOOT_*`: whether the
-    /// program has stdin and the network, and profiling.
+    /// program has stdin and the network.
     pub fn new(
         image: &'a Mmap,
         cmd: &[&str],

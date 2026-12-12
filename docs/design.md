@@ -26,7 +26,7 @@ VM exit:
 | Register | Meaning |
 |---|---|
 | `CONSOLE` | output: the u64 written is how much of `IO_BUF` to print |
-| `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1` or `--profile`, so a program's output is its own, as under docker |
+| `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
 | `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
 | `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there |
 | `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why) |
@@ -334,11 +334,3 @@ the next one, the whole VM waits (a read of stdin is a call to the host),
 so nothing in the background runs between commands, and virtual time
 doesn't pass; a command a client gave up on (a harness's timeout) runs
 to its end, its output dropped.
-
-## Profiling (`prof.rs`)
-
-The kernel counts calls and cycles (the host's cycle counter, which the
-program can't read) for every syscall, page fault, and other trap. With
-`wl run --profile` (a boot block flag), it logs at exit how many cycles the
-run took, the kernel's share, and the most expensive entries. The counts
-never reach the program, so they don't affect determinism.

@@ -40,7 +40,6 @@ mod mm;
 mod net;
 mod poll;
 mod proc;
-mod prof;
 mod sys;
 mod time;
 
@@ -87,7 +86,6 @@ extern "C" fn kmain() -> ! {
     fd::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
     net::init(flags & worldline_abi::BOOT_NET != 0);
-    prof::init(flags & worldline_abi::BOOT_PROFILE != 0);
 
     // The boot strings: argc arguments, envc environment entries, the cwd,
     // and /etc/resolv.conf.
@@ -127,7 +125,6 @@ extern "C" fn kmain() -> ! {
 
 /// Called by the arch code for every syscall.
 fn syscall(frame: &mut TrapFrame) {
-    let start = arch::cycles();
     let (nr, a) = arch::translate(frame.syscall_nr() as u32, frame.args());
     let [a0, a1, a2, a3, a4, a5] = a;
     // A thread woken from a wait finishes the syscall it blocked in.
@@ -231,7 +228,6 @@ fn syscall(frame: &mut TrapFrame) {
             }),
         },
     };
-    prof::add(nr as usize, start);
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => {
@@ -247,7 +243,6 @@ pub const BLOCK: u32 = u32::MAX;
 
 /// exit(code): like Linux, only the low 8 bits of the code count.
 fn sys_exit(code: u64) -> ! {
-    prof::report();
     unsafe { EXIT.cast::<u64>().write_volatile(code & 0xff) };
     unreachable_vm_stopped()
 }

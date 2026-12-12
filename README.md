@@ -148,7 +148,6 @@ id=$(./wl.sh run -d python:3-slim sleep 2h)
 ./wl.sh exec -w /tmp $id cat f                                # hi
 ./wl.sh stop $id
 
-./wl.sh run --profile python:3-slim pip --version             # also log where the kernel's time went
 ./wl.sh pull busybox:musl                                     # refresh a tag; prints the digest
 ```
 

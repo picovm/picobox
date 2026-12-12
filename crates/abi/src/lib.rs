@@ -65,8 +65,6 @@ pub const KERNEL_ADDR: u64 = 0x10_0000;
 /// Below 2 MiB with the kernel, so that a run touches few of the host's
 /// 2 MiB pages, each of which the host zeroes on first touch.
 pub const BOOT: u64 = 0x18_0000;
-/// Boot flag: log where the kernel's time went, at exit.
-pub const BOOT_PROFILE: u32 = 1;
 /// Boot flag: fd 0 reads from READ; otherwise it is /dev/null.
 pub const BOOT_STDIN: u32 = 2;
 /// Boot flag: internet sockets go through NET; otherwise there are none.

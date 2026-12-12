@@ -268,12 +268,9 @@ extern "C" fn handle_exception(frame: &mut ExceptionFrame) {
     let cr2: u64;
     unsafe { asm!("mov {}, cr2", out(reg) cr2) };
     // Bit 1 of a page fault's error code: a write.
-    let start = super::cycles();
     if frame.vector == 14 && crate::mm::page_fault(cr2, frame.error & 2 != 0) {
-        crate::prof::add(crate::prof::PAGE_FAULT, start);
         return;
     }
-    crate::prof::add(crate::prof::TRAP, start);
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
     // time instead. glibc's ld.so uses rdtsc at startup.
     if frame.vector == 13 && frame.cs & 3 == 3 {

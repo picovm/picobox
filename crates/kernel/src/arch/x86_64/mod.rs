@@ -6,11 +6,6 @@ use core::arch::asm;
 
 pub const DIRECT_MAP: u64 = worldline_abi::DIRECT_MAP;
 
-/// The cycle counter, for profiling (user mode can't read it: CR4.TSD).
-pub fn cycles() -> u64 {
-    unsafe { core::arch::x86_64::_rdtsc() }
-}
-
 const KERNEL_CS: u64 = 0x10;
 const KERNEL_DS: u64 = 0x18;
 /// sysret loads cs = this + 16 (0x33) and ss = this + 8 (0x2b), with RPL 3.
