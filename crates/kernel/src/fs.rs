@@ -40,16 +40,8 @@ pub struct Inode {
     /// file) and its length; a symlink's target's length; a directory's
     /// children in the metadata (none for a new one), which stay as they are.
     pub dinode: Dinode,
-    /// A directory's one parent (exact); a file's, one directory that
-    /// names it, for printing its path. Held, so that a
-    /// directory freed when nothing holds it is never a parent gone. None
-    /// for the root, whose parent is itself, and for one never named.
-    parent: Option<InodeRef>,
-    /// The metadata's dentry it was first found by, 0 for none (0 is the
-    /// root's, which no directory holds). While that dentry is one of its
-    /// parent's names and not gone, it is the inode's name, so its path
-    /// (`path_of`) needs no walk of the parent's names.
-    dentry: u32,
+    /// Where its name is (`Place`).
+    place: Place,
     /// Whether its slot in `INODES` holds a count of it too, so that it
     /// lives on: an image inode once changed (`keep`), a directory's names
     /// or time too, until its last name goes.
@@ -503,7 +495,7 @@ pub fn init(meta: Meta<'static>, inodes: &'static mut [Slot]) {
     // The metadata's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = meta.inodes.len() as u64;
     *INODES.get() = inodes;
-    *ROOT.get() = Some(from_image(meta.dentries[0].ino, 0, None));
+    *ROOT.get() = Some(from_image(meta.dentries[0].ino, Place::Root));
 }
 
 /// Where a symlink points: an image symlink's target borrowed, not
@@ -517,7 +509,7 @@ pub fn link_target(inode: &InodeRef) -> Option<Cow<'static, [u8]>> {
 }
 
 /// An inode made of the metadata's dinode `ino`, found by `dentry`, in `INODES`.
-fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
+fn from_image(ino: u32, place: Place) -> InodeRef {
     let meta = *META.get();
     let dinode = meta.inodes[ino as usize];
     let kind = match perm(dinode.perm).mode & S_IFMT {
@@ -526,7 +518,7 @@ fn from_image(ino: u32, dentry: u32, parent: Option<InodeRef>) -> InodeRef {
         S_IFCHR => Kind::Dev,
         _ => Kind::File(Pages::Image),
     };
-    let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept: false, kind };
+    let n = Inode { ino: ino_of(ino), dinode, place, kept: false, kind };
     let inode = Rc::new(RefCell::new(n));
     INODES.get()[ino as usize] = core::ptr::NonNull::new(Rc::as_ptr(&inode).cast_mut());
     if is_dir(&inode) {
@@ -555,14 +547,14 @@ fn new_owned(perm: Perm, kind: Kind) -> InodeRef {
     let mtime = crate::time::realtime_ns();
     let dinode = Dinode { perm, nlink, mtime, size, ..Dinode::default() };
     let ino = *NEXT_INO.get();
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, place: Place::Unnamed, kept: false, kind }))
 }
 
 /// An object's inode for a walk (`Kind::Object`): its number and record
 /// its fstat's, so that its stat is.
 pub fn object_inode(ino: u64, dinode: Dinode, file: crate::file::FileRef) -> InodeRef {
     let kind = Kind::Object(file);
-    Rc::new(RefCell::new(Inode { ino, dinode, parent: None, dentry: 0, kept: false, kind }))
+    Rc::new(RefCell::new(Inode { ino, dinode, place: Place::Unnamed, kept: false, kind }))
 }
 
 /// A directory, of the tree or of /proc: its mode says (every directory
@@ -625,12 +617,27 @@ impl Inode {
     }
 }
 
+/// Where an inode's name is: the root's; or a directory's, its parent,
+/// and the metadata's dentry it was first found by, 0 for none (an upper
+/// name); or none (never named: an object's, /proc's, shared anonymous
+/// memory's). A directory's parent is exact; a file's is one directory
+/// that names it, for printing its path (a known difference from Linux). Held, so that a
+/// directory freed when nothing holds it is never a parent gone. While
+/// the dentry is one of the parent's names and not gone, it is the
+/// inode's name, so its path (`path_of`) needs no walk of the parent's
+/// names.
+enum Place {
+    Root,
+    Named { parent: InodeRef, dentry: u32 },
+    Unnamed,
+}
+
 /// Where a name is in a directory, or would go, as a lookup found it, so
 /// that naming or unnaming it there needs no search of the metadata again.
 /// The metadata never changes, so a place stays good while other names come
 /// and go.
 #[derive(Clone, Copy)]
-enum Place {
+enum Spot {
     /// Among the names the program added, or, in neither, to be.
     Added,
     /// The metadata's child `at`: this name's, there or removed.
@@ -646,7 +653,7 @@ enum Place {
 /// about 40 instructions (rm conda +1.3%). Not in a debug build, whose
 /// kernel has little room (inlined, it took 10 KB more of it).
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
+fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     let key = key(name);
     let mut n;
     let (dinode, d, hint) = match *dir {
@@ -655,7 +662,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
             let Inode { dinode, kind: Kind::Dir(d), .. } = &mut *n else { return None };
             let added = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named));
             if let Some(inode) = added {
-                return Some((Place::Added, Some(Found::Inode(inode.clone()))));
+                return Some((Spot::Added, Some(Found::Inode(inode.clone()))));
             }
             let Dir { hint, changes } = d;
             (&*dinode, changes.as_deref(), hint)
@@ -675,8 +682,8 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Place, Option<Found>)> {
         Some(_) => Ok(*hint as usize),
         None => meta.search(dinode, name),
     };
-    let Ok(at) = at else { return Some((Place::Added, None)) };
-    let place = Place::Image(at as u32);
+    let Ok(at) = at else { return Some((Spot::Added, None)) };
+    let place = Spot::Image(at as u32);
     if d.is_some_and(|c| c.is_gone(at)) {
         return Some((place, None));
     }
@@ -724,7 +731,7 @@ impl Found {
             Found::Inode(inode) => inode,
             Found::Image { dinode, dentry, .. } => match INODES.get()[dinode as usize] {
                 Some(p) => alive(p),
-                None => from_image(dinode, dentry, Some(parent())),
+                None => from_image(dinode, Place::Named { parent: parent(), dentry }),
             },
         }
     }
@@ -801,8 +808,8 @@ pub fn record(dinode: u32) -> &'static Dinode {
 /// Give `inode` the name `name` in `dir`, free at `place`: `dir` its
 /// parent now (a file's: the directory that last named it), its count of
 /// names one more for a directory's "..", its time now.
-fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
-    inode.borrow_mut().parent = Some(dir.clone());
+fn name_it(dir: &InodeRef, name: &[u8], place: Spot, inode: InodeRef) {
+    inode.borrow_mut().place = Place::Named { parent: dir.clone(), dentry: 0 };
     if is_dir(&inode) {
         dir.borrow_mut().dinode.nlink += 1;
     }
@@ -813,7 +820,7 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
     match place {
         // Its own image name (renamed away and back): there again, its
         // inode still in `INODES`, as an inode with no names left isn't linked.
-        Place::Image(at) if ino_of(META.get().children(dinode)[at as usize].ino) == ino => {
+        Spot::Image(at) if ino_of(META.get().children(dinode)[at as usize].ino) == ino => {
             d.set_gone(dinode, at as usize, false)
         }
         _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), inode)),
@@ -822,12 +829,12 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
 
 /// Take away `dir`'s name `name`, at `place`, which names a directory if
 /// `is_dir`: its time now.
-fn unname(dir: &InodeRef, name: &[u8], place: Place, is_dir: bool) {
+fn unname(dir: &InodeRef, name: &[u8], place: Spot, is_dir: bool) {
     touch(dir);
     let mut n = dir.borrow_mut();
     let (dinode, d) = n.dir().unwrap();
     match place {
-        Place::Image(at) => d.set_gone(dinode, at as usize, true),
+        Spot::Image(at) => d.set_gone(dinode, at as usize, true),
         _ => drop(d.changes.as_mut().unwrap().added.remove(&(key(name), name) as &dyn Named)),
     }
     drop(n);
@@ -838,11 +845,13 @@ fn unname(dir: &InodeRef, name: &[u8], place: Place, is_dir: bool) {
 
 /// Whether `inode` has a name in the tree: a parent, or it is the root.
 pub fn has_name(inode: &InodeRef) -> bool {
-    inode.borrow().parent.is_some() || Rc::ptr_eq(inode, &tree_root())
+    !matches!(inode.borrow().place, Place::Unnamed)
 }
 
+/// Its parent; the root's, or one never named, itself.
 pub fn parent(inode: &InodeRef) -> InodeRef {
-    inode.borrow().parent.clone().unwrap_or_else(|| inode.clone())
+    let Place::Named { parent, .. } = &inode.borrow().place else { return inode.clone() };
+    parent.clone()
 }
 
 /// Where a walk ended: what every call that takes a path asks, whether
@@ -856,7 +865,7 @@ pub struct Walk<'a> {
     /// Where the name is in `dir`, or would go; for one no call may
     /// change, the error: ".", "..", and "/" (EINVAL), a process's in
     /// /proc (EPERM, Linux's unlink there).
-    place: Result<Place>,
+    place: Result<Spot>,
     /// What it names, if anything.
     pub found: Option<Found>,
 }
@@ -1088,7 +1097,7 @@ pub fn create(w: &Walk, mode: u32, kind: Kind) -> Result<InodeRef> {
 /// The place of the walk's last name, if it names nothing, in a directory
 /// that has a name itself (ENOENT, as Linux's, in one removed: a name made
 /// there, holding it as its parent, would never be freed).
-fn free(w: &Walk) -> Result<Place> {
+fn free(w: &Walk) -> Result<Spot> {
     if w.found.is_some() {
         return Err(EEXIST);
     }
@@ -1213,7 +1222,8 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
     // be gone (removed, though open or still linked elsewhere).
     let (p, n) = (parent.borrow(), inode.borrow());
     let Kind::Dir(d) = &p.kind else { unreachable!() };
-    let (meta, at) = (META.get(), n.dentry.wrapping_sub(p.dinode.off) as usize);
+    let Place::Named { dentry, .. } = n.place else { unreachable!("named: it has a parent") };
+    let (meta, at) = (META.get(), dentry.wrapping_sub(p.dinode.off) as usize);
     let found = meta.children(&p.dinode).get(at).filter(|_| !d.is_gone(at));
     // Named here since, or that name gone: another name here for it.
     let walk = || p.names(None).unwrap().find(|&(_, ino, _)| ino == n.ino).map(|(name, ..)| name);

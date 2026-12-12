@@ -166,8 +166,10 @@ and in a debug build an inode freed unkept that differs from the image's
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). An inode holds its parent (`Inode::parent`, strong),
-so a directory freed is never a parent gone. A lookup tries the added names, then
+(rm conda about +4%). An inode holds where its name is (`fs::Place`: the
+root's; a name's, its parent, strong, and the dentry it was found by;
+or none, an object's, /proc's, shared anonymous memory's, which nothing
+can link or name), so a directory freed is never a parent gone. A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::HINTS`, its dinode and the position; with no
@@ -574,16 +576,16 @@ Three kinds of state, by where they live:
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
-held, and may exist as a cache (one of the last 16 directories made). Its parent field is exact for a directory (its one parent: `..`,
+held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, and `from_image`),
+into (`fs::name_it`, which gives every name, its dentry then 0, and `from_image`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
 path is printed (`fs::path_of`) parent by parent, each inode's name in
 its parent being the metadata's dentry it was first found by
-(`Inode::dentry`, set once, as the inode is made) while that dentry is
+(the place's `dentry`, set as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed, or an image directory made as another's ancestor, which has no
