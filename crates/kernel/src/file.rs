@@ -62,7 +62,7 @@ impl OpenFile {
                 fs::read(&self.node, off, out)
             }
             Kind::Dev(dev) => dev.read(out),
-            Kind::Pipe(stream) => stream.recv(out, nonblock, false)?.0,
+            Kind::Pipe(stream) => stream.recv(out, nonblock, false, false)?.0,
             Kind::Socket(socket) => socket::recv(socket, out, nonblock, false)?.len as usize,
             Kind::EventFd(eventfd) => eventfd.read(out, nonblock)?,
             Kind::Epoll(_) => return Err(EINVAL),

@@ -67,13 +67,17 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..got.max(0) as usize])
     );
 
-    // On a socket bound to a path and connected, as on a socketpair.
+    // On a socket bound to a path and connected, as on a socketpair; with
+    // SO_PASSCRED set before connecting, its reads come with credentials.
     let socket = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0, 0, 0) as u64;
     let mut addr = [0u8; 16]; // sockaddr_un: the family, then the path
     addr[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
     addr[2..12].copy_from_slice(b"data/sock\0");
     let (server, client) = (socket(), socket());
     let at = addr.as_ptr() as u64;
+    let one = 1u32;
+    let (level, name) = (SOL_SOCKET as u64, SO_PASSCRED as u64);
+    syscall6(__NR_setsockopt, client, level, name, &raw const one as u64, 4, 0);
     syscall6(__NR_bind, server, at, 16, 0, 0, 0);
     syscall6(__NR_listen, server, 1, 0, 0, 0, 0);
     syscall6(__NR_connect, client, at, 16, 0, 0, 0);
@@ -84,11 +88,15 @@ fn main() -> u64 {
     recv(conn, &mut buf, &mut control, 0);
     let got = guest::read(control[2] & 0xffff_ffff, &mut buf);
     println!("connected: it reads {:?}", core::str::from_utf8(&buf[..got.max(0) as usize]));
+    send(conn, b"w", &[]);
+    let (n, len, _) = recv(client, &mut buf, &mut control, 0);
+    let cred = control[1] >> 32 == SCM_CREDENTIALS as u64;
+    println!(
+        "SO_PASSCRED before connect: {n} byte, {len} bytes of control, SCM_CREDENTIALS {cred}"
+    );
     guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock".as_ptr() as u64, 0);
 
     // With SO_PASSCRED, the sender's credentials: its pid, uid, and gid.
-    let one = 1u32;
-    let (level, name) = (SOL_SOCKET as u64, SO_PASSCRED as u64);
     syscall6(__NR_setsockopt, b, level, name, &raw const one as u64, 4, 0);
     send(a, b"y", &[]);
     let (n, len, _) = recv(b, &mut buf, &mut control, 0);

@@ -110,8 +110,7 @@ but `CLONE_CLEAR_SIGHAND` (`CLONE_INTO_CGROUP`), and a struct of any
 size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
-(`EINVAL`); `SO_PASSCRED` before
-connecting (no effect); a socket of a family, type, or
+(`EINVAL`); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 `EINVAL`, for ZeroMQ: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only

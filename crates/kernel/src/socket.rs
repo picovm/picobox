@@ -282,23 +282,15 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 }
 
 /// Options are kept, for getsockopt to read back, and change nothing (the
-/// host socket keeps its defaults) but SO_PASSCRED on a connected Unix
-/// socket: its reads then come with the sender's credentials (Chrome sets
-/// it on a socketpair, and finds a zygote child's pid so).
+/// host socket keeps its defaults) but SO_PASSCRED on a Unix socket: its
+/// reads then come with the sender's credentials (`recv`; Chrome sets it on
+/// a socketpair, and finds a zygote child's pid so).
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
     if len >= 4 {
         let key = (level as u32, name as u32);
-        let value = mm::read_struct::<u32>(val)?;
-        if key == (SOL_SOCKET, SO_PASSCRED) {
-            if let State::Connected { stream: Stream { rx: Some(rx), .. }, .. } = &s.state {
-                rx.borrow_mut().passcred = value != 0;
-            } else {
-                crate::missing!("SO_PASSCRED before connecting (no effect)");
-            }
-        }
-        s.options.insert(key, value);
+        s.options.insert(key, mm::read_struct::<u32>(val)?);
     }
     Ok(0)
 }
@@ -355,11 +347,13 @@ pub fn send_to(
 /// (MSG_PEEK) leaves the bytes for the next: wget reads a response's head
 /// so, and Chromium and chromedriver peek over loopback.
 pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
-    match &mut socket.borrow_mut().state {
+    let s = &mut *socket.borrow_mut();
+    let passcred = s.options.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&on| on != 0);
+    match &mut s.state {
         State::Connected { stream, peer } => {
             // An unnamed sender's address is empty, as Linux gives it.
             let from = if *peer == UNNAMED_UNIX { Vec::new() } else { peer.clone() };
-            let (n, passed) = stream.recv(out, nonblock, peek)?;
+            let (n, passed) = stream.recv(out, nonblock, peek, passcred)?;
             Ok(Received { len: n as u64, from, passed })
         }
         State::Host(host) => host.recv(out, nonblock, peek),

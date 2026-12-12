@@ -111,9 +111,9 @@ Options are accepted, changing nothing, but kept: `getsockopt`
 reads one back as set (gRPC checks `TCP_NODELAY` so), `SO_TYPE` as the
 type, `SO_ERROR` how a non-blocking connect went, and 0 for anything
 else;
-`SO_PASSCRED` on a connected Unix socket also gives its reads the
-sender's credentials (set before connecting, it does nothing, logged as
-missing).
+`SO_PASSCRED` on a Unix socket also gives its reads the sender's
+credentials, set before connecting or after (a receive reads it from the
+socket's options).
 A connect to `AF_UNSPEC` dissolves the association (getaddrinfo reuses
 its socket so); a connected stream socket is `EISCONN`.
 

@@ -36,8 +36,6 @@ pub struct Pipe {
     messages: Option<VecDeque<Message>>,
     /// SOCK_SEQPACKET's: a read takes one message, dropping what doesn't fit.
     packets: bool,
-    /// SO_PASSCRED, set on the reading end: reads come with credentials.
-    pub passcred: bool,
 }
 
 /// What a Unix socket's write sent besides its bytes: the files it passed
@@ -50,7 +48,8 @@ struct Message {
 }
 
 /// What a receive gives besides the bytes: the files passed with them, and
-/// the sender's credentials if the reader asked for them (SO_PASSCRED).
+/// the sender's credentials if the reader asked for them (`passcred`:
+/// its socket's SO_PASSCRED).
 #[derive(Default)]
 pub struct Passed {
     pub files: Vec<FileRef>,
@@ -151,12 +150,19 @@ impl Stream {
     /// Read into `out`, with what was passed with the bytes (a plain read
     /// drops the files, as Linux closes them): a message's files come with
     /// its first byte. A read goes up to a message with files and through
-    /// it, and stops before another sender's if credentials are asked for,
+    /// it, and stops before another sender's if `passcred` asks for
+    /// credentials,
     /// as Linux's; a seqpacket read takes one message. A `peek` (MSG_PEEK)
     /// copies what the read would take and leaves it there, passing
     /// nothing. With nothing there yet but more to come, it waits, or fails
     /// if `nonblock`.
-    pub fn recv(&self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<(usize, Passed)> {
+    pub fn recv(
+        &self,
+        out: &mut [u8],
+        nonblock: bool,
+        peek: bool,
+        passcred: bool,
+    ) -> Result<(usize, Passed)> {
         let Some(rx) = &self.rx else { return Ok((0, Default::default())) };
         let mut pipe = rx.borrow_mut();
         if pipe.buf.is_empty() {
@@ -166,13 +172,13 @@ impl Stream {
             sched::waits_on(key(rx));
             return Err(would_block(nonblock));
         }
-        let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
+        let Pipe { buf, messages, packets, .. } = &mut *pipe;
         let end = match messages {
             Some(messages) => {
                 let cred = messages.front().unwrap().cred;
                 let mut end = 0;
                 for (i, m) in messages.iter().enumerate() {
-                    if i > 0 && (*packets || *passcred && !same_sender(&m.cred, &cred)) {
+                    if i > 0 && (*packets || passcred && !same_sender(&m.cred, &cred)) {
                         break;
                     }
                     end += m.len;
