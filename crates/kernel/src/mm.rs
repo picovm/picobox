@@ -60,13 +60,8 @@ fn space() -> &'static mut Space {
 
 impl Space {
     fn new() -> Space {
-        let stack = Vma {
-            start: STACK_TOP - STACK_SIZE,
-            end: STACK_TOP,
-            prot: RW,
-            file: None,
-            shared: false,
-        };
+        let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
+        let stack = Vma { start, end, prot: RW, file: None, shared: false };
         Space {
             pml4: arch::new_page_table(),
             exe: Vec::new(),

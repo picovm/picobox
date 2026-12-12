@@ -16,6 +16,7 @@ use core::panic::PanicInfo;
 use core::slice;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
@@ -233,6 +234,11 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_kill => proc::kill(a0, a1),
             __NR_getpgrp => proc::getpgid(0),
             __NR_getpgid => proc::getpgid(a0),
+            // Asking to be traced succeeds, there being no tracer (an
+            // anti-debugging check: Terminal-Bench's vulnerable-secret);
+            // tracing another isn't there.
+            __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
+            __NR_ptrace => Err(EPERM),
             // One session is kept (see setsid): its group stands in.
             __NR_getsid => proc::getpgid(a0),
             // Every process has nice 0, which getpriority gives as 20 - nice,

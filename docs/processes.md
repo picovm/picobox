@@ -80,7 +80,8 @@ its own group), which `kill` sends to (0: the caller's; -1: every
 process but the caller and pid 1; -g: group g); `getsid` gives the
 group. Every process has nice 0 (`getpriority` 20), and `setpriority`
 changes nothing: sudo's PAM session (`pam_limits`) fails without the
-three.
+three. `ptrace(PTRACE_TRACEME)` succeeds, there being no tracer (an
+anti-debugging check asks so); tracing another process is `EPERM`.
 
 Signals (`proc/signal.rs`, a part of `proc.rs` that sees its threads)
 go as far as programs have needed. `rt_sigaction` records a process's

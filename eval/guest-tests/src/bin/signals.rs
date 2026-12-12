@@ -423,6 +423,16 @@ fn main() -> u64 {
         mine != pid,
         -none == ESRCH as i64
     );
+    // An anti-debugging check (Terminal-Bench's vulnerable-secret) asks to
+    // be traced, which succeeds with no tracer. In a child, which exits at
+    // once: natively, its parent (this) traces it then.
+    let pid = syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        const PTRACE_TRACEME: u64 = 0; // <linux/ptrace.h>
+        let traced = syscall6(__NR_ptrace, PTRACE_TRACEME, 0, 0, 0, 0, 0);
+        guest::exit(traced as u64);
+    }
+    println!("PTRACE_TRACEME: status {:#x}", status(pid as u64));
     // sudo's PAM session (pam_limits) asks the session and priority, and
     // sets the priority, and fails if it can't.
     let sid = syscall6(__NR_getsid, 0, 0, 0, 0, 0, 0);
