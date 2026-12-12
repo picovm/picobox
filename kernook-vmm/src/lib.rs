@@ -327,7 +327,7 @@ impl Vm {
     /// process, whose guest memory is the host's copy-on-write copy of
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
-    /// CLI's copy lets go of its own (`kernook/src/env.rs`'s `disown`).
+    /// CLI's copy lets go of its own (`kernook/src/env/server.rs`'s `disown`).
     pub fn freeze(self, cpu: Cpu) -> Frozen {
         Frozen { memory: self.memory, ram: self.ram, cpu }
     }

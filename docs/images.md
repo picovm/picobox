@@ -43,9 +43,10 @@ their directories. The layout is in
 `store.rs`'s module comment; live environments' sockets, records, and
 logs go in `run/` beside it (`running.md`).
 
-`store.rs` pulls and resolves references with its own client (HTTPS
-with `ureq`, sha256 with `ring`), for Docker Hub, where most images the
-benchmarks use are, GitHub's (`ghcr.io`, which has AppWorld's), and
+`store.rs` pulls and resolves references with its own client
+(`registry.rs`: HTTPS with `ureq`, sha256 with `ring`), for Docker Hub,
+where most images the benchmarks use are, GitHub's (`ghcr.io`, which
+has AppWorld's), and
 registries that let anyone pull without a token (Microsoft's,
 `mcr.microsoft.com`, which has Playwright's). It
 reads a reference as docker does (`busybox` is
@@ -80,7 +81,7 @@ them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
 lifts that. The token is asked for with the login `docker login` saves
-in `~/.docker/config.json` (`store::docker_hub_login`), if it is there:
+in `~/.docker/config.json` (`registry::docker_hub_login`), if it is there:
 its `auths` entry for `https://index.docker.io/v1/`, whose `auth` is
 base64 `user:token` (with a Docker Hub access token), sent as is as basic
 auth. Without docker, write that file by hand:

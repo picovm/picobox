@@ -33,7 +33,13 @@ gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them (`nook gc --dry-run` to list them
 first; `images.md`).
 
-## Live environments (`kernook/src/env.rs`)
+## Live environments (`kernook/src/env/`)
+
+In six files: `env/mod.rs` (the module comment, and what the others
+export), `protocol.rs` (the control socket's bytes, below), `server.rs`
+(the server and its forked copies, snapshots, and checkpoints),
+`start.rs` (starting one: booted, replayed, or restored), `client.rs`
+(`Env` and `Snapshot`), and `list.rs` (the records, and `nook ps`).
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `nook` takes the same arguments
@@ -196,7 +202,7 @@ branch`, and the others; the benchmarks'; the Python binding's, below, Harbor's
 writes it and shuts its write half (the server reads to the end), then
 reads the reply until the server closes. A request's first byte is its
 `Ask`, a command's reply tags are `ExecReply`'s, and a stop's answers
-are `StopReply`'s (all in `env.rs`, each with its byte), and the
+are `StopReply`'s (all in `env/protocol.rs`, each with its byte), and the
 numbers are little-endian:
 
 | Request | Bytes | Reply |
@@ -528,7 +534,7 @@ show it. Without `--addr` an environment's servers are its own: no
 host listeners, so benchmark runs stay apart. The address is in 127/8
 but not 127.0.0.0/24 (127.0.0.1 is where the host's services are, out
 of a guest's reach),
-and no other live environment's (`env::hold_address` holds it, by a UDP
+and no other live environment's (`env/start.rs`'s `hold_address` holds it, by a UDP
 socket bound at its port 65535); a branch doesn't keep it.
 the Wine image is such an image, Notepad++ under Wine (the README's
 commands build, load, and run it with `nook run -d --addr`). Its command starts Xvfb, waits until it takes

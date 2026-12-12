@@ -176,7 +176,7 @@ pub struct Net {
     channels: BTreeMap<u32, Dialed>,
     /// Where the guest's listeners are on the host, if anywhere: the
     /// address `nook run -d --addr` gave, in 127/8, and what holds it for
-    /// this VM alone (`env::hold_address`; a copy's Net has none). None:
+    /// this VM alone (`env/start.rs`'s `hold_address`; a copy's Net has none). None:
     /// its servers are its own, a LISTEN's EACCES.
     pub listen_at: Option<(Ipv4Addr, UdpSocket)>,
 }
@@ -420,7 +420,7 @@ impl Net {
 }
 
 /// A new epoll of `fds`, each awaited for `events`: a dialed socket's
-/// edges (`Net::watch`), or a live environment's idle wait (`env.rs`'s
+/// edges (`Net::watch`), or a live environment's idle wait (`env/server.rs`'s
 /// `waits`).
 pub(crate) fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.

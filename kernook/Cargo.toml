@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 # The host's side but for the VMM: images (pulling them and converting their layers,
-# src/store.rs and src/import.rs), journals, live environments, and the
+# src/store.rs, src/registry.rs and src/import.rs), journals, live environments, and the
 # kernel a VM boots; the `nook` command (kernook-cli) and the Python
 # binding (kernook-py) over them. Unit tests sit with the code; tests/ has
 # calls.rs, its calls answered by a live host, and the fuzz cases it replays.

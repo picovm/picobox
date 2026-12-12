@@ -1,0 +1,414 @@
+//! The server of a live environment's control socket, and its forked
+//! children's: a copy's, a snapshot's, and a checkpoint's.
+
+use super::client::id;
+use super::list::{published, unpublish};
+use super::protocol::{Ask, ExecReply, StopReply};
+use super::start::{private_file, random_hex};
+use crate::checkpoint;
+use crate::journal::Record;
+use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
+use kernook_abi::Stream;
+use kernook_vmm::{Ran, Vm};
+use std::error::Error;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process;
+
+/// What paused the VM (`Server::paused_by`): the asks a forked child
+/// answers (`respond`).
+#[derive(Clone, Copy, PartialEq)]
+enum Pause {
+    Branch,
+    Snapshot,
+    Checkpoint,
+}
+
+/// The host side of a live environment: commands from clients become the
+/// VM's stdin, and its output goes back to the client that asked.
+pub struct Server {
+    listener: UnixListener,
+    /// The control socket's path, removed when the environment is gone;
+    /// none in a forked child until it owns one (`disown`, `own`).
+    path: Option<PathBuf>,
+    /// What the guest hasn't read yet of the current command.
+    request: Vec<u8>,
+    /// The client of the command running, if it is still there.
+    client: Option<UnixStream>,
+    /// The client that asked to stop, told `Stopped` once the journal is
+    /// whole.
+    stopper: Option<UnixStream>,
+    /// What paused the VM, a branch, snapshot, or checkpoint, and the
+    /// client that asked, answered by the copy.
+    paused_by: Option<(Pause, UnixStream)>,
+    /// The kernel's log, with `--log`: `<id>.log` beside the control socket.
+    pub(super) log: Option<File>,
+    /// The responses the VM has been given, its journal's (`--at`'s)
+    /// position: a copy's goes on from its original's, as its journal does.
+    pub at: u64,
+    /// With `--end-with`, a pidfd of its owner, the process that started
+    /// it (a copy's: its original's, inherited): readable once the owner
+    /// has ended, and then the server ends too (`stdin`, `keep`).
+    owner: Option<OwnedFd>,
+    /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
+    /// the owner's pidfd (`waits`).
+    wait: OwnedFd,
+    /// Its image, as its record names it (`publish`), which its copies'
+    /// name too.
+    image: String,
+}
+
+impl Server {
+    pub fn new(
+        listener: UnixListener,
+        path: PathBuf,
+        log: Option<File>,
+        owner: Option<OwnedFd>,
+        image: String,
+    ) -> io::Result<Self> {
+        Ok(Server {
+            image,
+            wait: waits(&listener, owner.as_ref())?,
+            owner,
+            listener,
+            path: Some(path),
+            request: Vec::new(),
+            client: None,
+            stopper: None,
+            paused_by: None,
+            log,
+            at: 0,
+        })
+    }
+
+    /// Whether the owner (`--end-with`'s) has ended.
+    fn orphaned(&self) -> bool {
+        self.owner.as_ref().is_some_and(|owner| readable(owner.as_raw_fd(), 0))
+    }
+
+    /// Nothing yet, and the VM stops for `pause`, which `client` asked
+    /// for: it goes on waiting after.
+    fn pause(&mut self, pause: Pause, client: UnixStream) -> Input {
+        self.paused_by = Some((pause, client));
+        Input::Pause
+    }
+
+    fn send(&mut self, tag: ExecReply, bytes: &[u8]) {
+        let ok = self.client.as_mut().is_some_and(|c| {
+            let len = (bytes.len() as u32).to_le_bytes();
+            c.write_all(&[tag as u8])
+                .and_then(|_| c.write_all(&len))
+                .and_then(|_| c.write_all(bytes))
+                .is_ok()
+        });
+        if !ok {
+            self.client = None; // gone (timed out): the command runs on
+        }
+    }
+
+    /// The command's exit code (`Stream::Status`'s i32), after its output:
+    /// its client's answer ends, and the stdin it didn't read is dropped,
+    /// as the kernel drops what it read ahead.
+    fn exited(&mut self, code: &[u8]) {
+        self.request.clear();
+        if let Some(mut c) = self.client.take() {
+            let _ = c.write_all(&[ExecReply::Exited as u8]);
+            let _ = c.write_all(code);
+            let _ = c.write_all(&self.at.to_le_bytes());
+        }
+    }
+}
+
+impl Source for Server {
+    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        match (stream, &mut self.log) {
+            (Stream::Stdout, _) => self.send(ExecReply::Stdout, bytes),
+            (Stream::Stderr, _) => self.send(ExecReply::Stderr, bytes),
+            (Stream::Status, _) => self.exited(bytes),
+            (_, Some(log)) => log.write_all(bytes)?,
+            (_, None) => {}
+        }
+        Ok(())
+    }
+
+    /// The server asks for its next command: a client's, if one is
+    /// there; if not, the guest runs on and waits for one (`stdin_fd`).
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
+        while self.request.is_empty() {
+            if !readable(self.wait.as_raw_fd(), 0) {
+                return Ok(Input::NoneYet);
+            }
+            if self.orphaned() {
+                return Ok(Input::Read(0)); // end of input, as a stop's
+            }
+            let Ok((mut client, _)) = self.listener.accept() else {
+                // Out of fds (EMFILE, the guest's sockets at the hard
+                // limit): the client waits, and the guest runs on.
+                return Ok(Input::NoneYet);
+            };
+            let mut ask = Vec::new();
+            if client.read_to_end(&mut ask).is_err() {
+                continue; // a client gone: the next one's
+            }
+            let Some((&first, request)) = ask.split_first() else { continue };
+            match Ask::from(first) {
+                Some(Ask::Exec) => {
+                    let Some((len, request)) = request.split_first_chunk() else { continue };
+                    if u64::from_le_bytes(*len) != request.len() as u64 {
+                        continue; // cut short
+                    }
+                    self.request = request.to_vec();
+                    self.client = Some(client);
+                }
+                Some(Ask::Stop) => {
+                    let _ = client.write_all(&[StopReply::Taken as u8]);
+                    self.stopper = Some(client);
+                    return Ok(Input::Read(0)); // end of input: the server exits, and the VM
+                }
+                Some(Ask::Branch) => return Ok(self.pause(Pause::Branch, client)),
+                Some(Ask::Snapshot) => return Ok(self.pause(Pause::Snapshot, client)),
+                Some(Ask::Checkpoint) => return Ok(self.pause(Pause::Checkpoint, client)),
+                None => {}
+            }
+        }
+        let n = buf.len().min(self.request.len());
+        buf[..n].copy_from_slice(&self.request[..n]);
+        self.request.drain(..n);
+        Ok(Input::Read(n))
+    }
+
+    fn stdin_fd(&self) -> Option<RawFd> {
+        Some(self.wait.as_raw_fd())
+    }
+
+    fn responded(&mut self) {
+        self.at += 1;
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = unpublish(path);
+        }
+    }
+}
+
+pub(super) type Served = Record<Live<Server>, Box<dyn Write>>;
+
+/// Serve an environment: run its VM until a client stops it, branching it
+/// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
+/// or the snapshot (`keep`), in a new process, gets a new id and socket
+/// beside ours. A copy journals to a file of its own, a branch of
+/// `record` (if any, a full path) as far as it is; a snapshot keeps that point for its
+/// copies, its process the VM's state then. Returns once the VM is gone,
+/// after answering the stop.
+pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
+    // Copies and snapshots, our children, end with no one to wait for them.
+    // SAFETY: SIG_IGN, no handler to run.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    loop {
+        if let Ran::Exited(_) = crate::run(&mut vm, &mut host)? {
+            break;
+        }
+        let (pause, client) = host.host().source.paused_by.take().expect("paused by a client");
+        // A request that fails fails alone: its client, dropped
+        // unanswered, hears so, and the environment goes on.
+        let Ok(state) = vm.save() else { continue };
+        // Both copies give back their free memory at once, dropping it
+        // (`AfterBranch`); a checkpoint's child writes it out and exits.
+        if pause != Pause::Checkpoint {
+            host.host().after_branch = AfterBranch::Cut;
+        }
+        // SAFETY: the server is one thread, so the child has every lock and
+        // allocator state as it was.
+        if unsafe { libc::fork() } == 0 {
+            respond(pause, vm.freeze(state), host, record.clone(), client)
+        } // the parent's client dropped: the child's responds, or none did
+    }
+    let mut env = host.finish()?;
+    let stopper = env.source.stopper.take();
+    drop(env); // its socket removed: the name is free once the stop returns
+    if let Some(mut stopper) = stopper {
+        let _ = stopper.write_all(&[StopReply::Stopped as u8]);
+    } // the stop's connection ended: it returns
+    // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
+    // the answer, as `nook run` exits before it.
+    drop(vm);
+    Ok(())
+}
+
+/// A paused VM's forked child: answers `pause` (a copy, a snapshot, or
+/// a checkpoint, which only a recorded environment has: unanswered, the
+/// client fails) and exits, never returning into the parent's code
+/// with its socket to remove. `from`: the journal (if any), which `host`
+/// has recorded up to the pause.
+fn respond(
+    pause: Pause,
+    snapshot: kernook_vmm::Frozen,
+    host: Served,
+    from: Option<String>,
+    mut client: UnixStream,
+) -> ! {
+    let done = match (pause, from) {
+        (Pause::Branch, from) => copy(snapshot, host, from, client),
+        (Pause::Snapshot, from) => keep(snapshot, host, from, client),
+        (Pause::Checkpoint, Some(name)) => {
+            let journal = host.so_far(&name);
+            let written = checkpoint::write(&mut client, host.header(), &journal, &snapshot);
+            written.map_err(Into::into)
+        }
+        (Pause::Checkpoint, None) => Err("not recorded".into()),
+    };
+    process::exit(if done.is_ok() { 0 } else { 1 })
+}
+
+/// In a forked child, first: the parent's socket is not ours to remove
+/// when we end (until `own` gives us one of our own), nor its VM's
+/// sockets ours to use (our copies of them closed: in the copy, a call on
+/// a channel dialed before is ECONNRESET). Returns a new control socket's
+/// path beside the parent's, `<id>.<kind>` for a new id, and what the
+/// copy's record names as its source (`publish`): the parent's id and
+/// position.
+fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
+    let live = host.host();
+    let theirs = live.source.path.take().expect("the parent's socket");
+    let parent = (id(&theirs).to_owned(), live.source.at);
+    live.net = Net::default(); // a copy's servers are its own (no address)
+    Ok((theirs.with_file_name(format!("{}.{kind}", random_hex(6)?)), parent))
+}
+
+/// A forked child's copy: `snapshot` a VM again, serving a new socket,
+/// `<id>.sock`, until it is stopped.
+fn copy(
+    snapshot: kernook_vmm::Frozen,
+    mut host: Served,
+    from: Option<String>,
+    client: UnixStream,
+) -> Result<(), Box<dyn Error>> {
+    let (path, parent) = disown(&mut host, "sock")?;
+    let vm = snapshot.resume()?;
+    // Its own, not interleaved with the original's.
+    let log = path.with_extension("log");
+    let journal = own(&mut host, from, path, client, parent)?;
+    let server = &mut host.host().source;
+    if server.log.is_some() {
+        server.log = Some(File::create(log)?);
+    }
+    serve(vm, host, journal)
+}
+
+/// In a new copy or snapshot (after `disown`): serve at `path`, a new
+/// socket, from now on, journaling (a copy, with `from`) to
+/// `<journal>.<id>` (returned), a branch of `from`'s journal as far as
+/// `host` had recorded it, nothing of it copied; then answer `client`
+/// with the id, `path`'s stem. Its record (`publish`) names `parent`,
+/// the source and its position.
+/// The journal is written once the socket is ours, so a copy that fails
+/// before it serves leaves none.
+fn own(
+    host: &mut Served,
+    from: Option<String>,
+    path: PathBuf,
+    mut client: UnixStream,
+    parent: (String, u64),
+) -> io::Result<Option<String>> {
+    let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let server = &mut host.host().source;
+    server.listener = published(&path, &server.image, Some(parent))?;
+    server.path = Some(path); // its socket's, which it removes from here on
+    server.wait = waits(&server.listener, server.owner.as_ref())?;
+    let journal = match from {
+        Some(from) => {
+            let journal = format!("{from}.{id}");
+            host.branch(Box::new(private_file(&journal)?), &from)?;
+            Some(journal)
+        }
+        None => None,
+    };
+    let _ = client.write_all(id.as_bytes());
+    Ok(journal)
+}
+
+/// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
+/// shared copy-on-write with the environment, and no KVM VM) and serves
+/// `<id>.snap` beside the environment's control socket: `b` makes a new
+/// environment from it, and `s` ends it. Each copy resumes in a child, so
+/// the snapshot stays for the next. It has no journal: `from`
+/// is the environment's, `host` its recording as far as the snapshot,
+/// and each copy's is a branch of it there (`own`), so a snapshot costs
+/// the same whatever the journal's size.
+fn keep(
+    snapshot: kernook_vmm::Frozen,
+    mut host: Served,
+    from: Option<String>,
+    client: UnixStream,
+) -> Result<(), Box<dyn Error>> {
+    let (path, parent) = disown(&mut host, "snap")?;
+    own(&mut host, None, path, client, parent)?;
+    loop {
+        let server = &host.host().source;
+        if !readable(server.wait.as_raw_fd(), -1) {
+            continue; // a signal cut the wait short
+        }
+        if server.orphaned() {
+            return Ok(()); // its socket removed with `host`, as a stop's
+        }
+        let Ok((mut client, _)) = server.listener.accept() else {
+            // Out of fds (EMFILE): the client waits, and the listener is
+            // still readable, so a pause before the next try, not a spin.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        };
+        let mut ask = Vec::new();
+        if client.read_to_end(&mut ask).is_err() {
+            continue; // a client gone: the snapshot stays for the next
+        }
+        let one = match ask[..] {
+            [byte] => Ask::from(byte),
+            _ => None,
+        };
+        match one {
+            Some(Ask::Branch) => {
+                // The child answers (or fails to fork: nothing).
+                // SAFETY: as `serve`'s fork.
+                if unsafe { libc::fork() } == 0 {
+                    respond(Pause::Branch, snapshot, host, from, client)
+                }
+            }
+            Some(Ask::Stop) => {
+                let _ = client.write_all(&[StopReply::Taken as u8]);
+                // Our memory freed and socket removed before `client` is
+                // told.
+                drop(snapshot);
+                drop(host);
+                let _ = client.write_all(&[StopReply::Stopped as u8]);
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An epoll of `listener` and, if any, the owner's pidfd: what a server's
+/// idle wait polls, readable once a client or the owner's end is there.
+/// One pollable fd for the two, so the VMM's wait, which polls a single
+/// `stdin_fd`, takes it as it is (respond.rs unchanged). Each copy makes
+/// its own (a fork shares the epoll with its original).
+fn waits(listener: &UnixListener, owner: Option<&OwnedFd>) -> io::Result<OwnedFd> {
+    let owner = owner.map(|owner| owner.as_raw_fd());
+    let fds: Vec<i32> = [Some(listener.as_raw_fd()), owner].into_iter().flatten().collect();
+    let errno = |e: i64| io::Error::from_raw_os_error(-e as i32);
+    epoll_of(&fds, libc::EPOLLIN as u32).map_err(errno)
+}
+
+/// Whether `fd` is readable within `ms` milliseconds (-1: waiting as long
+/// as it takes; false if a signal cut the wait short).
+pub(super) fn readable(fd: i32, ms: i32) -> bool {
+    let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, `ready`.
+    unsafe { libc::poll(&mut ready, 1, ms) > 0 }
+}

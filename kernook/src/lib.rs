@@ -13,6 +13,7 @@ pub mod env;
 mod import;
 pub mod journal;
 pub mod profile;
+mod registry;
 pub mod respond;
 pub mod store;
 mod symbols;
@@ -65,7 +66,7 @@ pub struct Run {
     /// RAM, in bytes, a whole number of pages: 64 MiB at least.
     pub ram: u64,
     /// A live environment's (`nook run -d`): the kernel runs `cmd` in the
-    /// background and serves commands on stdin (`env.rs`).
+    /// background and serves commands on stdin (`env/`).
     pub serve: bool,
 }
 

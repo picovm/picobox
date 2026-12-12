@@ -90,9 +90,9 @@ KVM_SET_SIGNAL_MASK; the boot block's head), `kernook-abi` 4, all in boot.rs (`r
 and `write_head`, and the boot block's read and write), `kernook-image` 4 (the metadata read in place,
 `Tree::at` and `table`, and written out, `as_bytes`), `kernook` 50 and `kernook-cli` 8: libc calls with no std
 wrapper (sockets and epoll in respond.rs, fork and stdio in main.rs and
-env.rs, perf and signals in profile.rs), a new fd taken as owned, the
+env/, perf and signals in profile.rs), a new fd taken as owned, the
 checkpoint's `Cpu` as bytes, the metadata's `Tree::at`, build.rs's ELF
-headers. env.rs's 18: three forks
+headers. env/'s 15 (start.rs 8, server.rs 4, client.rs 3): three forks
 (relying on the server being one thread, so the child has every lock as
 it was), the child's `setsid` and `dup2` onto stdio (std's handles go on
 using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'
@@ -100,11 +100,10 @@ using fds 0-2, now /dev/null), SIGCHLD ignored, the inherited fds'
 PR_SET_PDEATHSIG, `stop`'s SO_PEERPIDFD `getsockopt` (the kernel writes
 at most the `i32` it is given), its pidfd taken as owned, and
 `pidfd_send_signal` (no siginfo); and the owner's watch:
-`pidfd_open` and its fd taken as owned, `epoll_create1` and its fd taken
-as owned (each a new fd, closed once, by its `OwnedFd`), `epoll_ctl`
-(the kernel reads the one `epoll_event` the call is given, and both fds
-it adds, the listener and the pidfd, live as long as the epoll: the
-`Server` holds all three, and a copy rebuilds its epoll in `own`), and
+`pidfd_open` and its fd taken as owned (a new fd, closed once, by its
+`OwnedFd`), its epoll made by respond.rs's `epoll_of`, counted there (both
+fds it adds, the listener and the pidfd, live as long as the epoll: the `Server` holds
+all three, and a copy rebuilds its epoll in `own`), and
 `readable`'s `poll` (one `pollfd`, on the stack for the call). respond.rs stays on libc
 where std::net has a wrapper too (2026-11-15): a non-blocking connect,
 the ICMP datagram socket, TCP_INFO, and the edges' epoll have none, and
@@ -371,7 +370,7 @@ the VM's sockets, with the host's clock. A journal wrapping a live host
 records each response, its head and then its data (`Record`), and a replay gives the recorded one in its place
 (`Replay`: the recorded op and channel must be the call's, and the response pass `check_response`),
 with no sockets; so only the journals know of journals, and only a live
-host holds sockets (a branch's copy drops the original's: `env.rs`'s
+host holds sockets (a branch's copy drops the original's: `env/server.rs`'s
 `disown`). A `Host` can
 stop the VM after any response it gives (`Then::Stop`, and `run` returns
 `Ran::Stopped`, not an `Exit`; a `stdin` read's `None`, a response of
