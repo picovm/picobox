@@ -151,7 +151,7 @@ pub fn install_backing(backing: Backing, access: u32, flags: u32) -> Result<u64>
 }
 
 /// Each open fd and its file, in order (/proc/self/fd's entries).
-pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
+pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> + Clone {
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 

@@ -559,7 +559,10 @@ pub fn ask(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
         let edge = if events & EPOLLET != 0 { EDGE } else { 0 };
         readiness(id).asked |= wanted(events) | edge;
     }
-    wait_for(0, false);
+    // None asked (a poll of files alone): none to await, nor walk again.
+    if wait_for(0, false).is_none() {
+        return;
+    }
     // Walked again, each fd read anew: a program changing its pollfds
     // meanwhile changes only what it awaits.
     for (id, events) in channels {

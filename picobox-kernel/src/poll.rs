@@ -9,7 +9,7 @@
 //! (`net::edges`), the rest where they wake their readers.
 
 use crate::fd;
-use crate::file::{Backing, OpenFile};
+use crate::file::{Backing, OpenFile, OpenFileRef};
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::{Result, net, signal, time, user};
 use alloc::collections::BTreeMap;
@@ -40,7 +40,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<
     let channel = |p: &[u8; _]| {
         // SAFETY: a pollfd is integers alone (an i32 and two i16s).
         let pollfd { fd, events, .. } = unsafe { read_head(p) };
-        let channel = fd::get(fd as u64).ok()?.borrow().channel()?;
+        let channel = fd::file(fd as u64).ok()?.borrow().channel()?;
         Some((channel, events as u16 as u32))
     };
     net::ask(fds.iter().filter_map(channel));
@@ -87,17 +87,20 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     let mut got = [[0u8; FD_SETSIZE / 8]; 3];
     let has = |set: &[u8; FD_SETSIZE / 8], fd: usize| set[fd / 8] & (1 << (fd % 8)) != 0;
     let wanted = |&fd: &usize| want.iter().any(|s| has(s, fd));
-    let channel = |fd: usize| {
+    // Its channels from a walk of the open fds, not a lookup of each.
+    let channel = |(fd, f): (usize, &OpenFileRef)| {
+        let channel = f.borrow().channel()?;
         let read = if has(&want[0], fd) { POLLIN } else { 0 };
         let write = if has(&want[1], fd) { POLLOUT } else { 0 };
-        let channel = fd::get(fd as u64).ok()?.borrow().channel()?;
         Some((channel, read | write))
     };
-    net::ask((0..n).filter(wanted).filter_map(channel));
+    let below = |&(fd, _): &(usize, _)| fd < n;
+    let open = fd::open_fds().take_while(below);
+    net::ask(open.filter(|(fd, _)| wanted(fd)).filter_map(channel));
     let mut found = 0;
     for fd in (0..n).filter(wanted) {
         let (byte, bit) = (fd / 8, 1 << (fd % 8));
-        let ready = fd::get(fd as u64)?.borrow().ready();
+        let ready = fd::file(fd as u64)?.borrow().ready();
         // A hangup or an error is ready to read, as Linux's (a pipe's error
         // is writable already).
         for (i, event) in [POLLIN | POLLHUP | POLLERR, POLLOUT].into_iter().enumerate() {
