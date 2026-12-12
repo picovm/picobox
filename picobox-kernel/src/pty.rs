@@ -17,10 +17,10 @@
 
 use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnd, PipeRef};
-use crate::{Global, Result, user};
+use crate::{OneCpu, Result, user};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::*;
@@ -42,7 +42,7 @@ const NEW_TERMIOS: termios = termios {
 };
 
 /// The next pseudo-terminal's number.
-static NEXT: Global<u32> = Global::new(0);
+static NEXT: OneCpu<Cell<u32>> = OneCpu(Cell::new(0));
 
 pub struct Pty {
     n: u32,
@@ -76,8 +76,8 @@ pub struct PtyEnd {
 /// /dev/ptmx opened: a new pseudo-terminal, /dev/pts/N made for it, and its
 /// master end.
 pub fn open_master() -> Result<PtyEnd> {
-    let n = *NEXT.get();
-    *NEXT.get() += 1;
+    let n = NEXT.get();
+    NEXT.set(n + 1);
     // The node first, for its number (`Pty::ino`); its terminal once made.
     let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new())))?;
     let pty = Rc::new(RefCell::new(Pty {

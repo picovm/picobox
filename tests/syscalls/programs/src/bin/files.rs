@@ -53,7 +53,8 @@ fn inode_numbers() -> u64 {
     let b = made(c"n2");
     guest::stat(guest::path!("/proc/self/fd/{r}").cstr(), 0).unwrap();
     let c = made(c"n3");
-    println!("a pipe's /proc/self/fd/N takes {} more", (c - b) - (b - a));
+    let more = (c - b) - (b - a);
+    println!("a pipe's /proc/self/fd/N takes {more} more; a new file's number its own: {}", a != b);
     0
 }
 

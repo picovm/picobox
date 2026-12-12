@@ -7,8 +7,8 @@
 use crate::file::{OpenFileRef, Target, as_inode, unheld};
 use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
 use crate::time::{GOLDEN, xorshift};
-use crate::{Global, Result, fd, frame, mm, process, time, user};
-use core::mem::offset_of;
+use crate::{OneCpu, Result, fd, frame, mm, process, time, user};
+use core::{cell::Cell, mem::offset_of};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::system::{new_utsname, sysinfo};
@@ -38,21 +38,20 @@ pub fn dev_write(number: u32, bytes: &[u8]) -> u64 {
     if !matches!(number, DEV_RANDOM | DEV_URANDOM) {
         return bytes.len() as u64;
     }
-    let state = RANDOM.get();
     // A page at a time, stopping at a fault absorbed, as `pages`.
     let chunks = bytes.chunks(frame::PAGE as usize);
     for &b in chunks.take_while(|_| !user::absorbed()).flatten() {
-        *state = (*state ^ b as u64).wrapping_mul(GOLDEN);
+        RANDOM.update(|s| (s ^ b as u64).wrapping_mul(GOLDEN));
     }
     // Not xorshift's fixed point, 0, which a mix can land on.
-    *state = (*state).max(1);
+    RANDOM.update(|s| s.max(1));
     bytes.len() as u64
 }
 
 // ## The random generator
 
 /// The generator's state (rdtsc's noise has its own: `time::Clock`).
-static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
+static RANDOM: OneCpu<Cell<u64>> = OneCpu(Cell::new(0x2545_f491_4f6c_dd1d));
 
 /// getrandom: its flags change nothing here (the stream never blocks).
 pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
@@ -66,7 +65,7 @@ pub fn getrandom(buf: u64, len: u64) -> Result<u64> {
 pub fn random(out: &mut [u8]) {
     for page in pages(out) {
         for bytes in page.chunks_mut(8) {
-            let step = xorshift(RANDOM.get()).to_le_bytes();
+            let step = xorshift(&RANDOM).to_le_bytes();
             bytes.copy_from_slice(&step[..bytes.len()]);
         }
     }
@@ -114,7 +113,7 @@ const SELF_NAMES: [&[u8]; 8] =
 
 /// The inode numbers of /proc and /proc/self, our layer's
 /// (compared, as a getdents or a missed name asks).
-static PROC: Global<[u64; 2]> = Global::new([0, 0]);
+static PROC: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
 /// inode's is its place there): boot makes nothing for /proc.
@@ -124,7 +123,7 @@ pub fn init_proc(meta: &Meta) {
         children[meta.search(children, name).unwrap()].ino()
     };
     let proc = child(picobox_image::meta::ROOT, b"proc");
-    *PROC.get() = [proc as u64, child(proc, b"self") as u64];
+    PROC.set([proc as u64, child(proc, b"self") as u64]);
 }
 
 /// Whether inode `ino` is /proc (0) or /proc/self (1).

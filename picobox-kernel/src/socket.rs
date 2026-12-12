@@ -23,11 +23,11 @@ use crate::fs::{self, Body};
 use crate::net::{self, Dialed, HostChannel};
 use crate::pipe::{self, Pipe, PipeEnd, PipeRef};
 use crate::sched::would_block;
-use crate::{Global, Result, fd, sched, user};
+use crate::{Global, OneCpu, Result, fd, sched, user};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::mem::offset_of;
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::ops::Range;
@@ -726,7 +726,7 @@ const SOMAXCONN: u32 = 4096;
 /// Linux's ephemeral ports, which a bind to port 0 picks from.
 const EPHEMERAL: Range<u16> = 32768..61000;
 /// Where `free_port`'s next search starts.
-static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
+static NEXT_PORT: OneCpu<Cell<u16>> = OneCpu(Cell::new(EPHEMERAL.start));
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
 /// name at the path, or an abstract one in `ABSTRACT` (systemd 245's NSS
@@ -776,9 +776,9 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
 /// again at once (Jupyter finds free ports so, and wants each different).
 fn free_port(taken: impl Fn(u16) -> bool) -> Result<u16> {
     let next = NEXT_PORT.get();
-    let mut search = (*next..EPHEMERAL.end).chain(EPHEMERAL.start..*next);
+    let mut search = (next..EPHEMERAL.end).chain(EPHEMERAL.start..next);
     let port = search.find(|&p| !taken(p)).ok_or(EADDRINUSE)?;
-    *next = if port + 1 == EPHEMERAL.end { EPHEMERAL.start } else { port + 1 };
+    NEXT_PORT.set(if port + 1 == EPHEMERAL.end { EPHEMERAL.start } else { port + 1 });
     Ok(port)
 }
 

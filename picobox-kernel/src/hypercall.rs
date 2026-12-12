@@ -2,10 +2,10 @@
 //! and HYPERCALL_PORT (see picobox-abi), output, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, paging, time};
+use crate::{Global, OneCpu, Result, paging, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
-use core::panic::PanicInfo;
+use core::{cell::Cell, panic::PanicInfo};
 use picobox_abi::{Channel, Shared};
 use picobox_abi::{HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response};
 
@@ -15,7 +15,7 @@ use picobox_abi::{HYPERCALL_AREA, Hypercall, MAX_SEND, RESPONSE_HEAD, Response};
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if $crate::hypercall::CALLS.get().logging {
+        if $crate::hypercall::CALLS.logging.get() {
             let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
         }
     }};
@@ -39,18 +39,18 @@ macro_rules! missing {
 pub struct Calls {
     /// A POLL's pairs, built here and copied into the request: kept, so a
     /// POLL takes nothing from the heap once it has room for its pairs.
-    pairs: Vec<[u8; 8]> = Vec::new(),
+    pairs: Global<Vec<[u8; 8]>> = Global::new(Vec::new()),
     /// Whether the kernel logs (the boot block's `console`).
-    pub logging: bool = false,
+    pub logging: Cell<bool> = Cell::new(false),
     /// The hashes of what `missing` has logged: a table, not a set of
     /// strings, so the log takes nothing from the heap and a run is the
     /// same at any log level. Two lines with one hash mean a line that is
     /// not logged; one not in the table once it is full is logged each
     /// time it comes (repeats, not silence); nothing else depends on it.
-    logged: [u64; 256] = [0; 256],
+    logged: [Cell<u64>; 256] = [const { Cell::new(0) }; 256],
 }
 
-pub static CALLS: Global<Calls> = Global::new(Calls { .. });
+pub static CALLS: OneCpu<Calls> = OneCpu(Calls { .. });
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in `Shared::response` until the next call; the wall clock catches
@@ -96,7 +96,7 @@ pub fn boot_block() -> &'static [u8] {
 /// to find), in their order: little-endian u32s, the response in place (a
 /// slice, so the caller may write to what `channels` borrowed).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'static [[u8; 4]] {
-    let pairs = &mut CALLS.get().pairs;
+    let pairs = CALLS.pairs.get();
     pairs.clear();
     pairs.extend(channels.map(picobox_abi::pair));
     let (_, response) = call(&Hypercall::Poll { channels: pairs, timeout });
@@ -152,15 +152,14 @@ impl Write for Hash {
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    let Calls { logging, logged, .. } = CALLS.get();
-    if !*logging {
+    if !CALLS.logging.get() {
         return;
     }
     let mut hash = Hash(0xcbf2_9ce4_8422_2325);
     let _ = hash.write_fmt(what);
     let hash = hash.0 | 1; // an empty slot is 0
-    let slot = logged.iter_mut().find(|s| **s == 0 || **s == hash);
-    if slot.is_none_or(|slot| core::mem::replace(slot, hash) != hash) {
+    let slot = CALLS.logged.iter().find(|s| s.get() == 0 || s.get() == hash);
+    if slot.is_none_or(|slot| slot.replace(hash) != hash) {
         log!("missing {what}");
     }
 }

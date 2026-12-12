@@ -18,7 +18,7 @@ use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
 use crate::time::GOLDEN;
 use crate::time::{self, SEC};
-use crate::{Global, Result, hypercall, mm, net, paging, signal, user};
+use crate::{Global, OneCpu, Result, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -58,10 +58,7 @@ struct Sched {
     next_alarm: Cell<Option<u64>> = Cell::new(None),
 }
 
-// SAFETY: as `Global`'s: one CPU, no preemption, no interrupts.
-unsafe impl Sync for Sched {}
-
-static SCHED: Sched = Sched { .. };
+static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.

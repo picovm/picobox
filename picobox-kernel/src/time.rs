@@ -8,16 +8,17 @@
 //!
 //! Sections, in order: clocks; timeouts and deadlines.
 
-use crate::{Global, Result, user};
+use crate::{OneCpu, Result, user};
+use core::cell::Cell;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 /// xorshift64's next state: cheap, and looks random.
-pub fn xorshift(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
+pub fn xorshift(state: &Cell<u64>) -> u64 {
+    state.update(|s| s ^ (s << 13));
+    state.update(|s| s ^ (s >> 7));
+    state.update(|s| s ^ (s << 17));
+    state.get()
 }
 
 /// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
@@ -35,7 +36,7 @@ struct Clock {
     /// work takes time and loops waiting for time to pass still finish,
     /// and jumps to the end of a sleep or timeout when every thread waits
     /// (sched.rs): waits take no real time.
-    monotonic: u64 = 0,
+    monotonic: Cell<u64> = Cell::new(0),
     /// When the guest booted, since 1970: at first the boot block's (the
     /// image's creation), then moved on, never back, by the host's time in
     /// each response that brings something from outside (a POLL's that
@@ -43,17 +44,17 @@ struct Clock {
     /// time since boot), so that what comes from outside (certificates,
     /// signed package lists) is not from the future. Only those responses
     /// bring real time in, and they are journaled: runs stay reproducible.
-    boot_time: u64 = 0,
+    boot_time: Cell<u64> = Cell::new(0),
     /// rdtsc's noise's state (`xorshift`'s), apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't
     /// change what getrandom gives.
-    noise: u64 = GOLDEN,
+    noise: Cell<u64> = Cell::new(GOLDEN),
 }
 
-static CLOCK: Global<Clock> = Global::new(Clock { .. });
+static CLOCK: OneCpu<Clock> = OneCpu(Clock { .. });
 
 pub fn init_clock(boot_time: u64) {
-    CLOCK.get().boot_time = boot_time;
+    CLOCK.boot_time.set(boot_time);
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
@@ -86,19 +87,17 @@ pub fn clock_getres(res: u64) -> Result<u64> {
 /// A response from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
-    let Clock { monotonic, boot_time, .. } = CLOCK.get();
-    *boot_time = (*boot_time).max(host_ns.saturating_sub(*monotonic));
+    CLOCK.boot_time.update(|boot_time| boot_time.max(host_ns.saturating_sub(monotonic())));
 }
 
 /// Time since boot now, without advancing it.
 pub fn monotonic() -> u64 {
-    CLOCK.get().monotonic
+    CLOCK.monotonic.get()
 }
 
 /// Time passes to `when` (a timeout ending while every thread waits).
 pub fn jump_to(when: u64) {
-    let now = &mut CLOCK.get().monotonic;
-    *now = (*now).max(when);
+    CLOCK.monotonic.update(|now| now.max(when));
 }
 
 /// What every syscall and every emulated rdtsc or rdtscp costs in time
@@ -113,7 +112,7 @@ pub const CHARGE: u64 = 10_000;
 
 /// A syscall, rdtsc or rdtscp: time since boot advances by `CHARGE`.
 pub fn charge() {
-    CLOCK.get().monotonic += CHARGE;
+    CLOCK.monotonic.update(|now| now + CHARGE);
 }
 
 /// What rdtsc reads: virtual time plus under 1 µs of seeded noise (so it
@@ -121,18 +120,18 @@ pub fn charge() {
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
     charge();
-    monotonic() + xorshift(&mut CLOCK.get().noise) % 1000
+    monotonic() + xorshift(&CLOCK.noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
 pub fn realtime_ns() -> i64 {
-    (monotonic() + CLOCK.get().boot_time) as i64
+    (monotonic() + CLOCK.boot_time.get()) as i64
 }
 
 /// What `clock` adds to time since boot: the wall clock's offset, or 0.
 fn offset(clock: u32) -> u64 {
     match clock {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => CLOCK.get().boot_time,
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => CLOCK.boot_time.get(),
         _ => 0,
     }
 }

@@ -28,11 +28,11 @@ use crate::pseudo::{self, ProcNode};
 use crate::pty::PtyEnd;
 use crate::sched::would_block;
 use crate::time::SEC;
-use crate::{Global, Result, socket, user};
+use crate::{OneCpu, Result, socket, user};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -92,12 +92,12 @@ pub fn open_file(target: Target, flags: u32) -> OpenFileRef {
 /// its address: a run's numbers, and so its journal, don't depend on the
 /// heap's layout, and no kernel address shows. From 2^32, past any tree
 /// file's (`fs::Fs.next_ino` counts from the image's inodes).
-static OBJECT_INO: Global<u64> = Global::new(1 << 32);
+static OBJECT_INO: OneCpu<Cell<u64>> = OneCpu(Cell::new(1 << 32));
 
 /// A new pipe's or socket's number, its own for its life.
 pub fn object_ino() -> u64 {
-    *OBJECT_INO.get() += 1;
-    *OBJECT_INO.get()
+    OBJECT_INO.update(|n| n + 1);
+    OBJECT_INO.get()
 }
 
 impl OpenFile {

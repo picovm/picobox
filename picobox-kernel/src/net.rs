@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::sched::{self, BLOCK, Key, would_block};
 use crate::socket::Received;
-use crate::{Global, Result, hypercall, process};
+use crate::{Global, OneCpu, Result, hypercall, process};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -44,7 +44,7 @@ static CHANNELS: Global<Vec<Option<Readiness>>> = Global::new(Vec::new());
 /// socket's next channel (a connect after a refusal, a datagram's lost
 /// one dialed again) never repeats a number its EPOLLET entry saw, as a
 /// count per channel from 0 did, taking the new channel's edge for none.
-static EDGES: Global<u64> = Global::new(0);
+static EDGES: OneCpu<Cell<u64>> = OneCpu(Cell::new(0));
 
 /// A channel's readiness, as the POLLs found it: what the next one asks,
 /// what the last one that asked of it found. What each poller asked lives with it (its
@@ -619,8 +619,8 @@ fn wait_for(timeout: u64, wake: bool) -> Option<bool> {
         }
         if edge {
             if !channel.gone {
-                *EDGES.get() += 1;
-                channel.edge = *EDGES.get();
+                EDGES.update(|n| n + 1);
+                channel.edge = EDGES.get();
             }
             channel.gone |= events & POLLNVAL != 0;
         }

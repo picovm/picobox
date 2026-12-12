@@ -9,9 +9,9 @@
 
 use crate::arch::TASK_SIZE_MAX;
 use crate::mm::mm;
-use crate::{Global, Result, frame, paging};
+use crate::{Global, OneCpu, Result, frame, paging};
 use alloc::vec::Vec;
-use core::slice;
+use core::{cell::Cell, slice};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -182,16 +182,16 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
     /// Whether a syscall runs (or `on_its_own`): only its faults are absorbed.
-    in_syscall: bool = false,
+    in_syscall: Cell<bool> = Cell::new(false),
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
-    kept: Vec<(u64, u64)> = Vec::new(),
+    kept: Global<Vec<(u64, u64)>> = Global::new(Vec::new()),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed whenever its pages are put back (`put_back`).
-    scratch: Option<u64> = None,
+    scratch: Cell<Option<u64>> = Cell::new(None),
 }
 
-static ABSORBED: Global<Absorbed> = Global::new(Absorbed { .. });
+static ABSORBED: OneCpu<Absorbed> = OneCpu(Absorbed { .. });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
 /// refused (no mapping allows the access, or a shared one can't give its
@@ -201,13 +201,13 @@ static ABSORBED: Global<Absorbed> = Global::new(Absorbed { .. });
 /// and it fails as it returns. Returns false outside them or past the
 /// program's half.
 pub fn absorb(addr: u64) -> bool {
-    let a = ABSORBED.get();
-    if !a.in_syscall || addr >= TASK_SIZE_MAX {
+    if !ABSORBED.in_syscall.get() || addr >= TASK_SIZE_MAX {
         return false;
     }
-    let scratch = *a.scratch.get_or_insert_with(frame::kernel);
+    let scratch = ABSORBED.scratch.get().unwrap_or_else(frame::kernel);
+    ABSORBED.scratch.set(Some(scratch));
     let page = frame::page_start(addr);
-    a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
+    ABSORBED.kept.get().push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
 }
 
@@ -217,14 +217,14 @@ pub fn absorb(addr: u64) -> bool {
 /// (`process::end_process`), before its space is let go or handed back (a
 /// vfork parent's); `on_its_own`'s at once. Returns whether there were any.
 pub fn put_back(from: usize) -> bool {
-    let a = seen();
-    if a.kept.len() == from {
+    let kept = seen().kept.get();
+    if kept.len() == from {
         return false;
     }
-    for (page, e) in a.kept.drain(from..) {
+    for (page, e) in kept.drain(from..) {
         paging::put_entry(mm().pml4, page, e);
     }
-    frame::bytes(a.scratch.unwrap()).fill(0);
+    frame::bytes(ABSORBED.scratch.get().unwrap()).fill(0);
     true
 }
 
@@ -232,15 +232,15 @@ pub fn put_back(from: usize) -> bool {
 /// as it returns (or stops to wait) its pages are put back as they were,
 /// and it fails with EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
-    ABSORBED.get().in_syscall = true;
+    ABSORBED.in_syscall.set(true);
     let ret = syscall();
-    seen().in_syscall = false;
+    seen().in_syscall.set(false);
     if !absorbed() {
         return ret; // nearly every syscall: put_back not called
     }
     // Its first page, so that a kernel bug's wild access shows; logged
     // here, as the fault may have come in the middle of a hypercall's copy.
-    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
+    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept.get()[0].0);
     put_back(0);
     Err(EFAULT)
 }
@@ -249,11 +249,10 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
 /// absorbed put back at once: None if it absorbed any (a page no mapping
 /// allows, or one a shared mapping can't give, whose fault is SIGBUS).
 fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
-    let a = ABSORBED.get();
-    let (in_syscall, before) = (a.in_syscall, a.kept.len());
-    a.in_syscall = true;
+    let (in_syscall, before) = (ABSORBED.in_syscall.get(), ABSORBED.kept.get().len());
+    ABSORBED.in_syscall.set(true);
     let result = access();
-    seen().in_syscall = in_syscall;
+    seen().in_syscall.set(in_syscall);
     if put_back(before) {
         return None;
     }
@@ -263,17 +262,17 @@ fn on_its_own<R>(access: impl FnOnce() -> R) -> Option<R> {
 /// Whether the syscall so far had a fault absorbed: one about to act for
 /// good on what it read (a path, a struct, a file's write) fails first.
 pub fn absorbed() -> bool {
-    !seen().kept.is_empty()
+    !seen().kept.get().is_empty()
 }
 
 /// The record, read after every access before this to the program's
 /// memory: an absorbed fault changes it with no call the compiler sees,
 /// so without the barrier it may read the record before the access that
 /// faults.
-fn seen() -> &'static mut Absorbed {
+fn seen() -> &'static Absorbed {
     // SAFETY: no instructions; not `nomem`, so the compiler takes it as
     // reading and writing any memory (a compiler barrier, Linux's
     // `barrier()`).
     unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
-    ABSORBED.get()
+    &ABSORBED
 }

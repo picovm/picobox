@@ -8,8 +8,8 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what every file shares (`Global`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
-| **The machine** | depends on nothing above it but `main.rs`'s `Global` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what every file shares (`OneCpu`, `Global`, `Result`); `hypercall.rs` first among its modules, so that every file has that file's macros, `log!` and `missing!` | here |
+| **The machine** | depends on nothing above it but `main.rs`'s `OneCpu`, `Global` and `Result`, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables, and the kernel's direct map (`phys`) | `memory.md` |
 | `frame.rs` | physical frames | `memory.md` |
@@ -49,7 +49,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet.
 
 The lowest files (`arch.rs`, `paging.rs`, `frame.rs`, `heap.rs`, `hypercall.rs`)
-call nothing above them but `main.rs`'s `Global` and `Result`, except the clocks
+call nothing above them but `main.rs`'s `OneCpu`, `Global` and `Result`, except the clocks
 (`time.rs`'s: a response's time moves them on, `hypercall::call`, and
 rdtsc reads them, `arch.rs`), where the
 CPU enters the kernel (`arch.rs` hands a page fault to `mm::page_fault`
@@ -105,14 +105,26 @@ unconnected socket names none, and is always ready (`POLLHUP`).
 
 ## Where state lives
 
-The kernel's state is its statics (`Global`s, each file's in one place, a
-struct a part where a file has several: `Frames`, `Fs`, `Clock`; the
-scheduler's, `SCHED`, is `Cell`s and `Global`s of its own instead),
-and what they hold; "boot" is set at boot and never reset, only changed
-as the run goes. A state struct's fields carry their starting values
-(the unstable `default_field_values`: rust-toolchain.toml), so its static
-is `Global::new(Tasks { .. })`; so do the fields of any struct whose
-start is constants (`AltStack`, its `Default` derived). What boot makes
+The kernel's state is its statics, each file's in one place (a struct a
+part where a file has several: `Frames`, `Fs`, `Clock`), and what they
+hold; "boot" is set at boot and never reset, only changed as the run
+goes. The statics are of two kinds, each meaning one thing. `OneCpu`
+holds `Cell`s, state read and written through `&` alone, safe with no
+rule to keep: the scalars (the random generator, the counters, and
+/proc's numbers) and the structs of `Cell`s
+(`CLOCK`), or of `Cell`s and `Global`s (`SCHED`, `ABSORBED`, `CALLS`),
+whose `Global` fields keep `Global`'s rule. `Global` holds the
+containers, whose `get` hands out `&mut` on the rule above: `TASKS`,
+`FS`, `LOOKUP`, `FRAMES`, `LOCKS`, `PASSED`, the network's and the
+sockets' tables. `Cell` fields in a container (`Tasks.current`,
+`Fs.next_ino`) are still reached through its `get`. `HEAP` is a struct
+of `Global`s of its own (its `top` among them), and the CPU's tables
+(arch.rs) and the boot page tables (paging.rs) are `static mut`s.
+
+A state struct's fields carry their starting values (the unstable
+`default_field_values`: rust-toolchain.toml), so its static is
+`Global::new(Tasks { .. })`; so do the fields of any struct whose start is
+constants (`AltStack`, its `Default` derived). What boot makes
 from the boot block and the image starts empty, a state the code
 handles as any other: `FRAMES` no RAM (an allocation is out of memory),
 `FS` the empty tree (`Meta::EMPTY`) and no inode slots, /proc's numbers
@@ -169,8 +181,8 @@ blocks, by what they touch:
   heap's free lists, 2 (`heap.rs`); the inode slots' raw `Rc` counts, 3 (`fs.rs`); C
   structs zeroed or read as bytes, 4 (`file.rs` 2, `exec.rs` 1, `user.rs`'s `write_struct`).
 
-Besides: `unsafe impl Sync for Global` (and for `Sched`, on the same
-grounds) and `GlobalAlloc for KernelHeap`
+Besides: `unsafe impl Sync for OneCpu` (`Global` is `Sync` through the
+`OneCpu` it holds) and `GlobalAlloc for KernelHeap`
 (its two `unsafe fn`s), `wrmsr` (unsafe: an MSR or value the CPU refuses
 faults in the kernel), and arch.rs's five `#[unsafe(naked)]` entry stubs
 (asm alone, typed as functions) and `_start`'s `no_mangle` and
@@ -226,7 +238,7 @@ compiler update or an inlining change could end, not a guarantee.
   (`Sched.queue`), and those loops take the table afresh for each thread.
 - `syscall_done` held `SCHED` and its thread across `enlist`, which
   took `SCHED` again and, sweeping a full list, read the table. Fixed:
-  `SCHED` is no `Global`, its scalars `Cell`s and its lists `Global`s
+  `SCHED` is a `OneCpu`, its scalars `Cell`s and its lists `Global`s
   of their own, so a `&mut` reaches one list at a time, never the whole
   of it; `enlist` works on
   the table its caller holds (`live` reads the table it is given), and

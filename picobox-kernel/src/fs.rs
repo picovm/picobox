@@ -288,7 +288,7 @@ pub enum Pages {
 struct Fs {
     /// The image's metadata, at abi's `META`.
     lower: Meta<'static> = Meta::EMPTY,
-    next_ino: u64 = 0,
+    next_ino: Cell<u64> = Cell::new(0),
     /// Each distinct (mode, uid, gid) an inode has, by index: the image's
     /// (its metadata's perms, copied at boot), then those a program made.
     perms: Vec<Perm> = Vec::new(),
@@ -322,7 +322,7 @@ pub fn init(lower: Meta<'static>) {
     // `Slot` is a word, aligned as one (asserted above), and zero is `None`.
     let inodes = unsafe { core::slice::from_raw_parts_mut(table, lower.dinodes.len()) };
     // The next number: the metadata's inodes' are their places (`from_lower`).
-    let next_ino = lower.dinodes.len() as u64;
+    let next_ino = Cell::new(lower.dinodes.len() as u64);
     *FS.get() = Fs { lower, next_ino, perms: lower.perms.to_vec(), inodes };
     // Held for good, so that its slot always has it (`tree_root`).
     core::mem::forget(from_lower(picobox_image::meta::ROOT, Name::Root));
@@ -491,9 +491,8 @@ fn from_lower(ino: u32, name: Name) -> InodeRef {
 }
 
 fn new_owned(perm: Perm, body: Body) -> InodeRef {
-    let next_ino = &mut FS.get().next_ino;
-    let ino = *next_ino;
-    *next_ino += 1;
+    let ino = FS.get().next_ino.get();
+    FS.get().next_ino.set(ino + 1);
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
     let perm = perm_index(perm);
@@ -1075,7 +1074,7 @@ pub fn walk_at<T>(
     let walked = walk(Found::Inode(start), path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if crate::hypercall::CALLS.get().logging && matches!(walked, Err(ENOENT)) && logged() {
+    if crate::hypercall::CALLS.logging.get() && matches!(walked, Err(ENOENT)) && logged() {
         missing!("{}", path.escape_ascii());
     }
     walked

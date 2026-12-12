@@ -55,8 +55,30 @@ use picobox_abi::*;
 
 // ## What every file shares
 
-/// Kernel state: the statics, and what is shared behind an `Rc`: a process
-/// (by its threads), its space (by vfork children). Safe to hand out as
+/// One of the kernel's two kinds of static, each meaning one thing: state
+/// read and written through `&` alone, `Cell`s or a struct of them, safe
+/// with no rule to keep (a `Global` field in such a struct keeps
+/// `Global`'s). The other kind is `Global`.
+/// Transparent, so a static's address is its `T`'s: the host's trace reads
+/// `CLOCK` there (picobox-host/src/profile.rs).
+#[repr(transparent)]
+pub struct OneCpu<T>(pub T);
+
+// SAFETY: one CPU, no preemption, no interrupts: no two threads ever
+// reach a static at once. (`Global` is `Sync` through its `OneCpu`.)
+unsafe impl<T> Sync for OneCpu<T> {}
+
+impl<T> core::ops::Deref for OneCpu<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// The other of the kernel's two kinds of static (the first is `OneCpu`):
+/// the containers, whose `get` hands out `&mut` on the rule below; and
+/// what is shared behind an `Rc`, a process (by its threads) and its space
+/// (by vfork children). Safe to hand out as
 /// `&mut`: one CPU and no preemption, so nothing else runs while a syscall
 /// uses it, and callers don't hold it across calls that change what they
 /// use: no `&mut` from `get` is held across a call that may `get` it
@@ -65,17 +87,13 @@ use picobox_abi::*;
 /// syscall may hold (`mincore`), which a `RefCell` would refuse.
 /// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
 /// Transparent, so a static's address is its `T`'s: the host's trace
-/// reads `TASKS` and `CLOCK` there (picobox-host/src/profile.rs).
+/// reads `TASKS` there (picobox-host/src/profile.rs).
 #[repr(transparent)]
-pub struct Global<T>(core::cell::UnsafeCell<T>);
-
-// SAFETY: one CPU, no preemption, no interrupts: no two threads ever
-// reach a static at once.
-unsafe impl<T> Sync for Global<T> {}
+pub struct Global<T>(OneCpu<core::cell::UnsafeCell<T>>);
 
 impl<T> Global<T> {
     pub const fn new(value: T) -> Self {
-        Global(core::cell::UnsafeCell::new(value))
+        Global(OneCpu(core::cell::UnsafeCell::new(value)))
     }
 
     #[allow(clippy::mut_from_ref)]
@@ -104,7 +122,7 @@ extern "C" fn kmain() -> ! {
     heap::init();
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();
-    hypercall::CALLS.get().logging = boot.console != 0;
+    hypercall::CALLS.logging.set(boot.console != 0);
     fs::init(meta);
     net::init(control);
     process::init(fd::init());
