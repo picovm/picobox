@@ -545,8 +545,8 @@ anon file's is a vnode made for the walk (`fs::anon_vnode`), whose stat
 is the anon file's fstat; a channel's (`/dev/stdout`) opens the channel
 again, a pipe end's a new end of its pipe as the open asks (a write end's
 to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
-an eventfd's or an epoll's (`EACCES`, as Linux's
-anonymous inode). A file a call is using (its open file or socket held:
+an eventfd's or an epoll's (`ENXIO` too, where Linux's anonymous inode
+is `EACCES`: a known difference from Linux). A file a call is using (its open file or socket held:
 a Unix socket's connect to its own /proc/self/fd/N)
 is `ELOOP` there, not read again inside that call (`file::is_borrowable`,
 a known difference from Linux).

@@ -592,8 +592,8 @@ fn main() -> u64 {
     // An eventfd's number (st_dev and st_ino) is its dup's, its stat's
     // through /dev/fd, and another eventfd's (Linux's one anonymous inode),
     // not a file's; its link is an anonymous inode's; its /dev/fd doesn't
-    // open (EACCES). (Its fchmod and fchown, Linux's EOPNOTSUPP, are 0
-    // here, as a pipe's.)
+    // open (Linux's EACCES, ENXIO here). (Its fchmod and
+    // fchown, Linux's EOPNOTSUPP, are 0 here, as a pipe's.)
     let id = |fd: u64| {
         let mut st: stat = unsafe { core::mem::zeroed() };
         guest::syscall3(__NR_fstat, fd, &raw mut st as u64, 0);
@@ -612,14 +612,15 @@ fn main() -> u64 {
     );
     let anon = fd_link(eventfd as i64, &mut target).starts_with(b"anon_inode:");
     let opened = guest::open(path.cstr(), O_RDONLY);
-    println!("its link anon_inode: {anon}; its /dev/fd opens {opened}");
+    println!("its link anon_inode: {anon}; its /dev/fd fails {}", opened < 0);
     // An epoll's is the same anonymous inode's, as Linux's.
     let epoll = guest::syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let link = fd_link(epoll as i64, &mut target).starts_with(b"anon_inode:");
     let opened = guest::open(guest::path!("/dev/fd/{epoll}").cstr(), O_RDONLY);
     println!(
-        "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd opens {opened}",
-        id(epoll) == id(eventfd)
+        "an epoll's number the eventfd's {}, its link anon_inode: {link}, its /dev/fd fails {}",
+        id(epoll) == id(eventfd),
+        opened < 0
     );
     // A pipe's number is its two ends' and its dup's, not another pipe's;
     // its fstat a FIFO's; its write end opened through /dev/fd to read is a

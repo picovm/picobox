@@ -394,15 +394,15 @@ fn opened(vnode: VnodeRef, flags: u32) -> Result<Backing> {
         // it again (`socket::is_reopenable`); a pipe's end opens a new end of
         // its pipe as the open asks (a write end's to read too, as on Linux);
         // a terminal's end opens its terminal. Another socket's, an
-        // eventfd's, an epoll's, or an inotify fd's doesn't open, as on Linux.
+        // eventfd's, an epoll's, or an inotify fd's doesn't open: ENXIO, a
+        // socket's on Linux (the rest EACCES there).
         Body::Anon(file) => match &file.borrow().backing {
             Backing::Pipe(ends) => Backing::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Backing::Pty(end) => Backing::Pty(end.reopen()?),
             Backing::Socket(socket) if socket::is_reopenable(socket) => {
                 Backing::Socket(socket.clone())
             }
-            Backing::Socket(_) => return Err(ENXIO), // as Linux's
-            _ => return Err(EACCES),
+            _ => return Err(ENXIO),
         },
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
@@ -524,8 +524,9 @@ pub fn truncate(path: u64, len: u64) -> Result<u64> {
     let mut vnode = vnode.borrow_mut();
     match vnode.body {
         Body::File(_) => vnode.truncate(len).map(|_| 0),
-        Body::Dir(_) => Err(EISDIR),
-        _ => Err(EINVAL),
+        // A directory's, as Linux's (stress-ng's hdd); anything else's too,
+        // where Linux's is EINVAL.
+        _ => Err(EISDIR),
     }
 }
 
