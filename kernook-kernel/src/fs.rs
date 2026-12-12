@@ -32,6 +32,7 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, RefMut};
 use core::mem::ManuallyDrop;
+use core::num::NonZeroU64;
 use core::ops::{Bound, Range};
 use kernook_image::tree::{Dentry, Dinode, MAX_SYMLINKS, Perm, Stat, Tree, key};
 use linux_raw_sys::errno::*;
@@ -272,8 +273,9 @@ pub enum Pages {
     /// A lower file's: its pages in the image from this one, as many as its
     /// size has.
     Lower(u32),
-    /// Each page's frame, 0 for none (frame 0 is the boot page tables').
-    Upper(Vec<u64>),
+    /// Each page's frame, if it has one (frame 0 is the boot page tables',
+    /// so the option takes no room).
+    Upper(Vec<Option<NonZeroU64>>),
 }
 
 // ## The tree and its inodes
@@ -427,7 +429,7 @@ impl Drop for Inode {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
         if let Body::File(Pages::Upper(frames)) = &self.body {
-            frames.iter().copied().filter(|&f| f != 0).for_each(frame::put);
+            frames.iter().flatten().for_each(|f| frame::put(f.get()));
         }
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
@@ -523,7 +525,7 @@ impl Inode {
     /// if it is shorter) copied from the image whole, on its first change
     /// (a write, a truncate, a write to a shared mapping). None, still
     /// lower, if RAM can't hold them.
-    fn copy_up(&mut self, len: u64) -> Option<&mut Vec<u64>> {
+    fn copy_up(&mut self, len: u64) -> Option<&mut Vec<Option<NonZeroU64>>> {
         self.keep();
         if let Pages::Lower(first) = *self.data() {
             let pages = self.stat.size.min(len).div_ceil(PAGE);
@@ -533,7 +535,7 @@ impl Inode {
             let copy = |index| {
                 let frame = frame::alloc_to_overwrite(frame::Pool::Kept);
                 frame::bytes(frame).copy_from_slice(frame::bytes(frame::image_page(first, index)));
-                frame
+                NonZeroU64::new(frame)
             };
             *self.data_mut() = Pages::Upper((0..pages).map(copy).collect());
         }
@@ -548,16 +550,18 @@ impl Inode {
             return Err(EINVAL);
         }
         let frames = self.copy_up(len).ok_or(ENOSPC)?;
-        if let Some(&frame) = frames.get((len / PAGE) as usize).filter(|&&f| f != 0) {
-            frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
+        if let Some(Some(frame)) = frames.get((len / PAGE) as usize) {
+            frame::bytes(frame.get())[(len % PAGE) as usize..].fill(0);
         }
         // A frame past the end that a mapping still maps stays, zeroed, so
         // that the mapping goes on seeing the file if it grows again.
-        for frame in frames.iter_mut().skip(len.div_ceil(PAGE) as usize).filter(|f| **f != 0) {
-            if frame::held_elsewhere(*frame) {
-                frame::bytes(*frame).fill(0);
+        for slot in frames.iter_mut().skip(len.div_ceil(PAGE) as usize) {
+            let Some(frame) = slot.map(NonZeroU64::get) else { continue };
+            if frame::held_elsewhere(frame) {
+                frame::bytes(frame).fill(0);
             } else {
-                frame::put(core::mem::take(frame));
+                *slot = None;
+                frame::put(frame);
             }
         }
         self.stat.size = len;
@@ -581,14 +585,14 @@ impl Inode {
             missing!("a sparse file's page map past free RAM (ENOSPC)");
             return None;
         }
-        frames.resize(frames.len().max(index + 1), 0);
-        if frames[index] == 0 {
+        frames.resize(frames.len().max(index + 1), None);
+        if frames[index].is_none() {
             if frame::free_bytes() == 0 {
                 return None;
             }
-            frames[index] = frame::alloc(frame::Pool::Kept);
+            frames[index] = NonZeroU64::new(frame::alloc(frame::Pool::Kept));
         }
-        Some(frames[index])
+        frames[index].map(NonZeroU64::get)
     }
 
     /// Its first page in the image and how many of its pages are there:
@@ -608,7 +612,9 @@ impl Inode {
         let (data, size) = (self.data(), self.stat.size);
         move |index| match *data {
             Pages::Lower(first) => (index * PAGE < size).then(|| frame::image_page(first, index)),
-            Pages::Upper(ref frames) => frames.get(index as usize).copied().filter(|&f| f != 0),
+            Pages::Upper(ref frames) => {
+                frames.get(index as usize).copied().flatten().map(NonZeroU64::get)
+            }
         }
     }
 }
