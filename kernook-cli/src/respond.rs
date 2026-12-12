@@ -124,7 +124,7 @@ impl<S: Source> Host for Live<S> {
             && self.after_branch == AfterBranch::Cut
         {
             self.after_branch = AfterBranch::Dropping;
-            let len = 4 * interests.len();
+            let len = interests.len() * size_of::<u32>();
             data[..len].fill(0);
             return Ok((Response::to(&call, 0, host_time()), len, Then::Run));
         }
@@ -136,9 +136,8 @@ impl<S: Source> Host for Live<S> {
         }
         let Hypercall::ReadStdin { most } = call else {
             let (result, len) = self.net.respond(call, data, self.source.stdin_fd());
-            // With the host's time: a WAIT's, and a read's or accept's not -errno.
-            let input = result >= 0 || matches!(call, Hypercall::Wait { .. });
-            let time = if input { host_time() } else { 0 };
+            // With the host's time where input came: a result not -errno (a WAIT's never is).
+            let time = if result >= 0 { host_time() } else { 0 };
             return Ok((Response::to(&call, result, time), len, Then::Run));
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
@@ -322,10 +321,10 @@ impl Net {
             Hypercall::Shutdown { channel, how } => {
                 self.dialed(channel).map_or(reset, |(fd, _)| {
                     // SAFETY: no memory involved.
-                    (check(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
+                    (result(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
                 })
             }
-            _ => unreachable!("a call `Vm::run` responds to itself"),
+            _ => unreachable!("a call `hypercall` or `Live::respond` answers itself"),
         }
     }
 
@@ -406,7 +405,7 @@ impl Net {
             let edge = edge || (gone && edges.events != 0);
             *o = (revents as u16 as u32 | if edge { EDGE } else { 0 }).to_le_bytes();
         }
-        (waited.min(i64::MAX as u64) as i64, fds.len() * 4)
+        (waited.min(i64::MAX as u64) as i64, fds.len() * size_of::<u32>())
     }
 }
 
@@ -421,11 +420,11 @@ fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
 
 /// A syscall's return value, or its error as a response's result.
 fn os(ret: i32) -> Result<i32, i64> {
-    if ret < 0 { Err(check(ret as isize)) } else { Ok(ret) }
+    if ret < 0 { Err(result(ret as isize)) } else { Ok(ret) }
 }
 
 /// A syscall's return value as a response's result: a count, or -errno.
-fn check(ret: isize) -> i64 {
+fn result(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
@@ -436,7 +435,7 @@ fn connect(fd: i32, at: SocketAddr) -> i64 {
     let Some(at) = outside(at) else { return -libc::EPERM as i64 };
     let at = sockaddr(at);
     // SAFETY: the kernel reads the sockaddr `at` is, its length.
-    check(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
+    result(unsafe { libc::connect(fd, at.as_ptr().cast(), at.len() as libc::socklen_t) } as _)
 }
 
 /// Linux's TCP state of a socket closed (include/net/tcp_states.h).
@@ -471,7 +470,7 @@ fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by
     // their lengths.
-    check(unsafe {
+    result(unsafe {
         libc::sendto(fd, bytes, len, flags, to.as_ptr().cast(), to_len as libc::socklen_t)
     })
 }
@@ -486,6 +485,6 @@ fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64
     let (buf, from) = (buf[..max].as_mut_ptr().cast(), from.as_mut_ptr().cast());
     // SAFETY: the kernel writes at most `max` bytes of `buf` (`buf[..max]`
     // checked it) and `len` of `from`.
-    let n = check(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
+    let n = result(unsafe { libc::recvfrom(fd, buf, max, flags, from, &mut len) });
     (n, if n < 0 { 0 } else { sender + n as usize })
 }

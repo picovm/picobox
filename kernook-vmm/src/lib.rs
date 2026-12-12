@@ -202,9 +202,10 @@ impl Vm {
         let mem = memory.ram_mut(ram as usize);
         mem[KERNEL_SLOT.0 as usize..][..kernel.len()].copy_from_slice(kernel);
         mem[HYPERCALL_AREA.0 as usize..][..boot.len()].copy_from_slice(boot);
+        boot_page_tables(mem);
 
         let vm = kvm_vm(&memory, ram)?;
-        let vcpu = create_vcpu(&vm, memory.ram_mut(ram as usize))?;
+        let vcpu = create_vcpu(&vm)?;
         Ok(Vm { vcpu, kvm: vm, memory, ram })
     }
 
@@ -258,23 +259,22 @@ impl Vm {
 /// The guest's hypercall, `port` its port write (the request's length),
 /// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end
 /// (a refused request among them; a response `check` refuses is the
-/// host's `Err`). A function of the memory
-/// alone, so fuzz/ drives one with no KVM.
+/// host's `Err`). A function of the memory alone, so fuzz/ drives one
+/// with no KVM.
 pub fn hypercall(
     memory: &mut Mmap,
     ram: u64,
     host: &mut dyn Host,
     port: &[u8],
 ) -> Result<Option<Ran>, Box<dyn Error>> {
-    let refused = |why| Ok(Some(Ran::Exited(Exit::Refused(why))));
     // SAFETY: the call area is within `memory`'s RAM (a VM's; the fuzz
-    // targets map RAM alone), and Shared is bytes alone; the guest is stopped, and no reference of
-    // ours to RAM lives across this call.
+    // targets map RAM alone), and Shared is bytes alone; the guest is
+    // stopped, and no reference of ours to RAM lives across this call.
     let shared = unsafe { &mut *memory.ptr.add(HYPERCALL_AREA.0 as usize).cast::<Shared>() };
     let request = request_len(port).map(|len| &shared.request[..len]);
     let call = match request.and_then(Hypercall::decode) {
         Ok(call) => call,
-        Err(why) => return refused(why),
+        Err(why) => return Ok(Some(Ran::Exited(Exit::Refused(why)))),
     };
     // Output, and pages given back: all taken, nothing from outside.
     let (response, then) = match call {
@@ -304,11 +304,11 @@ pub fn hypercall(
 /// them when it is short of memory, and until then the guest's next use
 /// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
 /// only: giving back part of one splits it into 4 KiB pages, which the next
-/// use pays for in EPT faults. `now`: dropped at once
+/// use pays for in EPT faults. `drop`: dropped at once
 /// (MADV_DONTNEED), for pages a fork shares, which MADV_FREE leaves and
 /// a write then copies; the next use is a fresh page.
-fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, now: bool) {
-    let advice = if now { libc::MADV_DONTNEED } else { libc::MADV_FREE };
+fn release(pages: &[[u8; 8]], memory: &Mmap, ram: u64, drop: bool) {
+    let advice = if drop { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     for run in runs(pages, ram) {
         let addr = memory.ptr.wrapping_add(run.start as usize);
         // SAFETY: the run is RAM's (`runs`), the guest's to give up; no
@@ -380,7 +380,8 @@ impl State {
 /// registers, and EFER; xsave: the x87, SSE, and AVX registers;
 /// xcrs: XCR0, which of those sets are on; msrs: the model-specific
 /// registers the kernel set for `syscall` (where it enters, and which
-/// rflags bits it clears: the kernel's arch.rs), which neither of the others holds.
+/// rflags bits it clears: the kernel's arch.rs), which neither of the
+/// others holds.
 /// Plain bytes, with no padding (KVM's structs spell theirs out, and each
 /// is a multiple of 8 bytes long), so a checkpoint holds it as they are
 /// (the CLI's checkpoint.rs).
@@ -434,16 +435,17 @@ unsafe impl Sync for Mmap {}
 
 impl Mmap {
     /// A VM's memory: `ram` bytes of zeroed RAM, then each of an image's
-    /// files (its layers, then its metadata), each from a 2 MiB boundary, read-only:
-    /// the guest copies a file into RAM before it changes it (files.md's
-    /// I1), so its pages load on first touch, VMs share them in the host's
-    /// page cache (any image with the layer), and a guest write to one ends
-    /// the run (`kvm_vm`'s read-only slot) where the host would have copied
-    /// it. RAM is in 2 MiB host pages where possible: shorter EPT walks
-    /// make memory-heavy programs up to 20% faster. Not below
-    /// `small_pages_end`, where the kernel touches little, nor in RAM's top `SMALL_TOP`, where program pages start (frames go
-    /// from the top down) and an idle shell holds a few hundred KB: whole
-    /// 2 MiB pages there would cost each VM MBs for nothing.
+    /// files (its layers, then its metadata), each from a 2 MiB boundary,
+    /// read-only: the guest copies a file into RAM before it changes it
+    /// (files.md's I1), so its pages load on first touch, VMs share them in
+    /// the host's page cache (any image with the layer), and a guest write
+    /// to one ends the run (`kvm_vm`'s read-only slot) where the host would
+    /// have copied it. RAM is in 2 MiB host pages where possible: shorter
+    /// EPT walks make memory-heavy programs up to 20% faster. Not below
+    /// `small_pages_end`, where the kernel touches little, nor in RAM's top
+    /// `SMALL_TOP`, where program pages start (frames go from the top down)
+    /// and an idle shell holds a few hundred KB: whole 2 MiB pages there
+    /// would cost each VM MBs for nothing.
     pub fn memory(ram: usize, image: &Image) -> io::Result<Self> {
         const SMALL_TOP: usize = HUGE_PAGE_SIZE as usize;
         let huge = HUGE_PAGE_SIZE as usize;
@@ -474,10 +476,9 @@ impl Mmap {
             at = at.next_multiple_of(huge);
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
             let to = m.ptr.wrapping_add(ram + at).cast();
-            let read = libc::PROT_READ;
             // SAFETY: MAP_FIXED over the mapping's own range past RAM, which
             // nothing has touched: the file's bytes go where zeros were.
-            if unsafe { libc::mmap(to, len, read, flags, fd, 0) } == libc::MAP_FAILED {
+            if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
             // So the page cache's 2 MiB pieces map whole, here and in KVM.
@@ -648,13 +649,12 @@ const fn leaf(function: u32, index: u32, [eax, ebx, ecx, edx]: [u32; 4]) -> kvm_
     kvm_cpuid_entry2 { function, index, flags, eax, ebx, ecx, edx, padding: [0; 3] }
 }
 
-/// One vCPU, in 64-bit mode at the kernel's start.
-fn create_vcpu(vm: &VmFd, ram: &mut [u8]) -> Result<VcpuFd, Box<dyn Error>> {
-    // A PML4 and two PDPTs of 1 GiB pages, a page each, no lower
-    // levels: the direct map of the first 512 GiB (RAM and the image, so the
-    // kernel reaches any physical address at DIRECT_MAP plus it) and the
-    // kernel's 1 GiB at KERNEL_VIRT (where it is linked). The kernel builds
-    // the program's half itself.
+/// The boot page tables, in `ram`: a PML4 and two PDPTs of 1 GiB pages, a
+/// page each, no lower levels: the direct map of the first 512 GiB (RAM and
+/// the image, so the kernel reaches any physical address at DIRECT_MAP plus
+/// it) and the kernel's 1 GiB at KERNEL_VIRT (where it is linked). The
+/// kernel builds the program's half itself.
+fn boot_page_tables(ram: &mut [u8]) {
     const HUGE: u64 = 1 << 7; // "PS": page table entry bits beside kernook-abi's
     const ENTRY_SIZE: u64 = 8;
     const PML4_SHIFT: u32 = 39;
@@ -673,7 +673,10 @@ fn create_vcpu(vm: &VmFd, ram: &mut [u8]) -> Result<VcpuFd, Box<dyn Error>> {
     }
     write(BOOT_PAGE_TABLES.0 + index(KERNEL_VIRT, PML4_SHIFT), kernel | PRESENT | WRITABLE);
     write(kernel + index(KERNEL_VIRT, PDPT_SHIFT), PRESENT | WRITABLE | HUGE | GLOBAL);
+}
 
+/// One vCPU, in 64-bit mode at the kernel's start, on the boot page tables.
+fn create_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     let vcpu = new_vcpu(vm)?;
     let mut sregs = vcpu.get_sregs()?;
     const CR0_PE: u64 = 1 << 0;

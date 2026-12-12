@@ -184,9 +184,10 @@ enum Fixed {
 /// connect(2)); `Datagram` makes a datagram socket; `Listen` a listener at
 /// `port` on the host, at the environment's own loopback address (`--addr`;
 /// EACCES without one: the CLI's `respond.rs`), whose `Accept`s take each
-/// connection on a channel of the guest's choice; a `Wait` lists (channel, events) pairs,
-/// u32s, each channel once, and the frames `freed` since the last give-back
-/// (the host's policy's); `Release` gives back 2 MiB pages, by address.
+/// connection on a channel of the guest's choice; a `Wait` lists (channel,
+/// events) pairs, u32s, each channel once, and the frames `freed` since the
+/// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
+/// by address.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Connect { channel: Channel, to: SocketAddr },
