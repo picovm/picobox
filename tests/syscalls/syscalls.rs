@@ -88,6 +88,8 @@ fn enosys() {
         "missing syscall 125", // capget
         "missing supplementary groups (not kept)",
         "missing CLONE_FILES for a new process",
+        "missing clone3's set_tid",
+        "missing clone3 flags 0x200000000", // CLONE_INTO_CGROUP
     ] {
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
     }
@@ -208,7 +210,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(regs bigwrite files tls writes mmap fork exec threads epoll avx select signals unix badptr);
+same_as_host!(regs bigwrite files tls writes mmap fork exec threads clone3 epoll avx select signals unix badptr);
 
 /// The kernel makes /dev and /proc's entries at boot, before pid 1, through
 /// whatever the image has there: an absolute symlink (some images' /dev/shm)

@@ -319,7 +319,9 @@ fn syscall(frame: &mut TrapFrame) -> Result<u64> {
         __NR_getrandom => time::getrandom(a0, a1),
 
         // Processes and threads: proc.rs, sched.rs, exec.rs
-        __NR_clone => proc::clone(frame, a0, a1, a2, a3, a4),
+        // Its flags are 32 bits; clone3's, 64.
+        __NR_clone => proc::clone(frame, a0 as u32 as u64, a1, a2, a3, a4),
+        __NR_clone3 => proc::clone3(frame, a0, a1),
         __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
         __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(frame, a0, a1, a2),

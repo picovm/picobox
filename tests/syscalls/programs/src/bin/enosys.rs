@@ -3,7 +3,7 @@
 //! socket of a family not there, an internet socketpair, a datagram
 //! socket's bind (it stays in the guest), fallocate, an
 //! arch_prctl code not there, and the options, flags, and commands of
-//! other calls that aren't there.
+//! other calls that aren't there (clone3's among them).
 
 #![no_std]
 #![no_main]
@@ -72,6 +72,18 @@ fn main() -> u64 {
     let shared = (CLONE_FILES | CLONE_SIGHAND) as u64;
     if -guest::syscall6(__NR_clone, shared, 0, 0, 0, 0, 0) != EINVAL as i64 {
         return 1;
+    }
+    // clone3's set_tid and its flags past clone's (a cgroup), asked so
+    // that Linux fails them too: a tid but no count, a cgroup's fd past
+    // INT_MAX.
+    let size = size_of::<clone_args>() as u64;
+    let clone3 = |args: clone_args| {
+        -guest::syscall3(__NR_clone3, &raw const args as u64, size, 0) == EINVAL as i64
+    };
+    let none: clone_args = unsafe { core::mem::zeroed() };
+    let into_cgroup = clone_args { flags: CLONE_INTO_CGROUP, cgroup: u64::MAX, ..none };
+    if !clone3(clone_args { set_tid: 1, ..none }) || !clone3(into_cgroup) {
+        return 2;
     }
     guest::syscall3(999, 0, 0, 0);
     -guest::syscall3(999, 0, 0, 0) as u64

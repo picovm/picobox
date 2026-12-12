@@ -55,12 +55,30 @@ spawn:
     syscall
 1:
     ret
+
+    // spawn3(args, size, f): clone3 a thread that runs f() on the stack
+    // args give, then exits. Returns the thread's tid.
+    .global spawn3
+spawn3:
+    mov     r8, rdx             // the child keeps it too
+    mov     eax, 435            // clone3
+    syscall
+    test    rax, rax
+    jnz     1f
+    and     rsp, -16
+    call    r8
+    xor     edi, edi
+    mov     eax, 60             // exit: this thread only
+    syscall
+1:
+    ret
 "#
 );
 
 unsafe extern "C" {
     pub fn spawn(flags: u64, stack: u64, ptid: *mut u32, ctid: *mut u32, f: extern "C" fn())
     -> i64;
+    pub fn spawn3(args: *const clone_args, size: u64, f: extern "C" fn()) -> i64;
 }
 
 pub fn syscall3(nr: u32, a: u64, b: u64, c: u64) -> i64 {

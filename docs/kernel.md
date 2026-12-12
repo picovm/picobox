@@ -72,7 +72,8 @@ protected memory is read-only by asking `prlimit64` for a limit into it,
 and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
 NULL. Any other syscall returns
 `ENOSYS` (programs often
-try one and fall back, as glibc does from `clone3` to `clone`).
+try one and fall back: solved tasks survived `pidfd_open`'s and
+`io_uring_setup`'s).
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
@@ -88,7 +89,9 @@ command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a
 `futex` op but for wait and wake (`ENOSYS`); `mknod` of a device
 (`EPERM`); a thread (`CLONE_THREAD`)
 without `CLONE_VM` or `CLONE_FILES` (it shares them), and `CLONE_FILES`
-for a new process (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
+for a new process (`EINVAL`); `clone3`'s `set_tid`, a flag past 32 bits
+but `CLONE_CLEAR_SIGHAND` (`CLONE_INTO_CGROUP`), and a struct of any
+size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `SA_NODEFER` and `SA_RESETHAND`
 (ignored); a repeating `setitimer` (fires once); `EFD_SEMAPHORE` (a plain
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); `SO_PASSCRED` before
