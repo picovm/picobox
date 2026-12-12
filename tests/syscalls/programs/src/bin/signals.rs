@@ -560,7 +560,10 @@ fn main() -> u64 {
     // sets the priority, and fails if it can't.
     let sid = syscall6(__NR_getsid, 0, 0, 0, 0, 0, 0);
     let priority = syscall6(__NR_getpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
-    let set = syscall6(__NR_setpriority, PRIO_PROCESS as u64, 0, 0, 0, 0, 0);
+    // The raw call answers 20 - nice; setting the same nice back is allowed
+    // where lowering it isn't (a host run under `nice 19`).
+    let nice = 20 - priority;
+    let set = syscall6(__NR_setpriority, PRIO_PROCESS as u64, 0, nice as u64, 0, 0, 0);
     println!("getsid {}, getpriority {}, setpriority {set}", sid > 0, (1..=40).contains(&priority));
     let usr2 = 1u64 << (SIGUSR2 - 1);
     mask(SIG_BLOCK, usr2);
