@@ -164,7 +164,7 @@ environments with the client `pbox` is, no protocol of its own:
   multiplexed); `.branch() -> Env` (a port its copy couldn't take on the host is
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
-  (`pbox branch --copies`), `.snapshot() -> Snapshot`,
+  (n copies at one pause), `.snapshot() -> Snapshot`,
   `.checkpoint(name) -> path`, `.read(path) -> bytes`, `.write(path,
   data, mode=0o644, user=None)`, `.upload(local, path, user=None)` and
   `.download(path, local)` (below, "Files in and out"), `.stop()`, and

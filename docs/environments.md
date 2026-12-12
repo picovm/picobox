@@ -437,8 +437,8 @@ request that fails before the fork (the VM's state unread, no fork)
 fails to its caller alone: the original drops its connection unanswered
 and goes on serving.
 
-`pbox branch <name> --copies <n>` (`Env::branches`, and a snapshot's
-`Snapshot::branches`) makes n copies at one pause: `serve` saves the
+`Env::branches` (and a snapshot's `Snapshot::branches`, `.branches(n)`
+in Python) makes n copies at one pause: `serve` saves the
 vCPU once and forks n times in a loop, then goes on; each child sets
 itself up (its KVM VM, its socket and record, its journal) in its own
 process while the next is forked, so on several cores they do so at

@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker sa
                 [--journal <file>] [--sample <samples>] [--entrypoint <cmd>] [--end-with <pid>] <image> [args]...
        pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>] [--stat[=json]] <name> <cmd>...
        pbox snapshot <name> (a live environment to a snapshot: read-only, point in time, copy-on-write, in memory)
-       pbox branch <snapshot> [--copies <n>] (to a live environment; of an environment, a copy of it; --copies, n at one pause)
+       pbox branch <snapshot> (to a live environment; of an environment, a copy of it)
        pbox checkpoint <snapshot> <checkpoint> (to bytes, <journal>.<checkpoint>.checkpoint beside its journal; of an environment, its snapshot's) | pbox restore <file> [--end-with <pid>] (bytes to a snapshot)
        pbox replay <journal> --at <index> [--end-with <pid>] (a journal's first events to a snapshot)
        pbox branch <file> | pbox branch <journal> --at <index> [--end-with <pid>] (a restore or a replay, branched, the snapshot then stopped)

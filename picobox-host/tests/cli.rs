@@ -1588,14 +1588,14 @@ fn snapshot_and_branch() {
     let _cli = Stopping(cli.name().to_owned());
     assert_eq!(run(&cli, "cat /f"), "copy\n");
     cli.stop().unwrap();
-    // `pbox branch --copies` of a snapshot prints each copy's name.
-    let names = pbox(&["branch", snapshot.name(), "--copies", "2"]);
-    let copies: Vec<Stopping> = names.lines().map(|name| Stopping(name.to_owned())).collect();
-    assert_eq!(copies.len(), 2, "{names}");
+    // A batch of a snapshot's copies, each in its state.
+    let copies = snapshot.branches(2).unwrap();
+    let names: Vec<Stopping> = copies.iter().map(|copy| Stopping(copy.name().to_owned())).collect();
+    assert_eq!(copies.len(), 2);
     for copy in &copies {
-        assert_eq!(run(&Env::open(&data, &copy.0).unwrap(), "cat /f"), "kept\n");
+        assert_eq!(run(copy, "cat /f"), "kept\n");
     }
-    drop(copies);
+    drop(names);
 
     snapshot.stop().unwrap();
     assert!(
@@ -1619,19 +1619,6 @@ fn a_snapshot_stops_by_name() {
     let stopped = pbox_command().args(["stop", &snapshot]).output().unwrap();
     assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
     assert!(!pbox(&["ps"]).contains(&*snapshot), "a stopped snapshot is listed");
-}
-
-/// `pbox branch --copies 3` of an environment makes three live copies,
-/// each answering an exec.
-#[test]
-fn an_environment_branches_into_copies() {
-    let env = Stopping::run(&[&pinned("busybox")]);
-    let names = pbox(&["branch", &env, "--copies", "3"]);
-    let copies: Vec<Stopping> = names.lines().map(|name| Stopping(name.to_owned())).collect();
-    assert_eq!(copies.len(), 3, "{names}");
-    for copy in &copies {
-        assert_eq!(pbox(&["exec", copy, "echo", "up"]), "up\n", "{}", copy.0);
-    }
 }
 
 /// A snapshot out of fds (its accept EMFILE) waits for one without
