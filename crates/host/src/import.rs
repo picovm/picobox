@@ -253,7 +253,7 @@ mod tests {
     const PAGE: usize = 4096;
 
     /// An image's layers, and its metadata.
-    struct View(Vec<crate::Mmap>, crate::Mmap);
+    struct View(Vec<crate::Layer>, crate::Layer);
 
     /// What `View::check` saw: each layer inode's inode in the metadata, and
     /// back, and how many names each file has there.

@@ -321,7 +321,6 @@ name = "kernook-vmm"
 version = "0.1.0"
 dependencies = [
  "kernook-abi",
- "kernook-image",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",

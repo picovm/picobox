@@ -15,8 +15,12 @@ pub mod trace;
 
 pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Call, Exit, Host, Mmap, Ran, Reply, Snapshot, Vm, parse};
+pub use kernook_vmm::{Call, Exit, Host, Image, Mmap, Ran, Reply, Snapshot, Vm, parse};
 use std::error::Error;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::Path;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
 /// a `nook` always runs the kernel it was built with.
@@ -72,9 +76,40 @@ impl Run {
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says.
-pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
+pub fn boot(layers: &[Layer], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
     let meta = layers[..layers.len() - 1].iter().map(|f| f.len() as u64).sum();
-    Vm::new(KERNEL, layers, &run.boot_block(meta, log))
+    Vm::new(KERNEL, &image(layers), &run.boot_block(meta, log))
+}
+
+/// An image's file (a layer, or its metadata), open and mapped read-only,
+/// rounded up to whole pages: each VM maps it again into its disk.
+pub struct Layer {
+    map: Mmap,
+    file: File,
+}
+
+impl Layer {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len() as usize;
+        let map = Mmap::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
+        Ok(Layer { map, file })
+    }
+}
+
+impl std::ops::Deref for Layer {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+/// An image's files `layers` (its layers, then its metadata) as a VM maps
+/// them: each one's fd and length, and the metadata's inode count.
+pub fn image(layers: &[Layer]) -> Image {
+    let meta = unsafe { kernook_image::meta::Meta::at(layers.last().unwrap().as_ptr()) };
+    let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
+    Image { files, inodes: meta.inodes.len() as u64 }
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted

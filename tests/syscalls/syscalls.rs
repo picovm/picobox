@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use host::journal::{Header, Record};
-use host::{Exit, Live, Mmap, Source};
+use host::{Exit, Layer, Live, Source};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_log, vm_trace};
 use std::io::{self, Read, Write};
@@ -53,7 +53,7 @@ fn run_in_vm_with(program: &str, args: &[&str]) -> Outcome {
 }
 
 /// An image with `program` as /prog and FIXTURE.
-fn image(program: &str) -> Vec<Mmap> {
+fn image(program: &str) -> Vec<Layer> {
     let name = program.rsplit('/').next().unwrap();
     let bytes = fs::read(program).unwrap();
     let mut files = vec![("prog", Content::File(&bytes, 0o755))];

@@ -2,12 +2,12 @@
 //! layers merged as the kernel sees them, two runs the same, the streams
 //! apart, and Ubuntu 26.04's uutils coreutils.
 
-use host::{Exit, Mmap};
+use host::{Exit, Layer};
 use kernook_image::meta::Meta;
 use kernook_image::{layer, merge, root};
 use kernook_tests::{Outcome, image, reference, vm, vm_log, with_meta};
 
-fn busybox() -> &'static [Mmap] {
+fn busybox() -> &'static [Layer] {
     image(&reference("busybox"))
 }
 

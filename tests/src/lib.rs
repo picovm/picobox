@@ -8,7 +8,7 @@ pub mod cases;
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
-use host::{Exit, Host, Live, Mmap, Ran, Run, Source, Vm};
+use host::{Exit, Host, Layer, Live, Ran, Run, Source, Vm};
 use kernook_abi::*;
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
@@ -41,8 +41,8 @@ pub fn config(reference: &str) -> host::store::Config {
 /// (`name@sha256:...`): pulled into data/ on first use, its layers
 /// converted and merged into its metadata, and mapped, as `nook run`
 /// does (its layers, then its metadata); once per process.
-pub fn image(reference: &str) -> &'static [Mmap] {
-    static CACHE: Mutex<BTreeMap<String, &'static [Mmap]>> = Mutex::new(BTreeMap::new());
+pub fn image(reference: &str) -> &'static [Layer] {
+    static CACHE: Mutex<BTreeMap<String, &'static [Layer]>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
     cache.entry(reference.into()).or_insert_with(|| {
         host::store::image(&host::store::data_dir(), reference).unwrap().1.leak()
@@ -107,7 +107,7 @@ impl Source for Captured {
 
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's log (tests read it).
-pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
+pub fn boot(image: &[Layer], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
     host::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
@@ -128,7 +128,7 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// Run `cmd` on `image` in the VM, recorded, and replay it; both must
 /// match exactly. Two live runs needn't: the network brings in the host's
 /// time and which socket is ready first.
-pub fn vm(image: &[Mmap], cmd: &[&str]) -> Outcome {
+pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     vm_log(image, cmd, &env, "/", None).0
 }
@@ -136,7 +136,7 @@ pub fn vm(image: &[Mmap], cmd: &[&str]) -> Outcome {
 /// The same, with an environment, a directory, and stdin (or none), and
 /// returning the kernel's messages too.
 pub fn vm_log(
-    image: &[Mmap],
+    image: &[Layer],
     cmd: &[&str],
     env: &[&str],
     cwd: &str,
@@ -158,7 +158,7 @@ pub fn vm_log(
 
 /// Run `cmd` on `image` once, with the host's trace (`host::trace`): a line per
 /// syscall after the kernel's log: the outcome, and the log.
-pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
+pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
     let mut trace = Vec::new();
@@ -170,7 +170,7 @@ pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
 /// instructions (perf's `instructions:G`, as the benchmarks count them),
 /// the same every run.
-pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
+pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
@@ -185,7 +185,7 @@ pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's log
 /// (at the level `log`).
 pub fn run_on<H: Host>(
-    image: &[Mmap],
+    image: &[Layer],
     run: &Run,
     log: bool,
     mut host: H,
@@ -211,7 +211,7 @@ fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
 /// Run `header`'s run on `image`, served by `host` and recorded: the
 /// outcome and the kernel's log, and the journal.
 pub fn record(
-    image: &[Mmap],
+    image: &[Layer],
     header: &Header,
     host: Captured,
     log: bool,
@@ -223,7 +223,7 @@ pub fn record(
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
-pub fn replay(image: &[Mmap], journal: &[u8], log: bool) -> (Outcome, String) {
+pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
     let mut vm = host::boot(image, &header.run, log).unwrap();
@@ -299,7 +299,7 @@ fn images() -> PathBuf {
 
 /// A layer of `files` (each its path, and what it is), at
 /// target/images/<BUILD>/<name>.layer, mapped as `nook run` maps a layer.
-pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
+pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
     let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     for (at, content) in files {
@@ -320,22 +320,22 @@ pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
         tree.insert(at, node);
     }
     tree.finish().unwrap();
-    Mmap::layer(&path).unwrap()
+    Layer::open(&path).unwrap()
 }
 
 /// An image of one layer of `files` (`layer_of`) under ours
 /// (`import::ours`: /dev, /proc, and /etc's two files), with its metadata.
-pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
     let ours = host::store::ours(&host::store::data_dir()).unwrap();
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
 /// An image of `layers` (oldest first): them, then their metadata, at
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
-pub fn with_meta(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
+pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));
     let out = io::BufWriter::new(fs::File::create(&path).unwrap());
     kernook_image::write_meta(&layers, out).unwrap();
-    layers.push(Mmap::layer(&path).unwrap());
+    layers.push(Layer::open(&path).unwrap());
     layers
 }

@@ -8,10 +8,8 @@ use kernook_abi::*;
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
-use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::os::fd::{AsRawFd, RawFd};
 use std::{ptr, slice};
 
 mod arch;
@@ -78,9 +76,14 @@ pub enum Exit {
 pub struct Mmap {
     ptr: *mut u8,
     len: usize,
-    /// An image's file (a layer, or its metadata), which each VM maps again
-    /// into its disk.
-    file: Option<File>,
+}
+
+/// An image as a VM maps it into its disk: each of its files (its layers,
+/// oldest first, then its metadata) by fd and length, and the metadata's
+/// inode count, which sizes the kernel's inode table (`small_pages_end`).
+pub struct Image {
+    pub files: Vec<(RawFd, usize)>,
+    pub inodes: u64,
 }
 
 // A layer is mapped read-only, so VMs on several threads can share it.
@@ -99,9 +102,9 @@ impl Mmap {
     /// `small_pages_end`, where the kernel touches little, nor in RAM's top `SMALL_TOP`, where program pages start (frames go
     /// from the top down) and an idle shell holds a few hundred KB: whole
     /// 2 MiB pages there would cost each VM MBs for nothing.
-    pub fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
+    pub fn memory(ram: usize, image: &Image) -> io::Result<Self> {
         const SMALL_TOP: usize = 2 << 20;
-        let len = ram + image.iter().map(|f| f.len).sum::<usize>();
+        let len = ram + image.files.iter().map(|(_, len)| len).sum::<usize>();
         let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
@@ -112,31 +115,19 @@ impl Mmap {
         let mut m = Self::new(len.next_multiple_of(2 << 20), prot, flags, -1)?;
         unsafe { libc::munmap(m.ptr.add(len).cast(), m.len - len) };
         m.len = len;
-        let meta = unsafe { kernook_image::meta::Meta::at(image.last().unwrap().ptr) };
-        let low = kernook_abi::small_pages_end(len as u64, meta.inodes.len() as u64) as usize;
+        let low = kernook_abi::small_pages_end(len as u64, image.inodes) as usize;
         let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         let mut at = ram;
-        for file in image {
-            let fd = file.file.as_ref().unwrap().as_raw_fd();
+        for &(fd, len) in &image.files {
             let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
             let to = unsafe { m.ptr.add(at) }.cast();
             let read = libc::PROT_READ;
-            if unsafe { libc::mmap(to, file.len, read, flags, fd, 0) } == libc::MAP_FAILED {
+            if unsafe { libc::mmap(to, len, read, flags, fd, 0) } == libc::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
-            at += file.len;
+            at += len;
         }
-        Ok(m)
-    }
-
-    /// An image's file (a layer, or its metadata), read-only, rounded up to
-    /// whole pages.
-    pub fn layer(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len() as usize;
-        let mut m = Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
-        m.file = Some(file);
         Ok(m)
     }
 
@@ -146,7 +137,7 @@ impl Mmap {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Mmap { ptr: ptr as *mut u8, len, file: None })
+        Ok(Mmap { ptr: ptr as *mut u8, len })
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
@@ -181,12 +172,12 @@ pub struct Vm {
 
 impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary) on the file
-    /// system of `image` (kernook-image format: its layers, oldest first,
-    /// then its metadata), handing it `boot`, the boot block as abi encodes
-    /// it (what to run, and RAM's size, which the VM takes from it).
-    pub fn new(kernel: &[u8], image: &[Mmap], boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+    /// system of `image` (kernook-image format, which the VMM doesn't
+    /// read), handing it `boot`, the boot block as abi encodes it (what to
+    /// run, and RAM's size, which the VM takes from it).
+    pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
         let ram = read_head::<Boot>(boot).ram;
-        let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
+        let image_len: u64 = image.files.iter().map(|&(_, len)| len as u64).sum();
         if ram < 64 << 20 || ram + image_len > MEMORY_MAX {
             return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
         }

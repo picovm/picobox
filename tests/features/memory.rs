@@ -620,7 +620,7 @@ fn a_write_to_the_image_ends_the_run() {
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let run = Run { memory, ..test_run(&[], &[], "/") };
     let boot = run.boot_block(0, false); // the code reads no boot block
-    let mut vm = Vm::new(&code, image(&reference("busybox")), &boot).unwrap();
+    let mut vm = Vm::new(&code, &host::image(image(&reference("busybox"))), &boot).unwrap();
     let exit = host::run(&mut vm, &mut host::Live::new(Captured::default()))
         .map(|_| ())
         .unwrap_err()

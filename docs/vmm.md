@@ -5,7 +5,7 @@ vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
 hypercall. Only `crates/host` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Reply`, `Mmap`, `Snapshot`), so the
+and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Reply`, `Mmap`, `Image`, `Snapshot`), so the
 boundary's interface is the one `host` sees. Answering the guest's calls
 live, stdin and the network, is the host's (`crates/host/src/answer`),
 counted with the VMM. Its code:
@@ -35,7 +35,9 @@ RAM's size, with the kernel's log level, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then argv,
 envp, and cwd as NUL-ended strings, by abi's `boot_block`; the kernel
 reads it back with abi's `read_boot`), and the image's files: its
-layers, then its metadata, which the VMM maps without reading. The
+layers, then its metadata, as `Image` (each file's fd and length, and
+the metadata's inode count, which the host reads: the host's `Layer`
+holds each open and mapped), which the VMM maps without reading. The
 image is the only host data the guest reads, by design: no host mounts or
 shared directories. A program's files are the image plus what it writes,
 in the VM's own RAM (the image's files mapped private and read-only after it, one after another), so nothing on the host changes under it and

@@ -56,10 +56,10 @@ pub fn header(input: &mut dyn Read) -> Result<Header, Box<dyn Error>> {
 /// memory over `image`, of the size `header` gives, read in eagerly
 /// (pages mapped from the stream would split RAM's 2 MiB pages on the
 /// guest's next writes).
-pub fn read(input: &mut dyn Read, header: &Header, image: &[Mmap]) -> io::Result<Snapshot> {
+pub fn read(input: &mut dyn Read, header: &Header, image: &[crate::Layer]) -> io::Result<Snapshot> {
     let ram = header.run.ram();
     let state = from_bytes(&read_field(input)?);
-    let mut memory = Mmap::memory(ram as usize, image)?;
+    let mut memory = Mmap::memory(ram as usize, &crate::image(image))?;
     loop {
         let at = u64_of(input)? as usize;
         let pages = u64_of(input)? as usize;

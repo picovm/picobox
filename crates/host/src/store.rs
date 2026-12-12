@@ -27,7 +27,7 @@
 //! the names, which every pull changes, are changed under a lock
 //! (names.lock), held only for that and for `untag`.
 
-use crate::{Mmap, RAM_SIZE, Run, import};
+use crate::{Layer, RAM_SIZE, Run, import};
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -494,7 +494,7 @@ fn unix_ns(time: &str) -> Option<u64> {
 
 /// The manifest digest of `reference` and our files of it, mapped
 /// (`layers`): pulled and converted on first use.
-pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Mmap>), Box<dyn Error>> {
+pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<dyn Error>> {
     let hex = match resolve(data, reference)? {
         Some(hex) => hex,
         None => pull(data, reference)?,
@@ -525,7 +525,7 @@ fn meta_path(data: &Path, hex: &str) -> PathBuf {
 /// them: its layers, oldest first, then ours (`import::ours`), then its
 /// metadata (last, as the VMM lays them out in the guest); each made unless
 /// already there.
-pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
+pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
     // First: it makes the layers' directory.
     let ours = ours(data)?;
@@ -547,27 +547,27 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Mmap>, Box<dyn Error>> {
             }
             if_there(fs::remove_file(blob(data, hex)))?;
         }
-        files.push(Mmap::layer(&path)?);
+        files.push(Layer::open(&path)?);
     }
     files.push(ours);
     let meta = meta_path(data, hex);
     if !meta.exists() {
         write_aside(&meta, |f| Ok(kernook_image::write_meta(&files, BufWriter::new(f))?))?;
     }
-    files.push(Mmap::layer(&meta)?);
+    files.push(Layer::open(&meta)?);
     Ok(files)
 }
 
 /// Our layer over every image (`import::ours`), mapped, written unless
 /// already there: its records are the kernel's, so it changes with
 /// `META`, and no image's layer is converted again for it.
-pub fn ours(data: &Path) -> Result<Mmap, Box<dyn Error>> {
+pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
     fs::create_dir_all(data.join("layers"))?;
     let path = converted(data, &format!("ours.{META}"));
     if !path.exists() {
         write_aside(&path, |f| Ok(import::ours(f)?))?;
     }
-    Ok(Mmap::layer(&path)?)
+    Ok(Layer::open(&path)?)
 }
 
 /// `nook rmi`, as `docker rmi`: name `reference` goes, and once no name is
@@ -857,7 +857,7 @@ mod tests {
             include_str!("../../image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (10, "9293196ea5d5b542"));
-        assert_eq!((META, digest(&meta).as_str()), (22, "4556eb7974922744"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (10, "48c2e4a08aba2903"));
+        assert_eq!((META, digest(&meta).as_str()), (22, "776a73921669f461"));
     }
 }
