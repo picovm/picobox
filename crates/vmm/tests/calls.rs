@@ -14,10 +14,7 @@ use std::os::fd::AsRawFd;
 struct Input(Vec<&'static [u8]>, usize);
 
 impl Host for Input {
-    fn stdout(&mut self, _: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
-    fn log(&mut self, _: &[u8]) -> io::Result<()> {
+    fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

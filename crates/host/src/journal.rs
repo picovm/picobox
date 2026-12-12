@@ -13,6 +13,7 @@
 //! output and calls: replay answers from the journal and checks the hash.
 //! Output isn't kept: the replay makes it again.
 
+use kernook_abi::{STDERR, STDOUT};
 use kernook_vmm::{Exit, Host, Log, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -76,6 +77,16 @@ impl Sent {
         let len = (bytes.len() as u32).to_le_bytes();
         for &b in [tag].iter().chain(&len).chain(bytes) {
             self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    /// What the guest sent out on `channel`: the program's output and
+    /// errors, each by its tag; the kernel's log isn't hashed.
+    fn out(&mut self, channel: u32, bytes: &[u8]) {
+        match channel {
+            STDOUT => self.add(b'O', bytes),
+            STDERR => self.add(b'R', bytes),
+            _ => {}
         }
     }
 }
@@ -143,18 +154,9 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.sent.add(b'O', bytes);
-        self.host.stdout(bytes)
-    }
-
-    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.sent.add(b'R', bytes);
-        self.host.stderr(bytes)
-    }
-
-    fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.host.log(bytes)
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.sent.out(channel, bytes);
+        self.host.out(channel, bytes)
     }
 
     /// Once answered (a call that pauses the VM comes again on resuming).
@@ -268,18 +270,9 @@ impl<'a, H: Host> Replay<'a, H> {
 }
 
 impl<H: Host> Host for Replay<'_, H> {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.sent.add(b'O', bytes);
-        self.host.stdout(bytes)
-    }
-
-    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.sent.add(b'R', bytes);
-        self.host.stderr(bytes)
-    }
-
-    fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.host.log(bytes)
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.sent.out(channel, bytes);
+        self.host.out(channel, bytes)
     }
 
     /// From the journal: the VM's sockets are never used (the outside
@@ -308,6 +301,7 @@ impl<H: Host> Host for Replay<'_, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kernook_abi::LOG;
 
     /// Stands in for a VM's host: what comes in from a list, output kept.
     #[derive(Default)]
@@ -317,11 +311,10 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-            self.output.extend(bytes);
-            Ok(())
-        }
-        fn log(&mut self, _: &[u8]) -> io::Result<()> {
+        fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+            if channel != LOG {
+                self.output.extend(bytes);
+            }
             Ok(())
         }
         fn call(&mut self, _: &mut Net, _: &[u8], answer: &mut [u8]) -> io::Result<usize> {
@@ -336,11 +329,8 @@ mod tests {
     struct Stepped<'a, W: Write>(&'a mut Record<Fake, W>);
 
     impl<W: Write> Host for Stepped<'_, W> {
-        fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-            self.0.stdout(bytes)
-        }
-        fn log(&mut self, _: &[u8]) -> io::Result<()> {
-            Ok(())
+        fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+            self.0.out(channel, bytes)
         }
         fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
             self.0.mark()?;
@@ -359,8 +349,8 @@ mod tests {
             if n == 0 {
                 return Ok(Exit::Code(3));
             }
-            host.stdout(say)?;
-            host.stdout(&buf[..n])?;
+            host.out(STDOUT, say)?;
+            host.out(STDOUT, &buf[..n])?;
             request = buf[..n].iter().rev().copied().collect();
         }
     }

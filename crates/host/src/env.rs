@@ -164,10 +164,10 @@ impl Server {
             self.client = None; // gone (timed out): the command runs on
         }
     }
-}
 
-impl Host for Server {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
+    /// The command's output, up to the marker that ends it: then its
+    /// exit code goes to the client.
+    fn output(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.out.extend(bytes);
         let found = self.out.windows(self.marker.len()).position(|w| w == self.marker);
         let Some(at) = found else {
@@ -199,7 +199,7 @@ impl Host for Server {
     /// The command's errors, after what it wrote before them: the output
     /// kept back in case it began the marker can't (the marker comes only
     /// once the command is done).
-    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn errors(&mut self, bytes: &[u8]) -> io::Result<()> {
         let kept = std::mem::take(&mut self.out);
         if !kept.is_empty() {
             self.send(STDOUT, &kept);
@@ -207,11 +207,15 @@ impl Host for Server {
         self.send(STDERR, bytes);
         Ok(())
     }
+}
 
-    fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
-        match &mut self.log {
-            Some(log) => log.write_all(bytes),
-            None => Ok(()),
+impl Host for Server {
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        match (channel, &mut self.log) {
+            (kernook_abi::STDOUT, _) => self.output(bytes),
+            (kernook_abi::STDERR, _) => self.errors(bytes),
+            (_, Some(log)) => log.write_all(bytes),
+            (_, None) => Ok(()),
         }
     }
 

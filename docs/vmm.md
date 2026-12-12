@@ -131,7 +131,7 @@ the KVM VM, guest RAM, the image, and the guest's dialed channels
 (`Net`). Everything else (the file tree, processes, time, even
 `HYPERCALL_BUF`) is
 in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
-`STDOUT`, `STDERR`, or `LOG` goes to its `stdout`, `stderr`, or `log`
+`STDOUT`, `STDERR`, or `LOG` goes to its `out`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in
 tests, a journal wrapping any of them), and the VMM answers it; every
 other call but RELEASE and EXIT goes whole to `Host::call`, whose

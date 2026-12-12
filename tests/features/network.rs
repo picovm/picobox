@@ -94,11 +94,8 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     /// Counts the WAITs a run makes.
     struct Waits<'a>(Captured, &'a mut usize);
     impl host::Host for Waits<'_> {
-        fn stdout(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.stdout(bytes)
-        }
-        fn log(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.log(bytes)
+        fn out(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.out(channel, bytes)
         }
         fn call(
             &mut self,

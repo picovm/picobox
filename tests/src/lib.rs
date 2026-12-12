@@ -9,6 +9,7 @@ pub mod cases;
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
+use kernook_abi::{STDERR, STDOUT};
 use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -74,16 +75,13 @@ impl Captured {
 }
 
 impl Host for Captured {
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.output.extend(bytes);
-        Ok(())
-    }
-    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.errors.extend(bytes);
-        Ok(())
-    }
-    fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.log.extend(bytes);
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        let to = match channel {
+            STDOUT => &mut self.output,
+            STDERR => &mut self.errors,
+            _ => &mut self.log,
+        };
+        to.extend(bytes);
         Ok(())
     }
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

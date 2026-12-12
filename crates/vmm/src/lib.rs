@@ -52,15 +52,9 @@ pub struct Run {
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// answers in its place.)
 pub trait Host {
-    /// The program's output (channel STDOUT, fd 1).
-    fn stdout(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// The program's errors (STDERR, fd 2): with its output, unless kept
-    /// apart.
-    fn stderr(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.stdout(bytes)
-    }
-    /// Kernel messages (LOG).
-    fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// What the guest sends out on `channel`: the program's output
+    /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
+    fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
     /// of it: 0 at its end, at once for a run with none. An `Interrupted` error pauses the VM there
     /// (`Exit::Paused`).
@@ -214,7 +208,7 @@ impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
     /// `run` on the file system of `image` (kernook-image format: its
     /// layers, oldest first, then its index), and send its log
-    /// (`Host::log`) as `log` says.
+    /// (`Host::out` on LOG) as `log` says.
     pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
         let ram = run.memory.next_multiple_of(PAGE_SIZE);
         let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
@@ -345,9 +339,7 @@ impl Vm {
                     let Request { op, channel, flags, .. } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];
                     match (op, channel) {
-                        (SEND, STDOUT) => host.stdout(data)?,
-                        (SEND, STDERR) => host.stderr(data)?,
-                        (SEND, LOG) => host.log(data)?,
+                        (SEND, STDOUT | STDERR | LOG) => host.out(channel, data)?,
                         (RELEASE, _) => {
                             let frames = data.to_vec(); // they are in guest RAM
                             release(&frames, &self.memory, self.ram)
