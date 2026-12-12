@@ -678,6 +678,30 @@ fn branch_a_checkpoint() {
     assert!(why.contains("no such environment"), "{why}");
 }
 
+/// `nook checkpoint <id> -` writes the checkpoint to stdout, so it pipes
+/// into `nook branch -`, and the branch runs a command with what the
+/// environment had.
+#[test]
+fn checkpoint_to_stdout_pipes_into_branch() {
+    let id = nook(&["run", "-d", &pinned("busybox")]);
+    let id = id.trim();
+    nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
+    let mut checkpoint =
+        nook_command().args(["checkpoint", id, "-"]).stdout(Stdio::piped()).spawn().unwrap();
+    let branch = nook_command()
+        .args(["branch", "-"])
+        .stdin(checkpoint.stdout.take().unwrap())
+        .output()
+        .unwrap();
+    assert!(checkpoint.wait().unwrap().success());
+    let copy = String::from_utf8(branch.stdout).unwrap();
+    let copy = copy.trim();
+    assert_eq!(nook(&["exec", copy, "cat", "/f"]), "kept\n");
+    for env in [id, copy] {
+        nook(&["stop", env]);
+    }
+}
+
 /// The answers `journal` holds so far: a position after the commands
 /// that have returned.
 fn position(journal: &str) -> usize {
