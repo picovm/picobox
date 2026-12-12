@@ -299,6 +299,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let mut f = f.borrow_mut();
     let dir = f.node.clone();
     let parent = fs::parent(&dir);
+    let dir_ino = dir.borrow().ino; // before `entries` borrows it
     let entries = fs::entries(&dir)?;
     let from = match &f.cursor {
         Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
@@ -319,8 +320,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
                 None => break,
             },
         };
+        // Not 0 for ".": glibc's readdir skips those, as deleted.
         let (ino, mode) = if Rc::ptr_eq(node, &dir) {
-            (0, S_IFDIR) // borrowed mutably by `entries`; its ino is unused
+            (dir_ino, S_IFDIR)
         } else {
             let n = node.borrow();
             (n.ino, n.mode)
