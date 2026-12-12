@@ -8,7 +8,7 @@
 //! waits.
 //!
 //! Sections, in order:
-//! - The scheduler's state and the run queue (`queue`). Where a
+//! - The scheduler's state and the run queue (`enqueue`). Where a
 //!   thread is in its wait (`Run`) is known only to wait.rs, so this file
 //!   asks it (`can_run`, `is_ready`, `begin`, `end`, `switched_to`,
 //!   `awaited`).
@@ -39,7 +39,7 @@ struct Sched {
     /// looked at only once the clock reaches it (`next_runnable`).
     soonest: Cell<Option<u64>> = Cell::new(None),
     /// The run queue: the slots of threads that may run, other than the
-    /// running one, in the order they were queued (`queue` is the
+    /// running one, in the order they were queued (`enqueue` is the
     /// only way in). They are candidates, not surely runnable: one may have
     /// exited since, or lost its signal to another thread. `next_runnable`
     /// checks each again as it takes it, which costs less than taking them
@@ -62,7 +62,7 @@ static SCHED: OneCpu<Sched> = OneCpu(Sched { .. });
 /// away from a thread queues it if it can run). Whatever makes another
 /// thread runnable calls this: a thread being made, a wake, a signal sent,
 /// and a deadline passed, once `next_runnable` sees it.
-pub(crate) fn queue(i: usize) {
+pub(crate) fn enqueue(i: usize) {
     let tasks = TASKS.get();
     let t = &mut tasks.threads[i];
     if i != tasks.current.get() && !t.queued {
@@ -204,12 +204,12 @@ fn next_runnable() -> Option<usize> {
     let now = time::now();
     // Once the clock reaches `Sched.soonest`, the waiting threads past their
     // deadlines join the queue, and the soonest deadline of the rest is
-    // found. Each thread is looked up afresh, because `queue` takes
+    // found. Each thread is looked up afresh, because `enqueue` takes
     // the table.
     if SCHED.soonest.get().is_some_and(|when| when <= now) {
         for i in 0..TASKS.get().threads.len() {
             if TASKS.get().threads[i].deadline().is_some_and(|when| when <= now) {
-                queue(i);
+                enqueue(i);
             }
         }
         let tasks = TASKS.get();
@@ -309,7 +309,7 @@ fn switch(regs: &mut Regs, next: usize) {
         SCHED.soonest.set(Some(soonest));
     }
     if me.can_run() {
-        queue(left); // last, because it takes the table
+        enqueue(left); // last, because it takes the table
     }
     // This comes after the table's last borrow, because a fault while
     // writing the program's memory enters the table. At a bad address the

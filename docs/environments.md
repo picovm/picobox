@@ -181,7 +181,7 @@ order the command wrote them (deterministic, as all the guest does: so
 a client merging the two gets their true interleaving), then its exit
 code (`pbox exec`'s own) and the journal index after the command:
 the responses the VM had been given when init sent the exit
-(`Server::at`, counted by `Stdio::responded` at each; a copy's goes on
+(`Server::at`, counted by `HostIo::responded` at each; a copy's goes on
 from its original's, and a replayed start's from the replay's), so
 `pbox replay <journal> --at` that index is a snapshot of the
 environment as the command left it (`journals.md`). `pbox exec --index <file>` writes
@@ -415,7 +415,7 @@ virtual time (1,000 syscalls) each (1.7 ms of busybox `echo`s). `serve` reads th
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that
-RAM and a vCPU in the original's state (`Snapshot::resume`): registers,
+RAM and a vCPU in the original's state (`VmState::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
 `immediate_exit`, which first completes the `out` of the RECV on STDIN just responded to.
@@ -476,7 +476,7 @@ replayed to one. The environment stops as for a
 branch, `Vm::save_cpu` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the image (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
-KVM VM go (`Vm::into_snapshot`), so it holds no VM and runs nothing. It
+KVM VM go (`Vm::into_state`), so it holds no VM and runs nothing. It
 serves `<name>.snap` beside the environment's API socket (`snapshot_child`), not a
 `.sock`, and drops a command (it runs nothing; above). A restore's or a
 replay's is the same server (`serve_snapshot`), started on its own (`start.rs`'s
@@ -615,7 +615,7 @@ the restore's alone. Its free memory given back is the mapped pages
 dropped at once (`Memory::give_back`: MADV_FREE takes anonymous memory
 alone), a frame then reading the file's bytes again, which the kernel
 allows of a freed frame (it zeroes one it reuses: `memory.md`). A
-`picobox_vmm::Snapshot`, which a forked process holds as `pbox snapshot`'s
+`picobox_vmm::VmState`, which a forked process holds as `pbox snapshot`'s
 does (`resume`), reading no journal, only checking it is there, beside
 the checkpoint by the file name it holds:
 the checkpoint holds its

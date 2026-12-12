@@ -7,7 +7,7 @@
 
 use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
-use picobox_host::{Exit, ImageFile, Input, Live, Stdio, Tracing};
+use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Tracing};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
@@ -1005,7 +1005,7 @@ fn inet() {
 }
 
 /// A source whose stdin is a pipe whose writer the test holds, so it never
-/// reads as ended (`Stdio::stdin`, non-blocking: nothing yet when it is
+/// reads as ended (`HostIo::stdin`, non-blocking: nothing yet when it is
 /// empty): a reader of it awaits CONTROL in the idle wait's POLL, which
 /// polls the pipe. Never written, nothing ever comes (a live environment's
 /// stdin between commands).
@@ -1024,7 +1024,7 @@ impl Piped {
     }
 }
 
-impl Stdio for Piped {
+impl HostIo for Piped {
     fn output(&mut self, channel: picobox_abi::Channel, bytes: &[u8]) -> io::Result<()> {
         self.captured.output(channel, bytes)
     }

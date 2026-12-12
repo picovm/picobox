@@ -260,7 +260,7 @@ pub fn hypercall(
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
 /// next; the host writes one out and reads it back as a checkpoint.
-pub struct Snapshot {
+pub struct VmState {
     pub memory: Memory,
     pub cpu: Cpu,
 }
@@ -300,12 +300,12 @@ impl Vm {
     /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. The VM holds no host sockets: the
     /// CLI's copy lets go of its own (`picobox-host/src/env/server.rs`'s `disown`).
-    pub fn into_snapshot(self, cpu: Cpu) -> Snapshot {
-        Snapshot { memory: self.memory, cpu }
+    pub fn into_state(self, cpu: Cpu) -> VmState {
+        VmState { memory: self.memory, cpu }
     }
 }
 
-impl Snapshot {
+impl VmState {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
         let vm = kvm_vm(&self.memory)?;
@@ -922,7 +922,7 @@ mod tests {
         let mut vm = bare_vm();
         let mut cpu = vm.save_cpu().unwrap();
         cpu.msrs[KERNEL_MSRS.len() - 1].index = 0x1234_5678; // no MSR
-        let error = vm.into_snapshot(cpu).resume().err().unwrap().to_string();
+        let error = vm.into_state(cpu).resume().err().unwrap().to_string();
         assert!(error.contains(&format!("of {} MSRs", KERNEL_MSRS.len())), "{error}");
     }
 

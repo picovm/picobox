@@ -8,14 +8,14 @@
 
 use crate::journal::{call_name, diverged, field, parse, timeout_channels, timeout_event};
 use picobox_abi::*;
-use picobox_vmm::live::Stdio;
+use picobox_vmm::live::HostIo;
 use picobox_vmm::{Responder, Then};
 use std::borrow::Cow;
 use std::error::Error;
 use std::io;
 
 /// Replays a journal's events: input comes from them; output goes to
-/// `host` (a `Stdio` whose stdin is never read), unchecked.
+/// `host` (a `HostIo` whose stdin is never read), unchecked.
 pub struct Replay<'a, H> {
     pub(crate) host: H,
     /// The whole journal, its header first, and what is left of it.
@@ -27,7 +27,7 @@ pub struct Replay<'a, H> {
     until: Option<usize>,
 }
 
-impl<'a, H: Stdio> Replay<'a, H> {
+impl<'a, H: HostIo> Replay<'a, H> {
     pub fn new(host: H, journal: &'a [u8]) -> Result<Self, Box<dyn Error>> {
         let (_, events) = parse(journal)?;
         Ok(Replay { host, journal, events, at: 0, until: None })
@@ -70,7 +70,7 @@ impl<'a, H: Stdio> Replay<'a, H> {
     }
 }
 
-impl<H: Stdio> Responder for Replay<'_, H> {
+impl<H: HostIo> Responder for Replay<'_, H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.host.output(channel, bytes)
     }

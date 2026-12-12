@@ -115,9 +115,9 @@ impl Socket {
             State::Datagram { peer, .. } => peer.clone(),
             State::Fixed(_) => Some(Addr::Unnamed),
             State::Host(Inet::Connecting(_, peer) | Inet::Connected(_, peer)) => {
-                Some(Addr::Inet(*peer))
+                Some(Addr::Ip(*peer))
             }
-            State::Host(Inet::Datagram { peer, .. }) => peer.map(Addr::Inet),
+            State::Host(Inet::Datagram { peer, .. }) => peer.map(Addr::Ip),
             _ => None,
         }
     }
@@ -232,7 +232,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
     }
     // Replacing a host socket closes it.
     let host = match &s.local {
-        Some(Addr::Inet(at)) => inet::listen(at.port())?,
+        Some(Addr::Ip(at)) => inet::listen(at.port())?,
         _ => None,
     };
     let cred = crate::task::ucred();
@@ -335,7 +335,7 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
     // `Inet::send`).
     if is_own_addr(at) && s.ty == SOCK_STREAM {
         let listener = port_listener(&socket, at).ok_or(ECONNREFUSED)?;
-        connect_inside(&socket, s, &listener, Addr::Inet(at), nonblock)?;
+        connect_inside(&socket, s, &listener, Addr::Ip(at), nonblock)?;
         return Ok(0);
     }
     let State::Host(host) = &mut s.state else { unreachable!("an internet socket not the host's") };
@@ -693,7 +693,7 @@ impl Drop for Socket {
             wait::wake(wait::Key::Room(self.ino));
         }
         let name = match &self.local {
-            Some(Addr::Inet(at)) => Name::Port(self.family, self.ty, at.port()),
+            Some(Addr::Ip(at)) => Name::Port(self.family, self.ty, at.port()),
             Some(Addr::Unix(path)) if is_abstract(path) => Name::Abstract(path.clone()),
             _ => return,
         };
@@ -751,7 +751,7 @@ fn bind_port(socket: &SocketRef, s: &mut Socket, at: SocketAddr) -> Result<()> {
         p => p,
     };
     names.insert(Name::Port(s.family, s.ty, port), Rc::downgrade(socket));
-    s.local = Some(Addr::Inet(SocketAddr::new(at.ip(), port)));
+    s.local = Some(Addr::Ip(SocketAddr::new(at.ip(), port)));
     Ok(())
 }
 
@@ -839,10 +839,10 @@ fn connect_inside(
         wait::wait_on(wait::Key::Room(l.ino));
         return Err(would_block(nonblock));
     }
-    if let Addr::Inet(to) = peer {
+    if let Addr::Ip(to) = peer {
         match &mut s.local {
             None => bind_port(socket, s, SocketAddr::new(to.ip(), 0))?,
-            Some(Addr::Inet(local))
+            Some(Addr::Ip(local))
                 if local.ip().is_unspecified() && local.is_ipv4() == to.is_ipv4() =>
             {
                 local.set_ip(to.ip());
@@ -1196,7 +1196,7 @@ enum Addr {
     Unix(Vec<u8>),
     /// An unnamed Unix socket's: a socketpair's ends', an unbound client's.
     Unnamed,
-    Inet(SocketAddr),
+    Ip(SocketAddr),
     /// The kernel's, port id 0: a netlink socket's peer, and its own name.
     Netlink,
 }
@@ -1210,7 +1210,7 @@ impl Addr {
             // An abstract name has no NUL after it: its length is the name's.
             Addr::Unix(name) if is_abstract(name) => [&UNNAMED_UNIX[..], name].concat(),
             Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
-            Addr::Inet(at) => {
+            Addr::Ip(at) => {
                 let (sa, len) = sockaddr(*at);
                 sa[..len].to_vec()
             }
@@ -1247,12 +1247,12 @@ fn any_ip(family: u32) -> SocketAddr {
 /// IPv4 address (a sockaddr_in, or a mapped one) has an IPv4-mapped name
 /// (glibc's getaddrinfo asserts it, sorting addresses).
 fn unbound_name(family: u32, peer: Option<&Addr>) -> Addr {
-    let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
+    let v4_peer = matches!(peer, Some(Addr::Ip(at)) if at.ip().to_canonical().is_ipv4());
     match family {
         AF_UNIX => Addr::Unnamed,
         AF_NETLINK => Addr::Netlink,
-        AF_INET6 if v4_peer => Addr::Inet((Ipv4Addr::UNSPECIFIED.to_ipv6_mapped(), 0).into()),
-        _ => Addr::Inet(any_ip(family)),
+        AF_INET6 if v4_peer => Addr::Ip((Ipv4Addr::UNSPECIFIED.to_ipv6_mapped(), 0).into()),
+        _ => Addr::Ip(any_ip(family)),
     }
 }
 

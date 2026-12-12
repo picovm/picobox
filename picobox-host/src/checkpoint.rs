@@ -1,4 +1,4 @@
-//! Checkpoints: a recorded environment's snapshot (`picobox_vmm::Snapshot`)
+//! Checkpoints: a recorded environment's snapshot (`picobox_vmm::VmState`)
 //! as a file, written in one pass, to take a VM to another machine. In
 //! order: two frames as a journal's header is (`journal::frame`), the
 //! journal so far as a branch of it points at it (`Origin::Branch`: its
@@ -30,7 +30,7 @@
 
 use crate::journal::{self, Header, Origin, Prefix};
 use picobox_abi::*;
-use picobox_vmm::{Cpu, Memory, Snapshot};
+use picobox_vmm::{Cpu, Memory, VmState};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
@@ -47,7 +47,7 @@ pub(crate) fn write(
     header: &Header,
     journal: &Prefix,
     at: u64,
-    snapshot: &Snapshot,
+    snapshot: &VmState,
 ) -> io::Result<()> {
     let memory = snapshot.memory.guest_bytes();
     let extents = extents(memory, &snapshot.memory.mapped)?;
@@ -96,7 +96,7 @@ pub fn read(
     header: &Header,
     image: &[crate::ImageFile],
     kept: bool,
-) -> io::Result<Snapshot> {
+) -> io::Result<VmState> {
     crate::host_has_kernel_features().map_err(io::Error::other)?;
     let ram = header.run.ram;
     let mut cpu = [0; size_of::<Cpu>()];
@@ -118,7 +118,7 @@ pub fn read(
     if offset > input.get_ref().metadata()?.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    Ok(Snapshot { memory, cpu })
+    Ok(VmState { memory, cpu })
 }
 
 /// The rest of a checkpoint (after its `header`) as pages: each one's

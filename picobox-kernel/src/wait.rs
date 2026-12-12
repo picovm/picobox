@@ -289,7 +289,7 @@ pub(crate) fn wake_some(key: Key, n: u64) -> u64 {
         {
             *woke = Woke::Woken;
             count += 1;
-            sched::queue(w.slot);
+            sched::enqueue(w.slot);
         }
         false
     });
@@ -338,11 +338,11 @@ pub(crate) fn interrupt(open: impl Fn(&Thread) -> bool) {
     if open(me) && matches!(me.run, Run::Ready) {
         return;
     }
-    // Each thread is looked up afresh, because `queue` takes the
+    // Each thread is looked up afresh, because `enqueue` takes the
     // table.
     for i in 0..TASKS.get().threads.len() {
         if open(&TASKS.get().threads[i]) {
-            sched::queue(i);
+            sched::enqueue(i);
         }
     }
 }

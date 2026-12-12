@@ -300,7 +300,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     } else {
         tasks.threads.push(t);
     }
-    sched::queue(slot);
+    sched::enqueue(slot);
     // After the table's last borrow, because a fault while writing to the
     // program's memory enters the table. At a bad address the tid isn't written,
     // and the child is made anyway, as on Linux.

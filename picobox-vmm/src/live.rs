@@ -1,5 +1,5 @@
 //! Responding to a guest's calls live: what comes in
-//! from outside, stdin (a `Stdio`'s) and the network (`Net`, the VM's
+//! from outside, stdin (a `HostIo`'s) and the network (`Net`, the VM's
 //! host sockets), with the host's time. A journal records these responses
 //! by wrapping a `Live`, and a replay gives them in its place.
 //!
@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Instant;
 
 /// The host's time, in ns since 1970: what responses that bring something
-/// from outside carry (a read of stdin's by `Stdio::now`), and what
+/// from outside carry (a read of stdin's by `HostIo::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's time.rs, its clocks).
 fn host_time() -> u64 {
@@ -45,7 +45,7 @@ pub fn timed_out(call: &Hypercall, result: i64, data: &[u8]) -> bool {
     poll_done && data.iter().all(|&byte| byte == 0) // a RECV's data never scanned
 }
 
-/// What a read of stdin found (`Stdio::stdin`).
+/// What a read of stdin found (`HostIo::stdin`).
 pub enum Input {
     /// So many bytes: 0 at its end.
     Read(usize),
@@ -57,7 +57,7 @@ pub enum Input {
 }
 
 /// Where a live responder's output goes and its stdin comes from, and when.
-pub trait Stdio {
+pub trait HostIo {
     /// What the guest sends out on `channel` (`Responder::output`).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `most`), for a RECV
@@ -101,7 +101,7 @@ impl<S> Live<S> {
     }
 }
 
-impl<S: Stdio> Responder for Live<S> {
+impl<S: HostIo> Responder for Live<S> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         self.source.output(channel, bytes)
     }
@@ -225,9 +225,9 @@ impl Net {
         let fd = socket.as_raw_fd();
         set_int(fd, (libc::SOL_SOCKET, libc::SO_REUSEADDR), 1)?;
         // SAFETY: the kernel reads the sockaddr in `at`, `len` bytes.
-        os(unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) })?;
+        ok_or_errno(unsafe { libc::bind(fd, at.as_ptr().cast(), len as libc::socklen_t) })?;
         // SAFETY: no memory involved.
-        os(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
+        ok_or_errno(unsafe { libc::listen(fd, libc::SOMAXCONN) })?;
         self.add_socket(channel, socket, SocketKind::Listener { port })
     }
 
@@ -251,7 +251,7 @@ impl Net {
         let peer = out[..SOCKADDR_IN6_SIZE].as_mut_ptr().cast();
         // SAFETY: the kernel writes at most `len` bytes, `peer`'s.
         let accepted = unsafe { libc::accept4(fd, peer, &mut len, flags) };
-        let watched = os(accepted).and_then(|conn| {
+        let watched = ok_or_errno(accepted).and_then(|conn| {
             // SAFETY: a new fd, owned by nothing else.
             let socket = unsafe { OwnedFd::from_raw_fd(conn) };
             set_int(conn, NODELAY, 1)?;
@@ -272,7 +272,7 @@ impl Net {
     }
 
     /// Serve a call on the network, or a POLL (polling `stdin`,
-    /// `Stdio::stdin_fd`, for CONTROL, and calling `give_back` once idle
+    /// `HostIo::stdin_fd`, for CONTROL, and calling `give_back` once idle
     /// a while: `poll`), its response's data in `out`: the result, and
     /// the data's length.
     pub(crate) fn respond(
@@ -320,7 +320,7 @@ impl Net {
             Hypercall::Hangup { channel, how } => {
                 self.host_socket(channel).map_or(reset, |(fd, _)| {
                     // SAFETY: no memory involved.
-                    (result(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
+                    (count_or_errno(unsafe { libc::shutdown(fd, how as i32) } as _), 0)
                 })
             }
             _ => unreachable!("a call `hypercall` or `Live::respond` answers itself"),
@@ -405,7 +405,7 @@ impl Net {
         // Its poll failed (more fds than RLIMIT_NOFILE): -errno, which the
         // responder makes the host's error (`Live::respond`).
         if n < 0 {
-            return (result(n as isize), 0);
+            return (count_or_errno(n as isize), 0);
         }
 
         let (words, _) = out.as_chunks_mut::<4>();
@@ -440,13 +440,15 @@ impl Net {
 /// `waits`).
 pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
     // SAFETY: no memory involved.
-    let epoll = os(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
+    let epoll = ok_or_errno(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
     // SAFETY: a new fd, owned by nothing else.
     let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
     for &fd in fds {
         let mut event = libc::epoll_event { events, u64: 0 };
         // SAFETY: the kernel reads `event`.
-        os(unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) })?;
+        ok_or_errno(unsafe {
+            libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event)
+        })?;
     }
     Ok(epoll)
 }
@@ -455,7 +457,7 @@ pub fn epoll_of(fds: &[i32], events: u32) -> Result<OwnedFd, i64> {
 fn socket(family: i32, ty: i32, protocol: i32) -> Result<OwnedFd, i64> {
     let flags = ty | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
     // SAFETY: no memory involved.
-    let fd = os(unsafe { libc::socket(family, flags, protocol) })?;
+    let fd = ok_or_errno(unsafe { libc::socket(family, flags, protocol) })?;
     // SAFETY: a new fd, owned by nothing else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
@@ -470,16 +472,17 @@ const NODELAY: (i32, i32) = (libc::IPPROTO_TCP, libc::TCP_NODELAY);
 fn set_int(fd: i32, (level, name): (i32, i32), value: i32) -> Result<(), i64> {
     let len = size_of::<i32>() as libc::socklen_t;
     // SAFETY: the kernel reads `len` bytes, `value`'s.
-    os(unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), len) }).map(drop)
+    ok_or_errno(unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), len) })
+        .map(drop)
 }
 
 /// A syscall's return value, or its error as a response's result.
-fn os(ret: i32) -> Result<i32, i64> {
-    if ret < 0 { Err(result(ret as isize)) } else { Ok(ret) }
+fn ok_or_errno(ret: i32) -> Result<i32, i64> {
+    if ret < 0 { Err(count_or_errno(ret as isize)) } else { Ok(ret) }
 }
 
 /// A syscall's return value as a response's result: a count, or -errno.
-fn result(ret: isize) -> i64 {
+fn count_or_errno(ret: isize) -> i64 {
     if ret < 0 { -io::Error::last_os_error().raw_os_error().unwrap() as i64 } else { ret as i64 }
 }
 
@@ -488,7 +491,7 @@ fn result(ret: isize) -> i64 {
 fn connect(fd: i32, at: SocketAddr) -> i64 {
     let (at, len) = sockaddr(at);
     // SAFETY: the kernel reads the sockaddr in `at`, `len` bytes.
-    result(unsafe { libc::connect(fd, at.as_ptr().cast(), len as libc::socklen_t) } as _)
+    count_or_errno(unsafe { libc::connect(fd, at.as_ptr().cast(), len as libc::socklen_t) } as _)
 }
 
 /// Linux's TCP state of a socket closed (include/net/tcp_states.h).
@@ -522,7 +525,9 @@ fn send(fd: i32, to: Option<SocketAddr>, bytes: &[u8]) -> i64 {
     let (bytes, len, flags) = (bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL);
     // SAFETY: the kernel reads `bytes` and the sockaddr `to` (or none), by
     // their lengths.
-    result(unsafe { libc::sendto(fd, bytes, len, flags, to.cast(), to_len as libc::socklen_t) })
+    count_or_errno(unsafe {
+        libc::sendto(fd, bytes, len, flags, to.cast(), to_len as libc::socklen_t)
+    })
 }
 
 /// Up to `max` of what came (with MSG_PEEK in `flags`, left for the
@@ -537,7 +542,7 @@ fn recv(fd: i32, datagram: bool, max: usize, flags: i32, out: &mut [u8]) -> (i64
     let from_ptr = from.as_mut_ptr().cast();
     // SAFETY: the kernel writes at most `max` bytes of `buf` (`buf[..max]`
     // checked it) and `len` of `from`.
-    let n = result(unsafe { libc::recvfrom(fd, buf_ptr, max, flags, from_ptr, &mut len) });
+    let n = count_or_errno(unsafe { libc::recvfrom(fd, buf_ptr, max, flags, from_ptr, &mut len) });
     (n, if n < 0 { 0 } else { sender + n as usize })
 }
 

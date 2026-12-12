@@ -6,7 +6,7 @@
 //! error.
 
 use picobox_abi::*;
-use picobox_vmm::live::{Input, Live, Stdio};
+use picobox_vmm::live::{HostIo, Input, Live};
 use picobox_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 /// Stdin: a few bytes a read, every third read none, stopping the VM.
 struct Stdin(usize);
 
-impl Stdio for Stdin {
+impl HostIo for Stdin {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }

@@ -11,7 +11,7 @@ use picobox_host::journal::{self, Header};
 use picobox_host::oci::EARLIEST;
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, ImageFile, Input, Live, Ran, Responder, Run, Stdio, Vm};
+use picobox_host::{Exit, HostIo, ImageFile, Input, Live, Ran, Responder, Run, Vm};
 use picobox_image::{Changeset, Kind, LayerBuilder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -106,7 +106,7 @@ impl Captured {
     }
 }
 
-impl Stdio for Captured {
+impl HostIo for Captured {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         let to = match channel {
             Channel::STDOUT => &mut self.output,

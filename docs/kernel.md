@@ -21,7 +21,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
 | `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `wake_some`), the waiters' hashed lists, futexes | `processes.md` |
-| `sched.rs` | the run queue (`queue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
+| `sched.rs` | the run queue (`enqueue`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | `time.md`, `processes.md` |
 | `exec.rs` | starting a program: its ELF file and first stack, a set-user-ID program's ids; `execve` | here |
 | `signal.rs` | signals | `processes.md` |
@@ -114,7 +114,7 @@ One word for one idea, across the modules:
 - A function that ends something is `end_*` (`exit` only for exit(2) and a
   thread's or process's exit); a hook after an event is `after_*`.
 - The scheduler's: "runnable", a thread that may be picked (`can_run`);
-  "queued", in the run queue (`queue`); "yield", giving way (`yield_now`);
+  "queued", in the run queue (`enqueue`); "yield", giving way (`yield_now`);
   "ready" only for poll-style readiness and `Run::Ready`; "woken" only
   `Woke::Woken`.
 - "poll" is the POLL hypercall and what makes one; "wait" is only a thread
@@ -155,7 +155,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`wait::Waits`: `channels`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the thread's tid (the pid), the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
 | The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.candidates`), an `Unchecked` of its own, and as `Cell`s the soonest deadline, a thread's giving way, and the virtual time the slice began | boot; the slice's start at each look at the host channels (`poll_blocked`, which at a reschedule once 10 ms of virtual time passed since the last asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) and after each idle |
-| The waits (`WAIT`) | `wait.rs` | the waiters' lists, each an `Unchecked` of its own (a walk of them queues those it wakes, `sched::queue`), and as `Cell`s the wakes' count and the last wait's number | boot |
+| The waits (`WAIT`) | `wait.rs` | the waiters' lists, each an `Unchecked` of its own (a walk of them queues those it wakes, `sched::enqueue`), and as `Cell`s the wakes' count and the last wait's number | boot |
 | Address spaces (`Mm`, a process's `Rc` of one) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -250,8 +250,8 @@ compiler update or an inlining change could end, not a guarantee.
   syscall holds (`mmap` and `map_fixed` take it once too).
 - The scheduler's waiters held across a wake: `wake_some`'s retain held a
   list of `Waiters.waiters` while a wake queued threads
-  through `queue`, which took `SCHED` again for the run queue; and
-  `send` and `next_runnable` held the task table across `queue`,
+  through `enqueue`, which took `SCHED` again for the run queue; and
+  `send` and `next_runnable` held the task table across `enqueue`,
   which takes it. Fixed: the run queue is an `Unchecked` of its own
   (`Sched.candidates`), and those loops take the table afresh for each thread.
 - `after_syscall` held `SCHED` and its thread across `enlist`, which
@@ -263,7 +263,7 @@ compiler update or an inlining change could end, not a guarantee.
   `wait::begin` takes its thread again after it.
 - Two live `&mut` to the task table, `SCHED`, or a process at once:
   clone held the table while `current()` took it again; switch held its
-  thread across `queue`; reschedule held the table and `SCHED` across
+  thread across `enqueue`; reschedule held the table and `SCHED` across
   `fire_alarms`, `poll_blocked`, `next_runnable`, `switch`, and `idle_until_event`;
   `fire_alarms` held the process list across `signal::send`; and
   `end_process` held its process across `set_alarm` and across

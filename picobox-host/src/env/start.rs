@@ -14,7 +14,7 @@ use crate::record::Recorder;
 use crate::replay::Replay;
 use crate::store;
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
-use picobox_vmm::live::{Live, Stdio};
+use picobox_vmm::live::{HostIo, Live};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};
@@ -360,7 +360,7 @@ fn resume(
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.snap", random_hex(6)?));
-    let ready = || -> Result<(picobox_vmm::Snapshot, Served), Box<dyn Error>> {
+    let ready = || -> Result<(picobox_vmm::VmState, Served), Box<dyn Error>> {
         close_inherited()?;
         // Its image by its digest, all a journal or checkpoint names, and
         // no parent: neither names an environment.
@@ -389,7 +389,7 @@ fn resume(
                     }
                 }
                 let cpu = vm.save_cpu()?;
-                (vm.into_snapshot(cpu), replay.end())
+                (vm.into_state(cpu), replay.end())
             }
         };
         // Its branches' recordings go on from what its VM was given.
@@ -523,7 +523,7 @@ fn close_inherited() -> io::Result<()> {
 /// A replay's host to its point (`replay`): output dropped, no stdin.
 struct Quiet;
 
-impl Stdio for Quiet {
+impl HostIo for Quiet {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }

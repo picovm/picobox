@@ -11,7 +11,7 @@ use picobox_abi::{Channel, Hypercall, Response};
 use picobox_host::journal::{self, Header};
 use picobox_host::record::Recorder;
 use picobox_host::replay::Replay;
-use picobox_host::{Exit, Input, Live, Ran, Responder, Run, Stdio, Then, Vm};
+use picobox_host::{Exit, HostIo, Input, Live, Ran, Responder, Run, Then, Vm};
 use picobox_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -286,7 +286,7 @@ struct Piped {
     output: Vec<u8>,
 }
 
-impl Stdio for Piped {
+impl HostIo for Piped {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
         if channel == Channel::STDOUT {
             self.output.extend(bytes);
@@ -425,7 +425,7 @@ fn in_a_copy(mut vm: Vm, command: &str, held: fn(&Vm, &str) -> usize) -> (Vm, Op
     if unsafe { libc::fork() } == 0 {
         let live = Captured::lines(&[command]);
         let header = Header { image: String::new(), run: test_run(&["sh"], &[], "/") };
-        let said = vm.into_snapshot(cpu).resume().ok().and_then(|mut copy| {
+        let said = vm.into_state(cpu).resume().ok().and_then(|mut copy| {
             let mut host = Recorder::new(live, Vec::new(), &header, None).ok()?;
             let stopped = picobox_host::run(&mut copy, &mut host).ok()? == Ran::Stopped;
             let live = host.finish().ok()?;
