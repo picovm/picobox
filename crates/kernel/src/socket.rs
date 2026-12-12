@@ -448,7 +448,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
         return Err(EINVAL);
     }
     let path = unix_path(addr)?;
-    let mode = S_IFSOCK | 0o777 & !proc::files().umask;
+    let mode = S_IFSOCK | (0o777 & !proc::files().umask);
     let new = |w: fs::Walk| fs::create(&w, mode, Kind::File(fs::Pages::default()));
     let inode = fs::walk_at(AT_FDCWD as u64, path, false, new)
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
@@ -584,7 +584,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
     let mut at = 0;
     // Each a struct cmsghdr, then its data.
     while at + CMSG_HEAD <= control.len() {
-        let head: cmsghdr = mm::read_struct(control[at..].as_ptr() as u64)?;
+        let head: cmsghdr = mm::read_struct(m.msg_control as u64 + at as u64)?;
         let len = head.cmsg_len;
         if len < CMSG_HEAD || len > control.len() - at {
             return Err(EINVAL);
@@ -594,7 +594,7 @@ fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Re
                 files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
             }
         }
-        at += len.next_multiple_of(8);
+        at += len.next_multiple_of(CMSG_ALIGN);
     }
     // Cut, not refused, as Linux's sendmsg does.
     let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
@@ -619,6 +619,10 @@ const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
 
 /// A struct cmsghdr's length, level, and type, before its data.
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
+
+/// Control messages start at multiples of this (Linux's CMSG_ALIGN, a
+/// long's size): each one's length rounds up to it.
+const CMSG_ALIGN: usize = 8;
 
 pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
@@ -718,7 +722,7 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
     put(offset_of!(cmsghdr, cmsg_level), &SOL_SOCKET.to_le_bytes());
     put(offset_of!(cmsghdr, cmsg_type), &ty.to_le_bytes());
     put(CMSG_HEAD, data);
-    *used = (*used + len.next_multiple_of(8)).min(control.len());
+    *used = (*used + len.next_multiple_of(CMSG_ALIGN)).min(control.len());
     true
 }
 
