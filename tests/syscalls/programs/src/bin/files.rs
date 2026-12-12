@@ -62,6 +62,16 @@ fn main() -> u64 {
     for path in [c"/", c"///", c"data//sub//", c"data///hello.txt", c"data/hello.txt//"] {
         show_stat(path, AT_SYMLINK_NOFOLLOW);
     }
+    // An absolute path ignores dirfd, even one not open; a relative one doesn't.
+    let mut st = [0u8; 256];
+    let mut at = |dirfd: u64, path: &core::ffi::CStr| {
+        guest::syscall4(__NR_newfstatat, dirfd, path.as_ptr() as u64, st.as_mut_ptr() as u64, 0)
+    };
+    println!(
+        "an absolute path from fd 999: {}, a relative one: {}",
+        at(999, c"/"),
+        at(999, c"data")
+    );
 
     let n = guest::syscall4(
         __NR_readlinkat,

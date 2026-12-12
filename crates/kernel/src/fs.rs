@@ -584,14 +584,14 @@ pub struct Walk<'a> {
     pub inode: Option<InodeRef>,
 }
 
-/// Walk `path` from `start` (from the root if it is absolute), following
+/// Walk `path` from `start` (the root, for an absolute path), following
 /// the symlinks on the way, and one at the end too if `follow` (`links`
 /// so far, at most `MAX_SYMLINKS` in all, as Linux), and hand where it
 /// ended to `last`: the one walk, and the only place a symlink is
 /// followed. A closure, not a value returned, so that a lookup builds
 /// nothing it doesn't use, and a name in a symlink's target needs no copy.
 fn walk<T>(
-    start: &InodeRef,
+    start: InodeRef,
     path: &[u8],
     follow: bool,
     links: &mut u32,
@@ -600,7 +600,7 @@ fn walk<T>(
     if path.is_empty() {
         return Err(ENOENT);
     }
-    let mut dir = if path.starts_with(b"/") { fd::root_dir() } else { start.clone() };
+    let mut dir = start;
     let mut rest = skip_slashes(path);
     loop {
         // The next name, and what follows it past its slashes: the path
@@ -635,13 +635,14 @@ fn walk<T>(
                 return Err(ELOOP);
             }
             *links += 1;
+            let from = if target.starts_with(b"/") { fd::root_dir() } else { dir };
             if end {
                 // Its target then wants a directory too.
                 let slash = path.ends_with(b"/");
                 let target = if slash { [&target[..], b"/"].concat().into() } else { target };
-                return walk(&dir, &target, true, links, last);
+                return walk(from, &target, true, links, last);
             }
-            dir = walk(&dir, &target, true, links, inode_of)?;
+            dir = walk(from, &target, true, links, inode_of)?;
         } else if end {
             // A lookup's trailing slash wants a directory (`path_at` follows
             // then); a name to change ignores it (a known gap).
@@ -676,10 +677,12 @@ pub fn walk_at<T>(
     last: impl FnOnce(Walk) -> Result<T>,
 ) -> Result<T> {
     let start = match dirfd as i32 {
+        // An absolute path ignores dirfd, as Linux's.
+        _ if path.starts_with(b"/") => fd::root_dir(),
         AT_FDCWD => fd::cwd(),
-        _ => fd::get(dirfd)?.borrow().inode.clone(),
+        _ => fd::file(dirfd)?.borrow().inode.clone(),
     };
-    let walked = walk(&start, path, follow, &mut 0, last);
+    let walked = walk(start, path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(walked, Err(ENOENT)) && logged() {
@@ -701,7 +704,7 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
         let made = |w: Walk| {
             create(&w, S_IFDIR | mode, Kind::Dir(Dir::default())).or_else(|_| inode_of(w))
         };
-        dir = walk(&dir, name, true, &mut 0, made).unwrap();
+        dir = walk(dir, name, true, &mut 0, made).unwrap();
     }
     dir
 }

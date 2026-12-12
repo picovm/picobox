@@ -461,7 +461,7 @@ fn lookup_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(fd::get(dirfd)?.borrow().inode.clone())
+        Ok(fd::file(dirfd)?.borrow().inode.clone())
     } else {
         path_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
@@ -642,7 +642,7 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
 /// ENOENT). A NULL path is `dirfd` itself (futimens).
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
     let inode = match path {
-        0 => fd::get(dirfd)?.borrow().inode.clone(),
+        0 => fd::file(dirfd)?.borrow().inode.clone(),
         _ => path_at(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {

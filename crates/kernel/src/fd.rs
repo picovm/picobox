@@ -89,6 +89,11 @@ pub fn get(fd: u64) -> Result<FileRef> {
     Ok(slot(fd)?.file.clone())
 }
 
+/// fd's file, not held: for a call done with it before anything can close it.
+pub fn file(fd: u64) -> Result<&'static FileRef> {
+    Ok(&slot(fd)?.file)
+}
+
 /// Put `file` at the lowest free fd >= `min`.
 pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();

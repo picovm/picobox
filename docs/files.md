@@ -58,7 +58,8 @@ again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
 being guest memory, will branch with the VM.
 Every call that takes a path walks it with `fs::walk` (exec walks the
 program's again for /proc/self/exe), from the cwd or
-a dirfd's, or the root's for an absolute path, following the symlinks on
+a dirfd's, or the root's for an absolute path (its dirfd ignored, open or
+not, as Linux's), following the symlinks on
 the way (40 in all, as Linux; the only place one is followed), and one
 at its end if the call follows it (a lookup's trailing slash does, and
 wants a directory), and hands where it ended to the call: the directory,
