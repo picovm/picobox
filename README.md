@@ -44,8 +44,15 @@ little memory, fast startup.
   Large data (downloads, image layers) goes to content-addressed storage
   and is referenced by hash, so rollouts fetching the same packages store
   them once. The journal is append-only and streamed, so a crashed
-  environment still leaves a complete journal, and it carries periodic
-  state hashes so that a diverging replay is caught at once.
+  environment still leaves a complete journal.
+- **State = F(image, kernel and VMM, journal).** All three are pinned by
+  hash. Outputs are not needed for replay but are hashed into the journal
+  as a chain, `h_i = H(h_{i-1} || event_i)`, over inputs and outputs. That
+  catches a diverging replay at its first differing output, and gives every
+  state an ID: `H(image, kernel, h_i)`. Identical rollouts share an ID, a
+  fork tree is a Merkle tree, and checkpoints become a disposable cache
+  keyed by state ID: restore from the nearest cached ancestor and replay
+  the rest. The journal stays the source of truth.
 - **Cooperative scheduling.** One vCPU; threads switch only at syscalls,
   which are deterministic points, so no instruction counting (PMU) is
   needed. Time is virtual, and sleeping takes no real time.
@@ -86,10 +93,12 @@ make run     # run the hello world test program in the VM
   user space hangs; detect that with a real-time watchdog and fail loudly.
   There is no parallelism within one environment.
 - **Replay time grows with history.** Replaying a 10-minute `pip install`
-  takes 10 minutes, so checkpoints will likely return, as a cache.
+  takes 10 minutes; checkpoints cached by state ID (see Design) bound this.
 - **Journals hold secrets.** API keys the agent typed, tokens in HTTP
   responses, private code: a journal anyone can replay exposes all of it.
-  It needs encryption and access control; redacting data breaks replay.
+  Redacting data breaks replay. Undecided; one option is to store secrets
+  like large blobs, by reference, in an access-controlled vault: only
+  those with access can replay fully, and deleting a secret revokes it.
 - **Replaying later needs everything pinned:** the image by digest and
   mirrored (registries delete old layers), and old kernel and VMM builds
   kept or reproducible.
@@ -107,6 +116,7 @@ make run     # run the hello world test program in the VM
 - How exactly does virtual time advance?
 - Which images and commands are the first target?
 - What happens to open connections on fork?
+- How do journals handle secrets?
 
 ## Milestones
 
