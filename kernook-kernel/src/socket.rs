@@ -84,7 +84,7 @@ enum State {
     /// and written as output is (init's frames back).
     Control,
     /// The VMM's STDOUT or STDERR: written, all taken.
-    Output(Stream),
+    Output(Channel),
     /// The VMM's: where an internet socket starts, its connection a
     /// channel the VMM dials. It is hung up once the socket listens or
     /// connects inside the guest instead.
@@ -456,8 +456,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
 pub fn boot_channel(channel: u32) -> OpenFileRef {
     let state = match channel {
         CONTROL => State::Control,
-        STDOUT => State::Output(Stream::Stdout),
-        _ => State::Output(Stream::Stderr),
+        _ => State::Output(Channel::new(channel).unwrap()),
     };
     let socket = Socket::new(SOCK_STREAM, AF_UNIX, state, crate::file::object_ino());
     crate::file::open_file(Target::Socket(Rc::new(RefCell::new(socket))), O_RDWR)
@@ -543,8 +542,8 @@ pub fn send(
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(s.family, bytes, to, nonblock),
-        State::Control => output(Stream::Control, bytes),
-        State::Output(stream) => output(*stream, bytes),
+        State::Control => output(Channel::CONTROL, bytes),
+        State::Output(channel) => output(*channel, bytes),
         _ => Err(if to.is_empty() { ENOTCONN } else { ENETUNREACH }),
     };
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
@@ -553,9 +552,9 @@ pub fn send(
 /// Bytes out on a VMM channel from boot, all taken: a WRITE at a time, none
 /// after one that absorbed a fault (a huge buffer over a gap would go out
 /// as zeros without end).
-fn output(stream: Stream, bytes: &[u8]) -> Result<u64> {
+fn output(channel: Channel, bytes: &[u8]) -> Result<u64> {
     for chunk in bytes.chunks(MAX_WRITE).take_while(|_| !user::absorbed()) {
-        crate::hypercall::output(stream, chunk);
+        crate::hypercall::output(channel, chunk);
     }
     Ok(bytes.len() as u64)
 }

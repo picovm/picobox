@@ -6,7 +6,6 @@
 use kernook::journal::{self, Header, Record, Replay};
 use kernook::respond::AfterBranch;
 use kernook::{Exit, Input, Live, Ran, Run, Source, Vm};
-use kernook_abi::Stream;
 use kernook_tests::{Captured, boot, image, kb, reference, smaps, test_run};
 use std::fs::File;
 use std::io::{self, Write};
@@ -64,8 +63,8 @@ impl Idle {
 }
 
 impl Source for Idle {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.lines.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.lines.output(channel, bytes)
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {
         let pausing = self.lines.input.front().is_none_or(Option::is_none);
@@ -204,8 +203,8 @@ fn the_freed_count_takes_off_frames_taken_again() {
     /// The most frames any POLL said were freed.
     struct MostFreed(Live<Idle>, u32);
     impl Host for MostFreed {
-        fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-            self.0.output(stream, bytes)
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+            self.0.output(channel, bytes)
         }
         fn respond(
             &mut self,

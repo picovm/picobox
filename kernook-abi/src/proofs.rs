@@ -28,7 +28,7 @@ fn decoded_slices_within_request() {
     let request = any_request(&bytes);
     let Ok(call) = Hypercall::decode(request) else { return };
     let slice = match call {
-        Write { bytes, .. } | WriteOutput { bytes, .. } => bytes,
+        Write { bytes, .. } => bytes,
         Poll { interests, .. } => interests.as_flattened(),
         Release { pages } => pages.as_flattened(),
         _ => return,
@@ -38,11 +38,17 @@ fn decoded_slices_within_request() {
     assert!(within.start <= at.start && at.end <= within.end);
 }
 
-/// Any channel `Channel::new` makes, and any internet address.
+/// Any channel `Channel::new` makes, any dialed one, and any internet
+/// address.
 fn any_channel() -> Channel {
     let channel = Channel::new(kani::any());
     kani::assume(channel.is_some());
     channel.unwrap()
+}
+fn any_dialed() -> Channel {
+    let channel = any_channel();
+    kani::assume(channel.dialed());
+    channel
 }
 fn any_address() -> SocketAddr {
     let ip = if kani::any() {
@@ -70,7 +76,7 @@ fn hypercalls_round_trip() {
         let (number, events) = pair.split_at(size_of::<u32>());
         let number = u32::from_le_bytes(number.try_into().unwrap());
         let events = u32::from_le_bytes(events.try_into().unwrap());
-        kani::assume(number == CONTROL || Channel::new(number).is_some());
+        kani::assume(number == CONTROL || Channel::new(number).is_some_and(Channel::dialed));
         kani::assume(events & !AWAITABLE == 0);
     }
     let addresses = kani::any::<[u64; 2]>().map(u64::to_le_bytes);
@@ -78,7 +84,7 @@ fn hypercalls_round_trip() {
     for page in pages {
         kani::assume(u64::from_le_bytes(*page).is_multiple_of(HUGE_PAGE_SIZE));
     }
-    let channel = any_channel();
+    let channel = any_dialed();
     let most = kani::any_where(|&most: &usize| most <= MAX_READ);
     let call = match kani::any::<u8>() {
         0 => Dial { channel, kind: Kind::Tcp { to: any_address() } },
@@ -88,17 +94,14 @@ fn hypercalls_round_trip() {
         }
         2 => Dial { channel, kind: Kind::Icmp { v6: kani::any() } },
         3 => Listen { channel, port: kani::any() },
-        4 => Accept { listener: channel, into: any_channel() },
-        5 => ReadStdin { most },
+        4 => Accept { listener: channel, into: any_dialed() },
+        5 => Read { channel: Channel::CONTROL, most, peek: false },
         6 => Read { channel, most, peek: kani::any() },
         7 => {
             let to = if kani::any() { Some(any_address()) } else { None };
             Write { channel, to, bytes }
         }
-        8 => {
-            let stream = [Stream::Stdout, Stream::Stderr, Stream::Log];
-            WriteOutput { stream: stream[kani::any_where(|&i: &usize| i < 3)], bytes }
-        }
+        8 => Write { channel: any_channel(), to: None, bytes },
         9 => {
             let how = [How::Read, How::Write, How::Both, How::All];
             Hangup { channel, how: how[kani::any_where(|&i: &usize| i < 4)] }

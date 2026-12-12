@@ -51,8 +51,8 @@ recorded, then exits by itself:
   past what it asked, which the kernel would copy past its buffer, an
   accept onto another channel than it named, a POLL's words not one a
   pair, the host's time on a call that brings no input) fails there,
-  "position 9: a response to ReadStdin { most: 2 } the guest can't be
-  handed: ..." (a diverged run's, or a corrupted journal's);
+  "position 9: a response to Read { channel: Channel(0), most: 2, peek:
+  false } the guest can't be handed: ..." (a diverged run's, or a corrupted journal's);
 - a journal cut short inside a response (a run killed as it wrote) fails
   where it ends.
 

@@ -2,7 +2,7 @@
 //! init serves them (kernook-init, `Run::serve`), running the image's
 //! command in the background, then each command that comes on CONTROL,
 //! one at a time, its output and errors going out on stdout and stderr and
-//! its exit code back on CONTROL (`Stream::Control`), out of band. So the
+//! its exit code back on CONTROL, out of band. So the
 //! commands and their output are the VM's stdin and output, journaled
 //! like any.
 //!

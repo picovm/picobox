@@ -6,8 +6,8 @@ use crate::{Global, Result, frame, phys, time};
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
+use kernook_abi::{Channel, Shared};
 use kernook_abi::{HYPERCALL_AREA, Hypercall, MAX_WRITE, RESPONSE_HEAD, Response};
-use kernook_abi::{Shared, Stream};
 
 // ## The calls
 
@@ -89,9 +89,9 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
 
 /// Bytes out on CONTROL, STDOUT, STDERR, or LOG, all taken, a WRITE per
 /// request area full.
-pub fn output(stream: Stream, bytes: &[u8]) {
+pub fn output(channel: Channel, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_WRITE) {
-        let _ = call(&Hypercall::WriteOutput { stream, bytes });
+        let _ = call(&Hypercall::Write { channel, to: None, bytes });
     }
 }
 
@@ -160,7 +160,7 @@ pub struct LogWriter;
 
 impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        output(Stream::Log, s.as_bytes());
+        output(Channel::CONSOLE, s.as_bytes());
         Ok(())
     }
 }

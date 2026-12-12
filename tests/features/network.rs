@@ -148,12 +148,12 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
             .collect();
         talked
     });
-    use kernook_abi::{Hypercall, Response, Stream};
+    use kernook_abi::{Hypercall, Response};
     /// Counts the POLLs a run makes, and its DIALs.
     struct Waits<'a>(kernook::Live<Captured>, &'a mut [usize; 2]);
     impl kernook::Host for Waits<'_> {
-        fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.output(stream, bytes)
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.output(channel, bytes)
         }
         fn respond(
             &mut self,
@@ -191,11 +191,11 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
 /// Here a host that answers every DIAL without dialing it.
 #[test]
 fn a_connect_whose_channel_is_gone_fails() {
-    use kernook_abi::{Hypercall, Response, Stream};
+    use kernook_abi::{Hypercall, Response};
     struct Undialed(kernook::Live<Captured>);
     impl kernook::Host for Undialed {
-        fn output(&mut self, stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
-            self.0.output(stream, bytes)
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.output(channel, bytes)
         }
         fn respond(
             &mut self,

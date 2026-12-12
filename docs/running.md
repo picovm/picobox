@@ -118,7 +118,7 @@ program too: no /bin/sh retry, as runc's; and E2BIG's, a command of
 more strings, or longer ones, than an exec takes, which fails alone).
 When it ends (128 + the
 signal for one killed, as a shell reports it), init sends an `EXITED`
-frame with its code on CONTROL (`Stream::Control`), out of band: no output
+frame with its code on CONTROL (a WRITE on it), out of band: no output
 can forge it, as a marker in the output could be (the sh command
 server's nonce was readable in /proc/1/cmdline). A command whose client
 hangs up (a harness's timeout, a killed `nook exec`) is cancelled: the

@@ -7,7 +7,6 @@
 
 use kernook::journal::{Header, Record};
 use kernook::{Exit, Input, Layer, Live, Source, Tracing};
-use kernook_abi::Stream;
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
 use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
 use std::io::{self, Read, Write};
@@ -781,8 +780,8 @@ struct NothingYet {
 }
 
 impl Source for NothingYet {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.captured.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.captured.output(channel, bytes)
     }
     fn stdin(&mut self, _: &mut [u8]) -> io::Result<Input> {
         Ok(Input::NoneYet)

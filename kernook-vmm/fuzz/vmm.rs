@@ -25,7 +25,7 @@ struct Fake<'a> {
 }
 
 impl Host for Fake<'_> {
-    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {
@@ -82,7 +82,8 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         match (call, ran) {
             (Hypercall::Exit { code }, Ok(Some(Ran::Exited(Exit::Code(c))))) => assert_eq!(c, code),
             (Hypercall::Panic, Ok(Some(Ran::Exited(Exit::KernelPanic)))) => {}
-            (Hypercall::WriteOutput { .. } | Hypercall::Release { .. }, Ok(None)) => {}
+            (Hypercall::Write { channel, .. }, Ok(None)) if !channel.dialed() => {}
+            (Hypercall::Release { .. }, Ok(None)) => {}
             (call, ran) => {
                 let (head, len) = host.given.expect("the host was asked");
                 let fits = check_response(&call, &head, len).is_ok();
@@ -95,7 +96,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 // read's count within what it asked, an accept's the channel
                 // it named, a POLL's words one a pair, time only on input.
                 let handed = match call {
-                    Hypercall::ReadStdin { most } | Hypercall::Read { most, .. } => {
+                    Hypercall::Read { most, .. } => {
                         written.result <= most as i64
                     }
                     Hypercall::Accept { into, .. } => {

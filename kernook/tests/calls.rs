@@ -18,7 +18,7 @@ mod fuzz;
 struct Input(Vec<&'static [u8]>, usize);
 
 impl Source for Input {
-    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
@@ -68,7 +68,8 @@ fn addr(at: &str) -> SocketAddr {
 #[test]
 fn a_read_reads_stdin() {
     let mut host = Live::new(Input(vec![b"abc", b"", b"de"], 0));
-    let mut read = |most| call(&mut host, Hypercall::ReadStdin { most });
+    let control = Channel::CONTROL;
+    let mut read = |most| call(&mut host, Hypercall::Read { channel: control, most, peek: false });
     assert_eq!(read(MAX_READ), (3, 7, b"abc".to_vec()));
     assert_eq!(read(MAX_READ), (0, 7, vec![]));
     assert_eq!(read(1), (1, 7, b"d".to_vec()));
@@ -79,7 +80,7 @@ fn a_read_reads_stdin() {
 struct Piped(i32);
 
 impl Source for Piped {
-    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
@@ -103,7 +104,7 @@ fn stdin_is_waited_for() {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
     let mut host = Live::new(Piped(fds[0]));
-    let read = Hypercall::ReadStdin { most: MAX_READ };
+    let read = Hypercall::Read { channel: Channel::CONTROL, most: MAX_READ, peek: false };
     assert_eq!(call(&mut host, read), (-libc::EAGAIN as i64, 0, vec![]));
     let writer = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(50));

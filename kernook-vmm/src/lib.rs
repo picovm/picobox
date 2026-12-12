@@ -58,7 +58,7 @@ fn request_len(port: &[u8]) -> Result<usize, String> {
 pub fn check_response(call: &Hypercall, response: &Response, len: usize) -> Result<(), String> {
     let result = response.result;
     let fits = match *call {
-        Hypercall::ReadStdin { most } | Hypercall::Read { most, .. } => result <= most as i64,
+        Hypercall::Read { most, .. } => result <= most as i64,
         Hypercall::Accept { into, .. } => result < 0 || result == into.number() as i64,
         Hypercall::Poll { interests, .. } => {
             result >= 0 && len == interests.len() * size_of::<u32>()
@@ -91,9 +91,10 @@ pub fn runs(pages: &[[u8; 8]], ram: u64) -> Vec<std::ops::Range<u64>> {
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// responds in its place.)
 pub trait Host {
-    /// What the guest sends out: the program's output (STDOUT, fd 1), its
-    /// errors (STDERR, fd 2), or kernel messages (LOG).
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
+    /// What the guest sends out on `channel`, one from boot: the program's
+    /// output (STDOUT, fd 1), its errors (STDERR, fd 2), kernel messages
+    /// (LOG), or init's frames (CONTROL).
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output,
     /// RELEASE, and the end): a live host's (the kernook crate's `respond`),
     /// or a replay's from its journal. The response's data goes in
@@ -244,10 +245,11 @@ pub fn hypercall(
         Ok(call) => call,
         Err(why) => return Ok(Some(Ran::Exited(Exit::Refused(why)))),
     };
-    // Output, and pages given back: all taken, nothing from outside.
+    // Output (a WRITE on a channel from boot: `decode` gives it no
+    // address), and pages given back: all taken, nothing from outside.
     let (response, then) = match call {
-        Hypercall::WriteOutput { stream, bytes } => {
-            host.output(stream, bytes)?;
+        Hypercall::Write { channel, bytes, .. } if !channel.dialed() => {
+            host.output(channel.number(), bytes)?;
             (Response::to(&call, bytes.len() as i64, 0), Then::Run)
         }
         Hypercall::Release { pages } => {

@@ -76,18 +76,18 @@ impl Captured {
 }
 
 impl Source for Captured {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        let to = match stream {
-            Stream::Stdout => &mut self.output,
-            Stream::Stderr => &mut self.errors,
-            Stream::Log => &mut self.log,
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        let to = match channel {
+            STDOUT => &mut self.output,
+            STDERR => &mut self.errors,
             // A served command's end (init's EXITED frame), shown in the output as a line of its
             // own (the real host's is out of band: `kernook::env`).
-            Stream::Control => {
+            CONTROL => {
                 let code = i32::from_le_bytes(bytes[bytes.len() - 4..].try_into().unwrap()); // EXITED's
                 self.output.extend(format!("= {code}\n").as_bytes());
                 return Ok(());
             }
+            _ => &mut self.log, // LOG
         };
         to.extend(bytes);
         Ok(())

@@ -62,7 +62,7 @@ pub const MAX_READ: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
 const RESPONSE_AREA: usize = 64 << 10;
 
-/// The channels there from boot; dialed ones are numbered from
+/// The fixed channels, there from boot; dialed ones are numbered from
 /// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
 /// lists, after its timeout). CONTROL: our init's fd 0, both ways: the
 /// host's frames in (a run's stdin after its first) and init's out (a
@@ -86,18 +86,26 @@ pub struct Shared {
     pub response: [u8; RESPONSE_AREA],
 }
 
-/// A dialed channel's number (FIRST_DIALED to FIRST_DIALED + POLL_ROOM),
-/// made only by `new`.
+/// A channel's number, a fixed one or a dialed one (FIRST_DIALED to
+/// FIRST_DIALED + POLL_ROOM), made only by `new`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Channel(u32);
 
 impl Channel {
     pub fn new(number: u32) -> Option<Channel> {
-        let dialed = FIRST_DIALED..FIRST_DIALED + POLL_ROOM as u32;
-        dialed.contains(&number).then_some(Channel(number))
+        (number < FIRST_DIALED + POLL_ROOM as u32).then_some(Channel(number))
     }
     pub fn number(self) -> u32 {
         self.0
+    }
+    /// The fixed channels the kernel names. CONSOLE is the
+    /// channel abi calls LOG until a later change.
+    pub const CONTROL: Channel = Channel(CONTROL);
+    pub const STDERR: Channel = Channel(STDERR);
+    pub const CONSOLE: Channel = Channel(LOG);
+    /// Whether the guest dialed it, rather than a fixed one.
+    pub fn dialed(self) -> bool {
+        self.0 >= FIRST_DIALED
     }
 }
 
@@ -117,17 +125,6 @@ const TCP: u32 = 0;
 const UDP: u32 = 1;
 const ICMP: u32 = 2;
 const IPV6: u32 = 1 << 8;
-
-/// The channels output goes out on, by number.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Stream {
-    Stdout = STDOUT as isize,
-    Stderr = STDERR as isize,
-    Log = LOG as isize,
-    /// Init's frames (a command's exit), out of band: no output can forge
-    /// them.
-    Control = CONTROL as isize,
-}
 
 /// What a HANGUP ends: a direction, Linux's SHUT_RD, SHUT_WR, and SHUT_RDWR
 /// (the channel stays); or `All`, the channel, as close(2).
@@ -162,17 +159,15 @@ enum Fixed {
 /// `Hangup` ends a direction or the channel; a `Poll` lists (channel,
 /// events) pairs, u32s, each channel once, and the `free_frames` since the
 /// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
-/// by address. A READ or WRITE on a channel from boot has that channel's
-/// rules: `ReadStdin` reads CONTROL (no peek), and `WriteOutput` writes a
-/// `Stream` (no address). `Panic` is an EXIT whose code is `KERNEL_PANIC`.
+/// by address. A READ and a WRITE take a fixed channel as a dialed
+/// one, by `decode`'s rule of which takes which; every other call, a
+/// dialed one alone. `Panic` is an EXIT whose code is `KERNEL_PANIC`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Dial { channel: Channel, kind: Kind },
     Listen { channel: Channel, port: u16 },
     Accept { listener: Channel, into: Channel },
-    ReadStdin { most: usize },
     Read { channel: Channel, most: usize, peek: bool },
-    WriteOutput { stream: Stream, bytes: &'a [u8] },
     Write { channel: Channel, to: Option<SocketAddr>, bytes: &'a [u8] },
     Hangup { channel: Channel, how: How },
     Poll { timeout: u64, free_frames: u32, interests: &'a [[u8; PAIR_SIZE]] },
@@ -222,11 +217,9 @@ impl Hypercall<'_> {
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
-            ReadStdin { most } => (READ, CONTROL, most as u32, 0, Fixed::None, none),
             Read { channel, most, peek } => {
                 (READ, channel.0, most as u32, peek as u32, Fixed::None, none)
             }
-            WriteOutput { stream, bytes } => (WRITE, stream as u32, 0, 0, Fixed::None, bytes),
             Write { channel, to, bytes } => {
                 let flags = if to.is_some() { TO } else { 0 };
                 (WRITE, channel.0, 0, flags, to.map_or(Fixed::None, Fixed::Address), bytes)
@@ -243,7 +236,8 @@ impl Hypercall<'_> {
     }
 
     /// The request in `request` (a head at least), or why it is one the
-    /// kernel never makes (a field out of its range, a channel not dialed,
+    /// kernel never makes (a field out of its range, a channel not dialed
+    /// where only a dialed one goes,
     /// an address not an internet one, data cut short; fields and bytes an
     /// operation doesn't read are ignored, as nothing past here reads
     /// them, so they can't reach the host): the guest's kernel is ours, but
@@ -253,6 +247,7 @@ impl Hypercall<'_> {
         let Request { op, channel: number, arg, flags } = Request::read(request);
         let data = &request[REQUEST_HEAD..];
         let channel = Channel::new(number);
+        let dialed = |number| Channel::new(number).filter(|channel| channel.dialed());
         let most = (arg as usize <= MAX_READ).then_some(arg as usize);
         let call = || {
             Some(match op {
@@ -265,37 +260,36 @@ impl Hypercall<'_> {
                         (ICMP, _) => Kind::Icmp { v6 },
                         _ => return None,
                     };
-                    Dial { channel: channel?, kind }
+                    Dial { channel: dialed(number)?, kind }
                 }
-                LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
-                ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
-                // Stdin's reads: no peek.
-                READ if number == CONTROL && flags == 0 => ReadStdin { most: most? },
-                READ if flags <= 1 => Read { channel: channel?, most: most?, peek: flags == 1 },
-                // Output's writes: no address.
-                WRITE => match (number, flags) {
-                    (STDOUT, 0) => WriteOutput { stream: Stream::Stdout, bytes: data },
-                    (STDERR, 0) => WriteOutput { stream: Stream::Stderr, bytes: data },
-                    (LOG, 0) => WriteOutput { stream: Stream::Log, bytes: data },
-                    (CONTROL, 0) => WriteOutput { stream: Stream::Control, bytes: data },
-                    (_, 0) => Write { channel: channel?, to: None, bytes: data },
-                    (_, TO) => {
+                LISTEN => Listen { channel: dialed(number)?, port: arg.try_into().ok()? },
+                ACCEPT => Accept { listener: dialed(number)?, into: dialed(arg)? },
+                // Which fixed channel takes which: CONTROL alone is
+                // read, with no peek; any is written, with no address.
+                READ => match (number, flags) {
+                    (CONTROL, 0) => Read { channel: channel?, most: most?, peek: false },
+                    (_, 0 | 1) => Read { channel: dialed(number)?, most: most?, peek: flags == 1 },
+                    _ => return None,
+                },
+                WRITE => match flags {
+                    0 => Write { channel: channel?, to: None, bytes: data },
+                    TO => {
                         let to = inet_addr(data)?;
                         let bytes = data.strip_prefix(&sockaddr(to)[..])?;
-                        Write { channel: channel?, to: Some(to), bytes }
+                        Write { channel: dialed(number)?, to: Some(to), bytes }
                     }
                     _ => return None,
                 },
                 HANGUP => {
                     let hows = [How::Read, How::Write, How::Both, How::All];
-                    Hangup { channel: channel?, how: *hows.get(flags as usize)? }
+                    Hangup { channel: dialed(number)?, how: *hows.get(flags as usize)? }
                 }
                 POLL => {
                     let (timeout, pairs) = data.split_first_chunk()?;
                     let (interests, []) = pairs.as_chunks() else { return None };
                     let awaitable = |pair: &[u8; PAIR_SIZE]| {
                         let (number, events) = interest(pair);
-                        let known = number == CONTROL || Channel::new(number).is_some();
+                        let known = number == CONTROL || dialed(number).is_some();
                         known && events & !AWAITABLE == 0
                     };
                     if interests.is_empty() || !interests.iter().all(awaitable) {
@@ -332,7 +326,7 @@ impl Hypercall<'_> {
     /// none: respond.rs). `Response::to` keeps a time by it, and `check_response`
     /// tests one.
     pub fn brings_input(&self) -> bool {
-        matches!(self, ReadStdin { .. } | Read { .. } | Accept { .. } | Poll { .. })
+        matches!(self, Read { .. } | Accept { .. } | Poll { .. })
     }
 }
 
@@ -452,12 +446,12 @@ mod tests {
             Dial { channel, kind: Kind::Udp { v6: true, to: Some(v6) } },
             Listen { channel, port: 8080 },
             Accept { listener: channel, into: last },
-            ReadStdin { most: MAX_READ },
+            Read { channel: Channel::CONTROL, most: MAX_READ, peek: false },
             Read { channel, most: 7, peek: true },
             Write { channel, to: None, bytes: b"bytes" },
             Write { channel, to: Some(v6), bytes: b"datagram" },
             Write { channel, to: Some(to), bytes: b"" },
-            WriteOutput { stream: Stream::Log, bytes: b"log" },
+            Write { channel: Channel::CONSOLE, to: None, bytes: b"log" },
             Hangup { channel, how: How::Write },
             Hangup { channel: last, how: How::All },
             Poll { timeout: FOREVER, free_frames: 9, interests: &pairs },
@@ -486,7 +480,8 @@ mod tests {
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
     /// READ past what a response holds, an exit code past a byte, a POLL
     /// with no pairs, an event no POLL awaits, a page not 2 MiB-aligned, a
-    /// stdio channel read or written against its rules, an address cut short.
+    /// fixed channel read, written, or dialed against its rules, an
+    /// address cut short.
     #[test]
     fn hypercalls_out_of_range_are_refused() {
         let request = |op, channel, arg, flags, data: &[u8]| {
@@ -515,6 +510,7 @@ mod tests {
         assert!(request(WRITE, d, 0, TO, &to[..15]) && request(WRITE, d, 0, 2, b"x"));
         assert!(request(WRITE, STDERR, 0, TO, &to) && request(WRITE, LOG, 0, TO, &to));
         assert!(request(DIAL, d, 0, TCP | IPV6, &to));
+        assert!(request(DIAL, LOG, 0, ICMP, &[]) && request(LISTEN, CONTROL, 80, 0, &[]));
     }
 
     /// A request's bytes, as the VMM reads them: the head's four words,
@@ -534,7 +530,8 @@ mod tests {
         let len = Poll { timeout: 7, free_frames: 3, interests: &pairs }.encode(&mut buf);
         let want = [words(&[POLL, 0, 3, 0, 7, 0, CONTROL, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
-        let len = WriteOutput { stream: Stream::Stderr, bytes: b"e" }.encode(&mut buf);
+        let stderr = Channel::STDERR;
+        let len = Write { channel: stderr, to: None, bytes: b"e" }.encode(&mut buf);
         assert_eq!(&buf[..len], &[words(&[WRITE, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
     }
 }

@@ -134,8 +134,8 @@ impl<H: Host, W: Write> Record<H, W> {
 }
 
 impl<H: Host, W: Write> Host for Record<H, W> {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
     }
 
     /// Every response, a stop's too: its head, then its data.
@@ -409,8 +409,8 @@ fn diverged(what: &str) -> io::Error {
 }
 
 impl<H: Source> Host for Replay<'_, H> {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
     }
 
     /// From the journal, if it responds to this call (its op and channel, in
@@ -463,8 +463,8 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-            if stream != Stream::Log {
+        fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+            if channel != LOG {
                 self.output.extend(bytes);
             }
             Ok(())
@@ -477,7 +477,12 @@ mod tests {
     }
 
     /// A read of stdin, as the kernel asks for one.
-    const STDIN_READ: Hypercall = Hypercall::ReadStdin { most: 16 };
+    const STDIN_READ: Hypercall = stdin_read(16);
+
+    /// A read of CONTROL (stdin), at most `most`.
+    const fn stdin_read(most: usize) -> Hypercall<'static> {
+        Hypercall::Read { channel: Channel::CONTROL, most, peek: false }
+    }
 
     /// A guest that echoes, prefixed, each response it gets (a read of
     /// stdin's), until an empty one, or a pause.
@@ -490,8 +495,8 @@ mod tests {
             if n == 0 {
                 return Ok(Ran::Exited(Exit::Code(3)));
             }
-            host.output(Stream::Stdout, b"> ")?;
-            host.output(Stream::Stdout, &buf[..n])?;
+            host.output(STDOUT, b"> ")?;
+            host.output(STDOUT, &buf[..n])?;
         }
     }
 
@@ -633,8 +638,8 @@ mod tests {
         let journal = record();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
         ask(&mut replay, 64).unwrap();
-        let err = replay.respond(Hypercall::ReadStdin { most: 2 }, &mut [0; 64]).unwrap_err();
-        let want = "position 1: a response to ReadStdin { most: 2 } the guest can't be handed";
+        let err = replay.respond(stdin_read(2), &mut [0; 64]).unwrap_err();
+        let want = "position 1: a response to Read { channel: Channel(0), most: 2, peek: false } the guest can't be handed";
         assert!(err.to_string().contains(want), "{err}");
     }
 

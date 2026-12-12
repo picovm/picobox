@@ -8,7 +8,7 @@ use super::start::{private_file, random_hex};
 use crate::checkpoint;
 use crate::journal::Record;
 use crate::respond::{AfterBranch, Input, Live, Net, Source, epoll_of};
-use kernook_abi::Stream;
+use kernook_abi::{CONTROL, STDERR, STDOUT};
 use kernook_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::File;
@@ -118,7 +118,7 @@ impl Server {
         }
     }
 
-    /// The command's end (init's EXITED frame on `Stream::Control`, its i32 code),
+    /// The command's end (init's EXITED frame, written on CONTROL; its i32 code),
     /// after its output: its client's answer ends. What the guest hasn't
     /// read of CONTROL (a CANCEL its command outran) is dropped.
     fn exited(&mut self, event: &[u8]) {
@@ -195,11 +195,11 @@ enum Command {
 }
 
 impl Source for Server {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        match (stream, &mut self.log) {
-            (Stream::Stdout, _) => self.send(ExecReply::Stdout, bytes),
-            (Stream::Stderr, _) => self.send(ExecReply::Stderr, bytes),
-            (Stream::Control, _) => self.exited(bytes),
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        match (channel, &mut self.log) {
+            (STDOUT, _) => self.send(ExecReply::Stdout, bytes),
+            (STDERR, _) => self.send(ExecReply::Stderr, bytes),
+            (CONTROL, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}
         }

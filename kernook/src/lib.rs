@@ -273,8 +273,8 @@ struct Counted<'a> {
 }
 
 impl Host for Counted<'_> {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.host.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.host.output(channel, bytes)
     }
 
     fn respond(&mut self, call: Hypercall, data: &mut [u8]) -> io::Result<(Response, usize, Then)> {

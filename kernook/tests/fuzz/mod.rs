@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 struct Stdin(usize);
 
 impl Source for Stdin {
-    fn output(&mut self, _: Stream, _: &[u8]) -> io::Result<()> {
+    fn output(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
     fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Input> {

@@ -43,7 +43,7 @@ pub enum Input {
 /// Where a live host's output goes and its stdin comes from, and when.
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the READ's `most`), for a READ
     /// on CONTROL: its end at once for a run with none. A source with an
     /// `stdin_fd` responds at once, `NoneYet` for nothing yet; one without
@@ -110,8 +110,8 @@ impl<S> Live<S> {
 }
 
 impl<S: Source> Host for Live<S> {
-    fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
-        self.source.output(stream, bytes)
+    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
+        self.source.output(channel, bytes)
     }
 
     /// A READ on CONTROL, read by `stdin` (which may stop the VM), with the
@@ -143,13 +143,16 @@ impl<S: Source> Host for Live<S> {
         {
             *timeout = self.give_back.as_nanos() as u64;
         }
-        let Hypercall::ReadStdin { most } = call else {
-            // No stdin fd is -1, which a poll skips.
-            let stdin = self.source.stdin_fd().unwrap_or(-1);
-            let (result, len) = self.net.respond(call, data, stdin);
-            // With the host's time where input came: a result not -errno (a POLL's never is).
-            let time = if result >= 0 { host_time() } else { 0 };
-            return Ok((Response::to(&call, result, time), len, Then::Run));
+        let most = match call {
+            Hypercall::Read { channel, most, .. } if channel.number() == CONTROL => most,
+            _ => {
+                // No stdin fd is -1, which a poll skips.
+                let stdin = self.source.stdin_fd().unwrap_or(-1);
+                let (result, len) = self.net.respond(call, data, stdin);
+                // With the host's time where input came: a result not -errno (a POLL's never is).
+                let time = if result >= 0 { host_time() } else { 0 };
+                return Ok((Response::to(&call, result, time), len, Then::Run));
+            }
         };
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
