@@ -258,7 +258,7 @@ fn listen(slot: usize, t: &mut Thread) {
     }
 }
 
-/// The wake count, moved by every `wake`: whether anything
+/// The wake count, moved by every `wake` but an epoll's: whether anything
 /// happened (a yield's, an epoll edge's).
 pub fn wake_count() -> u64 {
     SCHED.get().wakes
