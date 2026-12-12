@@ -203,7 +203,8 @@ implies, holding entries of its own under it, keeps an older layer's
 metadata, so a layer adding to /tmp leaves it 1777. A hard link to
 an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer), as does a GNU sparse file (docker writes
-none either; GNU tar's `-S` does). The metadata is the layers' metadata merged, breadth
+none either; GNU tar's `-S` does), and so does a name past 255 bytes
+(Linux's `NAME_MAX`, and the most a dirent holds). The metadata is the layers' metadata merged, breadth
 first, with no whiteouts or flags, in the format
 `picobox-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,

@@ -112,6 +112,12 @@ pub fn layer_from(
             return Err(format!("layer path with ..: {path}").into());
         }
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        // Linux's NAME_MAX, the most an image's dirent holds (`Dirent::new`);
+        // a whiteout's is the name it hides.
+        let whited = name.strip_prefix(".wh.").unwrap_or(name);
+        if whited.len() > 255 || dir.split('/').any(|c| c.len() > 255) {
+            return Err(format!("layer path with a name past 255 bytes: {path}").into());
+        }
         if name == ".wh..wh..opq" {
             builder.opaque(dir);
             continue;
@@ -1185,5 +1191,22 @@ mod tests {
         });
         let err = build("dotdot", GZIP, &[layer]).err().unwrap();
         assert!(err.contains(".."), "{err}");
+    }
+
+    /// A name past 255 bytes (Linux's NAME_MAX, the most an image's
+    /// dirent holds) fails the import, saying so, as a path does.
+    #[test]
+    fn a_name_past_255_bytes_is_refused() {
+        // A whiteout of the longest name is no longer one.
+        let longest = format!("dir/.wh.{}", "n".repeat(255));
+        assert!(build("long-whiteout", GZIP, &[tar_layer(|t| file(t, &longest, b""))]).is_ok());
+        // A directory so named is no whiteout.
+        let under = format!("{}/f", &longest[4..]);
+        let err = build("long-dir", GZIP, &[tar_layer(|t| file(t, &under, b""))]).err().unwrap();
+        assert!(err.contains("past 255 bytes"), "{err}");
+        let long = format!("dir/{}", "n".repeat(256));
+        let layer = tar_layer(|t| file(t, &long, b"x"));
+        let err = build("long-name", GZIP, &[layer]).err().unwrap();
+        assert!(err.contains("past 255 bytes"), "{err}");
     }
 }
