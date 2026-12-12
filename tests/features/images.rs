@@ -306,6 +306,9 @@ fn an_ancestor_s_name_is_not_searched_for() {
 /// mapped as `a_mapped_file_s_path_is_not_searched_for` says: the same
 /// lines, at a cost within 1%.
 fn maps_cost_alike(path: &str) {
+    if !picobox_tests::has_pmu() {
+        return;
+    }
     use picobox_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) =
         picobox_host::store::image(&picobox_host::store::data_dir(), &reference("python")).unwrap();
@@ -367,6 +370,9 @@ link()";
 /// Chrome; read after 10 more mappings, it has them.
 #[test]
 fn an_unread_listing_is_never_made() {
+    if !picobox_tests::has_pmu() {
+        return;
+    }
     use picobox_tests::vm_instructions;
     let script = "import mmap, sys
 maps = [mmap.mmap(-1, 4096) for _ in range(500)]

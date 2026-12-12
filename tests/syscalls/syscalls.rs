@@ -9,7 +9,7 @@ use picobox_host::journal::Header;
 use picobox_host::record::Recorder;
 use picobox_host::{Exit, HostIo, ImageFile, Input, Live};
 use picobox_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
-use picobox_tests::{vm, vm_console, vm_instructions, vm_trace};
+use picobox_tests::{has_pmu, vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -267,10 +267,10 @@ fn reaped() {
 
 /// `name`'s traced syscalls from its first getppid (the marker) to its
 /// second, both included, as its debug build traces them, the program
-/// first checked against the host; none in release.
+/// first checked against the host; none in release or without a PMU.
 fn marked(name: &str) -> Option<Vec<String>> {
     assert_same_as_host(&program(name));
-    if !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) || !has_pmu() {
         return None;
     }
     let (out, log) = vm_trace(image(&program(name)), &["/prog"]);
@@ -286,6 +286,9 @@ fn marked(name: &str) -> Option<Vec<String>> {
 /// journal and output, and the trace has a line for each syscall.
 #[test]
 fn a_trace_changes_nothing() {
+    if !has_pmu() {
+        return;
+    }
     let image = image(&program("signals"));
     let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
     let record = |traced: bool| {
@@ -340,6 +343,9 @@ fn a_report_names_where_the_kernel_is() {
 /// and writes 5 to 6). This needs the probe on `sched::reschedule`.
 #[test]
 fn a_trace_follows_thread_switches() {
+    if !has_pmu() {
+        return;
+    }
     let (out, trace) = vm_trace(image(&program("pingpong")), &["/prog"]);
     assert_eq!(out.exit, Exit::Code(0), "{trace}");
     // Lines: position, time, thread, name, three arguments, "=", the result.
@@ -387,7 +393,7 @@ fn deadlines_wake_in_order_and_once() {
     let out = run_in_vm(&program("deadlines"));
     let expected = "woke 0123, polls [1, 0]\n";
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
-    if !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) || !has_pmu() {
         return;
     }
     let (_, trace) = vm_trace(image(&program("deadlines")), &["/prog"]);
@@ -590,6 +596,9 @@ fn an_object_walk_takes_no_inode_number() {
 /// once, not a fault per page (counted in guest instructions, not timed).
 #[test]
 fn mincore_over_a_huge_range_is_quick() {
+    if !has_pmu() {
+        return;
+    }
     // An image of its own: mmap's test makes one of that name at once.
     let bytes = fs::read(program("mmap")).unwrap();
     let image = image_of("mmap-mincore", &[("prog", Content::File(&bytes, 0o755))]);

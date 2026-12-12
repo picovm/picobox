@@ -561,6 +561,23 @@ fn reap() {
     }
 }
 
+/// Whether the host has a PMU for the guest-instruction counter (perf's
+/// `instructions:G`) that the counted runs and the trace open; saying so
+/// when not. Only ENOENT is no PMU (no hardware event, as in a hosted CI
+/// VM); any other error is a host not set up, which fails.
+pub fn has_pmu() -> bool {
+    static OPENS: OnceLock<bool> = OnceLock::new();
+    let opens = *OPENS.get_or_init(|| match picobox_host::trace::counter() {
+        Ok(_) => true,
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => false,
+        Err(error) => panic!("perf's counter (./setup.sh allows it): {error}"),
+    });
+    if !opens {
+        eprintln!("skipped: no PMU on this host");
+    }
+    opens
+}
+
 /// Whether the host lets this process open ping sockets: its effective gid or a
 /// supplementary group within `ping_group_range` (setup.sh admits kvm's).
 pub fn can_ping() -> bool {
