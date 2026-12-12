@@ -387,7 +387,7 @@ fn write_blob(
 }
 
 /// The hex of the sha256 of `bytes`.
-fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&SHA256, bytes))
 }
 
@@ -396,7 +396,7 @@ fn hex(digest: ring::digest::Digest) -> String {
 }
 
 /// The hex of a sha256 digest (`sha256:<hex>`), which names its blob.
-pub(crate) fn sha256_hex(digest: &str) -> Result<&str, Box<dyn Error>> {
+fn sha256_hex(digest: &str) -> Result<&str, Box<dyn Error>> {
     let hex = digest.strip_prefix("sha256:").filter(|h| {
         h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     });
@@ -685,13 +685,7 @@ pub fn gc(
             return Err(format!("no image {image}").into());
         }
     }
-    let dirs = [
-        data.join("oci"),
-        data.join("oci/blobs"),
-        blob(data, ""),
-        converted(data, ""),
-        tree_path(data, ""),
-    ];
+    let dirs = [data.join("oci/blobs"), blob(data, ""), converted(data, ""), tree_path(data, "")];
     let ours = tree_path(data, "ours");
     let mut keep: HashSet<PathBuf> =
         [data.join("oci/names"), data.join("oci/names.lock"), changeset(&ours), ours].into();

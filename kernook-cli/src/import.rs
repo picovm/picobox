@@ -929,8 +929,7 @@ mod tests {
             let mut save = tar::Builder::new(Vec::new());
             save.append_dir("blobs/sha256", ".").unwrap();
             let mut blob = |bytes: &[u8], wrote: &[u8]| {
-                let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-                let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                let hex = crate::store::sha256(bytes);
                 let mut h = header(tar::EntryType::Regular, wrote.len(), 0o644);
                 save.append_data(&mut h, format!("blobs/sha256/{hex}"), wrote).unwrap();
                 hex

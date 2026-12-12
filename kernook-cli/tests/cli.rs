@@ -1410,8 +1410,7 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
 fn a_bad_manifest_fails_the_load() {
     let home = std::env::temp_dir().join(format!("nook-bad-manifest-{}", std::process::id()));
     let manifest = b"{}";
-    let digest = ring::digest::digest(&ring::digest::SHA256, manifest);
-    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let hex = cli::store::sha256(manifest);
     let files = vec![(format!("blobs/sha256/{hex}"), manifest.to_vec())];
     let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
     let loaded = load(&home, "localhost/bad", &docker_save(&media_type, &hex, 2, files));
@@ -1428,10 +1427,7 @@ fn a_bad_manifest_fails_the_load() {
 #[test]
 fn a_pinned_load_is_of_its_digest() {
     let home = std::env::temp_dir().join(format!("nook-pinned-load-{}", std::process::id()));
-    let sha256 = |bytes: &[u8]| -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-        digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-    };
+    let sha256 = cli::store::sha256;
     let config = br#"{"config":{}}"#;
     let manifest = format!(r#"{{"layers":[],"config":{{"digest":"sha256:{}"}}}}"#, sha256(config));
     let hex = sha256(manifest.as_bytes());

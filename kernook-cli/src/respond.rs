@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 /// from outside carry (a READ_STDIN's by `Source::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's sched.rs, its clocks).
-pub fn host_time() -> u64 {
+fn host_time() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_nanos() as u64)
 }

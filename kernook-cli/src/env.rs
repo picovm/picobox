@@ -180,7 +180,7 @@ impl Server {
 
     /// The command's output, up to the marker that ends it: then its
     /// exit code goes to the client.
-    fn output(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn output(&mut self, bytes: &[u8]) {
         self.out.extend(bytes);
         let found = self.out.windows(self.marker.len()).position(|w| w == self.marker);
         let Some(at) = found else {
@@ -190,11 +190,11 @@ impl Server {
             if !sent.is_empty() {
                 self.send(STDOUT, &sent);
             }
-            return Ok(());
+            return;
         };
         let rest = &self.out[at + self.marker.len()..];
         let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
-            return Ok(()); // the exit code is still coming
+            return; // the exit code is still coming
         };
         let code: i32 = String::from_utf8_lossy(&rest[..nl]).parse().unwrap_or(-1);
         let output: Vec<u8> = self.out[..at].to_vec();
@@ -207,19 +207,17 @@ impl Server {
             let _ = c.write_all(&code.to_le_bytes());
             let _ = c.write_all(&self.at.to_le_bytes());
         }
-        Ok(())
     }
 
     /// The command's errors, after what it wrote before them: the output
     /// kept back in case it began the marker can't (the marker comes only
     /// once the command is done).
-    fn errors(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn errors(&mut self, bytes: &[u8]) {
         let kept = std::mem::take(&mut self.out);
         if !kept.is_empty() {
             self.send(STDOUT, &kept);
         }
         self.send(STDERR, bytes);
-        Ok(())
     }
 }
 
@@ -228,9 +226,10 @@ impl Source for Server {
         match (stream, &mut self.log) {
             (Stream::Stdout, _) => self.output(bytes),
             (Stream::Stderr, _) => self.errors(bytes),
-            (_, Some(log)) => log.write_all(bytes),
-            (_, None) => Ok(()),
+            (_, Some(log)) => return log.write_all(bytes),
+            (_, None) => {}
         }
+        Ok(())
     }
 
     /// The server asks for its next command: a client's, if one is
@@ -524,14 +523,7 @@ impl Env {
     /// The live environment `id`, in the data directory `data` (a
     /// snapshot's id is none).
     pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        let socket = data.join("run").join(format!("{id}.sock"));
-        if !socket.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("no such environment: {id}"),
-            ));
-        }
-        Ok(Env { client: Client { socket } })
+        Ok(Env { client: Client { socket: socket(data, id, &["sock"])? } })
     }
 
     /// Run `argv` in directory `cwd` (empty: the environment's), `stdin`
@@ -570,12 +562,7 @@ impl Env {
 impl Client {
     /// The environment or snapshot `id`, in the data directory `data`.
     pub fn open(data: &Path, id: &str) -> io::Result<Client> {
-        let run = data.join("run");
-        let sockets = ["sock", "snap"].map(|kind| run.join(format!("{id}.{kind}")));
-        let missing =
-            || io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"));
-        let socket = sockets.into_iter().find(|s| s.exists()).ok_or_else(missing)?;
-        Ok(Client { socket })
+        Ok(Client { socket: socket(data, id, &["sock", "snap"])? })
     }
 
     pub fn id(&self) -> &str {
@@ -595,9 +582,14 @@ impl Client {
         self.copy(b'k', "snap", "snapshot")
     }
 
-    /// `ask`'s answer, the id of a copy whose socket is `<id>.<kind>`.
+    /// `ask`'s answer, the id of a copy whose socket is `<id>.<kind>`
+    /// (none: the copy failed).
     fn copy(&self, ask: u8, kind: &str, what: &str) -> io::Result<Client> {
-        let id = answered(self::ask(&self.socket, &[ask])?, &format!("the {what} failed"))?;
+        let mut id = String::new();
+        self::ask(&self.socket, &[ask])?.read_to_string(&mut id)?;
+        if id.is_empty() {
+            return Err(io::Error::other(format!("the {what} failed")));
+        }
         Ok(Client { socket: self.socket.with_file_name(format!("{id}.{kind}")) })
     }
 
@@ -665,14 +657,13 @@ impl Client {
     }
 }
 
-/// The id `s` answers with; none is `failed`.
-fn answered(mut s: UnixStream, failed: &str) -> io::Result<String> {
-    let mut id = String::new();
-    s.read_to_string(&mut id)?;
-    if id.is_empty() {
-        return Err(io::Error::other(failed.to_owned()));
-    }
-    Ok(id)
+/// The socket of `id` in the data directory `data`, `<id>.<kind>`, the
+/// first of `kinds` there.
+fn socket(data: &Path, id: &str, kinds: &[&str]) -> io::Result<PathBuf> {
+    let run = data.join("run");
+    let mut sockets = kinds.iter().map(|kind| run.join(format!("{id}.{kind}")));
+    let missing = || io::Error::new(io::ErrorKind::NotFound, format!("no such environment: {id}"));
+    sockets.find(|s| s.exists()).ok_or_else(missing)
 }
 
 /// Send `request` to the server at `socket`; the connection, for the answer.

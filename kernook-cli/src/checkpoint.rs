@@ -35,7 +35,7 @@ pub const END: [u8; 16] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
 
 /// Write `snapshot`, of a run of `header` and its `journal` so far, to
 /// `out`. The pages are found before anything is written.
-pub fn write(
+pub(crate) fn write(
     out: &mut dyn Write,
     header: &Header,
     journal: &Parent,
