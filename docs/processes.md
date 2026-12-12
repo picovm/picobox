@@ -111,7 +111,9 @@ siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal). On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
-registers and the old mask, a siginfo), or on the alternate stack
+registers, the old mask, and for a fault the trap number, error code,
+and address, which Wine's handler reads to tell a page fault; a
+siginfo), or on the alternate stack
 (`sigaltstack`) if the handler asks (`SA_ONSTACK`: Go's do), and keeps
 the FPU state itself until `rt_sigreturn` restores it all.
 `rt_sigsuspend` waits until one comes, as busybox sh's `wait` does for

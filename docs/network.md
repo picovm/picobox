@@ -62,7 +62,8 @@ image's, as Docker does in every container, so `localhost` resolves.
 
 Unix stream sockets work the same way, by path: `bind` makes a socket
 file, `connect` finds its listener by the file's inode (`ENOENT` with no
-file, `ECONNREFUSED` with no listener); abstract names, datagrams, and
+file, `ECONNREFUSED` with no listener), and once connected they pass
+files as a socketpair does (Wine's processes to wineserver); abstract names, datagrams, and
 the abstract name Linux binds an unbound socket to at `listen` aren't
 there.
 

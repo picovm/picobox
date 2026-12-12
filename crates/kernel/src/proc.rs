@@ -59,11 +59,15 @@ struct ChildExit {
     status: u32,
 }
 
-/// A fault, for its signal's siginfo.
+/// A fault, for its signal's siginfo and context: the signal's code, the
+/// address, and the CPU's trap number and error code (Wine's SIGSEGV
+/// handler handles only page faults, trap 14).
 #[derive(Clone, Copy, Default)]
-struct Fault {
-    code: u32,
-    addr: u64,
+pub struct Fault {
+    pub code: u32,
+    pub addr: u64,
+    pub trapno: u64,
+    pub err: u64,
 }
 
 #[derive(Default)]

@@ -66,7 +66,7 @@ extern "C" fn reader() {
     syscall6(__NR_futex, &raw const DONE as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
 }
 
-static mut FAULT: [u64; 2] = [0; 2];
+static mut FAULT: [u64; 4] = [0; 4];
 
 // Reads address 0 with rcx and r11 set (sysret would lose them); the
 // handler skips the 8-byte load and sets rax.
@@ -85,9 +85,10 @@ unsafe extern "C" {
 }
 
 extern "C" fn segv(_: i32, info: *const u64, uc: *mut u64) {
-    // siginfo: si_code at 8, si_addr at 16; mcontext's rax and rip.
+    // siginfo: si_code at 8, si_addr at 16; mcontext's trapno, cr2 (Wine's
+    // handler reads them), rax, and rip.
     unsafe {
-        FAULT = [*info.add(1) & 0xffff_ffff, *info.add(2)];
+        FAULT = [*info.add(1) & 0xffff_ffff, *info.add(2), *uc.add(5 + 20), *uc.add(5 + 22)];
         *uc.add(5 + 13) = 42;
         *uc.add(5 + 16) += 8;
     }
@@ -188,8 +189,9 @@ fn main() -> u64 {
     }
     syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
     let got = unsafe { probe() };
-    let [code, addr] = unsafe { FAULT };
-    println!("SIGSEGV: code {code}, address {addr}, then {}", got == 42 + 0x1234 + 0x5678);
+    let [code, addr, trap, cr2] = unsafe { FAULT };
+    let then = got == 42 + 0x1234 + 0x5678;
+    println!("SIGSEGV: code {code}, address {addr}, trap {trap}, cr2 {cr2}, then {then}");
     mask(SIG_UNBLOCK, chld);
     let [sig, from, status, _] = unsafe { GOT };
     println!("then SIGCHLD: signal {sig}, from the child: {}, status {status}", from == pid);

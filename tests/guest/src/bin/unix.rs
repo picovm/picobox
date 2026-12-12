@@ -5,7 +5,8 @@
 //! doesn't fit. A control message longer than its buffer is EINVAL, and
 //! MSG_NOSIGNAL spares a sender to a closed peer. Python's
 //! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
-//! so.
+//! so; Wine's processes pass them to wineserver on a socket bound to a
+//! path, connected.
 
 #![no_std]
 #![no_main]
@@ -66,6 +67,25 @@ fn main() -> u64 {
         ty == (SOL_SOCKET as u64, SCM_RIGHTS as u64),
         core::str::from_utf8(&buf[..got.max(0) as usize])
     );
+
+    // On a socket bound to a path and connected, as on a socketpair.
+    let socket = || syscall6(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0, 0, 0) as u64;
+    let mut addr = [0u8; 16]; // sockaddr_un: the family, then the path
+    addr[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    addr[2..12].copy_from_slice(b"data/sock\0");
+    let (server, client) = (socket(), socket());
+    let at = addr.as_ptr() as u64;
+    syscall6(__NR_bind, server, at, 16, 0, 0, 0);
+    syscall6(__NR_listen, server, 1, 0, 0, 0, 0);
+    syscall6(__NR_connect, client, at, 16, 0, 0, 0);
+    let conn = syscall6(__NR_accept, server, 0, 0, 0, 0, 0) as u64;
+    guest::syscall3(__NR_pipe2, p.as_mut_ptr() as u64, 0, 0);
+    guest::write(p[1] as u64, b"by path");
+    send(client, b"z", &rights(p[0] as u64));
+    recv(conn, &mut buf, &mut control, 0);
+    let got = guest::read(control[2] & 0xffff_ffff, &mut buf);
+    println!("connected: it reads {:?}", core::str::from_utf8(&buf[..got.max(0) as usize]));
+    guest::syscall3(__NR_unlinkat, AT_FDCWD as u64, c"data/sock".as_ptr() as u64, 0);
 
     // With SO_PASSCRED, the sender's credentials: its pid, uid, and gid.
     let one = 1u32;

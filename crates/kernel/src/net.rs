@@ -278,9 +278,15 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
 }
 
 /// Connect `s` to `listener`: two pipes, one each way, and the server's
-/// end in the listener's queue for `accept`.
+/// end in the listener's queue for `accept`. A Unix socket's carry
+/// messages, as a socketpair's, so files pass (Wine's wineserver); the
+/// sender's credentials don't (SO_PASSCRED is a socketpair's only).
 fn join(s: &mut Socket, listener: &SocketRef) {
-    let (to_server, to_client) = (Pipe::new(), Pipe::new());
+    let pipe = || match s.family {
+        AF_UNIX => Pipe::socket(false),
+        _ => Pipe::new(),
+    };
+    let (to_server, to_client) = (pipe(), pipe());
     s.stream = Some(Stream { rx: Some(to_client.clone()), tx: Some(to_server.clone()) });
     let mut l = listener.borrow_mut();
     let mut server = Socket::new(s.ty, s.family, None);
@@ -328,12 +334,13 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     install(conn, flags as u32)
 }
 
-/// A receive: the bytes, and who sent them.
-pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, Vec<u8>)> {
+/// A receive: the bytes, who sent them, and what came with them.
+pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<Received> {
     let mut s = socket.borrow_mut();
     if let Some(stream) = &s.stream {
-        let n = stream.read(out).ok_or(would_block(nonblock))?;
-        return Ok((n as u64, s.peer.clone().unwrap_or_default()));
+        let (n, passed) = stream.recv(out).ok_or(would_block(nonblock))?;
+        let from = s.peer.clone().unwrap_or_default();
+        return Ok(Received { len: n as u64, from, passed });
     }
     if let Some(e) = s.error.take() {
         return Err(e);
@@ -380,7 +387,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool) -> Result<(u64, 
     if got < out.len() {
         crate::proc::notify();
     }
-    Ok((got as u64, from))
+    Ok(Received { len: got as u64, from, passed: Default::default() })
 }
 
 /// How much a send may put in now (the in-guest stream's room).
@@ -389,10 +396,17 @@ pub fn room(socket: &SocketRef) -> usize {
 }
 
 /// A send, to `to` if not empty, or else to the peer.
-pub fn send(socket: &SocketRef, bytes: &[u8], to: &[u8], nonblock: bool) -> Result<u64> {
+pub fn send(
+    socket: &SocketRef,
+    bytes: &[u8],
+    to: &[u8],
+    files: Vec<FileRef>,
+    nonblock: bool,
+) -> Result<u64> {
     let mut s = socket.borrow_mut();
     if let Some(stream) = &s.stream {
-        let n = stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
+        let n = stream.send(bytes, files);
+        let n = n.map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
         return n.map(|n| n as u64);
     }
     let host = s.host_socket.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
@@ -444,7 +458,7 @@ fn stream<T>(file: &FileRef, op: impl FnOnce(&Stream) -> T) -> T {
 
 fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64) -> Result<u64> {
     let sent = match &peer.end {
-        End::Socket(s) => send(s, bytes, to, peer.nonblock),
+        End::Socket(s) => send(s, bytes, to, files, peer.nonblock),
         End::Pair(file) => match stream(file, |s| s.send(bytes, files)) {
             Err(BLOCK) if peer.nonblock => Err(EAGAIN),
             r => r.map(|n| n as u64),
@@ -455,18 +469,15 @@ fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64
 
 /// A receive's bytes (`len`, in the buffer given), who sent them, and
 /// what was passed with them.
-struct Received {
-    len: u64,
+pub struct Received {
+    pub len: u64,
     from: Vec<u8>,
     passed: fs::pipe::Passed,
 }
 
 fn recv_from(peer: &Peer, out: &mut [u8]) -> Result<Received> {
     match &peer.end {
-        End::Socket(s) => {
-            let (len, from) = recv(s, out, peer.nonblock)?;
-            Ok(Received { len, from, passed: Default::default() })
-        }
+        End::Socket(s) => recv(s, out, peer.nonblock),
         End::Pair(file) => match stream(file, |s| s.recv(out)) {
             Some((n, passed)) => Ok(Received { len: n as u64, from: Vec::new(), passed }),
             None => Err(would_block(peer.nonblock)),

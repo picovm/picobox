@@ -131,7 +131,7 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
             crate::time::random(out);
             out.len()
         }
-        Kind::Socket(s) => return crate::net::recv(s, out, nonblock).map(|(n, _)| n),
+        Kind::Socket(s) => return crate::net::recv(s, out, nonblock).map(|r| r.len),
         Kind::Dir { .. } => return Err(EISDIR),
         _ => 0,
     };
@@ -185,7 +185,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
         Kind::Dev(Dev::Stdout) => host::out(WRITE, STDOUT, bytes),
         Kind::Dev(Dev::Stderr) => host::out(WRITE, STDERR, bytes),
         Kind::Socket(s) => {
-            return crate::signal::sigpipe(crate::net::send(s, bytes, &[], nonblock));
+            return crate::signal::sigpipe(crate::net::send(s, bytes, &[], Vec::new(), nonblock));
         }
         _ => {}
     }
