@@ -45,12 +45,14 @@ pub struct Inode {
     /// names it, for printing its path. Dangling for the
     /// root, whose parent is itself.
     parent: Weak<RefCell<Inode>>,
-    /// The metadata's dentry it was first found by (0, the root's, which no
-    /// directory holds: none), its name while that is one of its parent's
-    /// and not gone: its path (`path_of`) needs no walk of the parent's
-    /// names then.
+    /// The metadata's dentry it was first found by, 0 for none (0 is the
+    /// root's, which no directory holds). While that dentry is one of its
+    /// parent's names and not gone, it is the inode's name, so its path
+    /// (`path_of`) needs no walk of the parent's names.
     dentry: u32,
-    /// An image inode changed (`keep`), or a directory: its slot holds it too.
+    /// Whether its slot in `INODES` holds a count of it too, so that it
+    /// lives on: an image inode once changed (`keep`), an image directory,
+    /// or a file of /proc (`from_image`).
     kept: bool,
     pub kind: Kind,
 }
@@ -186,8 +188,13 @@ impl Dir {
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let meta: &'static Meta = META.get();
         let image = meta.children(dinode);
-        let skip =
-            after.map_or(0, |name| meta.search(dinode, name).map_or_else(|at| at, |at| at + 1));
+        // The image's names past `after`: from the one after it, or from
+        // where it would be if it isn't one of them.
+        let skip = match after.map(|name| meta.search(dinode, name)) {
+            None => 0,
+            Some(Ok(at)) => at + 1,
+            Some(Err(at)) => at,
+        };
         let mut image = (skip..image.len())
             .filter(move |&i| !self.is_gone(i))
             .map(move |i| (i, &image[i]))
@@ -200,8 +207,9 @@ impl Dir {
         core::iter::from_fn(move || {
             let from_image = match (image.peek(), added.peek()) {
                 (None, None) => return None,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
                 (Some((_, e)), Some(((key, name), _))) => meta.order(e, *key, name).is_lt(),
-                (from_image, _) => from_image.is_some(),
             };
             if !from_image {
                 let ((_, name), inode) = added.next().unwrap();
@@ -209,7 +217,7 @@ impl Dir {
                 return Some((&name[..], n.ino, n.dinode.mode & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
-            Some((meta.name(e), e.ino as u64 + 1, e.ty))
+            Some((meta.name(e), ino_of(e.ino), e.ty))
         })
     }
 }
@@ -309,13 +317,17 @@ impl Inode {
         // ends the run: a write far past the data (a sparse file) is ENOSPC
         // instead, as a full tmpfs's, if growing them (old and new at once,
         // at most three times the slots) could take what is free.
-        if index >= frames.capacity() && (index as u64 + 1) * 24 > frame::free_bytes() {
+        let may_take = (index as u64 + 1) * 3 * size_of::<u64>() as u64;
+        if index >= frames.capacity() && may_take > frame::free_bytes() {
             crate::missing!("a sparse file's page map past free RAM (ENOSPC)");
             return None;
         }
         frames.resize(frames.len().max(index + 1), 0);
         if frames[index] == 0 {
-            frames[index] = (frame::free_bytes() > 0).then(frame::alloc)?;
+            if frame::free_bytes() == 0 {
+                return None;
+            }
+            frames[index] = frame::alloc();
         }
         Some(frames[index])
     }
@@ -392,13 +404,13 @@ impl Drop for Inode {
         }
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
-        if let Some(slot) = INODES.get().get_mut(self.ino as usize - 1) {
+        if let Some(slot) = INODES.get().get_mut(slot_of(self.ino)) {
             // One not kept is made again as the image has it: a change made
             // without keeping it (`change`, `copy_up`) would be lost.
             // (A closure, so that a release build reads nothing.)
-            let image = || META.get().inodes[self.ino as usize - 1];
+            let image = || META.get().inodes[slot_of(self.ino)];
             let copied = matches!(&self.kind, Kind::File(data) if !data.frames.is_empty());
-            debug_assert!(self.kept || self.dinode == image() && !copied, "{} lost", self.ino);
+            debug_assert!(self.kept || (self.dinode == image() && !copied), "{} lost", self.ino);
             *slot = None;
         }
     }
@@ -433,6 +445,18 @@ static NEXT_INO: Global<u64> = Global::new(0);
 /// written is never backed.
 static INODES: Global<&mut [Slot]> = Global::new(&mut []);
 const _: () = assert!(size_of::<Slot>() == kernook_abi::INODE_SLOT_BYTES as usize);
+
+/// The inode number of the metadata's dinode at `at`: its place there,
+/// from 1, since 0 is no inode (glibc's readdir skips an entry with 0).
+fn ino_of(at: u32) -> u64 {
+    at as u64 + 1
+}
+
+/// An inode's slot in `INODES`, its dinode's place in the metadata (a
+/// kernel-made inode's is past the table's end).
+fn slot_of(ino: u64) -> usize {
+    ino as usize - 1
+}
 
 pub fn tree_root() -> InodeRef {
     ROOT.get().clone().unwrap()
@@ -474,7 +498,7 @@ fn from_image(ino: u32, dentry: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
         _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
     let kept = matches!(kind, Kind::Dir(_) | Kind::Proc(_));
-    let n = Inode { ino: ino as u64 + 1, dinode, parent, dentry, kept, kind };
+    let n = Inode { ino: ino_of(ino), dinode, parent, dentry, kept, kind };
     let inode = Rc::new(RefCell::new(n));
     // A directory's slot holds a count of its own (its `Dir` is state), as
     // does a file of /proc's (its record, its `off` taken, isn't the image's).
@@ -514,7 +538,9 @@ impl Inode {
     /// kept from now on by a count its slot holds, as it can't be made
     /// again. (The kernel's own, past the image's, are their directory's.)
     pub fn keep(&mut self) {
-        if let Some(Some(slot)) = INODES.get().get(self.ino as usize - 1).filter(|_| !self.kept) {
+        if !self.kept
+            && let Some(Some(slot)) = INODES.get().get(slot_of(self.ino))
+        {
             self.kept = true;
             unsafe { Rc::increment_strong_count(slot.as_ptr()) };
         }
@@ -596,7 +622,7 @@ fn name_it(dir: &InodeRef, name: &[u8], place: Place, inode: InodeRef) {
     match place {
         // Its own image name (renamed away and back): there again, its
         // inode still in `INODES`, as an inode with no names left isn't linked.
-        Place::Image(at) if META.get().children(dinode)[at as usize].ino as u64 + 1 == ino => {
+        Place::Image(at) if ino_of(META.get().children(dinode)[at as usize].ino) == ino => {
             d.set_gone(dinode, at as usize, false)
         }
         _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), inode)),
