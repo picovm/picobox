@@ -287,6 +287,7 @@ that runs untrusted code firewalls what it must).
 | `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `nook run`, live environments, branches, snapshots, checkpoints | `crates/host` |
+| `plans/` | open proposals, numbered, a page each | |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |

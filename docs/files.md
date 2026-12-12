@@ -343,7 +343,7 @@ per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
 again). The measurement chose it over one ordered map from a name to a
 node or a whiteout, a layer's directory exactly, which costs more on
-real commands for fewer lines (P?). An opaque directory stores nothing: rmdir then mkdir names
+real commands for fewer lines. An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
 layers is the `Inode` record (whole, since stage 2) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
@@ -371,7 +371,7 @@ place of a table of 64-byte slots; a proposal, not built):
    its number in `off` (`st_rdev`); `from_image` makes `Kind::Dev` of a
    known number, and an unknown one is ENXIO at open, logged as missing.
    /proc's files are still named at boot, by `procfs::init` in the
-   layer's empty /proc (not a router: P?). An image whose /dev is opaque
+   layer's empty /proc (not a router). An image whose /dev is opaque
    hides ours (docker mounts over it): a known difference then. Boot names
    nothing else: `dev::init` and `name_all`
    go (`mkdir_p` stays, for the run's `-w`). Expected: kernel and VMM
@@ -413,7 +413,7 @@ neither. The directory's hint, lost with the node, is kept off it in a
 table by the directory's inode number, `HINTS[ino % 64] = (ino,
 position)` (512 bytes; a hit when the number is the directory's and the
 dentry there the name), the form measured as today's (not none, or one
-global hint: P?). To measure before believing it: a
+global hint). To measure before believing it: a
 slot's word written per open and close (against today's node made once
 and kept), the `SLOT` load on every access, resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
@@ -454,7 +454,7 @@ stdin and the output channels out of `Dev`, a socket file holding its
 socket in place of socket.rs's table.
 
 Order: /proc stays boot-made nodes, the proc-pid rows over them (a
-router, P?, waits for the kernel's layer); then a
+router, waits for the kernel's layer); then a
 branch whose first commit is that trait, with the format bump the
 64-byte record, the stored parent, and the kernel's layer need together;
 if it loses, only the kernel's layer and the trait (if it measures)
@@ -479,11 +479,11 @@ workload (RL templates) asks. Then, with counts
 in hand, nodes without `Rc` (links and opens counted by hand).
 
 Not taken, so not proposed again without a new reason: holders found
-by a sweep (P?), an `Upper` struct mirroring the lower (P?), upper
-layers flushed per step as an LSM tree (P?), copy-up page by page (P?),
-one extent map over lower and upper (P?), content-addressed blocks
-(P?), small files packed into shared pages (P?), the parent in the
-index (P?), directories naming inode numbers (P?), a node embedding the
-index's `Inode` with a meta table (P?), stat without a node (P?), clean
-nodes evicted (P?), no node for an open unchanged file (P?), objects in
-an object table (P?), and runtime fields in the image's inodes (P?).
+by a sweep, an `Upper` struct mirroring the lower, upper
+layers flushed per step as an LSM tree, copy-up page by page,
+one extent map over lower and upper, content-addressed blocks
+small files packed into shared pages, the parent in the
+index, directories naming inode numbers, a node embedding the
+index's `Inode` with a meta table, stat without a node, clean
+nodes evicted, no node for an open unchanged file, objects in
+an object table, and runtime fields in the image's inodes.

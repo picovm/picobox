@@ -47,7 +47,7 @@ outlives its holders and something finds it by that identity (inodes,
 processes, channels), and a counted reference (`Rc`) where its life is
 its holders (pipes, sockets, open file descriptions): there the count is
 the meaning, and `Rc` already keeps it (an object table counting holds
-by hand cost +181 lines: P?). Existing types
+by hand cost +181 lines). Existing types
 move to the right side when their code is next rewritten, not for their
 own sake.
 
