@@ -158,7 +158,8 @@ wakes others (`FUTEX_WAKE`) yields to them, as Linux's wakeup preemption
 does: without it, a waker that computes on without syscalls kept them
 waiting, and node ran twice the instructions, its optimizing compiler's
 thread never getting to run. And a thread that doesn't block lets the
-others run after 1,000 syscalls (`SLICE`), as Linux would preempt it,
+others run after 1,000 syscalls (`SLICE`; an emulated rdtsc or rdtscp,
+which moves time as one does, counts as one: `rdtsc_done`), as Linux would preempt it,
 and there the scheduler looks, without waiting, at the host channels
 blocked threads await (`sched::look`):
 tox's output readers loop on `select` of a pipe at its end, which returns

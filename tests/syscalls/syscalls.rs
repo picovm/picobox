@@ -826,6 +826,16 @@ impl<H: picobox_host::Preempts> picobox_host::Preempts for Settled<H> {
     }
 }
 
+/// A timing loop on rdtsc beside a thread lets it run, without
+/// --preempt: an emulated rdtsc counts toward the slice as a syscall does
+/// (tscspin.rs). It hung before, the loop's 2^20 reads its own.
+#[test]
+fn a_timing_loop_on_rdtsc_lets_others_run() {
+    let out = run_in_vm(&program("tscspin"));
+    let expected = "the thread ran while the timing loop read: true\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// Without it, as before: the spinner keeps the vCPU until its tries run
 /// out, and only then does the other thread get a turn.
 #[test]

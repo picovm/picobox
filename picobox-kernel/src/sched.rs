@@ -360,12 +360,32 @@ pub fn syscall_done(regs: &mut Regs, ret: Result<u64>) {
             t
         }
     };
-    let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
-    let signal = t.pending() & !t.signals.mask != 0;
-    if !matches!(t.run, Run::Ready) || alarm || signal || sched.yielded || sched.syscalls >= SLICE {
+    if !matches!(t.run, Run::Ready) || sched.yielded || switch_due(sched, t) {
         reschedule(regs);
         signal::deliver(regs);
     }
+}
+
+/// An emulated rdtsc or rdtscp (arch.rs's): it moved time, as a syscall
+/// does, so it counts toward the slice, and a switch due then is taken as
+/// after a syscall. Whatever moves virtual time goes through the slice: a
+/// thread spinning on rdtsc for another (a timing loop) lets it run.
+pub fn rdtsc_done(regs: &mut Regs) {
+    let sched = SCHED.get();
+    sched.syscalls += 1;
+    if switch_due(sched, current()) {
+        reschedule(regs);
+        signal::deliver(regs);
+    }
+}
+
+/// Whether thread `t`, going on, is to switch out: an alarm due, a signal
+/// waiting that it doesn't block, or its slice up.
+#[inline(always)]
+fn switch_due(sched: &Sched, t: &Thread) -> bool {
+    let alarm = sched.next_alarm.is_some_and(|w| w <= time::monotonic());
+    let signal = t.pending() & !t.signals.mask != 0;
+    alarm || signal || sched.syscalls >= SLICE
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one

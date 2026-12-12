@@ -626,7 +626,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
                 let ns = crate::time::tsc();
                 (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
                 regs.rip += len as u64;
-                return;
+                return crate::sched::rdtsc_done(regs);
             }
             if code.starts_with(&INT_80) {
                 missing!("int 0x80 from 64-bit code (SIGSEGV)");
