@@ -186,8 +186,9 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (n branches at one pause), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.upload(local, path)` and
-  `.download(path, local)` (below, "Files in and out"), `.stop()`, and
+  `.checkpoint(name) -> path`, `.upload(local, path)`,
+  `.download(path, local)`, `.write(path, data)` and `.read(path) ->
+  bytes` (below, "Files in and out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it ([environments.md](environments.md));
@@ -248,7 +249,7 @@ features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
 
-## Files in and out (`Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
+## Files in and out (`Env::upload`, `Env::download`, `Env::write`, `Env::read`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
 
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands of init's own binary, its tool modes
@@ -295,6 +296,14 @@ The dumps and loads run as root (uid 0, so an image with no
 skipped either way (on upload a socket too), an error naming it once the
 rest is copied; a socket in the environment is left out of the dump, as
 any is; a host's hard link is uploaded as a copy.
+`Env::write(path, data)` and `Env::read(path)` are the two in memory,
+with no host file: `write` loads one entry, the file `path`, root's,
+0644, its mtime the host's now, replacing what is there (a symlink
+too, not followed); `read` dumps
+`path` and returns the file's bytes, a symlink followed (its target
+dumped in turn, at most 40, Linux's limit), anything else an error (a
+directory's only after its whole dump). A file of /proc or /sys reads
+as `download` copies it, by the size statx gives: empty.
 `pbox cp <name>:<path> <dest>` is `download`, into `<dest>` under the
 path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
 into it), as `docker cp` out of a container.

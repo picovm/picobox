@@ -294,7 +294,8 @@ print("ok")
 /// Files in and out with init's own binary, in an environment with no sh,
 /// cat or tar: a tree uploaded (modes, mtimes, symlinks, root-owned as
 /// docker cp makes them, a fifo skipped and named in the error), a file
-/// uploaded, and the tree downloaded whole; errors are `picobox.Error`.
+/// uploaded, and the tree downloaded whole; bytes written and read back
+/// (`write`, `read`, a symlink followed); errors are `picobox.Error`.
 #[test]
 fn files_in_and_out_without_the_image_s_tools() {
     let script = r#"
@@ -312,6 +313,7 @@ os.utime(os.path.join(src, "sub", "x"), (1000000000, 1000000000))
 os.chmod(os.path.join(src, "sub"), 0o750)
 os.utime(os.path.join(src, "sub"), (1100000000, 1100000000))
 os.symlink("a", os.path.join(src, "link"))
+os.symlink("sub/x", os.path.join(src, "deep"))
 os.mkfifo(os.path.join(src, "fifo"))
 one = os.path.join(dir, "one")
 made(one, "one", 0o600)
@@ -331,18 +333,34 @@ with picobox.run(image) as env:
         raise AssertionError("a file in a file")
     except picobox.Error as e:
         assert "/pbox-init: /up/a: errno 20" in str(e), e
-    paths = ["/up/a", "/up/sub", "/up/sub/x", "/up/one"]
+    data = bytes(range(256)) * 3
+    env.write("/w/bytes", b"longer than what replaces it")
+    env.write("/w/bytes", data)  # in a directory made, a file there replaced
+    assert env.read("/w/bytes") == data
+    assert env.read("/up/deep") == b"x"  # a symlink followed
+    for path, why in [("/up", "not a file"), ("/", "not a file"), ("/nosuch", "errno 2")]:
+        try:
+            env.read(path)
+            raise AssertionError(f"read {path}")
+        except picobox.Error as e:
+            assert why in str(e), e
+    try:
+        env.write("/w/", b"")
+        raise AssertionError("wrote a directory")
+    except picobox.Error as e:
+        assert "names no file" in str(e), e
+    paths = ["/up/a", "/up/sub", "/up/sub/x", "/up/one", "/w/bytes"]
     stat = env.exec(["stat", "-c", "%n %a %u %g", *paths]).stdout.decode()
     times = env.exec(["stat", "-c", "%Y", "/up/sub/x", "/up/sub"]).stdout.split()
     link = env.exec(["readlink", "/up/link"]).stdout
     env.download("/up", os.path.join(dir, "down"))
     env.download("/up/one", os.path.join(dir, "copy"))
-want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n"
+want = "/up/a 640 0 0\n/up/sub 750 0 0\n/up/sub/x 755 0 0\n/up/one 600 0 0\n/w/bytes 644 0 0\n"
 assert stat == want, stat
 assert times == [b"1000000000", b"1100000000"], times
 assert link == b"a\n", link
 down = os.path.join(dir, "down")
-assert sorted(os.listdir(down)) == ["a", "link", "one", "sub"], os.listdir(down)
+assert sorted(os.listdir(down)) == ["a", "deep", "link", "one", "sub"], os.listdir(down)
 assert open(os.path.join(down, "sub", "x")).read() == "x"
 assert os.readlink(os.path.join(down, "link")) == "a"
 assert os.stat(os.path.join(down, "sub", "x")).st_mode & 0o7777 == 0o755

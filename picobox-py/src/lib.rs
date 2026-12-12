@@ -223,6 +223,19 @@ impl Env {
         copied.map_err(Error::new_err)
     }
 
+    /// `data` as the file `path` in the environment, replacing what is
+    /// there, owned by root, mode 0644: `upload` of bytes.
+    fn write(&self, py: Python<'_>, path: &str, data: &[u8]) -> PyResult<()> {
+        let written = py.detach(|| self.env.write(path, data).map_err(|e| e.to_string()));
+        written.map_err(Error::new_err)
+    }
+
+    /// The bytesof the environment's file `path`, a symlink followed.
+    fn read<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyBytes>> {
+        let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
+        Ok(PyBytes::new(py, &read.map_err(Error::new_err)?))
+    }
+
     /// A new environment in this one's state, live and independent: it
     /// ends with this process, as this one does, unless detached.
     fn branch(&self, py: Python<'_>) -> PyResult<Env> {
