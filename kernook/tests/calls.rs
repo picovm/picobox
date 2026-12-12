@@ -69,10 +69,10 @@ fn addr(at: &str) -> SocketAddr {
 fn a_read_reads_stdin() {
     let mut host = Live::new(Input(vec![b"abc", b"", b"de"], 0));
     let control = Channel::CONTROL;
-    let mut read = |most| call(&mut host, Hypercall::Recv { channel: control, most, peek: false });
-    assert_eq!(read(MAX_RECV), (3, 7, b"abc".to_vec()));
-    assert_eq!(read(MAX_RECV), (0, 7, vec![]));
-    assert_eq!(read(1), (1, 7, b"d".to_vec()));
+    let mut recv = |most| call(&mut host, Hypercall::Recv { channel: control, most, peek: false });
+    assert_eq!(recv(MAX_RECV), (3, 7, b"abc".to_vec()));
+    assert_eq!(recv(MAX_RECV), (0, 7, vec![]));
+    assert_eq!(recv(1), (1, 7, b"d".to_vec()));
     assert_eq!(host.source.1, 3);
 }
 
@@ -104,8 +104,8 @@ fn stdin_is_waited_for() {
     let mut fds = [0; 2];
     assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
     let mut host = Live::new(Piped(fds[0]));
-    let read = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
-    assert_eq!(call(&mut host, read), (-libc::EAGAIN as i64, 0, vec![]));
+    let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
+    assert_eq!(call(&mut host, recv), (-libc::EAGAIN as i64, 0, vec![]));
     let writer = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(unsafe { libc::write(fds[1], b"hi".as_ptr().cast(), 2) }, 2);
@@ -113,7 +113,7 @@ fn stdin_is_waited_for() {
     // Answered once the bytes came (no events, had it answered before).
     let (_, _, events) = call(&mut host, wait(CONTROL, libc::POLLIN));
     assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
-    assert_eq!(call(&mut host, read).2, b"hi");
+    assert_eq!(call(&mut host, recv).2, b"hi");
     writer.join().unwrap();
 }
 

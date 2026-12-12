@@ -56,7 +56,7 @@ struct Snapshot {
     snapshot: env::Snapshot,
 }
 
-/// A command's output, errors, exit code, and the journal position after
+/// A command's output, errors, exit code, and the journal index after
 /// it (`nook replay <journal> --at` and `replay`'s `at`).
 #[pyclass(frozen, get_all, name = "Result", module = "kernook")]
 struct Ran {
@@ -79,10 +79,10 @@ fn list(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyAny>>> {
 
 #[pymethods]
 impl Env {
-    /// The live environment `id`, started elsewhere (`nook run -d`).
+    /// The live environment `name`, started elsewhere (`nook run -d`).
     #[staticmethod]
-    fn open(id: &str) -> PyResult<Env> {
-        Ok(Env::of(env::Env::open(&kernook::store::data_dir(), id).map_err(ended)?))
+    fn open(name: &str) -> PyResult<Env> {
+        Ok(Env::of(env::Env::open(&kernook::store::data_dir(), name).map_err(ended)?))
     }
 
     #[getter]
@@ -119,13 +119,13 @@ impl Env {
             Some(limit) => exec_within(env, cwd, argv, vars, stdin, limit, self.server_pid()),
         });
         let failed = match ran {
-            Ok((code, position)) => {
+            Ok((code, index)) => {
                 return Ok(Ran {
                     stdout: PyBytes::new(py, &out).unbind(),
                     stderr: PyBytes::new(py, &err).unbind(),
                     // Its low byte, as `nook exec`'s exit leaves it.
                     exit_code: code & 0xFF,
-                    index: position,
+                    index,
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
@@ -291,8 +291,8 @@ fn restore(py: Python<'_>, path: PathBuf, detach: bool) -> PyResult<Env> {
     started(py, &["restore"], vec![path.to_string_lossy().into_owned()], detach, None)
 }
 
-/// The recorded environment of `journal` as it was at position `at` (a
-/// command's `position`), as `nook replay <journal> --at`; it ends with
+/// The recorded environment of `journal` as it was at index `at` (a
+/// command's `index`), as `nook replay <journal> --at`; it ends with
 /// this process unless `detach`.
 #[pyfunction]
 #[pyo3(signature = (journal, at, *, detach=false))]
@@ -320,30 +320,30 @@ fn started(
         command.args(subcommand).args(ends_with).args(rest);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut server = spawn(command)?;
-        // To its end: the id once the environment is up (the server's
+        // To its end: the name once the environment is up (the server's
         // stdout then /dev/null), or nothing; read by a thread of its own,
         // for a start stuck past `limit` (Duration::MAX: none).
         let mut stdout = server.stdout.take().unwrap();
         let (read, said) = mpsc::channel();
         thread::spawn(move || {
-            let mut id = String::new();
-            let _ = read.send(stdout.read_to_string(&mut id).map(|_| id));
+            let mut name = String::new();
+            let _ = read.send(stdout.read_to_string(&mut name).map(|_| name));
         });
-        let Ok(id) = said.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
+        let Ok(name) = said.recv_timeout(limit.unwrap_or(Duration::MAX)) else {
             let seconds = limit.unwrap().as_secs_f64();
             let why = format!("nook {} passed {seconds} s{}", subcommand[0], threads(server.id()));
             let _ = server.kill();
             server.wait()?;
             return Err(Timeout::new_err(why));
         };
-        let id = id?;
-        if id.trim().is_empty() {
+        let name = name?;
+        if name.trim().is_empty() {
             let mut why = String::new();
             server.stderr.take().unwrap().read_to_string(&mut why)?;
             server.wait()?;
             return Err(Error::new_err(why.trim().to_owned()));
         }
-        let env = env::Env::open(&kernook::store::data_dir(), id.trim()).map_err(ended)?;
+        let env = env::Env::open(&kernook::store::data_dir(), name.trim()).map_err(ended)?;
         if detach {
             server.wait()?; // `nook run -d` exits once the environment is up
             return Ok(Env::of(env));
@@ -388,7 +388,7 @@ fn nook(py: Python<'_>) -> PyResult<PathBuf> {
     Ok(if beside.exists() { beside } else { "nook".into() })
 }
 
-/// A command's exit code and journal position, and its output and errors,
+/// A command's exit code and journal index, and its output and errors,
 /// as far as they came if it failed.
 type Exec = (io::Result<(i32, u64)>, Vec<u8>, Vec<u8>);
 

@@ -25,7 +25,7 @@ impl Env {
     }
 
     /// `nook image`: name `reference` an image of the environment's files,
-    /// its image with a layer of what its run changed (`oci::image`), read
+    /// its image with a layer of what its run changed (`oci::manifest`), read
     /// by `dump --changed /` in a branch, which ends after: the environment
     /// itself goes on untouched. Returns the new manifest's digest (hex).
     pub fn image(&self, reference: &str) -> Result<String, Box<dyn Error>> {
@@ -45,14 +45,14 @@ impl Env {
             copy.exec("/", &argv, &[], false, Box::new(io::empty()), &mut out, &mut listing)
         });
         let stopped = copy.stop();
-        let commit = |dump| oci::image(data, &base, reference, dump, &listing);
-        let committed = match (ran, stopped) {
+        let manifest = |dump| oci::manifest(data, &base, reference, dump, &listing);
+        let digest = match (ran, stopped) {
             (Ok((code, _)), _) if code != 0 => Err(failed(code, &listing).into()),
-            (Ok(_), Ok(())) => File::open(&aside).map_err(Box::from).and_then(commit),
+            (Ok(_), Ok(())) => File::open(&aside).map_err(Box::from).and_then(manifest),
             (Err(e), _) | (_, Err(e)) => Err(e.into()),
         };
         let _ = fs::remove_file(&aside);
-        committed
+        digest
     }
 
     /// `nook cp <name>:<path> <dest>`: the environment's `path` (`dump

@@ -53,7 +53,7 @@ pub struct Server {
     /// The kernel's console, with `--console`: `<name>.console` beside the API socket.
     console: Option<File>,
     /// The responses the VM has been given, its journal's (`--at`'s)
-    /// position: a copy's goes on from its original's, as its journal does.
+    /// index: a copy's goes on from its original's, as its journal does.
     pub at: u64,
     /// With `--end-with`, a pidfd of its owner, the process that started
     /// it (a copy's: its original's, inherited): readable once the owner
@@ -354,7 +354,7 @@ pub(super) type Served = Record<Live<Server>, Box<dyn Write>>;
 
 /// Serve an environment: run its VM until a client stops it, branching it
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
-/// or the snapshot (`keep`), in a new process, gets a new id and socket
+/// or the snapshot (`keep`), in a new process, gets a new name and socket
 /// beside ours. A copy journals to a file of its own, a branch of
 /// `journal` (if any, a full path) as far as it is; a snapshot keeps that point for its
 /// copies, its process the VM's state then. Returns once the VM is gone,
@@ -423,9 +423,9 @@ fn respond(
 /// when we end (until `own` gives us one of our own), nor its VM's
 /// sockets ours to use (our copies of them closed: in the copy, a call on
 /// a channel dialed before is ECONNRESET). Returns a new API socket's
-/// path beside the parent's, `<name>.<kind>` for a new id, and what the
-/// copy's record names as its source (`publish`): the parent's id and
-/// position.
+/// path beside the parent's, `<name>.<kind>` for a new name, and what the
+/// copy's record names as its source (`publish`): the parent's name and
+/// index.
 fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
     let live = host.host();
     let theirs = live.source.path.take().expect("the parent's socket");
@@ -458,8 +458,8 @@ fn copy(
 /// socket, from now on, journaling (a copy, with `from`) to
 /// `<journal>.<name>` (returned), a branch of `from`'s journal as far as
 /// `host` had recorded it, nothing of it copied; then answer `client`
-/// with the id, `path`'s stem. Its record (`publish`) names `parent`,
-/// the source and its position.
+/// with the name, `path`'s stem. Its record (`publish`) names `parent`,
+/// the source and its index.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
 fn own(
@@ -469,20 +469,20 @@ fn own(
     mut client: UnixStream,
     parent: (String, u64),
 ) -> io::Result<Option<String>> {
-    let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     let server = &mut host.host().source;
     server.listener = published(&path, &server.image, Some(parent))?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
         Some(from) => {
-            let journal = format!("{from}.{id}");
+            let journal = format!("{from}.{name}");
             host.branch(Box::new(private_file(&journal)?), &from)?;
             Some(journal)
         }
         None => None,
     };
-    let _ = client.write_all(id.as_bytes());
+    let _ = client.write_all(name.as_bytes());
     Ok(journal)
 }
 

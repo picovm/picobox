@@ -23,7 +23,7 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// An environment's or a snapshot's record, `<name>.json` beside its control
+/// An environment's or a snapshot's record, `<name>.json` beside its API
 /// socket (`publish`), with its server's memory as it is listed (`list`).
 pub struct Status {
     pub name: String,
@@ -37,7 +37,7 @@ pub struct Status {
     pub pid_start: u64,
     /// When its server started, in seconds since 1970.
     pub started: u64,
-    /// A copy's (a branch's or a snapshot's) source and the position it
+    /// A copy's (a branch's or a snapshot's) source and the index it
     /// was copied at; none for one started, replayed, or restored.
     pub parent: Option<(String, u64)>,
     /// Its server's resident memory (VmRSS) as it is listed, in bytes (not
@@ -50,7 +50,7 @@ impl Status {
     /// Its record, as its file holds it (`publish`): all but its `memory`.
     fn record(&self) -> Value {
         let parent = self.parent.as_ref();
-        let parent = parent.map(|(id, position)| json!({"name": id, "index": position}));
+        let parent = parent.map(|(name, index)| json!({"name": name, "index": index}));
         json!({
             "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
             "started": self.started, "parent": parent,

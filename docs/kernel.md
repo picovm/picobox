@@ -137,7 +137,7 @@ field: boot makes its inode and holds it for good, so its slot in
 | Host channels | `net.rs` | each dialed channel's last edge; the last POLL's channels and responses | a channel at its hangup; the POLL's lists at each POLL |
 | Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
-| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
+| The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook/src/profile.rs`) | boot |
 
@@ -275,8 +275,8 @@ try one and fall back: solved tasks survived `pidfd_open`'s and
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
-ignored; either way it is logged once (`hypercall::missing`), so a run's log
-says what to add next. The log line names only what isn't there (`missing
+ignored; either way it is logged once (`hypercall::missing`), so a run's console
+says what to add next. The line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
 it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
 (`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`); a path
@@ -298,10 +298,10 @@ but those harmless to leave (kept, not taken: `network.md`); a socket of a
 family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
-purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block's `console` (a bool, kept in `hypercall::Port.logging`) says so: true
+purpose, without a log, is a known difference from Linux. The kernel writes its console only
+when the boot block's `console` (a bool, kept in `hypercall::Calls.logging`) says so: true
 for `nook run --console`, the benchmark runners, and the tests; otherwise
-`log!` and `missing` do nothing, not even format their message. The log
+`log!` and `missing` do nothing, not even format their message. The console
 takes nothing from the heap (`missing` keeps 256 hashes, not strings,
 and past them logs each line every time it comes), so
 it is no part of a run: a journal recorded without it replays the same
@@ -326,7 +326,7 @@ program's half, maps a frame of the kernel's there for the kernel alone,
 the entry it replaced kept, and the copy goes on, reading zeros (or what
 the syscall wrote there). As it returns, a syscall's first page absorbed
 is logged (its number and the page), so a kernel bug's wild access shows
-in the run's log (not at the fault, which may come in the middle of a
+in the run's console (not at the fault, which may come in the middle of a
 copy into the hypercall buffer, a write to stdout's), and
 the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`user::absorbing`, around every syscall: a result or
@@ -365,7 +365,7 @@ put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
 VMM through `hypercall.rs`: a guest makes hypercalls, of nine kinds, each written by abi's `encode`,
-through the port, one per VM exit, a request and its response
+one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's console,
 frames given back, and waits (`hypercall::wait`); CONTROL's reads,
 kept ahead of the reader (`net::read_control`), and the network's calls are `net.rs`'s (`network.md`).

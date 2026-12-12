@@ -164,7 +164,7 @@ impl Vm {
     /// run, and RAM's size, which the VM takes from it). Neither is checked
     /// here: the host checks both fit (`kernook::boot`).
     pub fn new(image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
-        // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+        // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
         let ram = unsafe { read_head::<Boot>(boot) }.ram;
         let mut memory = Memory::new(ram, image)?;
         let mem = memory.ram_mut();
@@ -832,7 +832,7 @@ mod tests {
     }
 
     /// A response is handed to the guest only if it fits its call: a
-    /// read's count at most what it asked, an accept's channel the one it
+    /// RECV's count at most what it asked, an accept's channel the one it
     /// named, a POLL's data a word a pair, and the host's time only on a
     /// call that brings input; any other is the host's error (`check_response`).
     #[test]
@@ -844,8 +844,8 @@ mod tests {
                 && check_response(&call, &Response { time, ..Response::to(&call, result, 0) }, len)
                     .is_ok()
         };
-        let read = Hypercall::Recv { channel: listener, most: 10, peek: false };
-        assert!(fits(read, 10, 1, 10) && !fits(read, 11, 1, 11));
+        let recv = Hypercall::Recv { channel: listener, most: 10, peek: false };
+        assert!(fits(recv, 10, 1, 10) && !fits(recv, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
         assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
         let poll = Hypercall::Poll { timeout: 0, interests: &pairs };

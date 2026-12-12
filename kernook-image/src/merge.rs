@@ -1,6 +1,6 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
-//! tree (`write_meta`): once, on the host, when the image is imported, from each
-//! layer's changeset made a layer's tree (`layer`).
+//! metadata (`write_meta`): once, on the host, when the image is imported, from each
+//! layer's changeset made a layer's metadata (`layer`).
 
 use crate::builder::{Changeset, Kind, parent};
 use crate::meta::{Dinode, Meta, Perm, ROOT, Stat, Tables, fits};
@@ -148,7 +148,7 @@ pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [
     }
 }
 
-/// A layer's tree, made from its `changeset` (lib.rs says how it differs
+/// A layer's metadata, made from its `changeset` (lib.rs says how it differs
 /// from an image's), in memory: `Tables::meta` reads it. Breadth first, so
 /// that each directory's children are contiguous; within a directory they
 /// are sorted by name, since the changeset is sorted by path and they
@@ -209,9 +209,9 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
     t
 }
 
-/// Write the tree of `layers` (oldest first: each its blocks' length, as
+/// Write the metadata of `layers` (oldest first: each its blocks' length, as
 /// the VMM places them, each from a 2 MiB boundary, and its changeset) to
-/// `out`: the tree `merge` gives, breadth first, so that each directory's
+/// `out`: the metadata `merge` gives, breadth first, so that each directory's
 /// children are contiguous, in order of name (`merge`'s).
 pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Result<()> {
     // Where each layer starts, in pages from the first's start.
@@ -221,17 +221,17 @@ pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
         bases.push(at / PAGE);
         at += blocks.next_multiple_of(HUGE_PAGE_SIZE);
     }
-    let trees: Vec<Tables> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
-    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
+    let tables: Vec<Tables> = layers.iter().map(|(_, changeset)| layer(changeset)).collect();
+    let layers: Vec<Meta> = tables.iter().map(Tables::meta).collect();
     // Each name and what shows of it; each directory's children.
-    let mut tree: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
+    let mut merged: Vec<(&[u8], Merged)> = vec![(b"", root(&layers))];
     let mut children = Vec::new();
     let mut i = 0;
-    while i < tree.len() {
-        let first = tree.len();
-        let sources = core::mem::take(&mut tree[i].1.sources);
-        merge(&layers, &sources, |name, m| tree.push((name, m)));
-        children.push(first..tree.len());
+    while i < merged.len() {
+        let first = merged.len();
+        let sources = core::mem::take(&mut merged[i].1.sources);
+        merge(&layers, &sources, |name, m| merged.push((name, m)));
+        children.push(first..merged.len());
         i += 1;
     }
     let mut t = Tables::new();
@@ -240,9 +240,9 @@ pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
     let mut inodes = HashMap::new();
     // Each name's directory's inode, set as the directory's is made:
     // breadth first, before its children; the root's is itself.
-    let mut parents = vec![0; tree.len()];
+    let mut parents = vec![0; merged.len()];
     parents[0] = ROOT;
-    for (i, &(name, ref m)) in tree.iter().enumerate() {
+    for (i, &(name, ref m)) in merged.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
             t.dinodes[ino as usize].stat.nlink += 1;
             t.dentry(name, ino);
@@ -256,7 +256,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
             // A device: its number, the kernel's.
             S_IFCHR => (1, own.off, 0, 0),
             S_IFDIR => {
-                let kids = &tree[children[i].clone()];
+                let kids = &merged[children[i].clone()];
                 let dirs = kids.iter().filter(|(_, m)| m.is_dir()).count();
                 parents[children[i].clone()].fill(ino);
                 (2 + fits(dirs), fits(children[i].start), kids.len() as u64, parents[i])

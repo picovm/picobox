@@ -46,7 +46,7 @@ it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
 Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Stat`
-(`tree::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
+(`meta::Stat`, the `Dinode`'s first 24 bytes: one shape in the image
 and in memory), an image inode's copied from its dinode when it is made, a new inode's set then: its mode and ids (`perm`, a place in the
 table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
@@ -148,7 +148,7 @@ they are mapped; and, made on the first change, what the program changed
 the names it added, to their inodes; an image name there is one removed
 and named again, to another inode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
-number (`tree::key`), and the map compares those first, as the metadata
+number (`meta::key`), and the map compares those first, as the metadata
 compares its dentries, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
@@ -185,7 +185,7 @@ the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::Lookup.hints`, its dinode and the position; with no
-hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`tree::key`,
+hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`meta::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
 the dentry's dinode to its inode in the table, if one lives (made there
 by the call that wants it, if not; an image symlink's target borrowed
@@ -427,7 +427,7 @@ or an exit's that lets one go.
 Some answers are fixed: `flock` and open file descriptions' locks
 (`F_OFD_SETLK`, `F_OFD_SETLKW`) always succeed (one environment, few
 contenders; `F_OFD_GETLK`, which no traced program asks, is
-unsupported), but an `F_OFD_*` lock, as a record lock, the fd's mode
+missing), but an `F_OFD_*` lock, as a record lock, the fd's mode
 can't take (a write lock on a file open only to read, or a read lock on
 one open only to write) is `EBADF`, and one of a type other than the
 three `EINVAL`, as on Linux (SQLite, closing a
@@ -453,7 +453,7 @@ rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
-`stat` in its form, and marks an image inode never kept (`Found::unchanged`)
+`stat` in its form, and marks an image inode never upper (`Found::unchanged`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
 for `nook image` (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
@@ -761,7 +761,7 @@ a new inode whose lower range is empty. What is shared between the
 layers is the `Stat` (the record's perm, nlink, mtime, and size) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
 packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
-from the upper (`nook commit`, not built) would derive what it needs at the walk:
+from the upper (not built: `nook image` dumps the guest's files instead) would derive what it needs at the walk:
 two entries to one inode are a hard link (the builder already keeps
 node to inode), and an entry naming a lower-backed inode elsewhere (a
 lower file renamed or linked) is copied up. A checkpoint needs none of

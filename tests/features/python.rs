@@ -1,7 +1,7 @@
 //! The Python binding against live environments: each call, with
 //! the cases nook.py's old cross-client test had (stdin, escaped arguments, a
 //! directory, both streams, a non-zero exit, 1.5 MB of output, E2BIG,
-//! positions rising, a replay at a position), and an environment's end
+//! indexes rising, a replay at an index), and an environment's end
 //! with the Python process that started it.
 
 use kernook_tests::reference;
@@ -69,9 +69,9 @@ assert (r.stdout, r.exit_code) == (b"/kernook-init 0\n", 4), r
 env.stop()
 
 # Back to the end of `cat` (before /made) and of `touch`.
-for position, made in [(at[0], 1), (at[1], 0)]:
-    with kernook.replay(journal, at=position) as back:
-        assert back.exec(["test", "-f", "/made"]).exit_code == made, position
+for index, made in [(at[0], 1), (at[1], 0)]:
+    with kernook.replay(journal, at=index) as back:
+        assert back.exec(["test", "-f", "/made"]).exit_code == made, index
 
 with kernook.run(image) as env:
     try:
@@ -158,12 +158,12 @@ fn an_environment_ends_with_its_starter() {
     let script = r#"
 import os, sys, time, kernook
 env = kernook.run(sys.argv[1])
-ids = [env.name]
+names = [env.name]
 if sys.argv[2] == "copies":
     copies = [env.branch(), env.snapshot()]
     env.stop()
-    ids = [copy.name for copy in copies]
-print(os.getpid(), *ids, flush=True)
+    names = [copy.name for copy in copies]
+print(os.getpid(), *names, flush=True)
 if sys.argv[2] == "busy":
     env.exec(["sh", "-c", "while :; do :; done"])  # killed mid-command
 time.sleep(600)
@@ -174,12 +174,12 @@ time.sleep(600)
         let mut starter = python.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(starter.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        let [pid, ids @ ..] = &line.split_whitespace().collect::<Vec<_>>()[..] else {
+        let [pid, names @ ..] = &line.split_whitespace().collect::<Vec<_>>()[..] else {
             panic!("{line}")
         };
-        assert_eq!(ids.len(), if copies == "copies" { 2 } else { 1 }, "{line}");
+        assert_eq!(names.len(), if copies == "copies" { 2 } else { 1 }, "{line}");
         let started = Killing(servers(&["--end-with", pid]));
-        assert_eq!(started.0.len(), ids.len(), "{:?}", started.0);
+        assert_eq!(started.0.len(), names.len(), "{:?}", started.0);
         starter.kill().unwrap(); // SIGKILL
         starter.wait().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -188,13 +188,13 @@ time.sleep(600)
             std::thread::sleep(Duration::from_millis(20));
         }
         let run = kernook::store::data_dir().join("run");
-        for id in ids {
+        for name in names {
             let mut exec = Command::new(env!("CARGO_BIN_FILE_KERNOOK_CLI_nook"));
-            let said = exec.args(["exec", id, "true"]).output().unwrap();
+            let said = exec.args(["exec", name, "true"]).output().unwrap();
             let why = String::from_utf8_lossy(&said.stderr);
-            assert!(why.contains("no such environment"), "{id}: {why}");
+            assert!(why.contains("no such environment"), "{name}: {why}");
             for kind in ["sock", "snap", "json"] {
-                assert!(!run.join(format!("{id}.{kind}")).exists(), "{id}.{kind} is left");
+                assert!(!run.join(format!("{name}.{kind}")).exists(), "{name}.{kind} is left");
             }
         }
     }

@@ -62,7 +62,7 @@ pub struct Options<'a> {
     /// `--addr`: where the guest's servers are on the host (none: its own
     /// only).
     pub addr: Option<Ipv4Addr>,
-    /// `--name`: its id (none: a random one).
+    /// `--name`: its name (none: a random one).
     pub name: Option<&'a str>,
     pub workdir: Option<&'a str>,
     /// `-m`: RAM's size, in bytes.
@@ -136,7 +136,7 @@ pub fn start(
 }
 
 /// `nook replay <journal> --at <index>`: the recorded environment as it was
-/// after its n-th response (a position: `journal::events`), whatever the
+/// after its n-th response (an index: `journal::events`), whatever the
 /// guest was doing, live: a new environment's VM starts from the nearest
 /// checkpoint of the journal at or before there (a file beside it named
 /// `<journal>.<anything>.checkpoint` pointing at this journal), or
@@ -210,7 +210,7 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
 /// How `detach`'s VM begins: booted (`start`, of the image `reference`);
 /// or a journal (its file and bytes, as `journal::read` gives them)
 /// replayed to its `n`-th response, from a boot or from a checkpoint's
-/// `state` at its position, and recorded on in `<file>.<name>`, a branch of
+/// `state` at its index, and recorded on in `<file>.<name>`, a branch of
 /// it there (`replay`, and `restore` with nothing to replay).
 enum Start<'a> {
     Boot { reference: &'a str },
@@ -231,19 +231,19 @@ fn detach(
     if !header.run.serve {
         return Err("not a live environment's journal".into());
     }
-    let id = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
+    let name = opts.name.map_or_else(|| random_hex(6), |n| Ok(n.into()))?;
     let dir = data.join("run");
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{id}.sock"));
+    let path = dir.join(format!("{name}.sock"));
     let json = path.with_extension("json");
     if json.exists() && listed(&json).is_none() {
         let _ = unpublish(&path); // a gone server's, as `list` removes it
     }
     if path.exists() || json.exists() {
-        return Err(format!("{id} exists (nook rm -f {id})").into());
+        return Err(format!("{name} exists (nook rm -f {name})").into());
     }
     let journal = match start {
-        Start::Replay { file, .. } => Some(full(&format!("{file}.{id}"))?),
+        Start::Replay { file, .. } => Some(full(&format!("{file}.{name}"))?),
         Start::Boot { .. } => opts.journal.map(full).transpose()?,
     };
     // A replay's or a restore's image by its digest, all its journal or
@@ -266,8 +266,9 @@ fn detach(
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
         let listener = published(&path, &image_named, None)?;
-        let log = opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
-        let server = Server::new(listener, path.clone(), log, owner, image_named)?;
+        let console =
+            opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
+        let server = Server::new(listener, path.clone(), console, owner, image_named)?;
         let boot = || crate::boot(image, &header.run, opts.console);
         let mut env = Live::new(server);
         env.net.listen_at = address;
@@ -301,7 +302,7 @@ fn detach(
                 return Err(format!("the environment didn't start: {e}").into());
             }
         };
-        println!("{id}");
+        println!("{name}");
         io::stdout().flush()?;
         if let_go().is_err() {
             process::exit(1);
@@ -416,8 +417,8 @@ impl Source for Quiet {
     }
 }
 
-/// Where a run's journal goes: `--journal`'s file, or nowhere (a run is
-/// recorded either way, so both run the same code).
+/// Where an environment's journal goes: `--journal`'s file, or nowhere
+/// (one is recorded either way, so both run the same code).
 pub fn journal(file: Option<&str>) -> io::Result<Box<dyn Write>> {
     match file {
         Some(file) => Ok(Box::new(private_file(file)?)),

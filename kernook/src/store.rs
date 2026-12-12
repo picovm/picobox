@@ -24,9 +24,9 @@
 //!                          as metadata version <t> (`META`) writes it
 //! meta/<c>.<t>/ours-<i>    our layer over every image (`import::ours`),
 //!   and ours-<i>.json      kept under `META`, so a change to it makes
-//!                          trees again, converting no layer; and by
+//!                          metadata again, converting no layer; and by
 //!                          our init's digest <i> (`INIT_DIGEST`), whose
-//!                          bytes alone change no tree (`INIT_ROOM`)
+//!                          bytes alone change no metadata (`INIT_ROOM`)
 //! kernel/<k>               the kernel of digest <k> (`KERNEL_DIGEST`),
 //!                          which VMs map (`kernook::kernel`)
 //! ```
@@ -103,7 +103,7 @@ pub fn image(data: &Path, reference: &str) -> Result<(String, Vec<Layer>), Box<d
 const CHANGESET: u32 = 15;
 
 /// What `write_meta` writes: bump it when that changes (the kernel's
-/// format), since trees are kept under it (and `CHANGESET`, as they are
+/// format), since the metadata is kept under it (and `CHANGESET`, as they are
 /// made of the changesets); it converts no layer.
 const META: u32 = 35;
 
@@ -117,14 +117,14 @@ pub fn changeset(blocks: &Path) -> PathBuf {
     blocks.with_extension("json")
 }
 
-/// The tree of the image of manifest `hex` (or `ours`, our layer's blocks).
+/// The metadata of the image of manifest `hex` (or `ours`, our layer's blocks).
 pub fn meta_path(data: &Path, hex: &str) -> PathBuf {
     data.join(format!("meta/{CHANGESET}.{META}/{hex}"))
 }
 
 /// Our files of the image of manifest `hex`, mapped, as a VM boots from
 /// them: its layers' blocks, oldest first, then ours (`import::ours`), then
-/// its tree (last, as the VMM lays them out in the guest); each made unless
+/// its metadata (last, as the VMM lays them out in the guest); each made unless
 /// already there, the layers to convert at once.
 pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     let manifest: Value = serde_json::from_slice(&fs::read(blob(data, hex))?)?;
@@ -154,15 +154,15 @@ pub fn layers(data: &Path, hex: &str) -> Result<Vec<Layer>, Box<dyn Error>> {
     }
     let mut files = opened.into_iter().map(Option::unwrap).collect::<Result<Vec<_>, _>>()?;
     files.push(ours);
-    let tree = meta_path(data, hex);
-    if !tree.exists() {
-        write_meta(&tree, &files)?;
+    let meta = meta_path(data, hex);
+    if !meta.exists() {
+        write_meta(&meta, &files)?;
     }
-    files.push(Layer::open(&tree)?);
+    files.push(Layer::open(&meta)?);
     Ok(files)
 }
 
-/// Write to `path` the tree of `layers` (their blocks, oldest first), from
+/// Write to `path` the metadata of `layers` (their blocks, oldest first), from
 /// their changesets.
 pub fn write_meta(path: &Path, layers: &[Layer]) -> Result<(), Box<dyn Error>> {
     let read = |blocks: &Layer| -> Result<Changeset, Box<dyn Error>> {
@@ -222,7 +222,7 @@ pub(crate) fn kernel_path(data: &Path) -> PathBuf {
 }
 
 /// Our layer over every image (`import::ours`), mapped, written unless
-/// already there: kept under `META`, so a change to it makes trees again,
+/// already there: kept under `META`, so a change to it makes the metadata again,
 /// and no image's layer is converted again for it.
 pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
     let path = ours_path(data);
@@ -238,12 +238,12 @@ pub fn ours(data: &Path) -> Result<Layer, Box<dyn Error>> {
 /// names `images` go (none goes, nor anything else, if one isn't there);
 /// then what the names left reach at the current versions stays (their
 /// manifests, configs, and layers as pulled, our layers of them, their
-/// trees, and our layer), but with `blobs` a layer's blob once it is
-/// converted (its changeset holds all a tree needs); all else in
-/// the current versions' oci/, layers/, and tree/ goes: what no name
+/// metadata, and our layer), but with `blobs` a layer's blob once it is
+/// converted (its changeset holds all the metadata needs); all else in
+/// the current versions' oci/, layers/, and meta/ goes: what no name
 /// reaches (an image forgotten, a pull killed part way), and the files a
 /// killed write left (`write_aside`'s, of a process gone). Older versions'
-/// directories, and meta/ (a store's from before a later change), go whole, but only
+/// directories, and tree/ (the metadata's from before a later change), go whole, but only
 /// with no `images`: they are every image's, not those names'; so do other
 /// builds' kernels (`kernel_path`), which are no image's. Under the names'
 /// lock, so nothing gc takes is named meanwhile (a pull at once
@@ -433,7 +433,7 @@ mod tests {
     }
 
     /// `gc` of an image frees exactly what no other image needs: its name,
-    /// manifest, tree, and the layer it alone has, as pulled and ours, not
+    /// manifest, metadata, and the layer it alone has, as pulled and ours, not
     /// the layer and config they share; a dry run first forgets nothing and
     /// removes nothing. A name not there fails it, doing nothing.
     #[test]
@@ -612,7 +612,7 @@ mod tests {
     fn a_format_change_bumps_its_version() {
         let digest = |sources: &[&str]| sha256(sources.concat().as_bytes())[..16].to_owned();
         // A layer's blocks and changeset: the kernel's format is not here,
-        // so a change to it makes trees again, converting no layer.
+        // so a change to it makes the metadata again, converting no layer.
         let layer =
             [include_str!("../../kernook-image/src/builder.rs"), include_str!("oci/import.rs")];
         // import.rs too: our layer is kept under META (`ours`), so a change
@@ -623,7 +623,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("oci/import.rs"),
         ];
-        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "19bf1141f17aa559"));
-        assert_eq!((META, digest(&meta).as_str()), (35, "bc4bbb0c589fe58a"));
+        assert_eq!((CHANGESET, digest(&layer).as_str()), (15, "7457ed841113d5b4"));
+        assert_eq!((META, digest(&meta).as_str()), (35, "0ea9ed9069cc763c"));
     }
 }

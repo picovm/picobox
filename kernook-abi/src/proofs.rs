@@ -132,7 +132,7 @@ macro_rules! per_op {
     ($n:literal, $unwind:literal) => {
         use super::*;
         per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            read = RECV, write = SEND, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
+            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL, release = RELEASE, exit = EXIT,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > EXIT));
     };
     (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(

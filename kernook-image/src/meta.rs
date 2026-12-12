@@ -1,4 +1,4 @@
-//! Metadata (lib.rs says what it is: a layer's tree, or an image's),
+//! Metadata (lib.rs says what it is: a layer's metadata, or an image's),
 //! read where it is mapped: its parts are views of the bytes as they lie,
 //! one cast each, no field decoded. One build writes and reads it, on
 //! x86-64 (little-endian).
@@ -149,7 +149,7 @@ impl Header {
 }
 
 impl Meta<'static> {
-    /// No files: the kernel's tree until boot reads the image's.
+    /// No files: the kernel's metadata until boot reads the image's.
     pub const EMPTY: Meta<'static> =
         Meta { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
 
@@ -363,7 +363,7 @@ impl<'a> Tables<'a> {
         fits(self.dinodes.len() - 1)
     }
 
-    /// Them, read as a mapped tree is (a layer's, for `merge`: never
+    /// Them, read as mapped metadata is (a layer's, for `merge`: never
     /// mapped, so no length).
     pub fn meta(&self) -> Meta<'_> {
         Meta {
@@ -445,9 +445,9 @@ mod tests {
         let sh = t.inode(node(file, 0, 0, 0));
         inos.iter().for_each(|&(name, ino)| t.dentry(name, ino));
         t.dentry(b"sh", sh);
-        let tree = t.meta();
+        let meta = t.meta();
         let bin = inos[1].1;
-        let walk = |dir, path: &str| tree.walk(dir, path.as_bytes());
+        let walk = |dir, path: &str| meta.walk(dir, path.as_bytes());
 
         assert_eq!(walk(ROOT, "/bin/sh"), Some(sh));
         assert_eq!(walk(ROOT, "//bin//./sh"), Some(sh));

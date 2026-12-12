@@ -14,7 +14,7 @@ use std::vec::Vec;
 /// A layer's changeset: each path's node (normalized: no leading or
 /// trailing slash, the root is ""), the directories a layer only implies
 /// among them. Kept as JSON (serde's form of these types), so the image's
-/// tree is made from it without the layer's blob.
+/// metadata is made from it without the layer's blob.
 pub type Changeset = BTreeMap<String, Node>;
 
 /// File contents, already written: from byte `off` of the blocks, `len`

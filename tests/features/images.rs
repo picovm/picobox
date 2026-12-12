@@ -6,7 +6,7 @@
 use kernook::{Exit, Layer};
 use kernook_image::meta::{Meta, ROOT, Tables};
 use kernook_image::{layer, merge, root};
-use kernook_tests::{Outcome, changesets, image, reference, vm, vm_log, with_meta};
+use kernook_tests::{Outcome, changesets, image, reference, vm, vm_console, with_meta};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -134,8 +134,8 @@ fn a_name_s_key_is_its_first_eight_bytes() {
 fn busybox_files() {
     let (_tree, layers) = busybox().split_last().unwrap();
     let changesets = changesets(layers);
-    let trees: Vec<Tables> = changesets.iter().map(layer).collect();
-    let layers: Vec<Meta> = trees.iter().map(Tables::meta).collect();
+    let tables: Vec<Tables> = changesets.iter().map(layer).collect();
+    let layers: Vec<Meta> = tables.iter().map(Tables::meta).collect();
     // The image's top directories, the kernel's /proc among them.
     let mut names = Vec::new();
     merge(&layers, &root(&layers).sources, |name, _| {
@@ -211,7 +211,7 @@ fn listed_inodes_are_stat_inodes() {
 /// The design's first promise: a program run twice runs the same, though
 /// everything that makes two runs differ under Linux is in it (on the host,
 /// every line of the script's output differs between two runs). Each run
-/// is also replayed from its journal (`vm_log`).
+/// is also replayed from its journal (`vm_console`).
 #[test]
 fn two_runs_are_the_same() {
     let script = include_str!("nondeterminism.py");
@@ -396,9 +396,9 @@ print(f.read().count('/dev/zero (deleted)'))";
 #[test]
 fn command_found_on_path() {
     let env = ["PATH=/missing:/etc:/bin:/usr/bin"];
-    let found = vm_log(busybox(), &["readlink", "/proc/self/exe"], &env, "/", None).0;
+    let found = vm_console(busybox(), &["readlink", "/proc/self/exe"], &env, "/", None).0;
     assert_eq!((&found.output[..], found.exit), ("/bin/readlink\n", Exit::Code(0)));
-    let nowhere = vm_log(busybox(), &["nowhere"], &env, "/", None).0;
+    let nowhere = vm_console(busybox(), &["nowhere"], &env, "/", None).0;
     assert_eq!(nowhere.exit, Exit::Code(127));
 }
 
@@ -415,7 +415,7 @@ fn init_adds_docker_s_defaults() {
         layers.pop(); // its metadata, for one with the file too
         layers.push(layer_of(name, &[("etc/passwd", File(passwd, 0o644))]));
         let layers = with_meta(name, layers);
-        vm_log(&layers, &["/bin/env"], env, "/", None).0.output
+        vm_console(&layers, &["/bin/env"], env, "/", None).0.output
     };
     let path = format!("PATH={}\n", kernook::oci::DEFAULT_PATH);
     let second =
@@ -455,7 +455,7 @@ fn path_search_rules() {
     let layers = with_meta("path-search", layers);
     let run = |cmd: &str, path: &str, cwd: &str| {
         let env = [&format!("PATH={path}")[..]];
-        vm_log(&layers, &[cmd], &env, cwd, None)
+        vm_console(&layers, &[cmd], &env, cwd, None)
     };
     let skipped = "/missing:/plain:/dir:/dangling:/slash:/link:/second";
     assert_eq!(run("hello", skipped, "/").0.output, "first /link/hello\n");
@@ -484,12 +484,12 @@ fn uutils_coreutils() {
     assert_eq!((&date.output[..], date.exit), ("1970-01-01\n", Exit::Code(0)));
 }
 
-/// `script` run by the python image's python3 from its stdin (`vm_log`'s
+/// `script` run by the python image's python3 from its stdin (`vm_console`'s
 /// run and replay).
 fn python_stdin(script: &str) -> Outcome {
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
-    vm_log(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
+    vm_console(python, &["python3", "-"], &env, "/", Some(script.as_bytes())).0
 }
 
 /// A seed per run (`nook run --seed`): the same seed gives the same run
@@ -513,26 +513,26 @@ fn a_seed_per_run() {
     assert_ne!(urandom(2), urandom(1));
 }
 
-/// An image committed of a run's changes (`nook image`) runs: over
+/// An image made of a run's changes (`nook image`) runs: over
 /// busybox, a dump (fixtures, as `dump --changed /` writes them) of a
 /// file made, /etc/group deleted, and /etc/passwd renamed. In the new
 /// image, found by its name as `nook run` finds it, the file is there,
 /// the deleted one gone, and the renamed one's data at its new name,
 /// from the image (the dump has none of it).
 #[test]
-fn a_committed_image_runs() {
+fn an_image_of_a_runs_changes_runs() {
     let data = kernook::store::data_dir();
-    let tree = Meta::new(busybox().last().unwrap());
-    let ino = |path: &str| tree.walk(ROOT, path.as_bytes()).unwrap();
+    let meta = Meta::new(busybox().last().unwrap());
+    let ino = |path: &str| meta.walk(ROOT, path.as_bytes()).unwrap();
     let mut listing = b"/\0".to_vec();
-    for e in tree.children(&tree.dinodes[ROOT as usize]) {
-        let name = std::str::from_utf8(tree.name(e)).unwrap();
+    for e in meta.children(&meta.dinodes[ROOT as usize]) {
+        let name = std::str::from_utf8(meta.name(e)).unwrap();
         let flag = if name == "etc" { "-" } else { "d" }; // its names changed
         listing.extend(format!("{} {flag} {name}\0", e.ino()).as_bytes());
     }
     listing.extend(format!("{} - hello\0/etc\0", 1 << 20).as_bytes());
-    for e in tree.children(&tree.dinodes[ino("etc") as usize]) {
-        let name = std::str::from_utf8(tree.name(e)).unwrap();
+    for e in meta.children(&meta.dinodes[ino("etc") as usize]) {
+        let name = std::str::from_utf8(meta.name(e)).unwrap();
         let name = if name == "passwd" { "passwd2" } else { name };
         if name != "group" {
             listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
@@ -553,7 +553,7 @@ fn a_committed_image_runs() {
 
     let base = kernook::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
     let name = "localhost/nook-test-commit:images";
-    kernook::oci::image(&data, &base, name, &dump[..], &listing).unwrap();
+    kernook::oci::manifest(&data, &base, name, &dump[..], &listing).unwrap();
     let (_, image) = kernook::store::image(&data, name).unwrap();
     let script = "cat /hello; [ -e /etc/group ] || echo gone; [ -e /etc/passwd ] || echo moved; \
         head -c 5 /etc/passwd2";

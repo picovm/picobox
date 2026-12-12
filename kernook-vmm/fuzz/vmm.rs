@@ -95,7 +95,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 let written = Response::read(&memory.ram()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check_response`: a
-                // read's count within what it asked, an accept's the channel
+                // RECV's count within what it asked, an accept's the channel
                 // it named, a POLL's words one a pair, time only on input.
                 let handed = match call {
                     Hypercall::Recv { most, .. } => {

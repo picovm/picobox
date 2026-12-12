@@ -100,7 +100,7 @@ extern "C" fn kmain() -> ! {
     let inodes = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();
-    hypercall::PORT.get().logging = boot.console != 0;
+    hypercall::CALLS.get().logging = boot.console != 0;
     fs::init(meta, inodes);
     net::init(control);
     process::init(fd::init());

@@ -8,7 +8,7 @@
 //! `NOOK_CASE=<part of image/name>` runs only the cases it names, slow ones
 //! too: `NOOK_CASE=golang cargo test --release --test commands`.
 
-use crate::{Outcome, image, root, vm_log};
+use crate::{Outcome, image, root, vm_console};
 use kernook::Exit;
 use serde_json::Value;
 use std::fs;
@@ -111,7 +111,7 @@ fn run_one(case: &Case, dir: &Path) -> (bool, String) {
     let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let env: Vec<&str> = config.env.iter().map(String::as_str).collect();
     let stdin = case.stdin.as_ref().map(String::as_bytes);
-    let (got, log) = vm_log(mapped, &cmd, &env, &config.cwd, stdin);
+    let (got, log) = vm_console(mapped, &cmd, &env, &config.cwd, stdin);
     let missing = crate::missing(&log);
     let passed = got == case.want;
     let file = |ext: &str| -> PathBuf { dir.join(format!("{}-{}.{ext}", case.image, case.name)) };

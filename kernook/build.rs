@@ -26,7 +26,7 @@ fn main() {
     // with bytes in the file at its address less the first's, gaps zeroed;
     // and the .bss after it as zeros, so that its length is all the kernel
     // takes (lib.rs checks that the boot block is past it: a debug kernel's
-    // .bss had run into the boot block, a panic at boot with no log).
+    // .bss had run into the boot block, a panic at boot with no console line).
     let image = std::fs::read(&elf).unwrap();
     let read = |at: u64| image[at as usize..].as_ptr();
     // SAFETY: the ELF is our own kernel's, as the linker wrote it: its

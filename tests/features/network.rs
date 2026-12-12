@@ -1130,11 +1130,12 @@ print(a.recv(6).decode())"
     let want = Outcome { output: "inside\n".into(), exit: Exit::Code(0) };
     let python = image(&reference("python"));
     let free = inside(free_port());
-    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &free], &env, "/", None);
+    let (got, log) = kernook_tests::vm_console(python, &["python3", "-c", &free], &env, "/", None);
     assert_eq!(got, want, "{log}");
     let taken = TcpListener::bind((LISTEN_AT, 0)).unwrap();
     let script = inside(taken.local_addr().unwrap().port());
-    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &script], &env, "/", None);
+    let (got, log) =
+        kernook_tests::vm_console(python, &["python3", "-c", &script], &env, "/", None);
     assert_eq!(got, want, "{log}");
     taken.set_nonblocking(true).unwrap();
     assert!(taken.accept().is_err(), "the guest's connect reached the host's listener");
@@ -1208,7 +1209,8 @@ a.sendall(b'accepted')"
     });
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
-    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
+    let (got, log) =
+        kernook_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Too many open files\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
@@ -1259,7 +1261,8 @@ a.sendall(b'accepted')"
     });
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
     let python = image(&reference("python"));
-    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
+    let (got, log) =
+        kernook_tests::vm_console(python, &["python3", "-c", &server], &env, "/", None);
     assert_eq!(clients.join().unwrap(), "accepted");
     let want = "Cannot assign requested address\nToo many open files in system\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");

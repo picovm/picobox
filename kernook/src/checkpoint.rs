@@ -1,7 +1,7 @@
 //! Checkpoints: a recorded environment's snapshot (`kernook_vmm::Frozen`)
 //! as a file, written in one pass and read in one, to take a VM to
-//! another machine. In order: the run's journal header (a journal's first
-//! record, a u32 length and its bytes, `Header`: the image's digest and
+//! another machine. In order: the environment's journal header (a journal's
+//! first frame, a u32 length and its bytes, `Header`: the image's digest and
 //! the run's boot block, RAM's size among it, and as its parent, as a
 //! branch's journal's header has, the journal so far: `Parent`, its full
 //! path and its end), the vCPU's state (`Cpu`'s bytes), then extents of
@@ -16,7 +16,7 @@
 //! (`nook journal --flatten` to move one alone). A branch of it records
 //! on from that journal, and
 //! `nook replay <journal> --at` starts from the nearest one at or before
-//! its position.
+//! its index.
 //! Nothing checks a checkpoint came from this build: one from another may
 //! misbehave, its untouched kernel pages this build's (by design,
 //! 2026-11-09).
@@ -46,7 +46,7 @@ pub(crate) fn write(
     let ram = snapshot.memory.ram();
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
-    out.write_all(&journal::header_record(header, Some(journal)))?;
+    out.write_all(&journal::header_frame(header, Some(journal)))?;
     out.write_all(bytes(&snapshot.cpu))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;

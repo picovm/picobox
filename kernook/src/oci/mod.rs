@@ -12,7 +12,7 @@ mod registry;
 
 pub use config::{Config, EARLIEST, config};
 pub use kernook_init::DEFAULT_PATH;
-pub use layer::image;
+pub use layer::manifest;
 
 use crate::store::{converted, if_there, write_aside};
 use registry::{Reference, Version, fetch, write_blob};
@@ -49,7 +49,7 @@ fn name(names: &mut Vec<(String, String)>, name: &str, hex: &str) {
 
 /// Forget the name `reference`, if it is one, and nothing else: its files
 /// stay until a `nook gc`, whose sweep a test's cleanup can't run, since
-/// it takes what another's commit or pull has stored but not yet named.
+/// it takes what another's image or pull has stored but not yet named.
 pub fn forget(data: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
     let _lock = lock_names(data)?;

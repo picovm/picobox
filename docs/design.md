@@ -32,8 +32,11 @@ Linux-compatible kernel written for this (its size held by
 hypercall: bytes on numbered channels, by nine synchronous calls. Inside, a run is deterministic: one vCPU, threads switching
 only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, the network, the host's time) comes in
-those calls' responses, so a journal of the responses replays the run
-exactly. A live environment can be
+those calls' responses, so a journal of them, its events, replays the run
+exactly. What `nook run` starts is an environment, the VM and its
+host process: a live one (`-d`) serves commands until it is stopped,
+and one without `-d` is a short one, ending with its program; the
+journal is the environment's. A live environment can be
 branched: the whole VM, copy-on-write, in milliseconds.
 
 Three interfaces cross the boundaries, each named for what it is:
@@ -42,7 +45,7 @@ Three interfaces cross the boundaries, each named for what it is:
   boundary (`kernook-abi`'s `Hypercall`, `vmm.md`): DIAL to EXIT on
   numbered channels, those from boot (CONTROL, STDOUT, STDERR, CONSOLE) as
   plain as the dialed ones, as Linux's system calls are a program's;
-- **the VM API**: a client to an environment's server, on its control
+- **the VM API**: a client to an environment's server, on its API
   socket, for branch, snapshot, checkpoint, stop, and exec
   (`kernook::env`, `running.md`);
 - **the exec protocol**: the server to our init, on CONTROL, for what
@@ -132,7 +135,7 @@ by real images (`tests/commands/commands.json`, `tests/apps/apps.json`, SWE-benc
 security boundary: it trusts the program (its pointers are used
 unchecked, a bad one's fault absorbed for EFAULT: `kernel.md`), and runs
 in the same VM. The boundary is the VMM: the guest can send bytes
-(output, its log, a connection's), dial and hang up connections, receive
+(output, its console, a dialed channel's), dial and hang up connections, receive
 what came in (stdin, the network), give memory back, and exit, and
 nothing else; any other VM exit ends the VM. There are no devices, no
 host mounts, no shared directories: the image is the only host data the
@@ -188,7 +191,7 @@ run; one that spins without syscalls runs until it stops).
 ### Nothing in flight: every response is a quiescent point
 
 Every exchange between guest and host is a call the guest makes on the
-one port and waits on, stopped, until the host answers; the host never
+hypercall and waits on, stopped, until the host answers; the host never
 writes into a running guest, and there are no devices, queues, or
 interrupts. A VM stops only after a response: those are its quiescent
 points, as a context switch is RCU's quiescent state, a cancellation
@@ -263,10 +266,10 @@ journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
-environment stopped (a new id: there is no restore in place). And because a
+environment stopped (a new name: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
-branches at any response after the fact, even once it is gone: `nook
-replay <journal> --at <index>` replays its first n responses and goes on live,
+goes on from any event after the fact, even once it is gone: `nook
+replay <journal> --at <index>` replays its events up to the index and goes on live,
 mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
@@ -274,16 +277,17 @@ kept in a process with no VM (fast, gone with that process); a
 its memory's own pages and the vCPU but not the image or the journal
 (it outlives the host and moves to another machine, which maps the
 image from its own store, `running.md`); and a **recording**, a
-journal and a position in it (any response, at the cost of replaying to it). One command,
-`nook branch`, makes a live environment from any of the four; `nook
-snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
-`--journal` a recording. Snapshots
+journal and an index in it (any event, at the cost of replaying to it). A verb
+names each source a live environment is made from: `nook branch` of a
+live one or a snapshot, `nook restore` of a checkpoint, `nook replay
+--at` of a recording; `nook snapshot` makes a snapshot, `nook
+checkpoint` a checkpoint, and `--journal` a recording. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it
 branched, then holds its own responses,
 and so does a checkpoint, so an environment branched from it records on, and `nook replay <journal> --at
-<index>` starts from the nearest checkpoint at or before n beside the journal
+<index>` starts from the nearest checkpoint at or before the index beside the journal
 Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come
 from the actions, not from noise.
@@ -314,7 +318,7 @@ Docker's memory cgroup counts tmpfs and the page cache (decided,
 start on Linux 6.8). Hard links are common: a SWE-bench task makes
 about 6,766 at the median, as the uv Harbor's adapter adds links
 packages from its cache, so `link` must be cheap; how often a task
-renames a directory of the image, the costly case for a later commit,
+renames a directory of the image, the costly case for a later `nook image`,
 is unmeasured.
 
 ### Docker's interface, kept outside the kernel

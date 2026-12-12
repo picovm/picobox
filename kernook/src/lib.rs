@@ -264,7 +264,7 @@ pub fn run_with(
     }
 }
 
-/// A host counting its responses: the journal's position, for a trace's lines.
+/// A host counting its responses: the journal's index, for a trace's lines.
 struct Counted<'a> {
     host: &'a mut dyn Host,
     responses: usize,

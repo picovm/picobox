@@ -87,7 +87,7 @@ pub enum Tracing {
 }
 
 /// A trace under way (`kernook::run_with`'s): a line to `out` for each syscall:
-/// the journal's position at its entry (the responses before it: its
+/// the journal's index at its entry (the events before it: its
 /// first response, if it has one, is the journal's at that index, and
 /// `nook replay --at` it stops just before it), virtual time (ns), the
 /// thread (its slot in the kernel's table: its tid less one until a slot
@@ -128,13 +128,13 @@ impl<'a> Trace<'a> {
     }
 
     /// `vm` stopped at the probe `at` (`Ran::Probe`), at the journal's
-    /// `position`: a syscall's entry, its return, or a switch, where its
+    /// `index`: a syscall's entry, its return, or a switch, where its
     /// line is written.
-    pub fn hit(&mut self, vm: &Vm, at: u64, position: usize) -> Result<(), Box<dyn Error>> {
+    pub fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
         let regs = vm.vcpu().get_regs()?;
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
-            self.pending = entry(vm, regs.rdi, position, instructions);
+            self.pending = entry(vm, regs.rdi, index, instructions);
             let returns = if self.pending.is_some() { word(vm, regs.rsp) } else { None };
             match returns {
                 Some(returns) => probe(vm, &[HANDLE_SYSCALL, returns, RESCHEDULE])?,
@@ -172,11 +172,11 @@ impl<'a> Trace<'a> {
     }
 }
 
-/// A syscall in flight: the journal's position and the guest's
+/// A syscall in flight: the journal's index and the guest's
 /// instructions at its entry, its thread, where its instruction was, and
 /// what it asked.
 struct Entry {
-    position: usize,
+    index: usize,
     instructions: u64,
     thread: u64,
     rip: u64,
@@ -203,19 +203,19 @@ fn reg(vm: &Vm, frame: u64, i: u64) -> Option<u64> {
 }
 
 /// The syscall the frame at `frame`, `handle_syscall`'s, asks for, at the
-/// journal's `position` and the guest's `instructions`.
-fn entry(vm: &Vm, frame: u64, position: usize, instructions: u64) -> Option<Entry> {
+/// journal's `index` and the guest's `instructions`.
+fn entry(vm: &Vm, frame: u64, index: usize, instructions: u64) -> Option<Entry> {
     let reg = |i| reg(vm, frame, i);
     let args = [reg(RDI)?, reg(RSI)?, reg(RDX)?];
     let (thread, rip, nr) = (word(vm, TASKS)?, reg(RIP)?, reg(RAX)?);
-    Some(Entry { position, instructions, thread, rip, nr, args })
+    Some(Entry { index, instructions, thread, rip, nr, args })
 }
 
 /// `entry`'s line, its result in the frame at `frame`, `spent` guest
 /// instructions after its entry; `allocs_before` is the heap allocations
 /// at the last line.
 fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64) -> Option<String> {
-    let Entry { position, thread, rip, nr, args: [a0, a1, a2], .. } = *entry;
+    let Entry { index, thread, rip, nr, args: [a0, a1, a2], .. } = *entry;
     let result = reg(vm, frame, RAX)? as i64;
     let result = match result {
         // A syscall that waits is retried: its rip is put back to its syscall.
@@ -226,7 +226,7 @@ fn line(vm: &Vm, entry: &Entry, frame: u64, spent: u64, allocs_before: &mut u64)
     let time = word(vm, MONOTONIC_NS)?;
     let name = name(nr);
     let mut line =
-        format!("{position} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}");
+        format!("{index} {time} {thread} {name} {a0:#x} {a1:#x} {a2:#x} = {result} ins {spent}");
     if let Some((frames, allocs)) = COUNTERS {
         let allocs = word(vm, allocs)?;
         let frames = word(vm, frames)?;

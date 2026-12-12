@@ -133,7 +133,7 @@ pub struct Dir {
 struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
-    /// The names it added, each with its key (`tree::key`), ordered as
+    /// The names it added, each with its key (`meta::key`), ordered as
     /// the metadata's dentries are: an image name here is gone from the
     /// image's, and names another inode.
     added: BTreeMap<(u64, Box<[u8]>), InodeRef>,
@@ -365,8 +365,8 @@ pub fn is_dir(inode: &InodeRef) -> bool {
 }
 
 /// `inode`'s stat to change (its mode, ids, time, or count of names):
-/// an image inode's kept from now on. An object's, by its fd or walked to
-/// through /proc/self/fd/N, isn't kept: the call changes an inode made
+/// an image inode's upper from now on. An object's, by its fd or walked to
+/// through /proc/self/fd/N, is never upper: the call changes an inode made
 /// for it alone, logged (a known difference from Linux: GNU `touch -` sets stdout's time).
 pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
     let mut n = inode.borrow_mut();
@@ -399,7 +399,7 @@ impl Inode {
     }
 
     /// An image inode at its first change from the image's stat or data:
-    /// kept from now on by a count its slot holds, as it can't be made
+    /// upper from now on, held by a count its slot holds, as it can't be made
     /// again (The kernel's own, past the image's, are their directory's).
     /// Not once its last name is gone: then it lives while held.
     fn make_upper(&mut self) {
@@ -440,8 +440,8 @@ impl Drop for Inode {
         // An image inode's slot is its alone: no other is made of its
         // dinode while it lives (and none once its last name is gone).
         if let Some(slot) = FS.get().inodes.get_mut(self.ino as usize) {
-            // One not kept is made again as the image has it: a change made
-            // without keeping it (`change`, `copy_up`) would be lost.
+            // One not upper is made again as the image has it: a change made
+            // without making it upper (`change`, `copy_up`) would be lost.
             // (A closure, so that a release build reads nothing.)
             let image = || dinode(self.ino as u32).stat;
             let copied = match &self.body {
@@ -705,8 +705,8 @@ pub enum Found {
 
 impl Found {
     /// Whether it is the image's as the image has it: an image inode never
-    /// kept, with a name (statx's NODUMP). The kernel's own are
-    /// numbered past the image's; one with no name left isn't kept.
+    /// upper, with a name (statx's NODUMP). The kernel's own are
+    /// numbered past the image's; one with no name left isn't upper.
     pub fn unchanged(&self) -> bool {
         match self {
             Found::Inode(inode) => {
@@ -1199,7 +1199,7 @@ pub fn remove(w: &Walk, want_dir: bool) -> Result<()> {
     unname(&w.dir(), w.name, spot, dir);
     let mut n = inode.borrow_mut();
     // A directory has one name, whatever its count says: none now. Its
-    // last name gone, a kept image inode's slot lets go of it: it lives
+    // last name gone, an upper image inode's slot lets go of it: it lives
     // while held, and a change through an fd takes no count again (`make_upper`).
     n.stat.nlink = if dir { 0 } else { n.stat.nlink - 1 };
     if n.stat.nlink > 0 {

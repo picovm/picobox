@@ -352,7 +352,7 @@ print(z - free(), held)";
 
 /// A file from the image deleted while open, then written through its fd
 /// (copied up) and closed, is freed with its frames: the change after its
-/// last name went once kept it for the slot that table of inodes holds,
+/// last name went once made it upper, held by its slot in the table of inodes,
 /// with nothing left to let it go. Prints the KiB lost, then what the
 /// write took while open (which shows the measure sees it).
 #[test]
@@ -519,7 +519,7 @@ print(before[at:at + 1] == old, tail[:1] == old, after[at:at + 1] != old)";
 /// host's disk.
 #[test]
 fn a_hard_linked_image_file_is_freed() {
-    use kernook_tests::{Content::*, layer_of, vm_log, with_meta};
+    use kernook_tests::{Content::*, layer_of, vm_console, with_meta};
     const MIB: i64 = 4;
     let (_, mut layers) =
         kernook::store::image(&kernook::store::data_dir(), &reference("python")).unwrap();
@@ -563,7 +563,7 @@ print(mapped, same, free() - before)";
     // heap, kept, once one was unmapped.
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH), "MALLOC_MMAP_THRESHOLD_=65536"];
     let image = with_meta("linked", layers);
-    let out = vm_log(&image, &["python3", "-c", script], &env, "/", None).0;
+    let out = vm_console(&image, &["python3", "-c", script], &env, "/", None).0;
     let words: Vec<&str> = out.output.split_whitespace().collect();
     assert_eq!(words.len(), 7, "{}", out.output);
     let (unwritten, links, copy, freed) = (words[0], words[1], words[2], words[3]);
@@ -777,8 +777,8 @@ fn image_copies(vm: &Vm) -> usize {
     kb << 10
 }
 
-/// The kernel's console takes nothing from the run: a journal recorded with no
-/// log replays the same at every level. Fifteen hundred distinct paths
+/// The kernel's console takes nothing from the run: a journal recorded without it
+/// replays the same with it or without. Fifteen hundred distinct paths
 /// missing under /proc (each a `missing` line, once) and then a file
 /// written until the 64 MiB are full: the pages it got (`dd`'s count) are
 /// what the heap left, and were fewer by 36 when the log kept each line in
@@ -792,9 +792,9 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let header = kernook::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
-    for log in [false, true] {
-        let again = replay(busybox, &journal, log).0;
-        assert_eq!(first.0, again, "replayed with the log at {log:?}");
+    for console in [false, true] {
+        let again = replay(busybox, &journal, console).0;
+        assert_eq!(first.0, again, "replayed with the console {console:?}");
     }
 }
 

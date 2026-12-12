@@ -1,12 +1,12 @@
 //! Our image format: each layer of a container image converted once on
 //! the host (`nook pull`) into its blocks and its changeset (and ours, on
 //! top of every image's: the CLI's `import::ours`), then the image's metadata,
-//! which merges the changesets. The guest kernel reads the tree, and the
+//! which merges the changesets. The guest kernel reads the metadata, and the
 //! files' data in place in the blocks, each VM in its own copy (the host's
-//! files are never written). The tree and the blocks' layout are the
+//! files are never written). The metadata and the blocks' layout are the
 //! contract between the two, so writers and readers live here together:
-//! one reader, of a tree (`tree::Meta`), the kernel's, which reads a
-//! layer's tree too (`layer`, made from its changeset); the writers, of a
+//! one reader, of metadata (`meta::Meta`), the kernel's, which reads a
+//! layer's metadata too (`layer`, made from its changeset); the writers, of a
 //! layer (`Builder`) and of an image's metadata (`write_meta`, by `merge`), on
 //! the host's side alone (`std`).
 //!
@@ -22,13 +22,13 @@
 //! them in place. A layer's changeset (`Changeset`) is its paths and what
 //! each is (type, mode, owner, mtime, where in the blocks, a symlink's
 //! target, a whiteout, a directory's opaque and implied markers), in JSON: the host's, kept apart
-//! from the blocks, so that the tree's format can change without the layers
+//! from the blocks, so that the metadata's format can change without the layers
 //! converted again.
 //!
 //! The formats have no magic or version: the host's cache names them
 //! (kernook/src/store.rs), and only this build writes and reads them.
 //!
-//! A layer's tree (`layer`, made from its changeset, in memory, for `merge`)
+//! A layer's metadata (`layer`, made from its changeset, in memory, for `merge`)
 //! is an image's (meta.rs), but for what only layers have: a file's `off`
 //! is its first page in the blocks; a whiteout (an inode of no type, mode
 //! 0) hides its name in older layers; a directory's mode says whether it
@@ -41,7 +41,7 @@
 //! the OCI image spec merges them (`merge`): no whiteouts and no flags, and
 //! its files' data the blocks', where the layers' blocks lie oldest first,
 //! each from a 2 MiB boundary (`kernook_abi::HUGE_PAGE_SIZE`, where the VMM
-//! maps them), and the tree after them.
+//! maps them), and the metadata after them.
 
 #![no_std]
 // Each unsafe block with a `// SAFETY:` comment saying why it holds

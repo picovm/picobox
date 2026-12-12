@@ -35,12 +35,12 @@ macro_rules! missing {
 
 // ## The calls
 
-/// The kernel's side of the port: what it keeps between calls.
-pub struct Port {
+/// The kernel's side of the hypercall: what it keeps between calls.
+pub struct Calls {
     /// A POLL's pairs, built here and copied into the request: kept, so a
     /// POLL takes nothing from the heap once it has room for its pairs.
     interests: Vec<[u8; 8]> = Vec::new(),
-    /// Whether the kernel logs (the boot block's `log`).
+    /// Whether the kernel logs (the boot block's `console`).
     pub logging: bool = false,
     /// The hashes of what `missing` has logged: a table, not a set of
     /// strings, so the log takes nothing from the heap and a run is the
@@ -50,11 +50,11 @@ pub struct Port {
     logged: [u64; 256] = [0; 256],
 }
 
-pub static PORT: Global<Port> = Global::new(Port { .. });
+pub static CALLS: Global<Calls> = Global::new(Calls { .. });
 
-/// Whether the kernel logs (`Port.logging`).
+/// Whether the kernel logs (`Calls.logging`).
 pub fn logging() -> bool {
-    PORT.get().logging
+    CALLS.get().logging
 }
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
@@ -103,7 +103,7 @@ pub fn boot_block() -> &'static [u8] {
 /// that passed: none ready, `timeout`, but after a branch, when the host
 /// answers at once for memory back (docs/memory.md).
 pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &'static [[u8; 4]]) {
-    let interests = &mut PORT.get().interests;
+    let interests = &mut CALLS.get().interests;
     interests.clear();
     interests.extend(channels.map(kernook_abi::pair));
     let (waited, response) = call(&Hypercall::Poll { timeout, interests });
@@ -166,7 +166,7 @@ impl Write for Hash {
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    let Port { logging, logged, .. } = PORT.get();
+    let Calls { logging, logged, .. } = CALLS.get();
     if !*logging {
         return;
     }

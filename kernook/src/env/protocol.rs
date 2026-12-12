@@ -78,7 +78,7 @@ impl Ask {
 }
 
 /// The server's replies' types: a command's output as it comes, `Stdout`
-/// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 position;
+/// or `Stderr`, the bytes, then `Exited`, an i32 code and a u64 index;
 /// a stop's, `Taken` once the server has taken it, `Stopped` once it has
 /// ended, its journal whole, both empty. (A branch's or a snapshot's reply
 /// is the copy's name, and a checkpoint's its stream, as they are.)

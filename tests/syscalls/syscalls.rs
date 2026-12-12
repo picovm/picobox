@@ -8,7 +8,7 @@
 use kernook::journal::{Header, Record};
 use kernook::{Exit, Input, Layer, Live, Source, Tracing};
 use kernook_tests::{BUILD, Captured, Content, Outcome, image_of, replay, run_on, test_run};
-use kernook_tests::{vm, vm_instructions, vm_log, vm_trace};
+use kernook_tests::{vm, vm_console, vm_instructions, vm_trace};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
@@ -150,7 +150,7 @@ fn expected_is_the_hosts() {
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
-    let (vm, log) = vm_log(image(program), &["/prog"], &env, "/", None);
+    let (vm, log) = vm_console(image(program), &["/prog"], &env, "/", None);
     assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
     let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
@@ -165,7 +165,7 @@ fn assert_same_as_host(program: &str) {
 fn enosys() {
     assert_same_as_host(&program("enosys"));
     // Called twice, logged once.
-    let (_, log) = vm_log(image(&program("enosys")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_console(image(&program("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
     // An option not taken, set twice: logged once; one programs work
@@ -231,7 +231,7 @@ fn elfbounds() {
 #[test]
 fn reaped() {
     assert_same_as_host(&program("reaped"));
-    let (_, log) = vm_log(image(&program("reaped")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_console(image(&program("reaped")), &["/prog"], &[], "/", None);
     for sig in [19, 20, 21, 22] {
         let line = format!("missing signal {sig}'s stop (ignored)");
         assert!(log.lines().any(|l| l == line), "{line}: {log}");
@@ -496,7 +496,7 @@ fn a_fault_absorbed_mid_copy_out() {
     // An image of its own: badptr's test makes one of that name at once.
     let bytes = fs::read(program("badptr")).unwrap();
     let image = image_of("badptr-in-vm", &[("prog", Content::File(&bytes, 0o755))]);
-    let (out, log) = vm_log(&image, &["/prog", "in-vm"], &[], "/", None);
+    let (out, log) = vm_console(&image, &["/prog", "in-vm"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(0), "{log}");
     assert!(out.output.len() < 1 << 20, "{} bytes out", out.output.len());
     let first = "stdout from a buffer into a gap: EFAULT true\n\
@@ -656,7 +656,7 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
 #[test]
 fn nofile() {
     assert_same_as_host(&program("nofile"));
-    let (out, log) = vm_log(image(&program("nofile")), &["/prog", "select"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("nofile")), &["/prog", "select"], &[], "/", None);
     assert!(out.output.ends_with("select past FD_SETSIZE: -22\n"), "{}", out.output);
     assert!(log.contains("missing select past fd 1024"), "{log}");
 }
@@ -669,7 +669,7 @@ fn nofile() {
 #[test]
 fn epollnest() {
     assert_same_as_host(&program("epollnest"));
-    let (out, log) = vm_log(image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("epollnest")), &["/prog", "past"], &[], "/", None);
     let past = "edge: outer 1, inner 1, then outer 1\n\
         a loop: [0, 0], poll 0, waits (0, 0, 0) (0, 0, 0)\n\
         a loop, b's pipe written: poll 1, waits 1 1\n\
@@ -714,7 +714,7 @@ fn rdrand_is_sigill() {
     if !fs::read_to_string("/proc/cpuinfo").unwrap().contains("GenuineIntel") {
         return;
     }
-    let (out, log) = vm_log(image(&program("rdrand")), &["/prog"], &[], "/", None);
+    let (out, log) = vm_console(image(&program("rdrand")), &["/prog"], &[], "/", None);
     assert_eq!(out.exit, Exit::Code(132), "{log}");
     assert!(log.contains("missing an undefined instruction (SIGILL)"), "{log}");
 }

@@ -63,9 +63,9 @@ To use it yourself: on the dev machine, build the image
 ```sh
 docker build -t localhost/kernook/wine-gui wine-gui
 docker save --platform linux/amd64 localhost/kernook/wine-gui | nook load localhost/kernook/wine-gui
-id=$(nook run -d --addr 127.0.6.80 localhost/kernook/wine-gui)   # nook stop $id ends it
+name=$(nook run -d --addr 127.0.6.80 localhost/kernook/wine-gui)   # nook stop $name ends it
 password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
-echo -n $password | nook exec -i $id sh -c 'cat > /root/vnc-password'
+echo -n $password | nook exec -i $name sh -c 'cat > /root/vnc-password'
 echo $password                                   # noVNC asks for it
 ```
 
@@ -150,7 +150,7 @@ nook stop $snap; nook stop $back; nook stop $copy
 
 `nook` takes docker's arguments for these commands, so harnesses that drive
 docker's command line can drive it instead: mini-swe-agent's calls
-(`run -d --name n -w dir --rm image sleep 2h`, `exec -w dir -e K=V id
+(`run -d --name n -w dir --rm image sleep 2h`, `exec -w dir -e K=V name
 bash -c cmd`, `stop`) work as they are. A SWE-bench Verified task's tests,
 in one go with `nook run`, then as a harness runs them, one command at a time
 in an environment that stays (an agent's commands come minutes apart, each
@@ -162,10 +162,10 @@ img=swebench/sweb.eval.x86_64.astropy_1776_astropy-12907:latest
 nook run -w /testbed $img bash -c \
   'source /root/.bashrc && pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
 
-id=$(nook run -d -w /testbed $img)
-nook exec -e BASH_ENV=/root/.bashrc $id bash -c \
+name=$(nook run -d -w /testbed $img)
+nook exec -e BASH_ENV=/root/.bashrc $name bash -c \
   'pytest -q -p no:cacheprovider astropy/modeling/tests/test_separable.py | tail -1'   # 11 passed
-nook stop $id
+nook stop $name
 ```
 
 ## Numbers
@@ -191,16 +191,16 @@ numbers, in the measurements.
 | `nook exec [-i] [-t] [-w dir] [-e K=V]... [--index file] <name> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours; with `-t`, on a terminal of 24x80, `-it` typing on it from ours in raw mode): its output and errors, apart (on a terminal, as it shows them), then its exit code; with `--index`, the journal position after it written to the file (`nook replay <journal> --at`'s n). |
 | `nook branch <name>` | Copy an environment, copy-on-write, and print the copy's name (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
 | `nook restore <file>` | A new environment from a checkpoint, its image already pulled; print its name. It records on in `<journal>.<name>`, beside the journal the checkpoint points at. |
-| `nook replay <journal> --at <index>` | A new environment as a recorded one (`--journal`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its name. |
+| `nook replay <journal> --at <index>` | A new environment as a recorded one (`--journal`) was after its n-th response (an index: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its name. |
 | `nook snapshot <name>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its name. |
 | `nook checkpoint <name> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
 | `nook image <name> <image>` | Name `<image>` an image of an environment's files, as `docker commit` does: its image with a layer of what its run changed (read in a branch, so the environment goes on untouched); print its digest. `nook run <image>` runs it (`docs/running.md`). |
 | `nook cp <name>:<path> <dest>` | Copy a file or a directory out of an environment to the host, as `docker cp` does. |
 | `nook stop <name>`, `nook rm -f <name>` | End an environment, or free a snapshot. |
-| `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the position it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
+| `nook ps [--json]`, `nook ls` | List the environments and snapshots there are as a tree by parent (a copy under its source, at the index it was copied at; a source gone, marked so), each with its image, age, and memory; `--json`, their records (`docs/running.md`). |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking that it makes the calls recorded, each responded to from the journal (not its output); `--sample <samples>` samples it and `--stat` counts it as `nook run`'s do. |
 | `nook report <samples>` | Print a run's or replay's samples (`--sample`) by kernel function, the names nook's own (only the nook that wrote them reads them). |
-| `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
+| `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their indexes; `-v`, every response. |
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
 | `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does (an `<image>` with a digest must be the loaded manifest's). |
@@ -228,7 +228,7 @@ each syscall it doesn't implement (`missing syscall N`) and each `/proc`
 or `/sys` path that isn't there (`missing /proc/...`); most programs
 carry on without them. Without `--console` the kernel doesn't send it at all.
 `--trace` (on `nook run` and `nook replay`) prints a line per syscall
-(the journal's position, virtual time in ns, thread, name, three
+(the journal's index, virtual time in ns, thread, name, three
 arguments, result, guest instructions), for a run that hangs or spins,
 and `--trace=summary` a row per syscall at the end: the VMM reads them
 from outside, so the kernel and the run are the same traced or not, and

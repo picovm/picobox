@@ -6,7 +6,7 @@
 //! So the commands and their output are the VM's stdin and output,
 //! journaled like any.
 //!
-//! Clients (`Env`) reach the environment's `Server` over its control
+//! Clients (`Env`) reach the environment's `Server` over its API
 //! socket, `run/<name>.sock`: a request is a message (an `Ask`; for a
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
 //! messages, or a copy's name, or a checkpoint's stream (`checkpoint`):
@@ -18,7 +18,7 @@
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
 //! VM of its own (`Frozen::resume`) and serves its own API socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
-//! `kernook_vmm::Frozen`, answering with its id and serving `<name>.snap`
+//! `kernook_vmm::Frozen`, answering with its name and serving `<name>.snap`
 //! (`keep`): `b` branches a new environment from it, and `s` ends it
 //! (any other ask is dropped: a snapshot runs nothing). A checkpoint's
 //! child writes the snapshot it holds, pointing at the journal so far, to

@@ -40,7 +40,7 @@ rest, shared by a branch's fork, its touched pages in a checkpoint
 the boot block as abi encodes it, which the VMM copies to `HYPERCALL_AREA`'s start without
 reading but for RAM's size (the host's `Run`, the command, its
 environment and directory, the wall clock at boot, the random seed, and
-RAM's size, and whether the kernel sends its log, written by `Run::boot_block`:
+RAM's size, and whether the kernel writes its console, written by `Run::boot_block`:
 abi's `Boot` head, where the image's metadata is among it, then
 CONTROL's first message, the entrypoint's EXEC (its flags, then the
 command, its environment and directory, `kernook-init`), by abi's `boot_block`; init searches `PATH`, in the
@@ -147,7 +147,7 @@ kernel writes one only by `encode`, and the VMM reads one only by
 `decode`. Only POLL waits, for time to pass or
 a channel (CONTROL too). There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
-call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the log, as sockets: `CONTROL`
+call takes them. Channels 0 to 3 exist from boot, our init's fds 0 to 2 and the console, as sockets: `CONTROL`
 (the exec protocol, init's messages both ways, the host's in and init's
 out: a run's stdin and a live environment's commands, and their exit
 codes, `running.md`), `STDOUT`,
@@ -197,7 +197,7 @@ itself, and EXIT has no response; a `Host` responds to the rest.
 | HANGUP (6) | a dialed one | - | 0, 1, 2: a direction, Linux's SHUT_RD, SHUT_WR, SHUT_RDWR, the channel staying; 3: all of it, the channel gone (`How`) | - | a direction: the host's shutdown's 0 or -errno (a listener's, or an unconnected datagram socket's, -ENOTCONN, as Linux's); all of it: 0 |
 | POLL (7) | - | - | - | a timeout (u64 ns, `FOREVER` for none), then a (channel, events) pair of u32s for each channel awaited (dialed ones, CONTROL), each once (the kernel's; `decode` checks no repeats, harmless to the host), one at least; events: POLLIN, POLLOUT, and `EDGE` | the ns that passed, then a u32 of events for each pair, in its order (0: none yet); a channel with an error or hung up, or unknown (CONTROL never is), has all it awaits at once with POLLERR and POLLHUP, and an unknown one `EDGE` and POLLNVAL too; none ready by the timeout, or sooner after a branch (`AfterBranch`): the kernel may then give memory back (RELEASE: `memory.md`) |
 | RELEASE (8) | - | - | - | the addresses (u64s) of free whole 2 MiB pages (`HUGE_PAGE_SIZE`), each 2 MiB-aligned | the data's length, all taken; the pages read as their old data or zero after, and those not whole pages of RAM are skipped |
-| EXIT (9) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line in the log before | - | - | none: the VM is done (after a panic `nook` exits 255) |
+| EXIT (9) | - | the program's exit code, its low byte (at most 255); or `KERNEL_PANIC` (256), a kernel panic, its line on the console before | - | - | none: the VM is done (after a panic `nook` exits 255) |
 
 Why these calls: the
 network is at the socket level (`design.md`), so DIAL,
@@ -221,7 +221,7 @@ them lazily (`MADV_FREE`, which skips a page another process maps).
 
 The responses of all but output (a SEND on CONTROL, STDOUT, STDERR, or CONSOLE), RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
-records, one record each, whatever the call. A RECV on CONTROL is made
+records, one event each, whatever the call. A RECV on CONTROL is made
 when a read of stdin finds nothing the kernel read ahead; with nothing
 yet (-EAGAIN) the reader waits on CONTROL as on a socket, and a POLL
 listing CONTROL polls `Source::stdin_fd` (a live environment's listening
@@ -267,11 +267,11 @@ Refused, `release`'s `madvise` of `runs`' pages, and the x86 section's
 `Exit::Refused` is the guest's breach of the contract; the host's own
 failures are `Err`, apart from it. A response the guest can't be handed
 is the host's: `hypercall` checks each `Host`'s response against its call
-(`check_response`: a read's count at most what it asked, an ACCEPT's channel the
+(`check_response`: a RECV's count at most what it asked, an ACCEPT's channel the
 one it named, a POLL's data a word for each pair, the host's time only
 where `brings_input` says) before it writes the response head, and one
 that fails is an `Err`, never Refused; a replay calls `check_response` itself, so
-its error names the journal's position. With nothing to copy, the
+its error names the journal's index. With nothing to copy, the
 request is read where it lies, decoded once, and the response written in
 its own area. The MSR filter (`msr_filter`: `KVM_X86_SET_MSR_FILTER`, default
 deny, `GUEST_MSRS` allowed: the three the kernel writes, LSTAR and the

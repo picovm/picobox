@@ -63,7 +63,7 @@ pub struct Captured {
     pub input: VecDeque<Option<Vec<u8>>>,
     pub output: Vec<u8>,
     pub errors: Vec<u8>,
-    pub log: Vec<u8>,
+    pub console: Vec<u8>,
 }
 
 impl Captured {
@@ -94,7 +94,7 @@ impl Source for Captured {
                 }
                 return Ok(());
             }
-            _ => &mut self.log, // CONSOLE
+            _ => &mut self.console, // CONSOLE
         };
         to.extend(bytes);
         Ok(())
@@ -145,12 +145,12 @@ pub fn test_run(cmd: &[&str], env: &[&str], cwd: &str) -> Run {
 /// time and which socket is ready first.
 pub fn vm(image: &[Layer], cmd: &[&str]) -> Outcome {
     let env = [&format!("PATH={}", kernook::oci::DEFAULT_PATH)[..]];
-    vm_log(image, cmd, &env, "/", None).0
+    vm_console(image, cmd, &env, "/", None).0
 }
 
 /// The same, with an environment, a directory, and stdin (or none), and
 /// returning the kernel's messages too.
-pub fn vm_log(
+pub fn vm_console(
     image: &[Layer],
     cmd: &[&str],
     env: &[&str],
@@ -172,7 +172,7 @@ pub fn vm_log(
 }
 
 /// Run `cmd` on `image` once, with the host's trace (`kernook::Tracing`): a line per
-/// syscall after the kernel's console: the outcome, and the log.
+/// syscall after the kernel's console: the outcome, and the console.
 pub fn vm_trace(image: &[Layer], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
     let mut vm = kernook::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
@@ -197,15 +197,15 @@ pub fn vm_instructions(image: &[Layer], cmd: &[&str]) -> (Outcome, u64) {
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal
 /// wrapping one, which `finish` unwraps: the outcome, and the kernel's console
-/// (at the level `log`).
+/// (if `console`).
 pub fn run_on<H: Host>(
     image: &[Layer],
     run: &Run,
-    log: bool,
+    console: bool,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = kernook::boot(image, run, log).unwrap();
+    let mut vm = kernook::boot(image, run, console).unwrap();
     let exit = exited(kernook::run(&mut vm, &mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
 }
@@ -219,7 +219,7 @@ pub fn exited(ran: Ran) -> Exit {
 /// What a run `host` served printed and how it ended, and the kernel's console.
 fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
     let output = String::from_utf8_lossy(&host.output).into();
-    (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+    (Outcome { output, exit }, String::from_utf8_lossy(&host.console).into_owned())
 }
 
 /// Run `header`'s run on `image`, served by `host` and recorded: the
@@ -228,7 +228,7 @@ pub fn record(
     image: &[Layer],
     header: &Header,
     host: Captured,
-    log: bool,
+    console: bool,
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let mut live = Live::new(host);
@@ -236,7 +236,7 @@ pub fn record(
     live.net.listen_at = Some((LISTEN_AT, held));
     let record = Record::new(live, &mut journal, header).unwrap();
     let finish = |record: Record<Live<Captured>, _>, _: &Exit| record.finish().map(|l| l.source);
-    (run_on(image, &header.run, log, record, finish), journal)
+    (run_on(image, &header.run, console, record, finish), journal)
 }
 
 /// Where the tests' VMs' servers are on the host (as `nook run -d --addr`
@@ -244,10 +244,10 @@ pub fn record(
 pub const LISTEN_AT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 9, 9);
 
 /// Replay `journal` on `image`: the outcome, and the kernel's console.
-pub fn replay(image: &[Layer], journal: &[u8], log: bool) -> (Outcome, String) {
+pub fn replay(image: &[Layer], journal: &[u8], console: bool) -> (Outcome, String) {
     let (header, _) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), journal).unwrap();
-    let mut vm = kernook::boot(image, &header.run, log).unwrap();
+    let mut vm = kernook::boot(image, &header.run, console).unwrap();
     let exit = exited(kernook::run(&mut vm, &mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }
@@ -323,25 +323,25 @@ fn images() -> PathBuf {
 /// and its changeset beside them, as the store keeps them.
 pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Layer {
     let path = images().join(format!("{name}.layer"));
-    let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
+    let mut builder = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     for (at, content) in files {
         let node = match content {
-            Content::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
+            Content::File(data, mode) => Node::new(builder.file(*data).unwrap(), *mode),
             Content::Symlink(target) => Node::new(Kind::Symlink(target.to_string()), 0o777),
             Content::Dir(mode) => Node::dir(*mode),
-            Content::Link(target) => tree.get(target).unwrap().clone(),
+            Content::Link(target) => builder.get(target).unwrap().clone(),
             Content::Whiteout => {
-                tree.whiteout(at);
+                builder.whiteout(at);
                 continue;
             }
             Content::Opaque => {
-                tree.opaque(at);
+                builder.opaque(at);
                 continue;
             }
         };
-        tree.insert(at, node);
+        builder.insert(at, node);
     }
-    let changeset = serde_json::to_vec(&tree.finish().unwrap()).unwrap();
+    let changeset = serde_json::to_vec(&builder.finish().unwrap()).unwrap();
     fs::write(kernook::store::changeset(&path), changeset).unwrap();
     Layer::open(&path).unwrap()
 }
@@ -360,7 +360,7 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Layer> {
     with_meta(name, vec![layer_of(name, files), ours])
 }
 
-/// An image of `layers` (oldest first): them, then their tree, at
+/// An image of `layers` (oldest first): them, then their metadata, at
 /// target/images/<BUILD>/<name>.meta, as the store makes an image's.
 pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     let path = images().join(format!("{name}.meta"));

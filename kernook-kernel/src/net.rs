@@ -92,8 +92,8 @@ pub fn read_control(out: &mut [u8], nonblock: bool) -> Result<usize> {
         return Ok(0);
     }
     if ahead.is_empty() {
-        let read = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
-        let (n, data) = hypercall::call(&read);
+        let recv = Hypercall::Recv { channel: Channel::CONTROL, most: MAX_RECV, peek: false };
+        let (n, data) = hypercall::call(&recv);
         if n == Err(EAGAIN) {
             known(Channel::CONTROL).response &= !POLLIN; // readable again once a POLL says so
             awaits(Channel::CONTROL, POLLIN);

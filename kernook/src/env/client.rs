@@ -1,4 +1,4 @@
-//! The client: requests on an environment's or a snapshot's control
+//! The client: requests on an environment's or a snapshot's API
 //! socket.
 
 use super::list::unpublish;
@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 /// A live environment, what `nook exec`, `nook branch`, `nook snapshot`,
-/// `nook checkpoint`, and `nook stop` take: requests on its control
+/// `nook checkpoint`, and `nook stop` take: requests on its API
 /// socket, `<name>.sock`.
 #[derive(Clone)]
 pub struct Env {
@@ -29,10 +29,10 @@ pub struct Snapshot {
 }
 
 impl Env {
-    /// The live environment `id`, in the data directory `data` (a
+    /// The live environment `name`, in the data directory `data` (a
     /// snapshot's name is none).
-    pub fn open(data: &Path, id: &str) -> io::Result<Env> {
-        Ok(Env { socket: socket(data, id, "sock")? })
+    pub fn open(data: &Path, name: &str) -> io::Result<Env> {
+        Ok(Env { socket: socket(data, name, "sock")? })
     }
 
     pub fn name(&self) -> &str {
@@ -43,7 +43,7 @@ impl Env {
     /// added to the environment's variables, `stdin` its input, sent as it
     /// is read, writing its output to `out` and its errors to `err` as they
     /// come; returns its exit code and the journal
-    /// position after it (`Server::at`). With `terminal`, it runs on a
+    /// index after it (`Server::at`). With `terminal`, it runs on a
     /// terminal (`nook exec -t`): `stdin` is typed there, and what it
     /// shows, its output and errors, is `out`'s.
     #[allow(clippy::too_many_arguments)] // an exec's parts, each its own
@@ -143,9 +143,9 @@ impl Env {
 }
 
 impl Snapshot {
-    /// The snapshot `id`, in the data directory `data`.
-    pub fn open(data: &Path, id: &str) -> io::Result<Snapshot> {
-        Ok(Snapshot { socket: socket(data, id, "snap")? })
+    /// The snapshot `name`, in the data directory `data`.
+    pub fn open(data: &Path, name: &str) -> io::Result<Snapshot> {
+        Ok(Snapshot { socket: socket(data, name, "snap")? })
     }
 
     pub fn name(&self) -> &str {
@@ -163,7 +163,7 @@ impl Snapshot {
     }
 }
 
-/// The id of the environment or snapshot whose API socket is `socket`.
+/// The name of the environment or snapshot whose API socket is `socket`.
 pub(super) fn name_of(socket: &Path) -> &str {
     socket.file_stem().unwrap().to_str().unwrap()
 }
@@ -174,29 +174,29 @@ fn branch(socket: &Path) -> io::Result<Env> {
 }
 
 /// `ask`'s answer from the server at `socket` (a branch or a snapshot),
-/// the id of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
+/// the name of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
 /// copy failed).
 fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
     let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
-    let mut id = String::new();
-    self::ask(socket, ask)?.read_to_string(&mut id)?;
-    if id.is_empty() {
+    let mut name = String::new();
+    self::ask(socket, ask)?.read_to_string(&mut name)?;
+    if name.is_empty() {
         return Err(io::Error::other(format!("the {what} failed")));
     }
-    Ok(socket.with_file_name(format!("{id}.{kind}")))
+    Ok(socket.with_file_name(format!("{name}.{kind}")))
 }
 
 /// A command's replies on `s`, its output to `out` and its errors to `err`
-/// as they come, until its exit code and journal position.
+/// as they come, until its exit code and journal index.
 fn replies(s: &mut UnixStream, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<(i32, u64)> {
     loop {
         let ended = || io::Error::other("the command ended unfinished");
         let (kind, payload) = read_message(s).map_err(|_| ended())?;
         let to: &mut dyn Write = match Reply::from(kind) {
             Some(Reply::Exited) => {
-                let (code, position) = payload.split_first_chunk().ok_or_else(ended)?;
-                let position = position.try_into().map_err(|_| ended())?;
-                return Ok((i32::from_le_bytes(*code), u64::from_le_bytes(position)));
+                let (code, index) = payload.split_first_chunk().ok_or_else(ended)?;
+                let index = index.try_into().map_err(|_| ended())?;
+                return Ok((i32::from_le_bytes(*code), u64::from_le_bytes(index)));
             }
             Some(Reply::Stderr) => err,
             _ => out,
@@ -241,11 +241,11 @@ fn stop(socket: &Path) -> io::Result<()> {
     }
 }
 
-/// The API socket of `id` in the data directory `data`, `<name>.<kind>`.
-fn socket(data: &Path, id: &str, kind: &str) -> io::Result<PathBuf> {
-    let socket = data.join("run").join(format!("{id}.{kind}"));
+/// The API socket of `name` in the data directory `data`, `<name>.<kind>`.
+fn socket(data: &Path, name: &str, kind: &str) -> io::Result<PathBuf> {
+    let socket = data.join("run").join(format!("{name}.{kind}"));
     if !socket.exists() {
-        let missing = format!("no such environment: {id}");
+        let missing = format!("no such environment: {name}");
         return Err(io::Error::new(io::ErrorKind::NotFound, missing));
     }
     Ok(socket)

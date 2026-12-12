@@ -39,7 +39,7 @@ operations! {
     EXIT = 9,
 }
 
-/// EXIT's code for a kernel panic (its log says why): past any program's,
+/// EXIT's code for a kernel panic (its console says why): past any program's,
 /// a byte.
 const KERNEL_PANIC: u32 = 256;
 
@@ -470,9 +470,9 @@ mod tests {
     #[test]
     fn only_input_is_timed() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
-        let read = Recv { channel, most: 7, peek: false };
-        let write = Send { channel, to: None, bytes: b"x" };
-        let times = [(read, 3), (read, -11), (write, 1)].map(|(call, n)| Response::to(&call, n, 9));
+        let recv = Recv { channel, most: 7, peek: false };
+        let send = Send { channel, to: None, bytes: b"x" };
+        let times = [(recv, 3), (recv, -11), (send, 1)].map(|(call, n)| Response::to(&call, n, 9));
         assert_eq!(times.map(|response| response.time), [9, 9, 0]);
     }
 

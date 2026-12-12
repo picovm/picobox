@@ -26,7 +26,7 @@ pub enum Form {
 
 /// The calls a host sees, by the name `hypercalls_<kind>` gives them:
 /// a RELEASE, the EXIT, and a PANIC are the VMM's alone.
-const KINDS: [&str; 7] = ["dial", "listen", "accept", "read", "write", "hangup", "poll"];
+const KINDS: [&str; 7] = ["dial", "listen", "accept", "recv", "send", "hangup", "poll"];
 
 /// KVM's counters of the vCPU that `--stat` shows (`kvm_<name>`), by
 /// KVM's names: its exits, by reason, and the EPT faults its MMU took.
@@ -68,7 +68,7 @@ impl<H> Counting<H> {
 
 impl<H: Host> Host for Counting<H> {
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()> {
-        self.calls.add("write");
+        self.calls.add("send");
         match channel {
             Channel::STDOUT => self.calls.stdout += bytes.len() as u64,
             Channel::STDERR => self.calls.stderr += bytes.len() as u64,
@@ -88,7 +88,7 @@ impl<H: Host> Host for Counting<H> {
             Hypercall::Listen { .. } => calls.add("listen"),
             Hypercall::Accept { .. } => calls.add("accept"),
             Hypercall::Recv { channel, peek, .. } => {
-                calls.add("read");
+                calls.add("recv");
                 if channel == Channel::CONTROL {
                     calls.stdin += moved;
                 } else if !peek {
@@ -97,7 +97,7 @@ impl<H: Host> Host for Counting<H> {
                 }
             }
             Hypercall::Send { .. } => {
-                calls.add("write");
+                calls.add("send");
                 calls.sent += moved;
             }
             Hypercall::Hangup { .. } => calls.add("hangup"),

@@ -63,22 +63,22 @@ fn listings(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Named>>, Box<dyn Error>
 }
 
 /// The image a run started from (`store::layers`'s: its layers' blocks, ours
-/// last, then its tree), whose inode numbers are the guest's for what came
+/// last, then its metadata), whose inode numbers are the guest's for what came
 /// from it unchanged.
 struct Base<'a> {
-    tree: Meta<'a>,
+    meta: Meta<'a>,
     blocks: &'a [Layer],
 }
 
 impl Base<'_> {
     /// The inode `name` names in directory `dir`.
     fn child(&self, dir: u32, name: &str) -> Option<u32> {
-        let children = self.tree.children(&self.tree.dinodes[dir as usize]);
-        Some(children[self.tree.search(children, name.as_bytes()).ok()?].ino())
+        let children = self.meta.children(&self.meta.dinodes[dir as usize]);
+        Some(children[self.meta.search(children, name.as_bytes()).ok()?].ino())
     }
 
     fn is_dir(&self, ino: u32) -> bool {
-        self.tree.mode(ino) & S_IFMT == S_IFDIR
+        self.meta.mode(ino) & S_IFMT == S_IFDIR
     }
 
     /// A file's data, in the blocks: its first page counted from the first
@@ -123,9 +123,9 @@ impl<W: Write> Writer<'_, W> {
         let names: Vec<Named> = match self.changed.get(path) {
             Some(names) => names.clone(),
             None => {
-                let tree = &self.base.tree;
-                let children = tree.children(&tree.dinodes[ino as usize]);
-                let name = |e| String::from_utf8_lossy(tree.name(e)).into_owned();
+                let meta = &self.base.meta;
+                let children = meta.children(&meta.dinodes[ino as usize]);
+                let name = |e| String::from_utf8_lossy(meta.name(e)).into_owned();
                 children
                     .iter()
                     .map(|e| Named { name: name(e), ino: e.ino(), nodump: true })
@@ -133,10 +133,10 @@ impl<W: Write> Writer<'_, W> {
             }
         };
         if let Some(below) = below {
-            let tree = &self.base.tree;
+            let meta = &self.base.meta;
             let now: BTreeSet<&str> = names.iter().map(|n| n.name.as_str()).collect();
-            for e in tree.children(&tree.dinodes[below as usize]) {
-                let name = String::from_utf8_lossy(tree.name(e));
+            for e in meta.children(&meta.dinodes[below as usize]) {
+                let name = String::from_utf8_lossy(meta.name(e));
                 if !now.contains(&*name) {
                     self.whiteouts.push(join(path, &format!(".wh.{name}")));
                 }
@@ -146,7 +146,7 @@ impl<W: Write> Writer<'_, W> {
             let at = join(path, &name);
             let there = below.and_then(|dir| self.base.child(dir, &name));
             let below = there.filter(|&ino| self.base.is_dir(ino));
-            if nodump && ino as usize >= self.base.tree.dinodes.len() {
+            if nodump && ino as usize >= self.base.meta.dinodes.len() {
                 return Err(io::Error::other(format!("{at}: NODUMP on no image inode {ino}")));
             }
             let moved = nodump && there != Some(ino);
@@ -176,9 +176,9 @@ impl<W: Write> Writer<'_, W> {
     /// from the image's blocks, or a hard link to where it was copied
     /// first), a symlink, or a directory (what is in it follows).
     fn copy(&mut self, path: &str, ino: u32) -> io::Result<()> {
-        let tree = &self.base.tree;
-        let inode = &tree.dinodes[ino as usize];
-        let perm = tree.perm(inode);
+        let meta = &self.base.meta;
+        let inode = &meta.dinodes[ino as usize];
+        let perm = meta.perm(inode);
         let mut header = header(perm, inode.stat.mtime);
         match perm.mode & S_IFMT {
             S_IFREG => {
@@ -193,7 +193,7 @@ impl<W: Write> Writer<'_, W> {
             }
             S_IFLNK => {
                 header.set_entry_type(tar::EntryType::Symlink);
-                let target = String::from_utf8_lossy(tree.target(inode)).into_owned();
+                let target = String::from_utf8_lossy(meta.target(inode)).into_owned();
                 self.tar.append_link(&mut header, path, target)
             }
             S_IFDIR => {
@@ -233,8 +233,8 @@ pub(crate) fn layer(
     listing: &[u8],
     out: impl Write,
 ) -> Result<(), Box<dyn Error>> {
-    let (tree, blocks) = image.split_last().ok_or("an image without a tree")?;
-    let base = Base { tree: Meta::new(tree), blocks };
+    let (meta, blocks) = image.split_last().ok_or("an image without metadata")?;
+    let base = Base { meta: Meta::new(meta), blocks };
     let changed = listings(listing)?;
     let tar = tar::Builder::new(out);
     let todo = vec![(String::new(), ROOT, Some(ROOT))];
@@ -274,10 +274,10 @@ pub(crate) fn layer(
 /// `nook image`: name `reference` the image of manifest `base` with one
 /// layer more, of a run's changes (`dump` and `listing`, what `dump
 /// --changed /` wrote: `layer`), stored by its digest, so the same changes
-/// committed twice are one layer; its config the base's, the layer's
+/// stored twice are one layer; its config the base's, the layer's
 /// digest added to its `diff_ids`. The layer is converted, and the image's
-/// tree made, as a pull's are. Returns the new manifest's digest (hex).
-pub fn image(
+/// metadata made, as a pull's are. Returns the new manifest's digest (hex).
+pub fn manifest(
     data: &Path,
     base: &str,
     reference: &str,
@@ -315,7 +315,7 @@ pub fn image(
     let layers = manifest["layers"].as_array_mut().ok_or("manifest without layers")?;
     layers.push(json!({ "mediaType": TAR, "digest": digest, "size": layer_size }));
     let (hex, _) = stored(data, &manifest)?;
-    // Converted and its tree made before it is named, as a pull's.
+    // Converted and its metadata made before it is named, as a pull's.
     store::layers(data, &hex)?;
     let _lock = lock_names(data)?;
     if !complete(data, &hex)? {
@@ -346,7 +346,7 @@ fn hash(mut r: impl Read) -> Result<String, Box<dyn Error>> {
     }
 }
 
-/// Commits of fixtures, a dump's tar and listing as `dump --changed /`
+/// Images of fixtures, a dump's tar and listing as `dump --changed /`
 /// writes them, over a base image of `BASE`, read back from the store.
 #[cfg(test)]
 mod tests {
@@ -386,7 +386,7 @@ mod tests {
     impl Store {
         fn new(test: &str) -> Store {
             let data =
-                std::env::temp_dir().join(format!("nook-commit-{test}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("nook-layer-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&data);
             fs::create_dir_all(blob(&data, "")).unwrap();
             let mut t = tar::Builder::new(Vec::new());
@@ -405,13 +405,13 @@ mod tests {
             Store { data, base, image }
         }
 
-        fn tree(&self) -> Meta<'_> {
+        fn meta(&self) -> Meta<'_> {
             Meta::new(self.image.last().unwrap())
         }
 
         /// The base image's inode at `path`, as the guest numbers it.
         fn ino(&self, path: &str) -> u32 {
-            self.tree().walk(ROOT, path.as_bytes()).unwrap()
+            self.meta().walk(ROOT, path.as_bytes()).unwrap()
         }
 
         /// Into `out`, the listing of changed directory `dir`: the names of
@@ -426,10 +426,10 @@ mod tests {
             added: &[(&str, u32, bool)],
         ) {
             out.extend(format!("/{dir}\0").as_bytes());
-            let tree = self.tree();
-            let kept = was.map(|was| tree.children(&tree.dinodes[self.ino(was) as usize]));
+            let meta = self.meta();
+            let kept = was.map(|was| meta.children(&meta.dinodes[self.ino(was) as usize]));
             for e in kept.unwrap_or_default() {
-                let name = std::str::from_utf8(tree.name(e)).unwrap();
+                let name = std::str::from_utf8(meta.name(e)).unwrap();
                 if !gone.contains(&name) {
                     out.extend(format!("{} d {name}\0", e.ino()).as_bytes());
                 }
@@ -440,10 +440,10 @@ mod tests {
             }
         }
 
-        /// The image committed of `dump` and `listing`, its files mapped.
+        /// The image made of `dump` and `listing`, its files mapped.
         fn image(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
             let dump = dump.into_inner().unwrap();
-            let hex = image(&self.data, &self.base, "commit-test", &dump[..], listing).unwrap();
+            let hex = manifest(&self.data, &self.base, "layer-test", &dump[..], listing).unwrap();
             Image(store::layers(&self.data, &hex).unwrap())
         }
     }
@@ -458,18 +458,18 @@ mod tests {
 
     impl Image {
         fn base(&self) -> Base<'_> {
-            let (tree, blocks) = self.0.split_last().unwrap();
-            Base { tree: Meta::new(tree), blocks }
+            let (meta, blocks) = self.0.split_last().unwrap();
+            Base { meta: Meta::new(meta), blocks }
         }
 
         fn ino(&self, path: &str) -> Option<u32> {
-            self.base().tree.walk(ROOT, path.as_bytes())
+            self.base().meta.walk(ROOT, path.as_bytes())
         }
 
         /// The file at `path`'s data, if there is one.
         fn read(&self, path: &str) -> Option<Vec<u8>> {
             let base = self.base();
-            Some(base.data(&base.tree.dinodes[self.ino(path)? as usize]).to_vec())
+            Some(base.data(&base.meta.dinodes[self.ino(path)? as usize]).to_vec())
         }
     }
 
@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(image.ino("old/dir"), None);
     }
 
-    /// The same changes committed twice are one layer, one image.
+    /// The same changes imaged twice are one layer, one image.
     #[test]
     fn the_same_changes_once() {
         let store = Store::new("twice");
@@ -679,8 +679,10 @@ mod tests {
             file(&mut tar, "added", b"new");
             tar.into_inner().unwrap()
         };
-        let first = image(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
-        let second = image(&store.data, &store.base, "commit-test", &dump()[..], &listing).unwrap();
+        let first =
+            manifest(&store.data, &store.base, "layer-test", &dump()[..], &listing).unwrap();
+        let second =
+            manifest(&store.data, &store.base, "layer-test", &dump()[..], &listing).unwrap();
         assert_eq!(first, second);
     }
 }

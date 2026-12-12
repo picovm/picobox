@@ -63,7 +63,7 @@ pub trait Source {
         Ok(host_time())
     }
     /// A response is being given (all of them, stdin's or not): a live
-    /// environment counts them, its journal position (`env::Server`).
+    /// environment counts them, its journal index (`env::Server`).
     fn responded(&mut self) {}
 }
 

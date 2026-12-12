@@ -176,7 +176,7 @@ fn a_malformed_exec_fails_alone() {
         let mut reply = Vec::new();
         s.read_to_end(&mut reply).unwrap();
         // Exited's type (b'x') and length, the code, then the journal's
-        // position.
+        // index.
         let exited = [b'x', 12, 0, 0, 0, 126, 0, 0, 0];
         assert_eq!(reply.get(..9), Some(&exited[..]), "{ask:?}: {reply:?}");
         assert_eq!(run(&served.env, "", &["echo", "next"]), out("next\n", 0));
@@ -264,7 +264,7 @@ fn exec_variables_add_to_the_images() {
     served.stop();
 }
 
-/// A control-socket message longer than any ask (past 4 MiB) is refused
+/// An API-socket message longer than any ask (past 4 MiB) is refused
 /// before it is read, its client let go with no reply; the environment
 /// goes on.
 #[test]
@@ -448,8 +448,8 @@ fn branches() {
         assert!(!name.starts_with("journal.") || env_journal, "{name}");
         assert!(name.matches('.').count() <= 2, "{name}");
     }
-    let copy_log = fs::read_to_string(dir.join(format!("{id}.console"))).unwrap();
-    assert!(copy_log.contains("missing /proc/in-the-copy"), "{copy_log}");
+    let copy_console = fs::read_to_string(dir.join(format!("{id}.console"))).unwrap();
+    assert!(copy_console.contains("missing /proc/in-the-copy"), "{copy_console}");
     let log = fs::read_to_string(dir.join("env.console")).unwrap();
     assert!(!log.contains("in-the-copy"), "{log}");
 
@@ -501,7 +501,7 @@ fn checkpoints() {
 }
 
 /// A copy that fails before it serves (here its socket's path is too long
-/// to bind: the original's `env.sock` fits, a copy's 12-hex id doesn't)
+/// to bind: the original's `env.sock` fits, a copy's 12-hex name doesn't)
 /// leaves no journal, and the original goes on.
 #[test]
 fn a_failed_branch_leaves_no_journal() {

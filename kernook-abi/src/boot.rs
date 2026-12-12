@@ -28,7 +28,7 @@ pub struct Boot {
     pub seed: u32,
     /// The length of CONTROL's first message, after it.
     pub control: u32,
-    /// Whether the kernel sends its log on channel CONSOLE (`nook run --console`):
+    /// Whether the kernel writes its console on channel CONSOLE (`nook run --console`):
     /// only someone reading it asks, so a run nobody watches spends nothing
     /// on it. 1 or 0: a byte, not a bool, as the host reads a boot block
     /// back from a journal's bytes, where a bool's other values are UB.
@@ -40,14 +40,14 @@ pub struct Boot {
 /// The boot block: `head`, then `control` (`head` gives its length).
 pub fn boot_block(head: Boot, control: &[u8]) -> Vec<u8> {
     let mut block = alloc::vec![0; size_of::<Boot>()];
-    // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+    // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
     unsafe { write_head(&mut block, head) };
     [&block[..], control].concat()
 }
 
 /// A boot block's head and CONTROL's first message.
 pub fn read_boot(block: &[u8]) -> (Boot, &[u8]) {
-    // SAFETY: a Boot is integers alone (packed: no padding; `log` a byte).
+    // SAFETY: a Boot is integers alone (packed: no padding; `console` a byte).
     let head = unsafe { read_head::<Boot>(block) };
     let rest = &block[size_of::<Boot>()..];
     let control = &rest[..head.control as usize];
