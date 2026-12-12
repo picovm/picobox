@@ -179,7 +179,12 @@ with it (`memory.rs`'s `the_log_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `nook run --trace` (and `nook replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
 reads the line from guest memory (`host/src/trace.rs`, `vmm.md`), so the
-kernel runs and allocates the same traced or not.
+kernel runs and allocates the same traced or not. The line is what the
+kernel's own trace gave but for four differences, from tracing outside
+the kernel: the thread is the kernel's slot (its tid less one, until a slot
+is reused), a syscall that never returns (`exit_group`) has no line, one
+that blocks is printed at the switch to another thread, and `nook run -d`
+has no `--trace` (`nook replay --trace` of its journal instead).
 
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall

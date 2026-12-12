@@ -326,9 +326,10 @@ impl Vm {
     }
 
     /// `len` bytes of guest memory at `addr`, a kernel address (the
-    /// kernel's image and stack).
-    pub fn kernel_memory(&self, addr: u64, len: usize) -> &[u8] {
-        &self.guest.memory[(addr - KERNEL_VIRT) as usize..][..len]
+    /// kernel's image and stack), if there are: a taken-over kernel's
+    /// registers can hold any address.
+    pub fn kernel_memory(&self, addr: u64, len: usize) -> Option<&[u8]> {
+        kernel_slice(&self.guest.memory, addr, len)
     }
 
     /// Run until the program exits, the kernel panics, `host` stops the VM,
@@ -400,6 +401,12 @@ impl Guest {
         write_answer(buf, taken as i64, 0);
         Ok(None)
     }
+}
+
+/// `len` bytes of `memory` at the kernel address `addr` (KERNEL_VIRT maps
+/// physical 0), or None where they aren't all in it.
+fn kernel_slice(memory: &[u8], addr: u64, len: usize) -> Option<&[u8]> {
+    memory.get(usize::try_from(addr.checked_sub(KERNEL_VIRT)?).ok()?..)?.get(..len)
 }
 
 /// A profiler's sample of the guest at `rip`, its stack at `rsp` and its
@@ -576,6 +583,22 @@ fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kernel address's bytes are in memory or None, whatever the
+    /// address, however it wraps.
+    #[test]
+    fn kernel_slice_stays_in_memory() {
+        let memory = [7u8; 64];
+        let at = |offset: u64| KERNEL_VIRT.wrapping_add(offset);
+        assert_eq!(kernel_slice(&memory, at(0), 8), Some(&memory[..8]));
+        assert_eq!(kernel_slice(&memory, at(56), 8), Some(&memory[56..]));
+        for (addr, len) in [(at(57), 8), (at(64), 1), (at(1 << 40), 8), (at(0), usize::MAX)] {
+            assert_eq!(kernel_slice(&memory, addr, len), None, "{addr:#x} {len}");
+        }
+        for addr in [0, KERNEL_VIRT - 1, u64::MAX, at(u64::MAX - 3), at(u64::MAX)] {
+            assert_eq!(kernel_slice(&memory, addr, 8), None, "{addr:#x}");
+        }
+    }
 
     /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
     /// of 4 pages of guest RAM: its frames in RAM, and nothing else, even
