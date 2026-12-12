@@ -219,6 +219,15 @@ fn write_back(pml4: u64, v: &Vma) {
 
 /// The page tables follow VMAs lazily: the first touch of a page faults
 /// here. Returns false if the access is not allowed.
+/// Where `addr` is for every process, if it is in a shared mapping and
+/// mapped: its frame's physical address (a shared futex's key).
+pub fn shared(addr: u64) -> Option<u64> {
+    let space = space();
+    let i = space.vmas.partition_point(|v| v.end <= addr);
+    space.vmas.get(i).filter(|v| v.start <= addr && v.shared)?;
+    arch::frame(space.pml4, addr & !(PAGE - 1)).map(|frame| frame + addr % PAGE)
+}
+
 pub fn page_fault(addr: u64, write: bool) -> bool {
     let space = space();
     let i = space.vmas.partition_point(|v| v.end <= addr);

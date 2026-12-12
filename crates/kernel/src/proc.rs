@@ -24,10 +24,25 @@ use signal::{Actions, AltStack, sigchld};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Wait {
-    /// Until a FUTEX_WAKE on this address, or the timeout (ETIMEDOUT).
-    Futex(u64),
+    /// Until a FUTEX_WAKE on this futex, or the timeout (ETIMEDOUT).
+    Futex(Futex),
     /// Until the timeout.
     Sleep,
+}
+
+/// A futex: one in a shared mapping is its physical address, the same in
+/// every process mapping it (glibc's process-shared semaphores, which
+/// Python's multiprocessing locks are); another is its process's address,
+/// as is one FUTEX_PRIVATE_FLAG says no other process sees.
+#[derive(Clone, Copy, PartialEq)]
+enum Futex {
+    Shared(u64),
+    Private(u32, u64),
+}
+
+fn futex_at(addr: u64, op: u32) -> Futex {
+    let shared = if op & FUTEX_PRIVATE_FLAG != 0 { None } else { crate::mm::shared(addr) };
+    shared.map_or(Futex::Private(cur().pid, addr), Futex::Shared)
 }
 
 /// Whom a thread acts as: its user and group ids (each real, effective,
@@ -581,7 +596,7 @@ pub fn exit(code: u64) -> Result<u64> {
     let me = cur();
     if me.clear_tid != 0 {
         user_bytes_mut(me.clear_tid, 4).fill(0);
-        futex_wake(me.clear_tid, 1);
+        futex_wake(futex_at(me.clear_tid, 0), 1);
     }
     me.exited = true;
     let pid = me.pid;
@@ -675,7 +690,7 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
                 return Err(EAGAIN);
             }
             let t = cur();
-            t.wait = Some(Wait::Futex(addr));
+            t.wait = Some(Wait::Futex(futex_at(addr, op)));
             // FUTEX_WAIT's timeout is relative; FUTEX_WAIT_BITSET's is a
             // time on the monotonic clock, or with FUTEX_CLOCK_REALTIME on
             // the wall clock.
@@ -685,16 +700,15 @@ pub fn futex(addr: u64, op: u64, val: u64, timeout: u64) -> Result<u64> {
                 time::timeout(timeout).map(|ns| time::deadline(ns, cmd != FUTEX_WAIT, clock));
             Err(BLOCK)
         }
-        FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(addr, val)),
+        FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_at(addr, op), val)),
         _ => Err(ENOSYS),
     }
 }
 
-/// Wake up to `n` threads of this process waiting on `addr`.
-fn futex_wake(addr: u64, n: u64) -> u64 {
-    let pid = cur().pid;
+/// Wake up to `n` threads waiting on `futex`.
+fn futex_wake(futex: Futex, n: u64) -> u64 {
     let waiting = PROCS.get().list.iter_mut();
-    let waiting = waiting.filter(|t| t.pid == pid && t.wait == Some(Wait::Futex(addr)));
+    let waiting = waiting.filter(|t| t.wait == Some(Wait::Futex(futex)));
     let woken = waiting.take(n as usize).map(|t| wake(t, Ok(0))).count() as u64;
     // The woken go first, as with Linux's wakeup preemption: a waker that
     // computes without syscalls would otherwise starve them (V8's compiler

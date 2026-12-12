@@ -5,7 +5,8 @@
 //! short-lived children: their memory must be freed, or the VM runs out.
 //! A pipe holds 64 KiB. Then a parent spinning on sched_yield must not keep a sleeping child
 //! from waking, and last, a vfork child ended by another of its threads
-//! must let its parent go on. First, getpgid(0) answers as getpgrp, and FIONREAD on a
+//! must let its parent go on, and a futex in a shared file mapping wakes a
+//! waiter in another process. First, getpgid(0) answers as getpgrp, and FIONREAD on a
 //! pipe.
 
 #![no_std]
@@ -130,6 +131,27 @@ fn main() -> u64 {
     let mut status = 0u32;
     guest::syscall6(__NR_wait4, u64::MAX, &raw mut status as u64, 0, 0, 0, 0);
     println!("the vfork parent went on: status {:#x}", status);
+
+    // A futex in a shared file mapping is one futex in both processes: the
+    // child waits on it and the parent wakes it (Python's multiprocessing
+    // locks are glibc semaphores in /dev/shm so).
+    let fd = guest::open(c"data/futex", O_RDWR | O_CREAT) as u64;
+    syscall3(__NR_ftruncate, fd, 4096, 0);
+    let prot = (PROT_READ | PROT_WRITE) as u64;
+    let word = guest::syscall6(__NR_mmap, 0, 4096, prot, MAP_SHARED as u64, fd, 0) as *mut u32;
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        while unsafe { word.read_volatile() } == 0 {
+            guest::syscall6(__NR_futex, word as u64, FUTEX_WAIT as u64, 0, 0, 0, 0);
+        }
+        guest::exit(0);
+    }
+    let ten_ms = [0u64, 10_000_000];
+    syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0); // the child waits
+    unsafe { word.write_volatile(1) };
+    guest::syscall6(__NR_futex, word as u64, FUTEX_WAKE as u64, 1, 0, 0, 0);
+    guest::syscall6(__NR_wait4, pid as u64, &raw mut status as u64, 0, 0, 0, 0);
+    println!("a shared futex woke the other process: status {status:#x}");
     0
 }
 
