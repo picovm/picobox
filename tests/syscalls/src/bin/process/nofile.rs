@@ -2,15 +2,10 @@
 //! and once raised, fds past 1,024 work, as wineserver needs. With an
 //! argument, a select past FD_SETSIZE with such an fd open: EINVAL here.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall6};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut limit = [0u64; 2];
     syscall6(__NR_prlimit64, 0, RLIMIT_NOFILE as u64, 0, limit.as_mut_ptr() as u64, 0, 0);
     println!("hard limit past 4096: {}", limit[1] >= 4096);

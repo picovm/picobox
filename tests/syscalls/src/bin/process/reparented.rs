@@ -2,13 +2,8 @@
 //! does: a zombie reparented to it must still send SIGCHLD. The init is
 //! pid 1 in the VM, a subreaper on the host.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 const PR_SET_CHILD_SUBREAPER: u64 = 36;
 
@@ -32,7 +27,7 @@ fn reap_on_sigchld(set: &u64) -> ([u32; 2], usize) {
     (statuses, n)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if syscall3(__NR_getpid, 0, 0, 0) != 1 {
         syscall3(__NR_prctl, PR_SET_CHILD_SUBREAPER, 1, 0);
     }

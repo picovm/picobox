@@ -2,14 +2,9 @@
 //! order, /proc/self/task (as Chrome's sandbox reads it), shared fds, sleeps
 //! beside a running thread, and process signals handed between threads.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{futex, monotonic, println};
-
-guest::entry!(main);
 
 static mut SHARED: u64 = 0;
 static mut OPENED: i64 = -1;
@@ -193,7 +188,7 @@ fn task_dir(tid: i64) -> i64 {
     ret
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     println!("/proc/self/task links, one thread: {}", task_links());
     let flags = guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     let top = unsafe { (&raw mut STACK).cast::<u64>().add(2048) } as u64;

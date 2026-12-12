@@ -1,14 +1,9 @@
 //! clone3, as glibc's pthread_create and posix_spawn call it: a thread on
 //! a stack range, a fork, CLONE_CLEAR_SIGHAND, and a struct too small.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{futex, println, syscall3};
-
-guest::entry!(main);
 
 static mut SHARED: u64 = 0;
 static mut TID: u32 = 0;
@@ -34,7 +29,7 @@ extern "C" fn child() {
     unsafe { SHARED = 42 };
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let size = size_of::<clone_args>() as u64;
     let mut args: clone_args = unsafe { core::mem::zeroed() };
     args.flags = (guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID) as u64;

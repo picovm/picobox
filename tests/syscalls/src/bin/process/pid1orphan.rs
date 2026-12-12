@@ -1,15 +1,10 @@
 //! An orphaned zombie is pid 1's to reap at once, its grandparent still
 //! alive. Runs only in the VM, where it is pid 1.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let a = guest::fork();
     if a == 0 {
         if guest::fork() == 0 {

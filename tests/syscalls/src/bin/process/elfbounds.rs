@@ -2,14 +2,9 @@
 //! types, machines, interpreters and offsets. Each ends as on Linux,
 //! ENOEXEC or SIGSEGV past the point of no return, never a kernel panic.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3};
 use linux_raw_sys::elf_uapi::{PF_R, PF_W, PF_X, PT_INTERP, PT_LOAD};
-
-guest::entry!(main);
 
 /// A PT_LOAD: its address, its sizes in the file and in memory, and flags.
 #[derive(Clone, Copy)]
@@ -104,7 +99,7 @@ fn exec(path: &core::ffi::CStr) -> u32 {
     guest::wait(child)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (rx, rw) = (PF_R | PF_X, PF_R | PF_W);
     let full = HEADERS as u64 + CODE.len() as u64;
     write(c"data/kernel-half", elf(2, Load(0xffff_8000_0000_0000, full, 0x2000, rw), b""));

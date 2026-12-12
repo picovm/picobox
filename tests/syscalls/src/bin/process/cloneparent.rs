@@ -1,16 +1,11 @@
 //! CLONE_PARENT makes a sibling, not a child, reaped by the caller's
 //! parent. With an argument, pid 1 clones so: EINVAL (no parent to give).
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ECHILD;
 use guest::linux::*;
 use guest::{println, syscall3};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let me = syscall3(__NR_getpid, 0, 0, 0);
     if guest::args().nth(1).is_some() {
         let flags = (CLONE_PARENT | SIGCHLD) as u64;

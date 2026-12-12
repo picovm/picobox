@@ -2,16 +2,11 @@
 //! call touches memory: iovec and message counts, maxevents, nfds, negative
 //! groups, eventfd counts, offsets past i64::MAX, and F_DUPFD's minimum.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::{EINVAL, EMSGSIZE, EOVERFLOW};
 use guest::ioctl::TIOCSPGRP;
 use guest::linux::*;
 use guest::net::{AF_UNIX, MSG_DONTWAIT, SOCK_STREAM};
 use guest::{println, syscall3, syscall6};
-
-guest::entry!(main);
 
 /// Zero-length iovecs, one more than UIO_MAXIOV: none is ever read.
 static IOVECS: [[u64; 2]; UIO_MAXIOV as usize + 1] = [[0; 2]; UIO_MAXIOV as usize + 1];
@@ -31,7 +26,7 @@ fn errno(ret: i64) -> &'static str {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut fds = [0u32; 2];
     let pair = fds.as_mut_ptr() as u64;
     syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, pair, 0, 0);

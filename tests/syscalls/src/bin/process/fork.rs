@@ -2,20 +2,15 @@
 //! too), freed children, a yielding parent, vfork parents going on at
 //! every way a child leaves, shared-file futexes, and wait's rusage.
 
-#![no_std]
-#![no_main]
-
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3};
 
-guest::entry!(main);
-
 static mut VALUE: u64 = 1;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // uv asks for its group by getpgid(0).
     let group = syscall3(__NR_getpgrp, 0, 0, 0);
     println!("getpgid(0) is getpgrp: {}", syscall3(__NR_getpgid, 0, 0, 0) == group);

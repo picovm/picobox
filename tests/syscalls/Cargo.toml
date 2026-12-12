@@ -28,11 +28,6 @@ path = "src/bin/anyaddr.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "autoreap"
-path = "src/bin/autoreap.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "backlog"
 path = "src/bin/backlog.rs"
 required-features = ["programs"]
@@ -40,16 +35,6 @@ required-features = ["programs"]
 [[bin]]
 name = "bigwrite"
 path = "src/bin/bigwrite.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "clone3"
-path = "src/bin/clone3.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "cloneparent"
-path = "src/bin/cloneparent.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -68,11 +53,6 @@ path = "src/bin/deepdirs.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "elfbounds"
-path = "src/bin/elfbounds.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "exec"
 path = "src/bin/exec.rs"
 required-features = ["programs"]
@@ -85,11 +65,6 @@ required-features = ["programs"]
 [[bin]]
 name = "files"
 path = "src/bin/files.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "fork"
-path = "src/bin/fork.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -115,11 +90,6 @@ required-features = ["programs"]
 [[bin]]
 name = "layerdirs"
 path = "src/bin/layerdirs.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "limits"
-path = "src/bin/limits.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -153,11 +123,6 @@ path = "src/bin/nodump.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "nofile"
-path = "src/bin/nofile.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "openat2"
 path = "src/bin/openat2.rs"
 required-features = ["programs"]
@@ -165,21 +130,6 @@ required-features = ["programs"]
 [[bin]]
 name = "paths"
 path = "src/bin/paths.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pgrpwait"
-path = "src/bin/pgrpwait.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pid1orphan"
-path = "src/bin/pid1orphan.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pidwrap"
-path = "src/bin/pidwrap.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -203,6 +153,11 @@ path = "src/bin/poll/main.rs"
 required-features = ["programs"]
 
 [[bin]]
+name = "process"
+path = "src/bin/process/main.rs"
+required-features = ["programs"]
+
+[[bin]]
 name = "procpid"
 path = "src/bin/procpid.rs"
 required-features = ["programs"]
@@ -215,11 +170,6 @@ required-features = ["programs"]
 [[bin]]
 name = "pty"
 path = "src/bin/pty/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "reparented"
-path = "src/bin/reparented.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -275,11 +225,6 @@ required-features = ["programs"]
 [[bin]]
 name = "sysvshm"
 path = "src/bin/sysvshm.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "threads"
-path = "src/bin/threads.rs"
 required-features = ["programs"]
 
 [[bin]]

@@ -1,19 +1,14 @@
 //! A parent ignoring SIGCHLD has its children reaped as they end, as
 //! forking daemons rely on. Stop signals are ignored in the VM (logged).
 
-#![no_std]
-#![no_main]
-
 use guest::errno::ECHILD;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
 
-guest::entry!(main);
-
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let child = guest::fork();
     if child == 0 {
         loop {

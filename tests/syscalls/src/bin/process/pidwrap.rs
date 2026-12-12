@@ -2,13 +2,8 @@
 //! number not in use (Trinity checks its children's pids against it, and
 //! reads /proc/sys/kernel/pid_max).
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{futex, println};
-
-guest::entry!(main);
 
 /// Linux's PID_MAX_LIMIT on x86-64, pid_max's largest.
 const PID_MAX: i64 = 4_194_304;
@@ -52,7 +47,7 @@ fn join(tid: *const u32) {
     }
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let fd = guest::open(c"/proc/sys/kernel/pid_max", O_RDONLY);
     let mut buf = [0u8; 16];
     let n = guest::read(fd as u64, &mut buf);

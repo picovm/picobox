@@ -1,13 +1,8 @@
 //! waitpid(-g) and waitpid(0) reap only a child in that group, though
 //! another ended first; setsid by a non-leader returns its pid.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 /// A child that ends with `code`, in a group of its own if `own_group`
 /// (set by both, as a shell does, so neither waits on the other).
@@ -39,7 +34,7 @@ fn waitpid(pid: i64) -> (i64, u32) {
     (reaped, status >> 8)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (mine, other) = (child(1, false), child(2, true));
     ended(mine);
     let (reaped, code) = waitpid(-other);
