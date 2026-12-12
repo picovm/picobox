@@ -2,18 +2,18 @@
 //! image's metadata, which merges its layers, at abi's `META`) and is
 //! filled in lazily. A directory is its names in the metadata, read in
 //! place, under the program's changes to them (`Dir`). A lookup finds one
-//! name (`lookup_one`), and a call makes the vnode only if it wants it
-//! (`Found`). A file's data is its pages, which stay a layer's until the
-//! file's first change copies them into RAM's frames (`Pages`). Deleting
-//! just removes the name, so the guest writes no whiteouts, and since the
-//! tree lives in guest memory, a fork of the VM copies it too.
+//! name (`lookup_one`) and makes its vnode. A file's data is its pages,
+//! which stay a layer's until the file's first change copies them into
+//! RAM's frames (`Pages`). Deleting just removes the name, so the guest
+//! writes no whiteouts, and since the tree lives in guest memory, a fork
+//! of the VM copies it too.
 //!
 //! Sections, in order:
 //! - The tree's types: `Vnode`, `Body`, `Dir` and its changes, `Pages`.
 //! - The tree and its vnodes: the image's metadata, the vnode table, made
 //!   and dropped vnodes, their permissions.
 //! - A file's data: its pages, read and written.
-//! - Lookup: `Found`, one name in a directory, and the lookup caches.
+//! - Lookup: one name in a directory, and the lookup cache.
 //! - Path walks: `WalkEnd`, and the paths a call names.
 //! - Changing names: create, remove, link, rename.
 //! - Names' syscalls: `readlinkat`, `mkdirat`, `mknodat`, `symlinkat`,
@@ -104,7 +104,7 @@ impl Body {
 /// its parent (`dir`) and the place, among the parent's image names, of
 /// the dirent it was first found by; or none (never named: an anon file's,
 /// /proc's, shared anonymous memory's). The place is UNSEARCHED while none
-/// is known yet (for an ancestor, a "..", or a name the program gave, until
+/// is known yet (for a name the program gave, until
 /// its first print looks among the parent's image names: `push_name`), and
 /// NO_DIRENT once that search found none. A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
@@ -393,8 +393,7 @@ pub fn pin_mut(vnode: &VnodeRef) -> RefMut<'_, Vnode> {
     n
 }
 
-/// The metadata's image inode `ino`, read in place: a `Found::Image`'s, as no
-/// vnode of it lives.
+/// The metadata's image inode `ino`, read in place.
 pub fn image_inode(ino: u32) -> &'static meta::Inode {
     &FS.get().image.inodes[ino as usize]
 }
@@ -441,6 +440,21 @@ impl Vnode {
     pub fn is_empty_dir(&self) -> bool {
         let Body::Dir(dir) = &self.body else { return false };
         dir.list(dir.image, None).next().is_none()
+    }
+
+    /// Whether it is as the image has it: an image file's vnode that was
+    /// never pinned and still has a name (statx's NODUMP). The
+    /// kernel's own vnodes are numbered past the image's; one with no name
+    /// left isn't pinned.
+    pub fn is_as_image(&self) -> bool {
+        let of_image = self.ino < FS.get().image.inodes.len() as u64;
+        of_image && self.stat.nlink > 0 && !self.pinned
+    }
+
+    /// Where it points, if it is a symlink.
+    pub fn target(&self) -> Option<Cow<'static, [u8]>> {
+        let Body::Symlink(t) = &self.body else { return None };
+        Some(t.clone())
     }
 }
 
@@ -716,116 +730,6 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 // ## Lookup
 
-/// What a name names: a vnode, or an image file that nothing holds, given
-/// by its image inode and the place, among its directory's image names, of
-/// the dirent it was found by. The latter is made into a vnode only for a
-/// call that needs one: stat, statx, access, and readlink read its image
-/// inode (`image_inode`), and a walk passes through a directory that
-/// nothing holds by its image inode. Its type is its dirent's (`ty`), so a
-/// walk reads no image inode's permissions.
-#[derive(Clone)]
-pub enum Found {
-    Vnode(VnodeRef),
-    Image { ino: u32, dirent: u32, ty: u32 },
-}
-
-impl Found {
-    /// Whether it is as the image has it: an image file's vnode that was
-    /// never pinned and still has a name (statx's NODUMP). The
-    /// kernel's own vnodes are numbered past the image's; one with no name
-    /// left isn't pinned.
-    pub fn is_as_image(&self) -> bool {
-        match self {
-            Found::Vnode(vnode) => {
-                let n = vnode.borrow();
-                let of_image = n.ino < FS.get().image.inodes.len() as u64;
-                let named = n.stat.nlink > 0;
-                of_image && named && !n.pinned
-            }
-            Found::Image { .. } => true,
-        }
-    }
-
-    /// Its vnode, made now with the parent `parent` makes, unless one lives
-    /// since the walk (a call's first walk made it: rename's two).
-    fn into_vnode_with(self, parent: impl FnOnce() -> VnodeRef) -> VnodeRef {
-        match self {
-            Found::Vnode(vnode) => vnode,
-            Found::Image { ino, dirent, .. } => match FS.get().image_vnodes[ino as usize] {
-                Some(p) => slot_vnode(p),
-                None => from_image(ino, Name::In { dir: parent(), dirent: Cell::new(dirent) }),
-            },
-        }
-    }
-
-    /// A directory's vnode. An image directory's parent is its image
-    /// inode's parent, because a directory that nothing holds is as the
-    /// image has it, never moved.
-    fn into_dir(self) -> VnodeRef {
-        match self {
-            Found::Vnode(vnode) => vnode,
-            Found::Image { ino, .. } => self.into_vnode_with(|| {
-                found_image(image_inode(ino).parent, UNSEARCHED, S_IFDIR).into_dir()
-            }),
-        }
-    }
-
-    /// A name's vnode: an image file's parent is `dir`, where it was found
-    /// (a hard link's image inode names only one), a directory's its image inode's.
-    fn into_vnode(self, dir: &Found) -> VnodeRef {
-        match self {
-            Found::Vnode(vnode) => vnode,
-            Found::Image { .. } if self.is_dir() => self.into_dir(),
-            Found::Image { .. } => self.into_vnode_with(|| dir.clone().into_dir()),
-        }
-    }
-
-    /// A directory's parent: an image directory's its image inode's.
-    fn parent(&self) -> Found {
-        match *self {
-            Found::Vnode(ref vnode) => Found::Vnode(parent(vnode)),
-            Found::Image { ino, .. } => found_image(image_inode(ino).parent, UNSEARCHED, S_IFDIR),
-        }
-    }
-
-    pub fn ino(&self) -> u64 {
-        match *self {
-            Found::Vnode(ref vnode) => vnode.borrow().ino,
-            Found::Image { ino, .. } => ino as u64,
-        }
-    }
-
-    pub fn mode(&self) -> u32 {
-        match *self {
-            Found::Vnode(ref vnode) => vnode.borrow().mode(),
-            Found::Image { ino, .. } => perm_at(image_inode(ino).stat.perm_index).mode,
-        }
-    }
-
-    pub fn is_dir(&self) -> bool {
-        match *self {
-            Found::Vnode(ref vnode) => is_dir(vnode),
-            Found::Image { ty, .. } => ty == S_IFDIR,
-        }
-    }
-
-    /// Where it points, if it is a symlink, an image symlink's target
-    /// borrowed, not copied: inlined into the walk as `lookup_one` is, for
-    /// each name on the way.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn target(&self) -> Option<Cow<'static, [u8]>> {
-        match *self {
-            Found::Vnode(ref vnode) => match &vnode.borrow().body {
-                Body::Symlink(t) => Some(t.clone()),
-                _ => None,
-            },
-            Found::Image { ino, ty, .. } => {
-                (ty == S_IFLNK).then(|| FS.get().image.target(image_inode(ino)).into())
-            }
-        }
-    }
-}
-
 /// Where a name is in a directory, or would go, as a lookup found it, so
 /// that naming or unnaming it there needs no search of the metadata again.
 /// The metadata never changes, so a spot stays good while other names come
@@ -845,48 +749,27 @@ struct Lookup {
     /// closing the first fd before the second, and a directory that nothing
     /// holds is freed (making them again cost rm conda +4%).
     recent: ([Option<VnodeRef>; 16], usize) = ([const { None }; 16], 0),
-    /// The image name last looked up in a directory that nothing holds,
-    /// kept by the directory's image inode's index in the metadata: there
-    /// are `HINTS_LEN` of them, and an image inode uses the one at its index
-    /// modulo that. Each holds the image inode and the name's position.
-    hints: [(u32, u32); HINTS_LEN] = [(0, 0); HINTS_LEN],
 }
 
 static LOOKUP: Unchecked<Lookup> = Unchecked::new(Lookup { .. });
-const HINTS_LEN: usize = 256;
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,
-/// found by binary search there (its vnode is made only when a call needs
-/// one: `Found`). None if `dir` is no directory of the tree (a /proc one
-/// the kernel makes, or no directory). It borrows `dir` once, if it has a
-/// vnode; otherwise it reads its image inode in place, as the image has
-/// it. Inlined into the walk, because returning its answer through memory
-/// cost a walk about 40 instructions (rm conda +1.3%). Not in a debug
-/// build, whose kernel has little room (inlined, it took 10 KB more of it).
+/// found by binary search there, its vnode made if none lives. None if
+/// `dir` is no directory of the tree (a /proc one the kernel makes, or no
+/// directory). Inlined into the walk, because returning its answer through
+/// memory cost a walk about 40 instructions (rm conda +1.3%). Not in a
+/// debug build, whose kernel has little room (inlined, it took 10 KB more
+/// of it).
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
+fn lookup_one(dir: &VnodeRef, name: &[u8]) -> Option<(Spot, Option<VnodeRef>)> {
     let key = key(name);
-    let mut n;
-    let (children, d, hint) = match *dir {
-        Found::Vnode(ref vnode) => {
-            n = vnode.borrow_mut();
-            let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
-            let added = d.changes.as_ref().and_then(|c| c.added.get(as_named(&(key, name))));
-            if let Some(vnode) = added {
-                return Some((Spot::Added, Some(Found::Vnode(vnode.clone()))));
-            }
-            let Dir { image, hint, changes } = d;
-            (*image, changes.as_deref(), hint)
-        }
-        Found::Image { ino, .. } if dir.is_dir() => {
-            let (of, hint) = &mut LOOKUP.get().hints[ino as usize % HINTS_LEN];
-            if *of != ino {
-                (*of, *hint) = (ino, u32::MAX);
-            }
-            (FS.get().image.children(image_inode(ino)), None, hint)
-        }
-        Found::Image { .. } => return None,
-    };
+    let mut n = dir.borrow_mut();
+    let Vnode { body: Body::Dir(d), .. } = &mut *n else { return None };
+    let added = d.changes.as_ref().and_then(|c| c.added.get(as_named(&(key, name))));
+    if let Some(vnode) = added {
+        return Some((Spot::Added, Some(vnode.clone())));
+    }
+    let Dir { image: children, hint, changes } = d;
     let meta: &'static Meta = &FS.get().image;
     // The name last found, or the one after it: fts (rm -rf, find) looks
     // up a directory's names in the order it read them.
@@ -901,21 +784,17 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     };
     let Ok(at) = at else { return Some((Spot::Added, None)) };
     let spot = Spot::Image(at as u32);
-    if d.is_some_and(|c| c.is_gone(at)) {
+    if changes.as_ref().is_some_and(|c| c.is_gone(at)) {
         return Some((spot, None));
     }
     *hint = at as u32;
-    let e = &children[at];
-    Some((spot, Some(found_image(e.ino(), at as u32, e.ty()))))
-}
-
-/// The metadata's image inode `ino`, of type `ty`, found by `dirent` (or
-/// UNSEARCHED): its vnode if one lives, else itself.
-fn found_image(ino: u32, dirent: u32, ty: u32) -> Found {
-    match FS.get().image_vnodes[ino as usize] {
-        Some(p) => Found::Vnode(slot_vnode(p)),
-        None => Found::Image { ino, dirent, ty },
-    }
+    let ino = children[at].ino();
+    drop(n);
+    let vnode = match FS.get().image_vnodes[ino as usize] {
+        Some(p) => slot_vnode(p),
+        None => from_image(ino, Name::In { dir: dir.clone(), dirent: Cell::new(at as u32) }),
+    };
+    Some((spot, Some(vnode)))
 }
 
 /// Give `vnode` the name `bytes` in `dir`, free at `spot`. `dir` is now its
@@ -980,32 +859,15 @@ pub fn parent(vnode: &VnodeRef) -> VnodeRef {
 /// it uses the vnode or changes the name.
 pub struct WalkEnd<'a> {
     /// The directory the last name is in (for ".", "..", and "/", the
-    /// directory walked to): its vnode made only for a call that wants it
-    /// (`dir`).
-    dir: Found,
+    /// directory walked to).
+    pub dir: VnodeRef,
     pub name: &'a [u8],
     /// Where the name is in `dir`, or would go. For a name no call may
     /// change, the error instead: EINVAL for ".", "..", and "/", and EPERM
     /// for a process's name in /proc (Linux's unlink there).
     spot: Result<Spot>,
     /// What it names, if anything.
-    pub found: Option<Found>,
-}
-
-impl WalkEnd<'_> {
-    /// The vnode of what it names, if anything, made if none lives.
-    pub fn vnode(&self) -> Option<VnodeRef> {
-        Some(self.found.clone()?.into_vnode(&self.dir))
-    }
-
-    /// The directory's vnode, made if none lives (borrowed if one does: no
-    /// count moved for each name an `rm -rf` removes).
-    pub fn dir(&self) -> Cow<'_, VnodeRef> {
-        match &self.dir {
-            Found::Vnode(dir) => Cow::Borrowed(dir),
-            image => Cow::Owned(image.clone().into_dir()),
-        }
-    }
+    pub found: Option<VnodeRef>,
 }
 
 /// Walk `path` from `start` (the root, for an absolute path), following
@@ -1016,7 +878,7 @@ impl WalkEnd<'_> {
 /// returning a value, so that a lookup builds nothing it doesn't use, and
 /// a name in a symlink's target needs no copy.
 pub fn walk<T>(
-    start: Found,
+    start: VnodeRef,
     path: &[u8],
     follow: bool,
     links: &mut u32,
@@ -1038,11 +900,11 @@ pub fn walk<T>(
             // "/" alone ("") is the root, as "." is the directory; the
             // root's ".." is the root.
             b"." | b"" | b".." => {
-                if !dir.is_dir() {
+                if !is_dir(&dir) {
                     return Err(ENOTDIR);
                 }
-                let up = name == b".." && dir.ino() != fd::root_dir().borrow().ino;
-                (Err(EINVAL), Some(if up { dir.parent() } else { dir.clone() }))
+                let up = name == b".." && !Rc::ptr_eq(&dir, &fd::root_dir());
+                (Err(EINVAL), Some(if up { parent(&dir) } else { dir.clone() }))
             }
             // A process's names in /proc: none to make (ENOENT) or remove
             // (EPERM), as Linux.
@@ -1050,31 +912,34 @@ pub fn walk<T>(
                 Some((spot, Some(found))) => (Ok(spot), Some(found)),
                 // Not there: in /proc, a process's directory; in
                 // /proc/self, the running process's file (`lookup_proc`).
-                Some((spot, None)) => match pseudo::proc_which(dir.ino()) {
-                    Some(at) => (Err(EPERM), Some(Found::Vnode(pseudo::lookup_proc(at, name)?))),
-                    None => (Ok(spot), None),
-                },
+                Some((spot, None)) => {
+                    // The number copied out: /proc stays unborrowed while
+                    // `lookup_proc` makes the name.
+                    let ino = dir.borrow().ino;
+                    match pseudo::proc_which(ino) {
+                        Some(at) => (Err(EPERM), Some(pseudo::lookup_proc(at, name)?)),
+                        None => (Ok(spot), None),
+                    }
+                }
                 // None: `dir` is no `Body::Dir`: a process's directory,
                 // /proc/self/fd or /proc/self/task, whose names `proc_child`
                 // makes; or no directory at all.
-                None => match &dir {
-                    Found::Vnode(d) if is_dir(d) => (
-                        Err(EPERM),
-                        Some(Found::Vnode(pseudo::proc_child(d, name, !follow && end)?)),
-                    ),
-                    _ => return Err(ENOTDIR),
-                },
+                None if is_dir(&dir) => {
+                    (Err(EPERM), Some(pseudo::proc_child(&dir, name, !follow && end)?))
+                }
+                None => return Err(ENOTDIR),
             },
         };
         // A symlink is followed on the way, and at the end if asked.
         let follows_link = !end || follow;
-        let target = if follows_link { found.as_ref().and_then(Found::target) } else { None };
+        let target =
+            if follows_link { found.as_ref().and_then(|f| f.borrow().target()) } else { None };
         if let Some(target) = target {
             if *links == MAX_SYMLINKS {
                 return Err(ELOOP);
             }
             *links += 1;
-            let from = if target.starts_with(b"/") { Found::Vnode(fd::root_dir()) } else { dir };
+            let from = if target.starts_with(b"/") { fd::root_dir() } else { dir };
             if end {
                 // Its target then wants a directory too.
                 let slash = path.ends_with(b"/");
@@ -1087,7 +952,7 @@ pub fn walk<T>(
             // follows then); a name to change leaves it to its call (unlink's
             // and rename's `check_trailing_slash`; the others ignore it,
             // unlike Linux).
-            if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !f.is_dir()) {
+            if follow && path.ends_with(b"/") && found.as_ref().is_some_and(|f| !is_dir(f)) {
                 return Err(ENOTDIR);
             }
             return last(WalkEnd { dir, name, spot, found });
@@ -1112,7 +977,7 @@ pub fn walk_at<T>(
         AT_FDCWD => fd::cwd(),
         _ => fd::file(dirfd)?.borrow().vnode().ok_or(ENOTDIR)?.clone(),
     };
-    let walked = walk(Found::Vnode(start), path, follow, &mut 0, last);
+    let walked = walk(start, path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if crate::hypercall::CALLS.logging.get() && matches!(walked, Err(ENOENT)) && logged() {
@@ -1125,9 +990,9 @@ pub fn walk_at<T>(
 /// it is (`ExecName`): a program exec runs.
 pub fn program_at(path: &[u8]) -> Result<Program> {
     walk_at(AT_FDCWD as u64, path, true, |w| {
-        let file = w.vnode().ok_or(ENOENT)?;
+        let file = w.found.clone().ok_or(ENOENT)?;
         // Where exec found it: none for a name the kernel makes (/proc's).
-        let dir = w.spot.is_ok().then(|| w.dir().into_owned());
+        let dir = w.spot.is_ok().then(|| w.dir.clone());
         let name = dir.map(|dir| ExecName { dir, name: w.name.into() });
         Ok(Program { file, name })
     })
@@ -1136,12 +1001,6 @@ pub fn program_at(path: &[u8]) -> Result<Program> {
 /// The file a path argument names, relative to `dirfd`, its last symlink
 /// followed if `follow` or a trailing slash wants a directory.
 pub fn lookup_at(dirfd: u64, path: &[u8], follow: bool) -> Result<VnodeRef> {
-    walk_at(dirfd, path, follow || path.ends_with(b"/"), |w| w.vnode().ok_or(ENOENT))
-}
-
-/// What a path argument names, as `lookup_at` finds it, its vnode not made:
-/// for a call that reads its image inode.
-pub fn found_at(dirfd: u64, path: &[u8], follow: bool) -> Result<Found> {
     walk_at(dirfd, path, follow || path.ends_with(b"/"), found_of)
 }
 
@@ -1155,7 +1014,7 @@ pub fn walk_to(dirfd: u64, path: &[u8]) -> Result<WalkEnd<'_>> {
 }
 
 /// As `walk_to`, from `start`.
-pub fn walk_from(start: Found, path: &[u8]) -> Result<WalkEnd<'_>> {
+pub fn walk_from(start: VnodeRef, path: &[u8]) -> Result<WalkEnd<'_>> {
     Ok(WalkEnd { name: last_name(path), ..walk(start, path, false, &mut 0, without_name)? })
 }
 
@@ -1171,7 +1030,7 @@ fn skip_slashes(path: &[u8]) -> &[u8] {
 /// What a walk ended at, which must be something. A function, not a
 /// closure: a closure's type would carry `walk`'s parameters, so `walk`
 /// calling itself through a symlink would instantiate without end.
-fn found_of(w: WalkEnd) -> Result<Found> {
+fn found_of(w: WalkEnd) -> Result<VnodeRef> {
     w.found.ok_or(ENOENT)
 }
 
@@ -1201,30 +1060,20 @@ pub fn create(w: &WalkEnd, mode: u32, body: Body) -> Result<VnodeRef> {
     // set-group-ID (and a directory made in it is set-group-ID too), as on
     // Linux: Postfix's delivery creates a mailbox as its recipient, then
     // checks it is theirs.
-    let dir = w.dir();
+    let dir = &w.dir;
     let (cred, of_dir) = (crate::task::ucred(), dir.borrow().perm());
     let inherit = of_dir.mode & S_ISGID != 0;
     let gid = if inherit { of_dir.gid } else { cred.gid };
     let sgid = if inherit && mode & S_IFMT == S_IFDIR { S_ISGID } else { 0 };
     let vnode = new_owned(Perm { mode: mode | sgid, uid: cred.uid, gid }, body);
-    name_it(&dir, w.name, spot, vnode.clone());
+    name_it(dir, w.name, spot, vnode.clone());
     Ok(vnode)
 }
 
 /// Remove the walk's last name: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
 pub fn remove(w: &WalkEnd, want_dir: bool) -> Result<()> {
-    // An image file none holds, its last name going: nothing of it but the
-    // name changes, so no vnode is made (rm conda's unlinks: 23% of them).
-    if let Some(found @ &Found::Image { ino, .. }) = w.found.as_ref()
-        && !want_dir
-        && !found.is_dir()
-        && image_inode(ino).stat.nlink == 1
-    {
-        unname(&w.dir(), w.name, w.spot?, false);
-        return Ok(());
-    }
-    let vnode = &w.vnode().ok_or(ENOENT)?;
+    let vnode = w.found.as_ref().ok_or(ENOENT)?;
     let spot = w.spot?;
     // Its mode says its body: a name a walk may change is the tree's.
     let dir = is_dir(vnode);
@@ -1234,7 +1083,7 @@ pub fn remove(w: &WalkEnd, want_dir: bool) -> Result<()> {
         (true, true) if !vnode.borrow().is_empty_dir() => return Err(ENOTEMPTY),
         _ => {}
     }
-    unname(&w.dir(), w.name, spot, dir);
+    unname(&w.dir, w.name, spot, dir);
     let mut n = vnode.borrow_mut();
     // A directory has one name, whatever its count says, so it has none
     // now. Once its last name is gone, a pinned image file's vnode is let go
@@ -1262,7 +1111,7 @@ pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
     if vnode.borrow().stat.nlink == 0 {
         return Err(ENOENT);
     }
-    name_it(&w.dir(), w.name, spot, vnode.clone());
+    name_it(&w.dir, w.name, spot, vnode.clone());
     pin_mut(vnode).stat.nlink += 1;
     Ok(())
 }
@@ -1271,24 +1120,23 @@ pub fn link(vnode: &VnodeRef, w: &WalkEnd) -> Result<()> {
 /// unless `noreplace` (EEXIST). Both spots stay good across the change
 /// (`Spot`).
 pub fn rename(from: &WalkEnd, to: &WalkEnd, noreplace: bool) -> Result<()> {
-    let vnode = from.vnode().ok_or(ENOENT)?;
+    let vnode = from.found.clone().ok_or(ENOENT)?;
     let (old, new) = (from.spot?, to.spot?);
     if is_removed(&to.dir) {
         return Err(ENOENT);
     }
-    let (from_dir, to_dir) = (from.dir(), to.dir());
     let moves_dir = is_dir(&vnode);
-    if moves_dir && is_under(&to_dir, &vnode) {
+    if moves_dir && is_under(&to.dir, &vnode) {
         return Err(EINVAL);
     }
     match &to.found {
         Some(_) if noreplace => return Err(EEXIST),
-        Some(existing) if existing.ino() == vnode.borrow().ino => return Ok(()),
+        Some(existing) if Rc::ptr_eq(existing, &vnode) => return Ok(()),
         Some(_) => remove(to, moves_dir)?,
         None => {}
     }
-    unname(&from_dir, from.name, old, moves_dir);
-    name_it(&to_dir, to.name, new, vnode);
+    unname(&from.dir, from.name, old, moves_dir);
+    name_it(&to.dir, to.name, new, vnode);
     Ok(())
 }
 
@@ -1307,8 +1155,8 @@ fn vacant_spot(w: &WalkEnd) -> Result<Spot> {
 }
 
 /// Whether `dir` is a directory removed (rmdir counts its names 0).
-fn is_removed(dir: &Found) -> bool {
-    matches!(dir, Found::Vnode(dir) if dir.borrow().stat.nlink == 0)
+fn is_removed(dir: &VnodeRef) -> bool {
+    dir.borrow().stat.nlink == 0
 }
 
 /// Whether `vnode` is `dir` or one of its parents: a directory can't move
@@ -1329,9 +1177,9 @@ fn is_under(dir: &VnodeRef, vnode: &VnodeRef) -> bool {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = user::path(path)?;
-    // A trailing slash follows the link, as for any lookup (`found_at`),
+    // A trailing slash follows the link, as for any lookup (`lookup_at`),
     // an fd's too: to its file, no link.
-    let target = found_at(dirfd, name, false)?.target().ok_or(EINVAL)?;
+    let target = lookup_at(dirfd, name, false)?.borrow().target().ok_or(EINVAL)?;
     let n = target.len().min(len as usize);
     user::bytes_mut(buf, n)?.copy_from_slice(&target[..n]);
     Ok(n as u64)
@@ -1423,7 +1271,7 @@ fn walk_arg<T>(dirfd: u64, path: &[u8], last: impl FnOnce(&WalkEnd) -> Result<T>
 /// the file.
 fn check_trailing_slash(w: &WalkEnd, slashed: bool) -> Result<()> {
     // Looked at only with a slash: an unlink from rm -r has none.
-    let other = slashed && w.found.as_ref().is_some_and(|f| !f.is_dir());
+    let other = slashed && w.found.as_ref().is_some_and(|f| !is_dir(f));
     if other { Err(ENOTDIR) } else { Ok(()) }
 }
 
@@ -1569,10 +1417,9 @@ fn push_name(path: &mut Vec<u8>, vnode: &VnodeRef) {
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
     let names = d.image;
-    // Found by no dirent yet (an ancestor made by `Found::into_dir`, a "..",
-    // a name the program gave): find its image name here by one scan, and
-    // keep it as its dirent, or NO_DIRENT for none, so each is scanned for
-    // once, at its first print. It is a `Cell` because the walk below
+    // Found by no dirent yet (a name the program gave): find its image
+    // name here by one scan, and keep it as its dirent, or NO_DIRENT for
+    // none, so each is scanned for once, at its first print. It is a `Cell` because the walk below
     // borrows the parent's vnodes, this one among them if it was renamed
     // there.
     let scan = || names.iter().position(|e| e.ino() as u64 == n.ino);

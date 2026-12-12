@@ -221,9 +221,9 @@ its mode, uid, and gid as a place in the
 metadata's table of each distinct (mode, uid, gid) (12 bytes each,
 after the inodes; an image has 12 to 40, the 64 stored on the test host), link count, mtime (in ns, as the kernel keeps it: tar's
 seconds multiplied at import), and size; then where the data is (a device's
-number, `st_rdev`), and a directory's one parent (`parent`, since the
-kernel keeps no node of a directory's own to hold it; 0, no inode, for anything else, whose parent is the name it was found by:
-`files.md`); so a hard
+number, `st_rdev`), and a directory's one parent (`parent`, which the host's `Meta::walk`
+follows for `..`; 0, no inode, for anything else; the kernel's vnodes
+keep theirs in their names: `files.md`); so a hard
 link is two dirents of one inode, its link count the names that show of
 it (one a newer layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);

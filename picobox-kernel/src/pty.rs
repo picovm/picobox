@@ -127,7 +127,7 @@ fn open(pty: &Rc<RefCell<Pty>>, rdev: u32) -> PtyEnd {
 /// have put a file there, the one open_master's create failed on).
 impl Drop for Pty {
     fn drop(&mut self) {
-        let ours = |w: fs::WalkEnd| match w.vnode() {
+        let ours = |w: fs::WalkEnd| match &w.found {
             Some(node) if node.borrow().ino == self.ino => fs::remove(&w, false),
             _ => Ok(()),
         };
@@ -144,7 +144,7 @@ fn path(n: u32) -> Vec<u8> {
 /// going. A program may have removed or replaced /dev/pts: the walk fails
 /// then.
 fn at_pts<T>(n: u32, last: impl FnOnce(fs::WalkEnd) -> Result<T>) -> Result<T> {
-    last(fs::walk_from(fs::Found::Vnode(fs::tree_root()), &path(n))?)
+    last(fs::walk_from(fs::tree_root(), &path(n))?)
 }
 
 // ## Reading and writing

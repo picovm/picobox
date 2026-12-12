@@ -314,11 +314,10 @@ fn a_mapped_file_s_path_is_not_searched_for() {
     maps_cost_alike("mapped");
 }
 
-/// The same for a directory on its path that was made as an ancestor
-/// (`zz`, of `sub`, found by no dirent of its own), last of 4,000 names:
-/// it had walked them for each line (Python's /usr and /usr/lib, as the
-/// maps workload has them), and now finds its name once, at its first
-/// print.
+/// The same for a directory on its path (`zz`, of `sub`), last of 4,000
+/// names: an ancestor made by a walk keeps the dirent it was found by, so
+/// its name is never searched for (Python's /usr and /usr/lib, as the
+/// maps workload has them).
 #[test]
 fn an_ancestor_s_name_is_not_searched_for() {
     maps_cost_alike("zz/sub/mapped");

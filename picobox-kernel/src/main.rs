@@ -302,7 +302,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_statx => file::statx(a0, a1, a2, a4),
         // There is one answer for every file system; the path or fd only
         // has to exist.
-        __NR_statfs => fs::found_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
+        __NR_statfs => fs::lookup_at(CWD, user::path(a0)?, true).and_then(|_| file::statfs(a1)),
         __NR_fstatfs => fd::hold(a0).and_then(|_| file::statfs(a1)),
         // Its flags are ignored. AT_EACCESS changes nothing, because no ids
         // are checked (glibc's eaccess asks for it); the others are logged.

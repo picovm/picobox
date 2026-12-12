@@ -56,22 +56,16 @@ The rest of an image inode is the body's where it needs it: a file's
 first page in the image while its pages are there (`Pages::Image`), a directory's children
 in the metadata, as a slice made with the vnode, and the first one's place among
 the dirents (`Dir`), a device's number (`Body::Dev`; a terminal's comes
-from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata: a
-vnode's parent is its `Name` (below), and a directory nobody holds is as
-the image has it, never moved (one moved is held by its new parent's
-names), so its `..`, and the vnode made for it, read its image inode's
-(`Found::into_dir`, `Found::parent`); a file's is 0 (no inode) in the
-metadata, its parent the directory its name was found in. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
+from its pty, `pty::rdev`). An image inode's `parent` stays in the metadata, unread by the kernel: a
+vnode's parent is its `Name` (below), the directory the walk found it
+in, which a walk always has in hand. The `meta::Inode` is 32 bytes (its `Stat`, `off`, `parent`), 128 a page: its mode, uid, and gid
 are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
 -11%). One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new vnode makes that isn't there, appended (`fs::intern_perm`, a scan;
 `Vnode::perm`, `set_perm`), so an image inode's perm and a changed one's are one
-type. A walk takes an unheld image name's type from its dirent
-(`Found::Image`'s `ty`; a parent's is a directory), not through its
-record and the table: that read cost startup +0.86% and rm conda
-+1.80%. A
+type. A
 64-byte one, with the runtime fields a vnode needs (holders, a delta's
 handle) in the metadata too, was not taken: 31% more metadata for zeros no
 image has (python:3-slim's 441 to 580 KB), and an in-memory `Vnode` past
@@ -97,21 +91,15 @@ wants a directory; one on a name unlink, rmdir, or rename changes is
 Linux's), and hands where it ended to the call: the directory, the
 last name, that name's place there (the metadata's child it is, there
 or removed, or the added names, where a new one goes), and what it names,
-if anything (`fs::Found`): a vnode, or an image file none holds, by its
-image inode, its vnode made only for a call that wants one. The walk passes
-through directories the same way: a directory none holds is
-searched from its image inode, as the image has it, and nothing is made for
-it; its vnode is made by a call that wants the directory (an open or a
-chdir of it, through `WalkEnd::vnode`; a name made or removed in it,
-through `WalkEnd::dir`), its parent's from its image inode, as one none holds
-was never moved. No name is made in a removed directory (`ENOENT`, as
+if anything: its vnode, made from its image inode if none lives, as is
+each directory the walk passes through. One form, a vnode, from start
+to end: an image file none holds read in place, its vnode not made, had
+been a second form of every walk's state, and dropping it took rm conda
+-1.59%, find and walk -0.93%, at startup +0.37% (a stat or access of an
+unheld image file makes and drops its vnode) and git checkout +0.10%. No name is made in a removed directory (`ENOENT`, as
 Linux's: rmdir counts its names 0), as a name there, holding it as its
 parent while it held the name, would never be freed. A lookup takes the
-vnode (`fs::lookup_at`); stat, statx, access, and readlink of a path take
-what it names (`fs::found_at`) and read an unheld image file's image inode in
-place (`fs::image_inode`), making no vnode for it (`find / -xdev -ls` in ubuntu: 8,759
-kernel allocations to 2,548), and the removal of such a file's last
-name only unnames it (`fs::remove`: none of it but the name changes); a call that makes or
+vnode (`fs::lookup_at`), as do stat, statx, access, and readlink; a call that makes or
 changes a name takes the place too (`fs::create`, `link`, `remove`,
 `rename`), so the metadata is searched once a name. The metadata never changes, so a place stays good
 while other names come and go (rename's two, across its removal of what
@@ -120,7 +108,7 @@ it, so that a lookup builds nothing it doesn't use (returned, the walk's
 end had cost every lookup about 20 instructions).
 But a closure makes a copy of the walk (4 to 6 KB of text), so only the
 calls on measured paths have their own: the lookups behind open, stat,
-access, and readlink (`lookup_at`, `found_at`), open's create
+access, and readlink (`lookup_at`), open's create
 (`find_or_create`), exec's (`program_at`), and unlinkat (rm conda +3.58%
 through the shared copy). The eight others that change a name (rename's
 two, mkdir, mknod, symlink, link, a Unix socket's bind, and a pty's
@@ -192,14 +180,12 @@ child's drop (20,000 nested directories removed from the bottom overflowed
 the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first,
 then the one after it, as rm -rf and find look up a directory's names in
-the order they read them: a held directory's `hint`, and one none holds the slot of its image inode's
-place modulo 256 in `fs::Lookup.hints`, its image inode and the position; with no
-hint for those, git status was +1.8%), comparing each dirent's first eight name bytes (`meta::key`,
+the order they read them: the directory's `hint`, which goes with its
+vnode), comparing each dirent's first eight name bytes (`meta::key`,
 kept in the dirent, bbtree's inline keys) before the name, and goes from
-the dirent's image inode to its vnode in the table, if one lives (made there
-by the call that wants it, if not; an image symlink's target borrowed
-from the metadata, not copied, and one on the way read from its image inode,
-its vnode not made). A directory
+the dirent's image inode to its vnode in the table, if one lives (made
+there if not; an image symlink's target borrowed from the metadata, not
+copied). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map (one with no changes lists the
 metadata's alone, no merge: `Dir::list`), giving inode number and type from the metadata's
@@ -494,7 +480,7 @@ rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
 nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
 allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
-`stat` in its form, and marks an image file's vnode not changed (`Found::is_as_image`)
+`stat` in its form, and marks an image file's vnode not changed (`Vnode::is_as_image`)
 with `STATX_ATTR_NODUMP`, the mark init's `dump --changed` reads
 for a RUN's layer (`running.md`). `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
@@ -794,8 +780,7 @@ its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
 no walk (Chrome's libraries' 593-name directory had made it half the
 kernel's instructions at Chrome's start). A vnode
-found by no dirent (an image directory made as another's ancestor by
-`Found::into_dir` or by a "..", or a name the program gave) has its
+found by no dirent (a name the program gave) has its
 first print look for it among the parent's image names, by one scan for
 its inode number, and keep the dirent found, or `NO_DIRENT` for none
 (a `Cell`, as the walk of the parent may borrow the vnode again), read

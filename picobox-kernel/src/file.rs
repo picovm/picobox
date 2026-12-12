@@ -22,7 +22,7 @@
 
 use crate::fd::{self, install};
 use crate::frame::PAGE;
-use crate::fs::{self, Body, Found, VnodeRef, lookup_at};
+use crate::fs::{self, Body, VnodeRef, lookup_at};
 use crate::pipe::PipeEnds;
 use crate::poll::{Epoll, EventFd};
 use crate::pseudo::{self, ProcNode};
@@ -437,8 +437,8 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Vnod
     let mode = S_IFREG | fd::umasked(mode);
     let excl = flags & O_EXCL != 0;
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
-        Some(found) if !excl && found.is_dir() => Err(EISDIR),
-        Some(_) if !excl => w.vnode().ok_or(ENOENT),
+        Some(found) if !excl && fs::is_dir(found) => Err(EISDIR),
+        Some(found) if !excl => Ok(found.clone()),
         _ => fs::create(&w, mode, Body::EMPTY_FILE),
     })
 }
@@ -734,21 +734,21 @@ pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    user::write_struct(buf, &stat_found(&found_at_flags(dirfd, path, flags)?))?;
+    user::write_struct(buf, &stat_of(&fs::vnode_at(dirfd, path, flags)?))?;
     Ok(0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let found = found_at_flags(dirfd, path, flags)?;
-    let st = stat_found(&found);
+    let vnode = fs::vnode_at(dirfd, path, flags)?;
+    let st = stat_of(&vnode);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     // SAFETY: a C struct of integers: all zeros is a value.
     let mut x: statx = unsafe { core::mem::zeroed() };
     x.stx_mask = STATX_BASIC_STATS;
     x.stx_attributes_mask = STATX_ATTR_NODUMP as u64;
-    if found.is_as_image() {
+    if vnode.borrow().is_as_image() {
         x.stx_attributes = STATX_ATTR_NODUMP as u64;
     }
     x.stx_blksize = st.st_blksize as u32;
@@ -786,35 +786,11 @@ pub fn statfs(buf: u64) -> Result<u64> {
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let m = fs::found_at(dirfd, user::path(path)?, true)?.mode();
+    let m = lookup_at(dirfd, user::path(path)?, true)?.borrow().mode();
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }
     Ok(0)
-}
-
-/// What stat and statx describe: the file at `path` from `dirfd`, or
-/// `dirfd`'s with AT_EMPTY_PATH and no path, its vnode not made for an
-/// image file none holds.
-fn found_at_flags(dirfd: u64, path: u64, flags: u64) -> Result<Found> {
-    let flags = flags as u32;
-    let path = user::path(path)?;
-    if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        return Ok(Found::Vnode(as_vnode(fd::file(dirfd)?)));
-    }
-    fs::found_at(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
-}
-
-/// What stat says of what a walk found: a vnode (`stat_of`), or an image
-/// file none holds, from its image inode (a device's number its `off`).
-fn stat_found(found: &Found) -> stat {
-    match *found {
-        Found::Vnode(ref vnode) => stat_of(vnode),
-        Found::Image { ino, .. } => {
-            let inode = fs::image_inode(ino);
-            stat(found.ino(), &inode.stat, inode.off)
-        }
-    }
 }
 
 /// The block stat reports, ext4's: st_blksize, a directory's size, and
