@@ -224,9 +224,17 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         }
         F_GETFL => Ok(f.borrow().flags as u64),
         // Record locks are always granted, as flock's: one environment, few
-        // contenders. So nothing is in the way: l_type (struct flock's
-        // first field) becomes F_UNLCK.
-        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
+        // contenders, but a write lock needs the file open to write, a read
+        // lock to read, as on Linux (SQLite, closing a read-only connection,
+        // deletes the WAL if it gets one). So nothing is in the way: l_type
+        // (struct flock's first field) becomes F_UNLCK.
+        F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
+            let l_type = i16::from_le_bytes(user_bytes(arg, 2).try_into().unwrap()) as u32;
+            match (l_type, f.borrow().flags & O_ACCMODE) {
+                (F_WRLCK, O_RDONLY) | (F_RDLCK, O_WRONLY) => Err(EBADF),
+                _ => Ok(0),
+            }
+        }
         F_GETLK | F_OFD_GETLK => {
             user_bytes_mut(arg, 2).copy_from_slice(&(F_UNLCK as i16).to_le_bytes());
             Ok(0)

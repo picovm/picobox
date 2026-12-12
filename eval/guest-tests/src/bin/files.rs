@@ -101,14 +101,19 @@ fn main() -> u64 {
     // nothing in the way. struct flock: l_type, l_whence (i16), l_start,
     // l_len (i64), l_pid (i32).
     let fd = guest::open(c"data/hello.txt", O_RDONLY) as u64;
-    for (set, get) in [(F_SETLK, F_GETLK), (F_OFD_SETLK, F_OFD_GETLK)] {
+    for (setlk, getlk) in [(F_SETLK, F_GETLK), (F_OFD_SETLK, F_OFD_GETLK)] {
         let mut lock = [0u8; 32];
         lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
         let ptr = lock.as_mut_ptr() as u64;
-        let set = guest::syscall3(__NR_fcntl, fd, set as u64, ptr);
-        let get = guest::syscall3(__NR_fcntl, fd, get as u64, ptr);
+        let set = guest::syscall3(__NR_fcntl, fd, setlk as u64, ptr);
+        let get = guest::syscall3(__NR_fcntl, fd, getlk as u64, ptr);
         let l_type = i16::from_le_bytes([lock[0], lock[1]]);
         println!("lock: {set}, {get}, type {l_type}");
+        // A write lock on a file open only to read: EBADF (SQLite, closing
+        // a read-only connection, keeps the WAL when it can't take one).
+        lock[..2].copy_from_slice(&(F_WRLCK as i16).to_le_bytes());
+        let write = guest::syscall3(__NR_fcntl, fd, setlk as u64, ptr);
+        println!("write lock, read-only: EBADF {}", -write == EBADF as i64);
     }
     guest::close(fd);
 

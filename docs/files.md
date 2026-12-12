@@ -68,7 +68,9 @@ it is, and `getsockname`, `getpeername`, and `getsockopt(SO_TYPE)` answer
 for an unnamed Unix stream socket (Python's asyncio wraps its self-pipe's
 ends as sockets, and asks). Some answers are fixed: `flock` and `fcntl`'s record
 locks always succeed (one environment, few contenders; `F_GETLK` finds
-nothing in the way), `statfs` describes a tmpfs, `fallocate` is
+nothing in the way), but a write lock on a file open only to read, or a
+read lock on one open only to write, is `EBADF`, as on Linux (SQLite,
+closing a read-only connection, deletes the WAL when it gets the lock), `statfs` describes a tmpfs, `fallocate` is
 unsupported (callers fall back), and `utimensat` sets the modification
 time and fails on a missing file (busybox's `touch` creates one then). A
 node keeps one time, in nanoseconds (stat's atime and ctime say the
