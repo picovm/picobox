@@ -407,3 +407,39 @@ arm64 port the prototype began on is in git history). The host runs Linux
 run --log` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against docker say
 which come next.
+
+Decided (moved from the known gaps, 2026-11-14):
+
+- **Results stay in the data directory**, not the repository:
+  moving hosts means copying it.
+- **Secrets** stay on the host, which makes authenticated requests for
+  the guest; journals record placeholders (2026-10-20).
+- **Kept** (2026-11-11 and 12): `tests/repo/size.rs`'s budget
+  history, Kata's docker runtime, snapshot and checkpoint as separate
+  commands, the image's read-only KVM slot.
+- **Dropped**: Gaia2, hackbench, redis-benchmark, podman, restore in
+  place, state ids, a kernel digest in journals, a differential
+  file-system test against docker; a recorded branch of a checkpoint
+  (2026-11-12); SpreadsheetBench-Verified after its 40 of 40
+  under nook: Python and spreadsheet
+  libraries, with no system surface the other suites lack.
+- **A command's exit code and output can be forged** by a process an
+  earlier command left behind: the command server's nonce is readable
+  in /proc/1/cmdline, so it can print the marker and "exit 0", and a
+  leftover job holding stdout writes into later commands' output. Guest
+  userspace is trusted, so nothing is built; a later change
+  (archived) closed both.
+
+Not now (the user's), beside what is out of scope above: new suites
+until the five are done (famous ones with ground
+truth, one at a time): τ³-bench, ClawsBench, PinchBench, GAIA, SWE-bench
+Pro, Multi-SWE-bench; the RL training
+sets. Multiple vCPUs; preemption; `timer_create`; budgets in guest instructions;
+Firecracker beyond the benchmark harness; lazy or shared image layers; an OCI runtime
+shim; re-grading recorded episodes; a journal replayed on a second kind
+of CPU; sandboxing the importer; an outside compatibility suite (LTP,
+gVisor's syscall tests: the workload study ranks what to support
+instead). Not worth it, so not proposed again: a hash table beside a
+directory's sorted entries, replacing the VMAs' sorted Vec, either
+kernel allocator rewrite, `pseudo::proc_which` as a
+`ProcDir` enum (about six lines for two named numbers, 2026-11-12).
