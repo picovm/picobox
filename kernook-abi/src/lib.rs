@@ -297,8 +297,12 @@ impl Hypercall<'_> {
                     SendTo { channel: channel?, to: inet_addr_exactly(to)?, bytes }
                 }
                 WRITE_OUTPUT => {
-                    let streams = [Stream::Stdout, Stream::Stderr, Stream::Log];
-                    let stream = *streams.iter().find(|&&stream| stream as u32 == number)?;
+                    let stream = match number {
+                        STDOUT => Stream::Stdout,
+                        STDERR => Stream::Stderr,
+                        LOG => Stream::Log,
+                        _ => return None,
+                    };
                     WriteOutput { stream, bytes: data }
                 }
                 SHUTDOWN => {
@@ -376,13 +380,12 @@ pub struct Response {
 
 impl Response {
     /// The response to `call`, and the one place the time rule is: `time`
-    /// kept only on a response that brings input, one to a call that may
-    /// (`brings_input`) that isn't -errno (a WAIT never is), so no other
+    /// kept only if the call brings input (`brings_input`), -errno or not
+    /// (a live host gives an -errno none: respond.rs), so no other
     /// response carries the host's time.
     pub fn to(call: &Hypercall, result: i64, time: u64) -> Response {
         let (Request { op, channel, .. }, ..) = call.parts();
-        let input = call.brings_input() && result >= 0;
-        Response { op, channel, result, time: if input { time } else { 0 } }
+        Response { op, channel, result, time: if call.brings_input() { time } else { 0 } }
     }
 }
 
@@ -637,15 +640,15 @@ mod tests {
         }
     }
 
-    /// The host's time only on a response that brings input: to a call
-    /// that may, and not -errno.
+    /// The host's time only on a response to a call that brings input,
+    /// -errno or not.
     #[test]
     fn only_input_is_timed() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
         let recv = Recv { channel, most: 7, peek: false };
         let send = Send { channel, bytes: b"x" };
         let times = [(recv, 3), (recv, -11), (send, 1)].map(|(call, n)| Response::to(&call, n, 9));
-        assert_eq!(times.map(|response| response.time), [9, 0, 0]);
+        assert_eq!(times.map(|response| response.time), [9, 9, 0]);
     }
 
     /// A field out of its range is no `Hypercall`: a channel not dialed, a
