@@ -89,14 +89,15 @@ fn profile_leaves_the_run_unchanged() {
     let mut counts = Vec::new();
     for every in ["100000", "200000"] {
         assert!(run(&["--profile", &file], every) == plain, "every {every} instructions");
-        let samples = host::profile::read(&file).unwrap();
+        let (hash, samples) = host::profile::read(&file).unwrap();
+        assert_eq!(hash, host::profile::hash(host::KERNEL), "the samples' kernel");
         assert!(kernel(&samples) > 0, "no kernel samples in {}", samples.len());
         counts.push(samples.len());
     }
     let ratio = counts[0] as f64 / counts[1] as f64;
     assert!((1.8..2.2).contains(&ratio), "{counts:?} samples at 100,000 and 200,000");
     assert!(run(&["--profile=time", &file], "100") == plain, "by time");
-    assert!(kernel(&host::profile::read(&file).unwrap()) > 0);
+    assert!(kernel(&host::profile::read(&file).unwrap().1) > 0);
 }
 
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.

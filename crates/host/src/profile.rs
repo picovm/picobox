@@ -33,7 +33,8 @@ impl Profile {
         Ok(Profile { counters: Some((counters, every)) })
     }
 
-    /// Write `vm`'s samples to `file`: little-endian 64-bit words, each
+    /// Write `vm`'s samples to `file`: little-endian 64-bit words, the
+    /// kernel's `hash` (what the profiler checks its ELF by), then each
     /// sample its words' count, then they (`Vm::samples`). By instructions,
     /// warn if they are fewer than the instructions counted give: perf
     /// stops a counter that interrupts more often than
@@ -42,6 +43,7 @@ impl Profile {
     pub fn write(&self, vm: &Vm, file: &str) -> io::Result<()> {
         let samples = vm.samples.as_deref().unwrap_or_default();
         let words = samples.iter().flat_map(|s| std::iter::once(s.len() as u64).chain(s.clone()));
+        let words = std::iter::once(hash(crate::KERNEL)).chain(words);
         std::fs::write(file, words.flat_map(u64::to_le_bytes).collect::<Vec<_>>())?;
         if let Some(([_, total], period)) = &self.counters {
             let mut instructions = [0; 8];
@@ -59,18 +61,26 @@ impl Profile {
     }
 }
 
-/// The samples `write` wrote to `file`, each its words: the guest's rip
-/// first.
-pub fn read(file: &str) -> io::Result<Vec<Vec<u64>>> {
+/// The kernel's hash and the samples `write` wrote to `file`, each its
+/// words: the guest's rip first.
+pub fn read(file: &str) -> io::Result<(u64, Vec<Vec<u64>>)> {
     let bytes = std::fs::read(file)?;
     let words: Vec<u64> = bytes.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect();
-    let (mut samples, mut rest) = (Vec::new(), &words[..]);
+    let (kernel, mut rest) = words.split_first().expect("a samples file");
+    let mut samples = Vec::new();
     while let [n, tail @ ..] = rest {
         let (sample, tail) = tail.split_at(*n as usize);
         samples.push(sample.to_vec());
         rest = tail;
     }
-    Ok(samples)
+    Ok((*kernel, samples))
+}
+
+/// A flat kernel's hash (FNV-1a), the same in nook and the profiler.
+pub fn hash(kernel: &[u8]) -> u64 {
+    kernel
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
 /// A counter of this thread's guest instructions (perf's `instructions:G`),
