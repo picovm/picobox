@@ -7,6 +7,7 @@ use kernook_abi::*;
 use kernook_vmm::{Host, Net};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, UdpSocket};
+use std::os::fd::AsRawFd;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
 /// reads counted, at time 7.
@@ -156,6 +157,39 @@ fn only_internet_addresses() {
     assert_eq!(call(DIAL, DIAL_DATAGRAM, &sockaddr_of("0.0.0.0:0")).0, 0);
     let to = [&none[..], b"x"].concat();
     assert_eq!(call(SEND, 0, &to).0, -libc::EAFNOSUPPORT as i64);
+}
+
+/// A connection the peer accepted, wrote to, and reset before the guest
+/// asked again how its connect went is connected: its bytes are read,
+/// then the reset. A connect() again had answered ECONNRESET and
+/// disconnected the socket, dropping them (tests/features/network.rs's
+/// after_bytes, exit 1 and no output under load: the reset came before
+/// the ask).
+#[test]
+fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = sockaddr_of(&listener.local_addr().unwrap().to_string());
+    let (mut host, mut net) = (Input(vec![], 0), Net::default());
+    let mut call = |op, arg, flags, data: &[u8]| call(&mut host, &mut net, op, 4, arg, flags, data);
+    let first = call(DIAL, 0, DIAL_STREAM, &at).0;
+    assert!(first == 0 || first == -libc::EINPROGRESS as i64, "{first}");
+    let (mut conn, _) = listener.accept().unwrap();
+    conn.write_all(b"bytes").unwrap();
+    // Closed lingering 0: a reset, not a FIN.
+    let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+    let size = size_of::<libc::linger>() as libc::socklen_t;
+    let (level, name) = (libc::SOL_SOCKET, libc::SO_LINGER);
+    let set = unsafe {
+        libc::setsockopt(conn.as_raw_fd(), level, name, (&raw const linger).cast(), size)
+    };
+    assert_eq!(set, 0);
+    drop(conn);
+    // The reset in: a WAIT for a hangup alone, which the bytes don't end.
+    call(WAIT, 0, 0, &wait(4, libc::POLLRDHUP));
+    assert_eq!(call(DIAL, 0, DIAL_AGAIN, &at).0, 0, "connected");
+    let (n, _, bytes) = call(RECV, 64, 0, &[]);
+    assert_eq!((n, bytes), (5, b"bytes".to_vec()));
+    assert_eq!(call(RECV, 64, 0, &[]).0, -libc::ECONNRESET as i64);
 }
 
 /// A number from xorshift64, below `n`: random, and the same each run.
