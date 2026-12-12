@@ -303,8 +303,10 @@ fn a_failed_stop_fails() {
 /// A stop answers once the journal is whole, before the VM's teardown
 /// (closing KVM's VM waits for RCU, 15-20 ms), as `nook run` exits before
 /// it: when the stop returns, the serving process still maps the VM's
-/// memory (its RAM, over 1 GiB), which the teardown unmaps last
-/// (torn down first, it was gone already); and its name is free at once.
+/// memory (its RAM, over 1 GiB), which the teardown unmaps last (torn
+/// down first, it was gone already, every time). Real time still bounds
+/// it, loosely: the maps are read microseconds after the answer, inside
+/// the teardown's 15-20 ms. And its name is free at once.
 #[test]
 fn stop_answers_before_the_teardown() {
     use std::os::fd::AsRawFd;
@@ -321,9 +323,11 @@ fn stop_answers_before_the_teardown() {
     assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
     drop(s);
     env.stop().unwrap();
-    let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap();
+    // Gone (its process exited too), it reads as empty.
+    let maps = std::fs::read_to_string(format!("/proc/{}/maps", server.pid)).unwrap_or_default();
     let size = |line: &str| {
-        let (from, to) = line.split_whitespace().next().unwrap().split_once('-').unwrap();
+        let range = line.split_whitespace().next().unwrap();
+        let (from, to) = range.split_once('-').unwrap();
         u64::from_str_radix(to, 16).unwrap() - u64::from_str_radix(from, 16).unwrap()
     };
     let ram = maps.lines().any(|line| size(line) >= 1 << 30);

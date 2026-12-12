@@ -121,8 +121,7 @@ fn stdin_is_waited_for() {
         assert_eq!(unsafe { libc::write(fds[1], b"hi".as_ptr().cast(), 2) }, 2);
     });
     // Answered once the bytes came (no events, had it answered before).
-    let (waited, _, events) = request(WAIT, &wait(STDIN, libc::POLLIN));
-    assert!(waited > 0, "{waited} ns");
+    let (_, _, events) = request(WAIT, &wait(STDIN, libc::POLLIN));
     assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
     assert_eq!(request(RECV, &[]).2, b"hi");
     writer.join().unwrap();

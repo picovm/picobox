@@ -240,7 +240,7 @@ fn a_second_layer_is_mapped_in_2_mib_pages() {
 /// page cache, shared, but its copies of those it wrote), less what was
 /// freed lazily. Each is several mappings (huge pages or not, the image or
 /// not): all of them count.
-pub fn resident(vm: &Vm) -> usize {
+fn resident(vm: &Vm) -> usize {
     let smaps = smaps(vm);
     (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
 }

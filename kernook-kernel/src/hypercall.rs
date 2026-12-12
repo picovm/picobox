@@ -197,7 +197,6 @@ pub fn missing(what: fmt::Arguments) {
     let _ = hash.write_fmt(what);
     let hash = hash.0 | 1; // an empty slot is 0
     let slot = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash);
-    // Not in a full table: logged, a repeat or not.
     if slot.is_none_or(|slot| core::mem::replace(slot, hash) != hash) {
         log!("missing {what}");
     }

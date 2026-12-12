@@ -5,8 +5,9 @@
 #   syscalls  our test programs (tests/syscalls/programs) in the VM against what
 #             they give natively, kept in tests/syscalls/expected (in release
 #             and in debug, for overflow and UB checks)
-#   host      those files still the host's: the programs run natively; before a
-#             push that touches the programs (NOOK_BLESS=1 rewrites the files)
+#   host      checks those files are still the host's, the programs run
+#             natively: before a push that touches them (NOOK_BLESS=1 rewrites
+#             the files; a new program's, an empty one, first)
 #   commands  base images' commands (tests/commands/commands.json)
 #   apps      applications (tests/apps/apps.json)
 #   features  nook's own: images' files and layers, live environments, forks,

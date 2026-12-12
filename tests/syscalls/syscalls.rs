@@ -90,19 +90,12 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
 
 /// What `program` gives natively, as syscalls/expected/<name>.out keeps it
 /// (its exit's line, then its output), so the tests run nothing on the
-/// host beside the VMs. With NOOK_BLESS=1 it runs natively and writes the
-/// file: `NOOK_BLESS=1 cargo test --release --test syscalls <test>` for a
-/// new program's, `NOOK_BLESS=1 ./test.sh host` for all of them.
+/// host beside the VMs, but epoll and inet against live servers (neither
+/// depends on the fd table's size, as select.rs does).
 fn expected(program: &str) -> Outcome {
     let name = program.rsplit('/').next().unwrap();
-    let path = Path::new(EXPECTED).join(format!("{name}.out"));
-    if std::env::var_os("NOOK_BLESS").is_some() {
-        let host = run_natively(program);
-        let Exit::Code(code) = host.exit else { unreachable!("native() gives a code") };
-        fs::write(&path, format!("exit {code}\n{}", host.output)).unwrap();
-        return host;
-    }
-    let kept = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let kept = fs::read_to_string(Path::new(EXPECTED).join(format!("{name}.out")));
+    let kept = kept.unwrap_or_else(|e| panic!("{program}: {e} (see expected_is_the_hosts)"));
     let (exit, output) = kept.split_once('\n').unwrap();
     let code = exit.strip_prefix("exit ").unwrap().parse().unwrap();
     Outcome { output: output.into(), exit: Exit::Code(code) }
@@ -112,19 +105,27 @@ const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected")
 
 /// The expected outputs are still the host's: each program, run natively
 /// now, gives its file's, but for the order of its listings (`by_name`:
-/// the host's file system's). `./test.sh host`, in test.sh's full run.
-/// Each native run is in a process without the VMs (manychannels' 16,000
-/// host fds made select.rs's fd table, natively, that large).
+/// the host's file system's). `./test.sh host`, in test.sh's full run; a
+/// binary of its own, so no VM's fds are beside the native runs
+/// (manychannels' 16,000 made select.rs's fd table that large). With
+/// NOOK_BLESS=1 it writes the files instead (a new program's: an empty
+/// file first).
 #[test]
 #[ignore]
 fn expected_is_the_hosts() {
+    let bless = std::env::var_os("NOOK_BLESS").is_some();
     for file in fs::read_dir(EXPECTED).unwrap() {
         let path = file.unwrap().path();
-        let name = path.file_stem().unwrap().to_str().unwrap();
-        let program = program(name);
-        let (expected, host) = (expected(&program), run_natively(&program));
-        let kept = (by_name(&expected.output), expected.exit);
-        assert_eq!(kept, (by_name(&host.output), host.exit), "{name}: expected vs. host");
+        let program = program(path.file_stem().unwrap().to_str().unwrap());
+        let now = run_natively(&program);
+        if bless {
+            let Exit::Code(code) = now.exit else { unreachable!("native() gives a code") };
+            fs::write(&path, format!("exit {code}\n{}", now.output)).unwrap();
+            continue;
+        }
+        let kept = expected(&program);
+        let kept = (by_name(&kept.output), kept.exit);
+        assert_eq!(kept, (by_name(&now.output), now.exit), "{program}: expected vs. host");
     }
 }
 
