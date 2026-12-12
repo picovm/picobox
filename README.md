@@ -1,4 +1,4 @@
-# kvm
+# Worldline
 
 A tiny arm64 KVM VMM and guest kernel, aiming to be a small, deterministic,
 forkable environment for the programs AI agents run.
