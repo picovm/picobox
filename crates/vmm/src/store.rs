@@ -6,13 +6,14 @@
 //! data/oci/index.json          reference (as given, e.g. busybox:musl) -> manifest digest
 //! data/oci/blobs/sha256/<hex>  manifests, configs, layers
 //! data/images/<hex>            our image of manifest <hex>; delete to rebuild
+//!                              (e.g. after the format changes)
 //! ```
 
 use crate::import;
 use serde_json::Value;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
@@ -64,9 +65,7 @@ pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
         // Written aside and renamed, so a partial image never stands in.
         fs::create_dir_all(data.join("images"))?;
         let tmp = path.with_extension(format!("tmp{}", process::id()));
-        let mut out = BufWriter::new(File::create(&tmp)?);
-        import(&data.join("oci"), hex)?.write_to(&mut out)?;
-        out.flush()?;
+        import(data, hex, BufWriter::new(File::create(&tmp)?))?;
         fs::rename(&tmp, &path)?;
     }
     Ok(path)

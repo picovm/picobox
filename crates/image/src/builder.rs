@@ -1,18 +1,19 @@
-//! Build an image from a file tree. File contents go to a temporary spool
-//! file as they arrive, so only metadata stays in memory.
+//! Build an image from a file tree, writing as it goes: file contents as
+//! they arrive, then, once the tree is final, names and the entries. Only
+//! metadata stays in memory. Contents later replaced or removed stay in the
+//! image, unreferenced (3% of python:3-slim).
 
-use crate::{ENTRY, HEADER, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
+use crate::{ENTRY, MAGIC, S_IFDIR, S_IFLNK, S_IFREG};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::string::String;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::vec;
 use std::vec::Vec;
-use std::{env, format, process, vec};
 
-/// File contents: a range of the builder's spool. Hard links share one.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+const HEADER: u64 = 24;
+
+/// File contents, already written: hard links share them.
+#[derive(Clone, Copy)]
 pub struct Blob {
     off: u64,
     len: u64,
@@ -55,11 +56,12 @@ impl Node {
     }
 }
 
-/// A file tree keyed by normalized path: no leading or trailing slash, the
-/// root is "".
-pub struct Builder {
+/// A file tree keyed by normalized path (no leading or trailing slash, the
+/// root is ""), being written to `out`.
+pub struct Builder<W: Write + Seek> {
     nodes: BTreeMap<String, Node>,
-    spool: File,
+    out: W,
+    end: u64,
 }
 
 /// "./usr//bin/" -> "usr/bin"
@@ -75,29 +77,23 @@ fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
 
-impl Builder {
-    pub fn new() -> io::Result<Self> {
-        // Private to us, and unlinked right away: it lives as long as the
-        // open file.
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = env::temp_dir().join(format!("wl-spool-{}-{n}", process::id()));
-        let spool = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        fs::remove_file(&path)?;
+impl<W: Write + Seek> Builder<W> {
+    pub fn new(mut out: W) -> io::Result<Self> {
+        out.write_all(&[0; HEADER as usize])?; // filled in by `finish`
         let mut nodes = BTreeMap::new();
         nodes.insert(String::new(), Node::dir(0o755));
-        Ok(Builder { nodes, spool })
+        Ok(Builder {
+            nodes,
+            out,
+            end: HEADER,
+        })
     }
 
-    /// Copy `data` to the spool, for a file node.
+    /// Write `data` out, for a file node.
     pub fn file(&mut self, mut data: impl Read) -> io::Result<Kind> {
-        let off = self.spool.seek(SeekFrom::End(0))?;
-        let len = io::copy(&mut data, &mut self.spool)?;
+        let off = self.end;
+        let len = io::copy(&mut data, &mut self.out)?;
+        self.end += len;
         Ok(Kind::File(Blob { off, len }))
     }
 
@@ -159,18 +155,19 @@ impl Builder {
         }
     }
 
-    pub fn build(&self) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
-        self.write_to(&mut out)?;
-        Ok(out)
-    }
+    /// Write names and the entries, fill in the header, and return `out`.
+    pub fn finish(self) -> io::Result<W> {
+        let Builder {
+            nodes,
+            mut out,
+            mut end,
+        } = self;
 
-    pub fn write_to<'a>(&'a self, out: &mut impl Write) -> io::Result<()> {
         // Lay out entries breadth-first, so that each directory's children
         // are contiguous; within a directory they are sorted by name, since
         // the map is sorted by path and they share the prefix.
         let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for path in self.nodes.keys().filter(|p| !p.is_empty()) {
+        for path in nodes.keys().filter(|p| !p.is_empty()) {
             children.entry(parent(path)).or_default().push(path);
         }
         let mut order: Vec<&str> = vec![""];
@@ -187,63 +184,58 @@ impl Builder {
             i += 1;
         }
 
-        // After the entries: file contents, copied from the spool (only
-        // blobs still in the tree, each once), then names and symlink
-        // targets, identical ones stored once.
-        let base = (HEADER + order.len() * ENTRY) as u64;
-        let mut placed: HashMap<Blob, u64> = HashMap::new();
-        let mut blobs = Vec::new();
-        let mut end = base;
-        for path in &order {
-            if let Kind::File(b) = self.nodes[*path].kind {
-                placed.entry(b).or_insert_with(|| {
-                    blobs.push(b);
-                    end += b.len;
-                    end - b.len
-                });
-            }
-        }
-        let mut small = Vec::new();
-        let mut stored: HashMap<&'a [u8], u64> = HashMap::new();
-        let mut push = |bytes: &'a [u8]| {
-            *stored.entry(bytes).or_insert_with(|| {
-                small.extend_from_slice(bytes);
-                end + (small.len() - bytes.len()) as u64
-            })
-        };
-
-        out.write_all(&MAGIC)?;
-        out.write_all(&(order.len() as u64).to_le_bytes())?;
+        // Names and symlink targets, identical ones stored once.
+        let mut stored = HashMap::new();
+        let mut push = |bytes| push(&mut stored, &mut out, &mut end, bytes);
+        let mut entries = Vec::with_capacity(order.len() * ENTRY);
         for (i, path) in order.iter().enumerate() {
-            let node = &self.nodes[*path];
+            let node = &nodes[*path];
             let name = &path[path.rfind('/').map_or(0, |j| j + 1)..];
-            let name_off = push(name.as_bytes());
+            let name_off = push(name.as_bytes())?;
             let (ty, size, off) = match &node.kind {
-                Kind::File(b) => (S_IFREG, b.len, placed[b]),
-                Kind::Symlink(target) => (S_IFLNK, target.len() as u64, push(target)),
+                Kind::File(b) => (S_IFREG, b.len, b.off),
+                Kind::Symlink(t) => (S_IFLNK, t.len() as u64, push(t)?),
                 Kind::Dir => {
                     let n = children.get(path).map_or(0, |v| v.len());
                     (S_IFDIR, n as u64, first_child[i])
                 }
             };
-            let mut e = Vec::with_capacity(ENTRY);
-            e.extend((ty | node.mode & 0o7777).to_le_bytes());
-            e.extend(node.uid.to_le_bytes());
-            e.extend(node.gid.to_le_bytes());
-            e.extend(parents[i].to_le_bytes());
-            e.extend(name_off.to_le_bytes());
-            e.extend((name.len() as u32).to_le_bytes());
-            e.extend(0u32.to_le_bytes());
-            e.extend(node.mtime.to_le_bytes());
-            e.extend(size.to_le_bytes());
-            e.extend(off.to_le_bytes());
-            out.write_all(&e)?;
+            entries.extend((ty | node.mode & 0o7777).to_le_bytes());
+            entries.extend(node.uid.to_le_bytes());
+            entries.extend(node.gid.to_le_bytes());
+            entries.extend(parents[i].to_le_bytes());
+            entries.extend(name_off.to_le_bytes());
+            entries.extend((name.len() as u32).to_le_bytes());
+            entries.extend(0u32.to_le_bytes());
+            entries.extend(node.mtime.to_le_bytes());
+            entries.extend(size.to_le_bytes());
+            entries.extend(off.to_le_bytes());
         }
-        let mut spool = &self.spool;
-        for b in blobs {
-            spool.seek(SeekFrom::Start(b.off))?;
-            io::copy(&mut spool.take(b.len), out)?;
-        }
-        out.write_all(&small)
+        drop(push);
+        let table = end;
+        out.write_all(&entries)?;
+
+        out.seek(SeekFrom::Start(0))?;
+        out.write_all(&MAGIC)?;
+        out.write_all(&(order.len() as u64).to_le_bytes())?;
+        out.write_all(&table.to_le_bytes())?;
+        out.flush()?;
+        Ok(out)
     }
+}
+
+/// Write `bytes` at `end`, unless already written; return their offset.
+fn push<'a>(
+    stored: &mut HashMap<&'a [u8], u64>,
+    out: &mut impl Write,
+    end: &mut u64,
+    bytes: &'a [u8],
+) -> io::Result<u64> {
+    if let Some(&off) = stored.get(bytes) {
+        return Ok(off);
+    }
+    out.write_all(bytes)?;
+    stored.insert(bytes, *end);
+    *end += bytes.len() as u64;
+    Ok(*end - bytes.len() as u64)
 }

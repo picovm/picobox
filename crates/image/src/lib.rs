@@ -6,10 +6,13 @@
 //! ```text
 //! 0   magic, 8 bytes
 //! 8   entry count, u64
-//! 16  entries, ENTRY bytes each; entry 0 is the root directory
-//!     then names, symlink targets, and file data, at offsets given by
-//!     the entries
+//! 16  offset of the entries, u64
+//! 24  file data, names, and symlink targets, at offsets the entries give
+//!     then the entries, ENTRY bytes each; entry 0 is the root directory
 //! ```
+//!
+//! The entries come last so that a writer can stream file data out as
+//! layers are read and add the entries once the tree is final.
 //!
 //! Entry fields (little-endian): mode (type and permissions), uid, gid,
 //! parent index, name offset and length, mtime, size, and `off`. For a file
@@ -27,8 +30,7 @@ mod builder;
 #[cfg(feature = "std")]
 pub use builder::{Blob, Builder, Kind, Node};
 
-pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x01";
-const HEADER: usize = 16;
+pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x02";
 const ENTRY: usize = 56;
 
 pub const S_IFMT: u32 = 0o170000;
@@ -85,7 +87,7 @@ impl<'a> Image<'a> {
     }
 
     pub fn entry(&self, index: u32) -> Entry {
-        let o = HEADER + index as usize * ENTRY;
+        let o = self.u64_at(16) as usize + index as usize * ENTRY;
         Entry {
             index,
             mode: self.u32_at(o),

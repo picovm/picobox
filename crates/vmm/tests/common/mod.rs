@@ -23,6 +23,8 @@ pub fn vm(image: &[u8], cmd: &[&str]) -> Outcome {
     };
     let first = run();
     assert_eq!(first, run(), "{cmd:?}: two runs in the VM differ");
+    // Shown for failing tests, or all with `-- --nocapture`.
+    print!("$ {}\n{}[{:?}]\n", cmd.join(" "), first.output, first.exit);
     first
 }
 

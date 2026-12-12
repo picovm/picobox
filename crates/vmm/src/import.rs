@@ -5,19 +5,20 @@
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 use worldline_image::{Builder, Kind, Node};
 
-/// The image whose manifest has digest sha256:`manifest`, in layout `dir`.
-pub fn import(dir: &Path, manifest: &str) -> Result<Builder, Box<dyn Error>> {
+/// Write `out` the image whose manifest has digest sha256:`manifest`, in the
+/// OCI layout `data`/oci (see `store`).
+pub fn import<W: Write + Seek>(data: &Path, manifest: &str, out: W) -> Result<W, Box<dyn Error>> {
     // skopeo verified every blob's digest when it fetched it.
-    let blob = |hex: &str| File::open(dir.join("blobs/sha256").join(hex));
+    let blob = |hex: &str| File::open(data.join("oci/blobs/sha256").join(hex));
     let manifest: Value = serde_json::from_reader(blob(manifest)?)?;
 
-    // Layers stream through: decompressed as read, file contents to the
-    // builder's spool.
-    let mut tree = Builder::new()?;
+    // Layers stream through: decompressed as read, file contents straight
+    // to `out`.
+    let mut tree = Builder::new(out)?;
     for layer in manifest["layers"].as_array().ok_or("no layers")? {
         let media_type = layer["mediaType"].as_str().unwrap_or("");
         if !media_type.ends_with("tar+gzip") {
@@ -29,10 +30,13 @@ pub fn import(dir: &Path, manifest: &str) -> Result<Builder, Box<dyn Error>> {
             .ok_or("not a sha256 digest")?;
         apply_layer(&mut tree, flate2::read::GzDecoder::new(blob(hex)?))?;
     }
-    Ok(tree)
+    Ok(tree.finish()?)
 }
 
-fn apply_layer(tree: &mut Builder, layer: impl Read) -> Result<(), Box<dyn Error>> {
+fn apply_layer<W: Write + Seek>(
+    tree: &mut Builder<W>,
+    layer: impl Read,
+) -> Result<(), Box<dyn Error>> {
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();

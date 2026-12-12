@@ -8,6 +8,7 @@
 mod common;
 
 use common::{Outcome, native, vm};
+use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
@@ -33,7 +34,7 @@ const FIXTURE: &[(&str, Fixture)] = &[
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    let mut tree = Builder::new().unwrap();
+    let mut tree = Builder::new(Cursor::new(Vec::new())).unwrap();
     let prog = tree.file(fs::File::open(program).unwrap()).unwrap();
     tree.insert("prog", Node::new(prog, 0o755));
     for (path, f) in FIXTURE {
@@ -43,7 +44,7 @@ fn run_in_vm(program: &str) -> Outcome {
         };
         tree.insert(path, node);
     }
-    vm(&tree.build().unwrap(), &["/prog"])
+    vm(&tree.finish().unwrap().into_inner(), &["/prog"])
 }
 
 fn run_natively(program: &str) -> Outcome {
