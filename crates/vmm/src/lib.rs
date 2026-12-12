@@ -364,22 +364,24 @@ impl Snapshot {
 }
 
 /// Give the host back the guest's free `frames` (from the guest: only
-/// page-aligned ones in its memory count), a run of adjacent ones at a
-/// time. RAM's lazily: the host takes them when it is short of memory,
-/// and until then the guest's next use costs no fault-in. The image's
+/// page-aligned ones in its memory count, each on its own), a run of
+/// adjacent ones at a time. RAM's lazily: the host takes them when it is
+/// short of memory, and until then the guest's next use costs no
+/// fault-in. The image's
 /// (frames of files deleted) at once, as `MADV_FREE` takes only anonymous
 /// memory: the host drops its copy, and they read as the image again. So
 /// the guest zeroes a frame it reuses.
 fn release(frames: &[u8], memory: &Mmap, ram: u64) {
     let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
+    // Each frame on its own, before runs: a run's end, summed, could wrap
+    // past 2^64 and pass the bound.
+    frames.retain(|&frame| frame % PAGE_SIZE == 0 && frame < memory.len as u64);
     frames.sort_unstable();
     for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE && (*a < ram) == (*b < ram)) {
         let len = run.len() * PAGE_SIZE as usize;
-        if run[0] % PAGE_SIZE == 0 && run[0] as usize + len <= memory.len {
-            let addr = unsafe { memory.ptr.add(run[0] as usize) };
-            let advice = if run[0] < ram { libc::MADV_FREE } else { libc::MADV_DONTNEED };
-            unsafe { libc::madvise(addr.cast(), len, advice) };
-        }
+        let addr = unsafe { memory.ptr.add(run[0] as usize) };
+        let advice = if run[0] < ram { libc::MADV_FREE } else { libc::MADV_DONTNEED };
+        unsafe { libc::madvise(addr.cast(), len, advice) };
     }
 }
 
@@ -396,4 +398,39 @@ fn kvm_vm(memory: &Mmap) -> Result<VmFd, Box<dyn Error>> {
     };
     unsafe { vm.set_user_memory_region(region) }?;
     Ok(vm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::ManuallyDrop;
+
+    /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
+    /// of 4 pages of guest memory between 4 of the VMM's own on each side:
+    /// its frames in guest memory go, and nothing else, even where the
+    /// run's end wraps past 2^64 to 0 (which would zero the VMM's memory
+    /// below the guest's). Image frames (RAM's size 0): they go at once, so
+    /// a wrong one shows.
+    #[test]
+    fn release_only_guest_memory() {
+        const PAGES: i64 = 4;
+        let size = PAGES as usize * PAGE_SIZE as usize;
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        for start in -PAGES..2 * PAGES {
+            for n in 1..=4 {
+                let mut host = Mmap::new(3 * size, prot, flags, -1).unwrap();
+                host.as_mut_slice().fill(1);
+                let ptr = unsafe { host.ptr.add(size) };
+                let guest = ManuallyDrop::new(Mmap { ptr, len: size, file: None });
+                let run = start..start + n;
+                let frames = run.clone().flat_map(|p| (p * PAGE_SIZE as i64).to_le_bytes());
+                release(&frames.collect::<Vec<_>>(), &guest, 0);
+                for (page, bytes) in (-PAGES..).zip(host.chunks(PAGE_SIZE as usize)) {
+                    let gone = run.contains(&page) && (0..PAGES).contains(&page);
+                    assert!(bytes.iter().all(|&b| b == !gone as u8), "{run:?}");
+                }
+            }
+        }
+    }
 }

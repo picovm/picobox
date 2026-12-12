@@ -93,10 +93,20 @@ or accept: no inbound connections, by decision (`design.md`); loopback
 stays in the guest.
 
 Any other exit (another port, MMIO, a read) ends the VM with an error.
-The kernel is ours, built with the VMM, so its requests aren't checked:
-it sends no other op, and a malformed request would panic the VMM
-(bounds checks keep it safe); what its programs choose is: a sockaddr
-not an internet one fails with `EAFNOSUPPORT`, as `network.md` says.
+The kernel is ours, built with the VMM, so its requests aren't checked
+for sense: it sends no other op, and a malformed request panics the
+VMM, which ends the VM (a RELEASE's frames outside guest memory are
+skipped). But a program may have taken over the kernel (above), so every
+number the guest gives that addresses host memory (the port's length, a
+call's `len`, a frame's address) is checked without overflow first: by
+slicing, which panics past the end, or, where `release` makes a raw
+pointer, each frame against memory's end before runs of them are made
+(a run's end, summed, could wrap past 2^64 to 0 and pass the bound).
+`crates/vmm/tests/calls.rs` gives `Host::call` 500 random requests, and
+a unit test in `lib.rs` releases every short run of frames around guest
+memory's ends. What its programs choose is checked as Linux would: a
+sockaddr not an internet one fails with `EAFNOSUPPORT`, as `network.md`
+says.
 
 The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
 the KVM VM, guest RAM, the disk, and the guest's dialed channels
