@@ -287,8 +287,8 @@ call (quadratic: Python's 500 pipes and their 1,000 registrations took
 Decided, not yet built (but I1, file-level copy-up: `Files` above, and
 below):
 the order the user approved (2026-11-11), each step an experiment kept
-only if lines and the instruction count agree. The list of next steps says which is next; the
-measurements are kept separately.
+only if lines and the instruction count agree. The list of next steps says which is next; what
+was measured and not adopted is recorded as rejected.
 
 **The shape they head toward: an upper layer over the lower one** (the
 user and the design review, 2026-11-11). Every inode is its lower part
@@ -471,96 +471,19 @@ checkout. With it: naming a file done in one place (the map, the
 directory's link count, its mtime), and the fd and path pairs of fstat,
 fchmod, and fchown one body each.
 
-Considered and not taken (so not proposed again without a new reason):
+**(5), not built: the guest's changes as a layer** in the layer format (`nook
+commit`): a walk of the tree's nodes (resolving a path makes a node
+for each component, so a directory with no node has nothing changed
+beneath it) fed to the existing builder, only when a
+workload (RL templates) asks. Then, with counts
+in hand, nodes without `Rc` (links and opens counted by hand).
 
-- **Holders found by a sweep, not counted** (no counts or handle; unlink
-  only marks a file nameless; a sweep from the roots, open files,
-  mappings' files, cwds, and roots, frees what none reaches, at memory
-  run out with the failed frame's operation retried once, or at the
-  wait for a command, or before `sysinfo` and `statfs`): the user's
-  call, 2026-11-12 ("I don't like sweep"); counts free a deleted file
-  at its last close, and a frame that can't be had ends as today.
-
-- **An `Upper` struct mirroring the lower** (a slab of upper inodes, a
-  table from lower inode to slot, entries keyed by directory and name):
-  the inode-number indirection that lost in step 2, and lifetimes by
-  hand. A node held by the entries naming it is the lookup.
-- **Upper layers flushed per step, as an LSM tree** (a step's changes
-  one small layer in the lower format, a stack compacted now and then):
-  the kernel would gain the builder and merge (about 450 host lines),
-  every lookup searches the stack, inodes need references across layers
-  for links and renames, and open or mapped files keep mutable nodes
-  anyway. A branch is a fork and a replay reaches any step without it;
-  a step's changes, if asked for, are a step stamp on changed nodes.
-- **Copying a lower file page by page** (block-level: a write copies
-  only its page, `Data` a lower extent under a map of upper pages, with
-  a truncation floor): file-level was chosen:
-  simpler, docker's behavior, and agents mostly write a new file and
-  rename it (editors, git, pip, dpkg) or truncate first. Its cost, to
-  watch: a file written in place in an image (a SQLite database, a log
-  appended to) is copied whole once, and counts whole against `-m`
-  (the measurements, Image files changed in place).
-- **One extent map over lower blocks and upper frames:** nothing beats
-  L1's one compare and add for an unchanged file, and `Data` already is
-  that map in two kinds (an extent, or a sparse map of upper pages).
-- **Content-addressed blocks shared across images:** not wanted (the
-  user, 2026-11-11). A VM maps a few contiguous host files; layers are
-  OCI's unit of sharing, shared already.
-- **Small files packed into shared pages:** breaks L2 (an mmap of one
-  needs a copy) for about 6% of an image's bytes. Reopened only if most
-  of a start's page faults are first touches of small files; then files
-  ordered by directory within a layer, which keeps L1 and L2.
-- **A directory's parent and an inode's dentry position in the index**
-  (`Inode._pad` is free): with directory nodes kept, `..` is the
-  node's parent and the dentry position is the node's; the index would
-  need it only for node-less directories, dropped with (3).
-
-- **Done as experiments, not adopted:** step 2, directories naming
-  inode numbers (a parent an inode number, every named node in a table
-  sized at boot, ENOSPC when full, as tmpfs), and the node embedding the
-  index's `Inode` with one meta table (branches on origin). An
-  added name holding its node's `Rc` already is the lookup.
-- **(3), stat without a node: measured, not adopted** (2026-11-11;
-  branches): a node is
-  cheap to make and then reused, while the plumbing that avoids it is
-  paid on every lookup. Node-less directories go with it.
-- **The memory goal was eviction instead: measured, not adopted**
-  (2026-11-12; a branch): a sweep of
-  `NODES` between commands, dropping each clean file or symlink node it
-  alone holds, cost instructions for heap the next steps reuse, never
-  memory given back to the host, and no task runs short of memory from
-  clean nodes (the coordinator). Wakes if one does, or once the heap
-  returns pages to the host. Its notes, for then: changed is computed,
-  never stored (a lower-backed node is clean if its `Inode` equals the
-  index's, 40 bytes compared, and its delta is empty: no flag for a
-  dozen mutators to set, and a chmod back to the same mode is clean);
-  clean file and symlink nodes are a cache, droppable when only `NODES`
-  holds them; directory nodes stay (a child holds its parent weakly).
-- **(3b), dropped** (through the design review, 2026-11-11):
-  no node for an open unchanged file either, only changed or new inodes
-  in memory by inode number, against a table by inode number that lost
-  twice (step 2), lifetimes by hand, and an OpenFile by dentry position.
-- **(4), objects out of the tree as first designed** (an object table,
-  `/proc` as a router: a branch and
-  a branch, measured, not adopted); the
-  trait above is what is left of it. Its kinds of object: anonymous
-  files (pipe ends, sockets, eventfd, epoll: no name; `fstat` makes up
-  ino and mode as Linux's anon_inode does), special files (a name that
-  opens an object: a FIFO, a bound Unix socket, a device), and pseudo
-  files (/proc). What
-  the reviews (2026-11-06) found unnatural, still so: a file's type
-  kept twice, in the node's mode and its `Kind`, disagreeing (fd 1 and
-  2 are FIFOs of kind Dev; eventfd and epoll are S_IFREG); /proc/self/fd/N
-  two ways (ProcFile and `procfs::in_fd_dir`); a pipe's end a node; a
-  bound Unix socket found by a global table.
-- **(5), the guest's changes as a layer** in the layer format (`nook
-  commit`): a walk of the tree's nodes (resolving a path makes a node
-  for each component, so a directory with no node has nothing changed
-  beneath it) fed to the existing builder, only when a
-  workload (RL templates) asks. Then, with counts
-  in hand, nodes without `Rc` (links and opens counted by hand).
-- **Inodes split as kernels split them** (xv6's dinode and inode;
-  Linux's ext4_inode, struct inode, dentry, and file): runtime fields
-  (open counts, a pipe's or socket's object) stay in memory and lasting
-  ones in place, since writing an open count into the image's inode page
-  costs a page copy (P?).
+Not taken, so not proposed again without a new reason: holders found
+by a sweep (P?), an `Upper` struct mirroring the lower (P?), upper
+layers flushed per step as an LSM tree (P?), copy-up page by page (P?),
+one extent map over lower and upper (P?), content-addressed blocks
+(P?), small files packed into shared pages (P?), the parent in the
+index (P?), directories naming inode numbers (P?), a node embedding the
+index's `Inode` with a meta table (P?), stat without a node (P?), clean
+nodes evicted (P?), no node for an open unchanged file (P?), objects in
+an object table (P?), and runtime fields in the image's inodes (P?).
