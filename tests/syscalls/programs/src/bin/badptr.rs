@@ -192,20 +192,19 @@ fn main() -> u64 {
         efault(clone3),
         child == -(ECHILD as i64)
     );
-    // A read of 1 GiB into a range no mapping covers: EFAULT on Linux; here
-    // its process ends, SIGSEGV, past a few pages absorbed.
+    // A read of 1 GiB into a range no mapping covers: EFAULT, as on Linux,
+    // each of its pages absorbed.
     let pid = guest::fork();
     if pid == 0 {
         let huge = syscall3(__NR_read, zero, 1 << 44, 1 << 30);
         guest::exit(if efault(huge) { 0 } else { 1 });
     }
     let status = guest::wait(pid);
-    let either = status == 0 || status & 0x7f == SIGSEGV;
-    println!("a read of 1 GiB into a gap: EFAULT, or killed by SIGSEGV: {either}");
+    println!("a read of 1 GiB into a gap: EFAULT {}", status == 0);
     // A vfork child's read of 10 pages into a gap between pages in use,
-    // its space its parent's: EFAULT on Linux, killed here (past 8 pages);
-    // either way, after, the parent's read there is EFAULT too (nothing
-    // left mapped) and the pages beside the gap keep their bytes.
+    // its space its parent's: EFAULT, as on Linux; after, the parent's read
+    // there is EFAULT too (nothing left mapped) and the pages beside the
+    // gap keep their bytes.
     let size = 12 * 4096;
     let around = syscall6(__NR_mmap, 0, size, (PROT_READ | PROT_WRITE) as u64, anon, u64::MAX, 0);
     let around = around as u64;
@@ -216,11 +215,11 @@ fn main() -> u64 {
     let top = unsafe { (&raw mut STACK).add(1) } as u64;
     unsafe { guest::spawn(flags, top, core::ptr::null_mut(), core::ptr::null_mut(), read_gap) };
     let status = guest::wait(-1);
-    let either = status == 0 || status & 0x7f == SIGSEGV;
+    let child = status == 0;
     let again = syscall3(__NR_read, zero, around + 4096, 4096);
     let beside = |at: u64| unsafe { (at as *const [u8; 4096]).read() } == [b'n'; 4096];
     let kept = beside(around) && beside(around + 11 * 4096);
-    println!("a vfork child's read of 10 pages into a gap: EFAULT, or killed by SIGSEGV: {either}");
+    println!("a vfork child's read of 10 pages into a gap: EFAULT {child}");
     println!(
         "then the parent's read there: EFAULT {}, the pages beside kept {kept}",
         efault(again)
