@@ -681,6 +681,25 @@ fn a_dockerfile_builds_and_replays() {
     fs::remove_dir_all(kept).unwrap();
 }
 
+/// `pbox build -m`: each RUN's RAM, as `pbox run -m` (a RUN's files live
+/// in it: TUA-Bench's apt-get installs of 2.3 and 5.7 GB ran out of 2
+/// GiB). Its replay runs it in as much.
+#[test]
+fn a_build_takes_its_runs_memory() {
+    let dir = std::env::temp_dir().join(format!("pbox-build-memory-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: String::new(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    // Its own command, so no earlier build's cached step is a hit.
+    let check = "awk '/MemTotal/ { exit !($2 > 3 * 1024 * 1024) }' /proc/meminfo";
+    let dockerfile =
+        format!("FROM {}\nRUN {check} # {}\n", reference("busybox"), std::process::id());
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    let built = pbox(&["build", "-m", "4g", dir.to_str().unwrap()]);
+    pbox(&["build", "--replay", built.trim()]); // its RAM the journal's
+    drop(owned);
+}
+
 /// `pbox build`'s step cache: two Dockerfiles sharing FROM, a COPY and a
 /// first RUN build the shared RUN once, to the same layers; a changed ARG,
 /// or a changed file a COPY before it copies, runs it again; and with its

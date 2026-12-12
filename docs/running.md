@@ -800,7 +800,7 @@ fails the copy).
 ## Building an image (`pbox build`, `picobox-host/src/build.rs`)
 
 `pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]...
-[--no-cache] <context>` makes an image from a Dockerfile as `docker
+[--no-cache] [-m <size>] <context>` makes an image from a Dockerfile as `docker
 build` does, in pbox, with no docker. It prints the image's
 digest (its RUNs' output goes to stderr) and names it `<image>` if `-t`
 gives one; the Dockerfile is the context's unless `-f` names one. It
@@ -821,7 +821,11 @@ strips tabs, is refused: none of them uses it). In order:
   the image so far is stored and converted (as a pull's) and started as
   an environment, the command run in it by an exec with the ARGs and the
   config's environment, in WORKDIR (init makes it if missing), as the
-  Dockerfile's USER so far (the exec's user). A command that fails
+  Dockerfile's USER so far (the exec's user), with `-m`'s RAM (`pbox
+  run`'s; its default without), which holds the files it writes too: so
+  a RUN that writes more than it fails with ENOSPC, as TUA-Bench's
+  apt-get installs did in 2 GiB (`a_build_takes_its_runs_memory`); the
+  size is not in the cache's key, as BuildKit's isn't. A command that fails
   ends the build, its exit code in the message, its journal named there:
   the build's record is kept as `builds/failed/<build>/`, so the journal
   replays (`pbox replay`), running the command that failed again

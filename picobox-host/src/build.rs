@@ -34,6 +34,8 @@ pub struct Ask<'a> {
     pub build_args: &'a [&'a str],
     pub tag: Option<&'a str>,
     pub no_cache: bool,
+    /// `-m`: each RUN's RAM, in bytes (none: `pbox run`'s default).
+    pub memory: Option<u64>,
 }
 
 /// Build the image `ask` describes. Its record, kept in `builds/<manifest
@@ -96,6 +98,7 @@ pub fn build(data: &Path, ask: &Ask) -> Result<String, Box<dyn Error>> {
             record: &record,
             runs: Vec::new(),
             no_cache: ask.no_cache,
+            memory: ask.memory,
             name: name.clone(),
         };
         for i in all {
@@ -175,6 +178,8 @@ struct Building<'a> {
     runs: Vec<String>,
     /// `--no-cache`: every step is made again (and cached for the next build).
     no_cache: bool,
+    /// `-m`: each RUN's RAM.
+    memory: Option<u64>,
     /// The image so far's name until the build ends (`push`).
     name: String,
 }
@@ -320,7 +325,11 @@ impl Building<'_> {
     ) -> Result<RunMade, Box<dyn Error>> {
         let (hex, layers) = self.stored()?;
         // Its own command: none needed, the RUN is an exec.
-        let run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
+        let mut run = oci::config(self.data, &hex)?.run(vec!["true".into()]);
+        if let Some(memory) = self.memory {
+            // Whole 2 MiB pages, as `env::plan`'s.
+            run.ram = memory.next_multiple_of(crate::HUGE_PAGE_SIZE);
+        }
         let journal = journal.to_str().ok_or("a data directory not UTF-8")?;
         let opts = env::Options { journal: Some(journal), ..Default::default() };
         one_thread()?;
@@ -520,6 +529,7 @@ mod tests {
             record: Path::new("/nowhere"),
             runs: Vec::new(),
             no_cache: false,
+            memory: None,
             name: "localhost/pbox-build/test".into(),
         }
     }
@@ -588,6 +598,7 @@ mod tests {
                 build_args: &[],
                 tag: None,
                 no_cache: false,
+                memory: None,
             };
             build(&base, &ask).unwrap_err().to_string()
         };
