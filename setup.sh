@@ -4,7 +4,8 @@ set -e
 
 missing=
 command -v clang >/dev/null || missing="$missing clang"
-command -v ld.lld >/dev/null || missing="$missing lld"
+# lld as clang finds it: Ubuntu's versioned lld-N is enough.
+[ -x "$(clang -print-prog-name=ld.lld 2>/dev/null)" ] || missing="$missing lld"
 command -v curl >/dev/null || missing="$missing curl"
 if [ -n "$missing" ]; then
 	sudo apt-get update
