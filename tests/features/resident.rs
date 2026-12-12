@@ -16,8 +16,9 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::time::Duration;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
-/// host page, which where the kernel and files' frames start, or at the top of
-/// RAM where its pages start, would hold alone. (Usually about 470 KiB;
+/// host page, which in the kernel's part, or at the top of RAM where its
+/// pages start, would hold alone (it writes no files' frames, which are
+/// in 2 MiB pages). (Usually about 470 KiB;
 /// over 1 MiB, now and then, under a full test run.) However many files
 /// its image has: here busybox's and 300,000 empty ones, whose inodes'
 /// table (2.4 MB, `fs::Fs.inodes`) the host backs only where it holds one.
@@ -346,8 +347,8 @@ fn files_removed_keep_none_of_their_memory() {
         assert_eq!(picobox_host::run(&mut vm, &mut host).unwrap(), Ran::Stopped);
     }
     assert_eq!(host.printed(), "0\n0\n0\n0\n");
-    // The heap's peak (it keeps it: the inodes', the listing's), 4 KiB
-    // host pages in the kernel's first GiB.
+    // The heap's peak (it keeps it: the inodes', the listing's), in the
+    // kernel's first GiB: its first 256 KiB, then 2 MiB host pages.
     let held = (resident(&vm) >> 20) - before;
     assert!(held < 16, "the host holds {held} MiB more:\n{}", smaps(&vm));
 }

@@ -31,9 +31,9 @@ use crate::Shared;
 /// block at boot. Then, from 2 MiB, the kernel's tables of RAM's frames,
 /// reached through the direct map, so boot maps nothing for them; each
 /// has room for the limits, from the page after the last's end (no two
-/// share a page), and the host backs only the pages written. Then, from
-/// the next 2 MiB, the kernel heap up to RAM's start, so the two things
-/// that grow are at the ends: the stack down toward page 0, the heap up.
+/// share a page), and the host backs only the pages written. Then the
+/// kernel heap up to RAM's start, so the two things that grow are at the
+/// ends: the stack down toward page 0, the heap up.
 pub const KERNEL_STACK: (u64, u64) = (KERNEL_SLOT.0 - KERNEL_STACK_SIZE, KERNEL_SLOT.0);
 pub const KERNEL_SLOT: (u64, u64) = (0x10_0000, 0x18_0000);
 /// Inside the kernel's slot, past `_start`'s page: the kernel's file
@@ -59,8 +59,15 @@ pub const FRAME_REFS: (u64, u64) =
 /// `fs::Fs.vnode_of`).
 pub const VNODE_OF: (u64, u64) = table(FRAME_REFS.1, INODES_MAX, VNODE_OF_BYTES);
 /// The kernel heap (picobox-kernel's heap.rs): the rest of the kernel's
-/// part, 796 MiB, outside RAM, so `-m` doesn't bound it.
-pub const HEAP: (u64, u64) = (VNODE_OF.1.next_multiple_of(HUGE_PAGE_SIZE), RAM_START);
+/// part, 796 MiB, outside RAM, so `-m` doesn't bound it; its first
+/// `HEAP_SMALL_PAGES` bytes end on a 2 MiB boundary.
+pub const HEAP: (u64, u64) = (HEAP_HUGE_PAGES - HEAP_SMALL_PAGES, RAM_START);
+/// The heap's room the host backs by 4 KiB pages, an idle environment's
+/// heap (36-88 KB) and more; past it, 2 MiB pages, which a grown heap
+/// faults in one at a time (docs/memory.md has the table that chose it).
+pub const HEAP_SMALL_PAGES: u64 = 256 << 10;
+/// Where the heap's 2 MiB host pages start.
+pub const HEAP_HUGE_PAGES: u64 = (VNODE_OF.1 + HEAP_SMALL_PAGES).next_multiple_of(HUGE_PAGE_SIZE);
 /// All the room below the kernel: the kernel recurses (a vnode's parents
 /// let go, a path's walk), and 20,000 nested directories once overflowed
 /// a smaller one (tests/syscalls' deepdirs.rs).
@@ -74,8 +81,8 @@ const _: () = {
         i += 1;
     }
     assert!(LAYOUT[LAYOUT.len() - 1].1 <= RAM_START);
-    // The heap's start is the tables' end, rounded: past RAM's start, the
-    // tables would overlap RAM.
+    // The heap starts past the tables' end: past RAM's start, the tables
+    // would overlap RAM.
     assert!(HEAP.0 < HEAP.1);
     assert!(HYPERCALL_AREA.0 + size_of::<Shared>() as u64 <= HYPERCALL_AREA.1);
     assert!(LAYERS + LAYERS_MAX <= MEMORY_MAX);

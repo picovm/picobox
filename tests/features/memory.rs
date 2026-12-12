@@ -834,12 +834,13 @@ fn ram_is_aligned_for_2_mib_pages() {
     assert_eq!(vm.image_place().start as usize % picobox_abi::HUGE_PAGE_SIZE as usize, 0);
 }
 
-/// RAM's first and last 2 MiB are never in 2 MiB host pages, whatever the
-/// host's THP mode (always would give the top one a whole page a VM,
-/// where an idle shell's program pages hold a few hundred KB): smaps'
-/// VmFlags `nh` there, `hg` between.
+/// RAM's top 2 MiB, the kernel's tables and the heap's first part are never
+/// in 2 MiB host pages, whatever the host's THP mode (always would give
+/// the top a whole page a VM, where an idle shell's program pages hold a
+/// few hundred KB): smaps' VmFlags `nh` there, `hg` from the heap's 2 MiB
+/// pages (`HEAP_HUGE_PAGES`) through RAM but its top.
 #[test]
-fn rams_ends_are_not_huge_pages() {
+fn rams_top_and_the_kernels_tables_are_not_huge_pages() {
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/");
     let memory = place(&vm);
     let huge = picobox_abi::HUGE_PAGE_SIZE as usize;
@@ -860,12 +861,15 @@ fn rams_ends_are_not_huge_pages() {
         }
         panic!("no mapping at {at:#x}:\n{smaps}");
     };
-    for end in [ram.start, ram.start + huge - 1, ram.end - huge, ram.end - 1] {
-        let at = end - ram.start;
-        assert!(flags(end).contains(&"nh"), "RAM's {at:#x}: {:?}", flags(end));
+    let huge_heap = memory.start + picobox_abi::HEAP_HUGE_PAGES as usize;
+    for small in [memory.start, huge_heap - 1, ram.end - huge, ram.end - 1] {
+        let at = small - memory.start;
+        assert!(flags(small).contains(&"nh"), "{at:#x}: {:?}", flags(small));
     }
-    let between = ram.start + huge;
-    assert!(flags(between).contains(&"hg"), "{:?}", flags(between));
+    for big in [huge_heap, ram.start, ram.end - huge - 1] {
+        let at = big - memory.start;
+        assert!(flags(big).contains(&"hg"), "{at:#x}: {:?}", flags(big));
+    }
 }
 
 /// A VM's memory is mappings of its own, so smaps (`resident`) counts its

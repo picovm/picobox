@@ -432,11 +432,13 @@ impl Memory {
     /// a guest write to one ends the run (`kvm_vm`'s read-only slot) where
     /// the host would have copied it. RAM is in 2 MiB host pages where
     /// possible: shorter EPT walks make memory-heavy programs up to 20%
-    /// faster. Not the kernel's part, whose tables and heap are written sparsely,
-    /// nor RAM's first 2 MiB, where files' frames start, nor its top 2 MiB,
-    /// where program pages start (frames go from the top down) and an idle
-    /// shell holds a few hundred KB: whole 2 MiB pages there would cost
-    /// each VM MBs for nothing.
+    /// faster, as the kernel heap past its first part (abi's
+    /// `HEAP_HUGE_PAGES`). Not where an idle environment's few pages are:
+    /// the rest of the kernel's part, whose tables are written sparsely,
+    /// the heap's first part, nor RAM's top 2 MiB, where program pages
+    /// start (frames go from the top down) and an idle shell holds a few
+    /// hundred KB: whole 2 MiB pages there would cost each VM MBs for
+    /// nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
@@ -454,11 +456,11 @@ impl Memory {
         if unsafe { libc::mprotect(m.ptr.wrapping_add(m.len).cast(), huge, libc::PROT_NONE) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let low = RAM_START as usize + huge;
+        let low = HEAP_HUGE_PAGES as usize;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
-        // Both ends refuse them outright, else a host whose THP is always
+        // Both sides refuse them outright, else a host whose THP is always
         // gives them 2 MiB pages.
         // SAFETY: as the hint above.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };

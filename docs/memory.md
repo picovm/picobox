@@ -1,7 +1,7 @@
 # Memory
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and of `FRAME_REFS`.
-- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
@@ -19,17 +19,21 @@ run gets the same addresses.
 ## Physical memory (`frame.rs`, `heap.rs`)
 
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
-it is touched, so the layout keeps a run's memory together. The kernel's
-first GiB and RAM's two ends use 4 KiB pages instead: the first GiB,
-whose tables the kernel writes sparsely, RAM's first 2 MiB, where files'
-frames start, and its top 2 MiB, where programs' frames start (an idle
-shell's few hundred KB would take a whole 2 MiB page). The 2 MiB pages make memory-heavy
+it is touched, so the layout keeps a run's memory together. The rule:
+4 KiB pages where an idle environment's few pages live, 2 MiB pages
+where data grows. So the kernel's tables in the first GiB (written
+sparsely), the heap's first 256 KiB (`HEAP_SMALL_PAGES`), and RAM's top
+2 MiB, where programs' frames start, are 4 KiB pages (an idle shell's
+few hundred KB would take a whole 2 MiB page); the heap past its first
+256 KiB and the rest of RAM, files' frames from its bottom among it,
+are 2 MiB pages. The cost: an environment that writes a few KB of files
+holds a 2 MiB page for them. The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses
 agree within it), so guest memory is mapped whole 2 MiB pages long,
-which Linux places on a 2 MiB boundary. Both
-ends are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
+which Linux places on a 2 MiB boundary. The 4 KiB parts
+are marked `MADV_NOHUGEPAGE`, not only left out of `MADV_HUGEPAGE`,
 so a host whose THP mode is "always" keeps them off 2 MiB pages too. Past
 RAM is one more 2 MiB page, `PROT_NONE`, its guard (`Memory::new`): Linux
 places mappings top down, so the next VM's RAM comes just below, and
@@ -58,7 +62,8 @@ image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`HUGE_FREE`), each frame's reference count less one
 (`FRAME_REFS`, through which the free lists are linked), and the
 vnode of each image inode, if made (`VNODE_OF`, ending at 226 MiB). Then
-the kernel heap, from the next 2 MiB boundary to RAM's start (`HEAP`):
+the kernel heap, to RAM's start (`HEAP`, its 2 MiB host pages from
+228 MiB, `HEAP_HUGE_PAGES`):
 the two pieces that grow are at the ends, the stack down toward page 0
 and the heap up toward RAM.
 RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
@@ -84,8 +89,8 @@ which give-back zeroes); a freed frame goes to its end's (one compare, with the 
 frame handed out from the top), and an end takes the other's freed
 frames only once the two ends meet. The kernel heap holds the file tree (but not
 files' data, which is in frames). It is the first GiB's last piece
-(`HEAP`, from the 2 MiB boundary past the tables to RAM's start, 796
-MiB), reached through the direct map, so nothing is mapped for it, and
+(`HEAP`, from past the tables to RAM's start, 796 MiB), reached
+through the direct map, so nothing is mapped for it, and
 outside RAM, so `-m` doesn't bound it: RAM is programs' and files'.
 Every allocation comes from a free list for its size class (powers of
 two from 16 bytes), so its cost doesn't move with the order of earlier
@@ -96,14 +101,39 @@ startup 3.3% of its guest instructions); a larger one is whole pages,
 aligned to its size. Both come from one bump pointer up the room
 (`KernelHeap.top`): a freed block stays on its class's list, never
 given back (not fixed), and the room used up ends the run, as RAM used
-up does (`frame::out_of_memory`). The host backs the first GiB a 4 KiB
-page at a time, as it is touched, so the heap holds the pages it
-touched, and an alignment's gap costs no host memory (only room). And no 2 MiB page of
+up does (`frame::out_of_memory`). The host backs the heap's first
+256 KiB a 4 KiB page at a time, as it is touched, and the rest a 2 MiB
+page at a time, so the heap holds the pages it touched (an alignment's
+gap costs room, not host memory). Why 256 KiB: the heap's high-water
+mark (its room handed out at the end) is 36 KB for an idle shell, 88
+for `import django`, 36-904 KB for the benchmarks' commands but rm conda's
+2,272, and 748-1,440 KB for the sessions below; a 4 KiB page's first
+touch costs an EPT fault, about 3 µs, and a 2 MiB page's about 350 µs
+(the host zeroing it). The cost of the heap's faults, by how much of it
+is 4 KiB pages:
+
+| Heap's 4 KiB part | rm conda | untar | a session's heap held (pip, sympy, venv) |
+|---|---|---|---|
+| 256 KiB | 0.54 ms | 0.54 | 2.3 MB each |
+| 512 KiB | 0.73 | 0.73 | 2.6 each |
+| 1 MiB | 1.12 | 0.68 | 3.1, 3.1, 0.7 |
+| 2 MiB (all 4 KiB here) | 1.89 | 0.68 | 1.3, 1.4, 0.7 |
+
+256 KiB keeps every idle environment and small command on 4 KiB pages,
+and costs a grown heap one 2 MiB page.
+And no 2 MiB page of
 RAM holds a heap page, so files deleted leave theirs whole to give
 back: in RAM, the heap's frames, never freed, had kept the 2 MiB pages
 they were in, whether taken among files' (a few of them kept each
 2 MiB page a step's files had) or from runs of their own (the run's
-page, never all free). /proc/meminfo's `Slab` is the room handed out,
+page, never all free). Held after give-back (`pbox run -d -m 4g`, the
+steps through `pbox exec`, 12 s idle, the serving process's anonymous
+memory less LazyFree), the heap in RAM against the heap here: `pip
+install` of numpy and requests then `pip uninstall` 53.0 to 49.1 MB;
+django-16493's `pip install sympy` then its `rm -rf` 32.2 to 32.5; a
+venv made, `pip install requests` in it, and removed 21.5 to 19.6 (all
+4 KiB pages, the heap all on 4 KiB pages: 48.0, 31.5, 18.0). An idle
+shell 764 to 760 KB (busybox), 760 to 762 (python). /proc/meminfo's `Slab` is the room handed out,
 which the tests that catch the heap keeping what it frees subtract
 from `MemFree` (sysinfo's free RAM no longer sees the heap). The
 scratch frame an absorbed fault maps is a page of the heap's.
@@ -269,8 +299,8 @@ body holds what of the rest it needs (`files.md`).
 
 A shell waiting for its first command holds about 470 KiB of guest RAM
 with busybox's image, 556 KiB with python's or a SWE-bench django
-image's: the few 4 KiB pages it touches at the bottom and at the top
-(whole 2 MiB pages there made it 6 MB), however many files the image has
+image's: the few 4 KiB pages it touches in the kernel's part and at
+RAM's top (whole 2 MiB pages there made it 6 MB), however many files the image has
 (`an_idle_shell_is_small` boots one with 300,000). The kernel's tables
 at fixed bases cost it about 12 KB of the serving process's memory at 2
 GiB and 4 KB at 16 GiB against their packed layout before (two 4 KiB

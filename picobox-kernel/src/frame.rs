@@ -258,10 +258,10 @@ fn ref_index(frame: u64) -> usize {
 }
 
 /// RAM is all used, by the kernel (page tables made outside a fault:
-/// fork's, exec's, mremap's), in kernel mode (a syscall's copy, which
-/// can't be abandoned half done), or by pid 1; or the heap's room is
-/// (`heap.rs`): the run ends, killed (137, as Docker's OOM killer), not a
-/// panic. Another process's own page fault ends that process instead
+/// fork's, exec's, mremap's) or in kernel mode (a syscall's copy, which
+/// can't be abandoned half done); or the heap's room is (`heap.rs`): the
+/// run ends, killed (137, as Docker's OOM killer), not a panic. A
+/// process's own page fault, pid 1's too, ends that process instead
 /// (`mm::page_frame`). RAM's limit is the VM's: a harness that needs more
 /// raises `-m`.
 pub fn out_of_memory() -> ! {
