@@ -683,7 +683,7 @@ nothing to a pipe or a stream socket, which returns 0 before it looks
 for a reader (`pipe::write`, Linux's `pipe_write`). A writer told it is
 writable, then filled to `EAGAIN` before it looked again, is told again
 once a read makes room (Go's netpoller and tokio write so). (A pipe's write side has a
-key of its own, `pipe::write_side`, as Linux's pipe has two wait queues:
+key of its own, `pipe::write_side`, apart from its read side's:
 always waited on, it is woken by its last reader's close (asyncio
 watches a child's stdin for `EPOLLIN` alone, beside its self-pipe, to
 see the `POLLERR` of the child closing it) and by a read only where a

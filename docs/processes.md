@@ -17,8 +17,8 @@ wake as their answer, 0 or the tid clone made, without looking again; a
 wait past its deadline retries once more without waiting: a futex wait
 returns ETIMEDOUT before it reads its word, a poll reports what is ready
 by then, and select empties its sets). So there are no kernel threads and one kernel stack
-serves all. Which blocked threads are worth retrying comes from Linux's
-wait queues: a syscall's try names the keys (`wait::Key`) of what it
+serves all. Which waiting threads are worth retrying comes from what
+they wait on: a syscall's try names the keys (`wait::Key`) of what it
 looks at (`wait::wait_on`, onto `Thread.waits.keys`), a pipe's side, an
 eventfd, the epoll an `epoll_wait` waits in, and a host channel (its
 key from the channel awaited, `wait::await_channel` onto
@@ -134,12 +134,12 @@ event or a time, `wait_until`'s, and a futex wait with a timeout);
 `Vfork`, nothing (a vfork parent, until its child's exec, the exit of
 the thread clone made, whose tid it keeps and returns, or its process's
 end); a futex wait (woken by `wait::wake_some` of its futex, in the
-list of its key as Linux's futex hash table has it, so a wake looks
+list of its key, so a wake looks
 only at the threads of its list; a list keeps its room, so a wait
 allocates nothing once warm) returns 0, past its deadline ETIMEDOUT; or
 exited, its slot free once out of the run queue. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
-entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
+entry saves them in, so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
 from its own frame; with the FPU, SSE, and AVX state
 (saved by `xsave`) and the fs and gs bases (fs's the TLS pointer;
@@ -166,8 +166,7 @@ also can't go on (an exit wakes its `clear_child_tid` waiter); and the
 slice's look is taken whenever the count is up, a thread that gave way
 at its slice's end looking too. The next thread is chosen round robin:
 the threads that
-can run, but the running one, wait in a run queue (`Sched.queue`, as Linux's
-runqueue), joining its end as they come to (made, woken by a change,
+can run, but the running one, wait in a run queue (`Sched.queue`), joining its end as they come to (made, woken by a change,
 sent a signal, past their deadline, or switched from while
 they still could), so the scheduler takes its first, walking the table
 only once a deadline has passed (above) or when no thread can run;
@@ -252,7 +251,7 @@ it reaps), but when its parent ignores SIGCHLD (`SIG_IGN`, or
 that forks per request and never waits keeps no zombies, and a `wait4`
 waits for the children left, then gives `ECHILD`. Its children go to
 pid 1, and pid 1 is sent SIGCHLD for each that has ended already (reaped
-then if pid 1 ignores SIGCHLD), as Linux's `reparent_leader` does:
+then if pid 1 ignores SIGCHLD), as on Linux:
 dumb-init reaps only on the SIGCHLD it waits for. When
 pid 1 exits, the VM does, as a container does with its main process:
 with its exit code, or 128 + the signal that killed it, as a shell

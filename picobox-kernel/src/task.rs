@@ -189,7 +189,8 @@ pub(crate) struct ChildExit {
 
 /// Linux's ceiling on pid_max (PID_MAX_LIMIT): every tid is below it.
 const PID_MAX: u32 = 4_194_304;
-/// Where tids start again past it, as Linux's (RESERVED_PIDS).
+/// Where tids start again past it: past the first processes', which
+/// live throughout (any value past them works).
 const PID_WRAP: u32 = 300;
 
 /// The next tid no one holds: no live thread, no process (a zombie too),
@@ -451,9 +452,9 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     // Before `processes()`, which takes `p` again.
     let own = (p.ppid, child_exit(p).unwrap()); // a zombie now
     wake_some(Key::Vfork(pid), 1, Wake::Sync);
-    // Its children go to pid 1, which hears of those ended already, as
-    // Linux's reparent_leader tells it (dumb-init reaps only on the SIGCHLD
-    // it waits for); then its parent hears of it. Each child is reaped now
+    // Its children go to pid 1, which is sent SIGCHLD for those ended
+    // already, as on Linux (dumb-init reaps only on the SIGCHLD it waits
+    // for); then its parent hears of it. Each child is reaped now
     // if its parent ignores SIGCHLD.
     let mut ended = Vec::new(); // allocated only for an ended child
     for c in processes().filter(|c| c.ppid == pid) {
@@ -602,7 +603,7 @@ pub fn getrusage(usage: u64) -> Result<u64> {
 pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     match option as u32 {
         PR_SET_NAME => {
-            // Its first 15 bytes if it is longer, as Linux's strncpy_from_user.
+            // Its first 15 bytes if it is longer, as on Linux.
             let name = match user::cstr(arg, COMM_LEN, ENAMETOOLONG) {
                 Err(ENAMETOOLONG) => user::read_bytes(arg, COMM_LEN)?,
                 name => name?,

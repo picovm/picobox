@@ -101,8 +101,8 @@ zeros. The same barrier follows the store that starts absorbing
 
 A second rule, for waiting: a file's readiness (`ready`, a pipe's
 `room`, a host socket's `await_channel`) names its keys whatever it finds
-(`processes.md`'s wait lists; as Linux's `->poll` calls `poll_wait`
-first), and which changes wake a key is the object's choice: a key named
+(`processes.md`'s wait lists; named before it tests, so a change
+between the test and the wait isn't lost), and which changes wake a key is the object's choice: a key named
 only while the thing was not ready lost a wake-up each time (four such were found). A listener names its own key, which a connect wakes; an
 unconnected socket names none, and is always ready (`POLLHUP`).
 

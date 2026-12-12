@@ -328,7 +328,8 @@ pub fn enter_user(regs: &Regs) -> ! {
 // ## The saved registers
 
 /// The program's registers, saved by `syscall_entry` or
-/// `exception_entry`, in one layout (as Linux's pt_regs): with the rest of
+/// `exception_entry`, in one layout, so a signal works on the frame a
+/// fault or a syscall saved: with the rest of
 /// `Context`, all of a thread's state. Linux syscall ABI: number in rax,
 /// arguments in rdi, rsi, rdx, r10, r8, r9, result in rax.
 #[derive(Clone, Default)]

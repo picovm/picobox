@@ -516,7 +516,7 @@ fn established(events: u32) -> bool {
 }
 
 /// Where a datagram socket of `family` sends, given the program's sendto
-/// sockaddr `to`, as Linux's UDP reads it (udp_sendmsg, udpv6_sendmsg):
+/// sockaddr `to`, as a UDP socket on Linux takes it:
 /// None for the peer (no address, or AF_UNSPEC on IPv6); AF_UNSPEC as
 /// AF_INET on IPv4; a sockaddr too short `EINVAL`; another family
 /// `EAFNOSUPPORT` on IPv4, `EINVAL` on IPv6. No request can carry a

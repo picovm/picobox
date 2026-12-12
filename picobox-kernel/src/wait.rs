@@ -14,9 +14,10 @@ use linux_raw_sys::general::*;
 /// The waits' own state: the waiters' lists and the wait numbers.
 struct Waiters {
     /// The waiting threads, in lists by a hash of what they wait
-    /// on (`bucket`), each in the order they began to wait: Linux's wait
-    /// queues, and its futex hash table. A list keeps its room, so waiting
-    /// allocates nothing once warm.
+    /// on (`bucket`), each in the order they began to wait, so a wake looks
+    /// only at the threads of its list: a walk of every thread instead cost
+    /// five idle Chromes (about 390 threads) 13.6% more instructions. A
+    /// list keeps its room, so waiting allocates nothing once warm.
     waiters: Unchecked<[VecDeque<Waiter>; BUCKETS]> =
         Unchecked::new([const { VecDeque::new() }; BUCKETS]),
     /// The last wait's number (`Thread.wait_id`).
@@ -210,8 +211,8 @@ pub fn would_block(nonblock: bool) -> u32 {
 }
 
 /// The current syscall's try looks at what `key` names, whatever it finds
-/// (as Linux's `->poll` calls `poll_wait` before it tests): its thread, if
-/// it blocks, waits for a `wake` of it.
+/// (named before it tests, so a change between the test and the wait
+/// isn't lost): its thread, if it blocks, waits for a `wake` of it.
 pub fn wait_on(key: Key) {
     current().waits.keys.push(key);
 }
@@ -517,8 +518,8 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, addr2: u64, bitset: u64) 
 }
 
 pub(crate) fn futex_key(addr: u64, op: u32) -> FutexKey {
-    // Its page faulted in first, as Linux's get_futex_key does: a shared
-    // mapping's page not yet in the caller's tables (a waker that never
+    // Its page faulted in first: a shared mapping's page not yet in the
+    // caller's tables (a waker that never
     // touched it) has no frame to key it by. Unmapped, it is keyed as
     // private, which no waiter can be on.
     if op & FUTEX_PRIVATE_FLAG == 0

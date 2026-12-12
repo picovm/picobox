@@ -270,7 +270,7 @@ impl OpenFile {
     fn ends_ready(&self, ends: &PipeEnds) -> ((bool, bool), u32) {
         let broken = self.writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
-        // while bytes are left (Linux's pipe_poll): subprocess and asyncio
+        // while bytes are left, as on Linux: subprocess and asyncio
         // read a child's output to it.
         let ended = ends.ended() && self.readable();
         let error = if broken { POLLERR } else { 0 };

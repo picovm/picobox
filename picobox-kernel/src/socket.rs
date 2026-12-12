@@ -632,7 +632,7 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
         // which asks the connected peer's).
         State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
         // Its peer's writing shut, it reads to the end: POLLIN and
-        // POLLRDHUP; shut both ways, POLLHUP too (Linux's unix_poll).
+        // POLLRDHUP; shut both ways, POLLHUP too, as on Linux.
         State::Connected { ends, .. } => {
             let ended = ends.ended();
             let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
