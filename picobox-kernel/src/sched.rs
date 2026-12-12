@@ -141,7 +141,7 @@ fn switch_due(t: &Thread) -> bool {
 /// two callers) so that the exit path's common case needs none of its
 /// frame: inlined there, the frame cost every syscall 16 instructions. It
 /// is marked never inlined, not left to LLVM, because the trace (host's
-/// profile.rs) probes its first instruction to see each switch, and an
+/// trace.rs) probes its first instruction to see each switch, and an
 /// inlined copy has none.
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {

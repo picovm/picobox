@@ -662,7 +662,7 @@ mod tests {
     impl Dump {
         fn entry(&mut self, kind: u8, path: &str, mode: u32, data: &[u8]) {
             let path = path.trim_end_matches('/').as_bytes();
-            env::dump::put(&mut self.0, kind, mode, 1000, path, data);
+            env::transfer::put(&mut self.0, kind, mode, 1000, path, data);
         }
 
         fn file(&mut self, path: &str, data: &[u8]) {

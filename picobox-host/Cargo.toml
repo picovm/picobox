@@ -45,7 +45,7 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 picobox-abi.workspace = true
 picobox-image = { workspace = true, features = ["std"] }
 picobox-vmm = { path = "../picobox-vmm" }
-# The vCPU's debug registers (profile.rs), through the `Vm`'s `vcpu`.
+# The vCPU's debug registers (trace.rs), through the `Vm`'s `vcpu`.
 kvm-bindings.workspace = true
 # Our init (/pbox-init), a file of our layer (`INIT`), built for the
 # bare-metal target as the kernel is; its library the control protocol.
@@ -58,7 +58,7 @@ picobox-kernel = { path = "../picobox-kernel", artifact = "bin", target = "x86_6
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["elf_uapi", "no_std"] }
 
 [dev-dependencies]
-# The syscall names' check against the numbers (profile.rs).
+# The syscall names' check against the numbers (trace.rs).
 linux-raw-sys = { version = "0.12.1", default-features = false, features = ["general", "no_std"] }
 # A static test program, an image's one file (cli.rs' `remove_an_image`).
 picobox-syscall-programs = { path = "../tests/syscalls/programs", artifact = "bin:zeroread", target = "x86_64-unknown-none" }

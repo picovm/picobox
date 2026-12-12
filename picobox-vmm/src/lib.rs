@@ -122,10 +122,10 @@ pub enum Ran {
     Exited(Exit),
     Stopped,
     /// A debug exception, which KVM sends here once the host armed a probe
-    /// (`picobox_host::profile::probe`): a probe's, the guest about to
+    /// (`picobox_host::trace::probe`): a probe's, the guest about to
     /// run the instruction at `pc` (a breakpoint's bit in `dr6`), or a
     /// program's own (its trap flag's), each the host's to handle
-    /// (`profile::debugged`); `run` goes on from there, past a probe's
+    /// (`trace::debugged`); `run` goes on from there, past a probe's
     /// only once the host set RF (`Trace::hit`), else at it again.
     Debug {
         pc: u64,
@@ -156,7 +156,7 @@ pub struct Vm {
     // Dropped in this order: the vCPU before the memory it maps. The KVM
     // VM's fd closes once the vCPU is made: the vCPU's fd holds the VM (its
     // slots and MSR filter), as the VM holds KVM, whose fd `kvm_vm` closes.
-    /// The vCPU: the host's trace (`picobox-host/src/profile.rs`) arms its
+    /// The vCPU: the host's trace (`picobox-host/src/trace.rs`) arms its
     /// probes and reads its registers where `run` returned.
     pub vcpu: VcpuFd,
     /// The memory the guest writes (the kernel's part and RAM): the host

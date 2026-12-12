@@ -67,7 +67,7 @@ use picobox_abi::*;
 /// field in such a struct still keeps `Unchecked`'s rule. The other kind is
 /// `Unchecked`.
 /// It is transparent, so a static's address is its `T`'s address: the
-/// host's trace reads `CLOCK` there (picobox-host/src/profile.rs).
+/// host's trace reads `CLOCK` there (picobox-host/src/trace.rs).
 #[repr(transparent)]
 pub struct OneCpu<T>(pub T);
 
@@ -96,7 +96,7 @@ impl<T> core::ops::Deref for OneCpu<T> {
 /// which a `RefCell` would refuse.
 /// In Rust's terms, `core::cell::SyncUnsafeCell` with an unchecked `&mut` getter.
 /// It is transparent, so a static's address is its `T`'s address: the
-/// host's trace reads `TASKS` there (picobox-host/src/profile.rs).
+/// host's trace reads `TASKS` there (picobox-host/src/trace.rs).
 #[repr(transparent)]
 pub struct Unchecked<T>(OneCpu<core::cell::UnsafeCell<T>>);
 

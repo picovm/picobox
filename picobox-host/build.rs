@@ -68,10 +68,10 @@ fn main() {
     let strtab = &headers[symtab.sh_link as usize];
     std::fs::write(out.with_extension("symtab"), section(symtab)).unwrap();
     std::fs::write(out.with_extension("strtab"), section(strtab)).unwrap();
-    // Where the kernel's trace probes (src/profile.rs): the addresses of
+    // Where the kernel's trace probes (src/trace.rs): the addresses of
     // symbols, by their demangled paths.
     let symbols = symbols::symbols(section(symtab), section(strtab));
-    // Each must be found: profile.rs's `env!` stops the build without it.
+    // Each must be found: trace.rs's `env!` stops the build without it.
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),

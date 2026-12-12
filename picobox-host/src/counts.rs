@@ -1,12 +1,12 @@
 //! A run's counts, from the host alone (`pbox run --stat`, `pbox replay
 //! --stat`, and a command's instructions alone, `pbox exec --stat`'s, its
 //! server's; docs/running.md, "A run's counts"): the guest's instructions
-//! (`profile::timed_counter` on the vCPU's thread), and when the run
+//! (`trace::timed_counter` on the vCPU's thread), and when the run
 //! started, made its VM, first wrote to stdout, and ended. Nothing is read
 //! from guest memory and the guest runs the same: the counter is opened
 //! only under `--stat` (its 28 us is 1.6% of a cold start).
 
-use crate::profile;
+use crate::trace;
 use picobox_abi::*;
 use picobox_vmm::{Responder, Then};
 use std::fs::File;
@@ -74,7 +74,7 @@ pub enum Count {
 impl Count {
     /// What `counter` (a `timed_counter`, if this host has one) counted.
     pub fn read(counter: &Option<File>) -> Count {
-        match counter.as_ref().map(profile::timed_count) {
+        match counter.as_ref().map(trace::timed_count) {
             Some(Ok(Some(count))) => Count::Counted(count),
             Some(Ok(None)) => Count::Multiplexed,
             _ => Count::Unavailable,
@@ -121,7 +121,7 @@ impl Stat {
     /// above 1, no PMU, a container without perf events) runs it the same.
     pub fn start(form: Form, started: Instant) -> Stat {
         let made = Instant::now();
-        let instructions = profile::timed_counter().ok();
+        let instructions = trace::timed_counter().ok();
         Stat { form, started, made, instructions }
     }
 

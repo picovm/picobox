@@ -64,7 +64,7 @@ The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them ([images.md](images.md)).
 
-## A run's counts (`--stat`, `picobox-host/src/stat.rs`)
+## A run's counts (`--stat`, `picobox-host/src/counts.rs`)
 
 `pbox run --stat` and `pbox replay --stat` print, once the run is over,
 what the host saw of it, on stderr (stdout is the program's), a line a
@@ -74,7 +74,7 @@ names its keys. Nothing is read from guest memory and the kernel has no
 part in it. The fields, in order:
 
 - `instructions`: the guest's, by the counter pbox opens on the vCPU's
-  thread (`profile::timed_counter`, the count perf's `instructions:G`
+  thread (`trace::timed_counter`, the count perf's `instructions:G`
   gives). Where it can't be opened
   (`kernel.perf_event_paranoid` above 1, no PMU, a container without
   perf events) the run is the same and it reads `unavailable` (JSON
@@ -95,7 +95,7 @@ part in it. The fields, in order:
   VM made (its kernel copied in, KVM's VM, slots and vCPU), and the
   journal opened, before the counter is opened.
 - `first_output_us`: from the start to the guest's first write to
-  stdout (`stat::Counting`, around the host), left out if it wrote none.
+  stdout (`counts::Counting`, around the host), left out if it wrote none.
 
 Guest virtual time isn't among them: the host doesn't hold the guest's
 clock. A replay counts the instructions as its run did, to about 1 ppm
@@ -200,7 +200,7 @@ features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
 
-## Files in and out (`Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/dump.rs`)
+## Files in and out (`Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/transfer.rs`)
 
 An assistant's uploads and results go over the command channel, with no
 host mount, as commands of init's own binary, its tool modes

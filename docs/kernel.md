@@ -166,7 +166,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to a name (`NAMES`: a port, by family, type, and port, or an abstract name; a Unix one's path name holds it), the next ephemeral port | boot; a name's entry goes with its socket (`Drop`) |
 | Host channels (`CHANNELS`, `EDGES`, `AHEAD`) | `inet.rs` | each channel's `Readiness`: what the next POLL asks of it, what the last POLL that asked of it found, its last edge, whether the host lost it (a stream's receive error is its `HostChannel`'s); the edges so far, numbered across channels; what came on CONTROL and isn't read yet (stdin read ahead) | a channel at its hangup; its `asked` at each POLL; the edges only move on |
-| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot (first, `repr(C)`: the trace's time column, which `picobox-host/src/profile.rs` reads at the symbol build.rs finds), the boot time, rdtsc's noise's generator; each process's alarm by pid (`Clock.alarms`, an `Unchecked`) and the earliest | boot; the clocks only move on; an alarm at its process's exit |
+| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot (first, `repr(C)`: the trace's time column, which `picobox-host/src/trace.rs` reads at the symbol build.rs finds), the boot time, rdtsc's noise's generator; each process's alarm by pid (`Clock.alarms`, an `Unchecked`) and the earliest | boot; the clocks only move on; an alarm at its process's exit |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The hypercall's side (`CALLS`) | `hypercall.rs` | `Calls`: a POLL's pairs (kept for their room), whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
@@ -318,7 +318,7 @@ it is no part of a run: a journal recorded without it replays the same
 with it (`memory.rs`'s `the_console_is_no_part_of_a_run`). A line per syscall
 is not the kernel's: `pbox run --trace` (and `pbox replay --trace`) has
 the VMM stop the guest at `handle_syscall` and where it returns and
-reads the line from guest memory (`picobox-host/src/profile.rs`, [vmm.md](vmm.md)), so the
+reads the line from guest memory (`picobox-host/src/trace.rs`, [vmm.md](vmm.md)), so the
 kernel runs and allocates the same traced or not ([debugging.md](debugging.md)).
 
 

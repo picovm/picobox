@@ -165,7 +165,7 @@ print("ok")
     let mut python = python();
     python.args(["-c", script]).arg(reference("busybox")).arg(&dir).arg(FORGED);
     // Where this process can open the counter, a counted exec's server can.
-    let counter = picobox_host::profile::timed_counter();
+    let counter = picobox_host::trace::timed_counter();
     python.arg(if counter.is_ok() { "counter" } else { "none" });
     let ran = python.output().unwrap();
     let _ = fs::remove_dir_all(&dir);

@@ -98,7 +98,7 @@ impl Thread {
 }
 
 /// Every thread and process (the scheduler's own state is sched.rs's).
-#[repr(C)] // `current` first: the host's trace reads it (picobox-host/src/profile.rs)
+#[repr(C)] // `current` first: the host's trace reads it (picobox-host/src/trace.rs)
 pub(crate) struct Tasks {
     /// The running thread's slot in `threads`.
     pub(crate) current: Cell<usize> = Cell::new(0),

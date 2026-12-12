@@ -2,7 +2,7 @@
 //! are (picobox-init: a type byte, a u32 length, then the payload,
 //! little-endian), an ask's type a `request`, a reply's a `reply`.
 
-use crate::stat::Count;
+use crate::counts::Count;
 use picobox_init::{HEAD, head, payload_len};
 use std::io::{self, Read};
 

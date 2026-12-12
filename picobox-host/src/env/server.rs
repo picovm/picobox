@@ -6,9 +6,9 @@ use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, reque
 use super::start::{free_address, random_hex};
 use super::{doing_of, name_of, private_file, readable};
 use crate::checkpoint;
-use crate::profile;
+use crate::counts::Count;
 use crate::record::Recorder;
-use crate::stat::Count;
+use crate::trace;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
@@ -244,7 +244,7 @@ impl Server {
                     let counted = protocol::uncounted(&mut payload);
                     // This thread is the vCPU's: the guest's instructions
                     // from here until its EXITED.
-                    let open = || profile::timed_counter().ok();
+                    let open = || trace::timed_counter().ok();
                     let counter = counted.then(open);
                     self.command = Command::For { client, writing: true, feeding: false, counter };
                     // Its watch failed (no memory for it): the client let

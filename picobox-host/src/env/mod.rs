@@ -27,20 +27,20 @@
 //! its snapshot's.
 
 mod client;
-pub(crate) mod dump;
 mod list;
 mod protocol;
 mod server;
 mod start;
+pub(crate) mod transfer;
 
 pub use client::{Env, Snapshot, api_socket, branches, stop};
-pub use dump::{Entry, bytes, read_entry};
 pub(crate) use list::gone;
 pub use list::{Listing, list, read_doing};
 pub use picobox_init::{DIR, END, ENTRY, FILE, Head, TERMINAL};
 pub use protocol::{COUNTED, Exited};
 pub use server::{Server, serve};
 pub use start::{Addr, Options, Owner, journal, plan, replay, restore, start};
+pub use transfer::{Entry, bytes, read_entry};
 
 use std::fs::File;
 use std::io;

@@ -9,8 +9,8 @@
 //! follows the thread that spawned a server, and Python's calls come
 //! from threads that end, so it must not go.
 
+use picobox_host::counts::Count;
 use picobox_host::env;
-use picobox_host::stat::Count;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;

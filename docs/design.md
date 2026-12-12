@@ -507,7 +507,7 @@ How to use it ([environments.md](environments.md) has the costs):
 | [network.md](network.md) | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
 | [images.md](images.md) | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
 | [journals.md](journals.md) | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
-| [debugging.md](debugging.md) | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
+| [debugging.md](debugging.md) | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/trace.rs`, `picobox-host/src/symbols.rs` |
 | [running.md](running.md) | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
 | [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
 

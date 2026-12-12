@@ -10,29 +10,29 @@
 
 pub mod build;
 pub mod checkpoint;
+pub mod counts;
 pub mod env;
 pub mod journal;
 pub mod oci;
-pub mod profile;
 pub mod record;
 pub mod replay;
-pub mod stat;
 pub mod store;
 mod symbols;
+pub mod trace;
 
+use counts::{Calls, Counting};
 use picobox_abi::*;
 use picobox_init::{COUNTS, FLAGS};
 pub use picobox_vmm::live::{HostIo, Input, Live, Net};
 pub use picobox_vmm::{Exit, Ran, Responder, Then, Vm, VmState};
 use picobox_vmm::{Image, Mmap};
-use profile::Trace;
-use stat::{Calls, Counting};
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use trace::Trace;
 
 /// The commit this was built from (build.rs), "-dirty" after it for a
 /// tree with changes: `pbox --version`'s, the binding's `commit()`.
@@ -280,11 +280,11 @@ pub fn run(vm: &mut Vm, host: &mut dyn Responder) -> Result<Ran, Box<dyn Error>>
     Ok(run_with(vm, host, None)?.0)
 }
 
-/// `run`, traced to `trace` if it is given (profile.rs's `Trace`). If the
+/// `run`, traced to `trace` if it is given (trace.rs's `Trace`). If the
 /// kernel panics, the guest is refused (an exit the VM never makes, a bad
 /// request), or the run ends in an error (a replay's divergence), where
-/// the guest was goes to stderr first (`profile::report`). With how it
-/// ran, what `host` saw of its calls (`stat::Calls`, a stat's).
+/// the guest was goes to stderr first (`trace::report`). With how it
+/// ran, what `host` saw of its calls (`counts::Calls`, a stat's).
 pub fn run_with(
     vm: &mut Vm,
     host: &mut dyn Responder,
@@ -296,12 +296,12 @@ pub fn run_with(
         let ran = vm.run(&mut host);
         let failed =
             matches!(ran, Err(_) | Ok(Ran::Exited(Exit::KernelPanic | Exit::Violation(_))));
-        if failed && let Ok(report) = profile::report(vm) {
+        if failed && let Ok(report) = trace::report(vm) {
             eprint!("pbox: where the guest was:\n{report}");
         }
         match ran {
             Ok(Ran::Debug { pc, dr6 }) if let Some(trace) = &mut trace => {
-                if let Some(at) = profile::debugged(vm, pc, dr6)? {
+                if let Some(at) = trace::debugged(vm, pc, dr6)? {
                     trace.hit(vm, at, host.calls.responses as usize)?;
                 }
             }

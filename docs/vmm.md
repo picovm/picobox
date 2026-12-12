@@ -19,7 +19,7 @@ from the host. Its code:
 
 | File | Its job |
 |---|---|
-| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; the pages the guest's counts of frames allocated say it gives back, `free_ranges`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Responder` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save_cpu` and `restore_cpu`, a vCPU's state read out of KVM and set into a new vCPU; `into_state` and `VmState::resume`, a VM letting go of KVM, its memory and that state kept, and a KVM VM made again); memory (the kernel's first GiB, guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, `map_file`, a restore's checkpoint pages copy-on-write, kept in `mapped` for the next checkpoint, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); a debug exit is returned as it is (the host arms the probes, handles their exits, and reads the registers itself, in `picobox-host/src/profile.rs`, through the `Vm`'s `vcpu`) |
+| `picobox-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; the pages the guest's counts of frames allocated say it gives back, `free_ranges`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Responder` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall`; the lifecycle (`save_cpu` and `restore_cpu`, a vCPU's state read out of KVM and set into a new vCPU; `into_state` and `VmState::resume`, a VM letting go of KVM, its memory and that state kept, and a KVM VM made again); memory (the kernel's first GiB, guest RAM and the image, `Memory`, over an `Mmap`, with `give_back`, the free 2 MiB pages back to the host by the kernel's counts, `map_file`, a restore's checkpoint pages copy-on-write, kept in `mapped` for the next checkpoint, and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU in 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); a debug exit is returned as it is (the host arms the probes, handles their exits, and reads the registers itself, in `picobox-host/src/trace.rs`, through the `Vm`'s `vcpu`) |
 | `picobox-vmm/src/live.rs` | `Live`, a live responder: a `HostIo`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, responding to a read of stdin itself and the rest by `Net`; and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and POLL's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal, and after giving back the guest's free memory once idle 1 s (`GIVE_BACK_AFTER_MS`; a branch's copy starts with no sockets) |
 | `picobox-abi` | what both sides share, in four modules that lib.rs re-exports (every path `picobox_abi::X`): `hypercall.rs`, the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; POLL's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `MAX_CHANNELS`; the call area, `CallArea`; `Channel` (one from boot or dialed: `is_dialed` says which), `DialKind`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule, but for a POLL's own timeout, which picobox-vmm's live.rs tells by `timed_out`) and the request and response heads (`Request` and `Response`, each read and written a field at a time, little-endian, by `read` and `write`, with no unsafe; the live responder's constructor `Response::to`; a POLL pair, made by `pair` and read by `unpair`); `address.rs`, internet addresses as sockaddrs (`inet_addr`, `sockaddr`); `memory.rs`, the memory layout (the table of the kernel's first GiB, its tables at fixed bases among it, the counts of frames taken at `HUGE_PAGES`, a `HugePage` each, whose list fields the host reads only for RAM's top page (`give_back_top`); RAM's base, `RAM_START`; the limits, `RAM_MAX`, `LAYERS_MAX`, `META_MAX`, `INODES_MAX`); and `boot.rs`, the boot block (with `read_head`, unsafe, for it and the kernel's own structs) and the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, `syscall`'s entry `MSR_LSTAR` and `GUEST_MSRS`, all the guest may touch; the release programs see); Kani's proofs in `proofs.rs` |
 
@@ -96,9 +96,9 @@ bytes and back, a checkpoint's (`Cpu::as_bytes`, `from_bytes`);
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 3, all in boot.rs (`read_head`,
 and the boot block's read and write), `picobox-image` 4 (the metadata read in place,
-`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 40 (pbox.rs 14, env/ 21, build.rs 2, profile.rs 2, checkpoint.rs 1): libc calls with no std
+`Tree::at` and `table`, and written out, `as_bytes`), `picobox-host` 40 (pbox.rs 14, env/ 21, build.rs 2, trace.rs 2, checkpoint.rs 1): libc calls with no std
 wrapper (fork and stdio in pbox.rs and
-env/, perf in profile.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
+env/, perf in trace.rs), a new fd taken as owned, the metadata's `Tree::at`, build.rs's ELF
 headers. env/'s 21 (start.rs 12, server.rs 5, client.rs 3, mod.rs 1): three forks
 (relying on the server being one thread, so the child has every lock as
 it was), the child's `setpgid` and `dup2` onto stdio (std's handles go on
@@ -163,12 +163,12 @@ codes, [environments.md](environments.md)), `STDOUT`,
 the kernel's console, sent only if the boot block's `console` (a bool) asks (`pbox run
 --console` shows it on stderr, so a program's output is its own, as under
 docker). The host can also stop the guest where it is about to run an address
-(`picobox_host::profile::probe`, on the `Vm`'s `vcpu`: the CPU's four breakpoint registers, set through KVM's guest
+(`picobox_host::trace::probe`, on the `Vm`'s `vcpu`: the CPU's four breakpoint registers, set through KVM's guest
 debugging). With a probe armed, KVM sends every debug exception to the VMM,
 a program's own trap flag's too, and `run` returns each, `Ran::Debug`,
-for the host: `profile::debugged` injects a program's back into the guest,
+for the host: `trace::debugged` injects a program's back into the guest,
 and the trace runs on past a probe's with its instruction run once (RF),
-so a probe's exit adds no guest instruction. `picobox-host/src/profile.rs`'s
+so a probe's exit adds no guest instruction. `picobox-host/src/trace.rs`'s
 syscall trace is two or three of them ([debugging.md](debugging.md)). The guest numbers the channels it dials, the lowest number
 from 4 (`FIRST_DIALED`) it isn't using, 8,190 of them (below
 `inet::PAST_DIALED`; with CONTROL, the 8,191 pairs one POLL lists,
@@ -300,7 +300,7 @@ RAM, never the kernel's first GiB (the call area's among it). The sites:
 | `live.rs`'s `poll` | the pairs' channels | `decode`: whole pairs, at most `MAX_CHANNELS`, each CONTROL or a `Channel` |
 | `Memory::give_back` | the 2 MiB pages' records (abi's `HugePage`, 8 bytes a 2 MiB page of RAM) | `free_ranges`: only whether each `allocated` is 0, the list's fields never read; an address from the record's index, whole pages within RAM, never the first |
 | `Memory::give_back_top` | RAM's top 2 MiB page's free list: its record's `head` and its frames' links in `FRAMES` | at most 512 links, each a place checked within the page, the walk ending at the first past it: only that page's frames given back, the guest's own |
-| `picobox-host/src/profile.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within the `Vm`'s memory (`guest_bytes`), or None |
+| `picobox-host/src/trace.rs`'s `kernel_word` (by its `word`: the trace, and `report`, where a failed run's guest was) | an address in the kernel's half | within the `Vm`'s memory (`guest_bytes`), or None |
 
 `picobox-vmm/fuzz` holds three cargo-fuzz targets (libFuzzer, under
 AddressSanitizer, outside the workspace, on the tree's pinned nightly:

@@ -220,9 +220,9 @@ pub fn vm_instructions(image: &[ImageFile], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", picobox_host::oci::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
     let mut vm = picobox_host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
-    let counter = picobox_host::profile::counter().expect("perf's counter (./setup.sh allows it)");
+    let counter = picobox_host::trace::counter().expect("perf's counter (./setup.sh allows it)");
     let exit = exited(picobox_host::run(&mut vm, &mut host).unwrap());
-    (outcome(&host.source, exit).0, picobox_host::profile::count(&counter).unwrap())
+    (outcome(&host.source, exit).0, picobox_host::trace::count(&counter).unwrap())
 }
 
 /// Run `run` on `image`, served by `host`, a live `Captured` or a journal

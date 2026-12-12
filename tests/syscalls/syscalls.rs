@@ -327,12 +327,12 @@ fn a_trace_changes_nothing() {
 fn a_report_names_where_the_kernel_is() {
     let image = image(&program("hot"));
     let mut vm = picobox_host::boot(image, &test_run(&["/prog"], &[], "/"), false).unwrap();
-    picobox_host::profile::probe(&vm, &[picobox_host::profile::HANDLE_SYSCALL]).unwrap();
+    picobox_host::trace::probe(&vm, &[picobox_host::trace::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
-    let at = picobox_host::profile::HANDLE_SYSCALL;
+    let at = picobox_host::trace::HANDLE_SYSCALL;
     let ran = vm.run(&mut host).unwrap();
     assert!(matches!(ran, picobox_host::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
-    let report = picobox_host::profile::report(&vm).unwrap();
+    let report = picobox_host::trace::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");
     assert!(report.contains(&named), "{report}");
