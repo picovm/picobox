@@ -146,8 +146,9 @@ interception.
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' answers: stdin, the network's bytes and
-  readiness, and the host's time. A read of stdin with nothing read ahead blocks the whole VM
-  until input comes (poll says stdin is always readable), so where input
+  readiness, and the host's time. Only one call waits (WAIT); a
+  read of stdin with nothing read ahead waits on stdin alone, which
+  blocks the whole VM until input comes (poll says stdin is always readable), so where input
   arrives doesn't depend on timing. The guest is a function of the
   image, the command, and those inputs.
 

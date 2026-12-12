@@ -6,8 +6,8 @@
 
 use kernook_abi::{
     ANSWER_HEAD, Answer, BOOT, Boot, EXIT, EXIT_PANIC, HYPERCALL, HYPERCALL_BUF,
-    HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, MEMORY_MAX, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD,
-    Request, SEND, STDERR, STDIN, STDOUT, read_head, write_head,
+    HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, MAX_RECV, MEMORY_MAX, PAGE_SIZE, RELEASE, REQUEST_HEAD,
+    Request, SEND, STDERR, STDIN, STDOUT, WAIT, read_head, write_head,
 };
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
@@ -24,8 +24,8 @@ mod net;
 pub use arch::State;
 pub use net::Net;
 
-/// The host's time, in ns since 1970: what every answer from outside
-/// carries (stdin's by `Host::now`), and what
+/// The host's time, in ns since 1970: what answers that bring something
+/// from outside carry (stdin's WAIT's by `Host::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's time.rs).
 fn host_time() -> u64 {
@@ -72,8 +72,8 @@ pub trait Host {
     }
     /// Kernel messages (LOG).
     fn log(&mut self, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, for a RECV that waits for it (asked only if the VM has
-    /// it): 0 at its end. An `Interrupted` error pauses the VM there
+    /// Read stdin, for a WAIT on it (asked only if the VM has it): 0 at
+    /// its end. An `Interrupted` error pauses the VM there
     /// (`Exit::Paused`).
     fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
         Ok(0)
@@ -86,17 +86,23 @@ pub trait Host {
     }
     /// A call whose answer comes from outside the VM (all but output,
     /// RELEASE, and EXIT), unless the host answers it itself (a replay,
-    /// from its journal): a RECV of stdin from `read`, which blocks, and
-    /// may pause the VM there; the rest from the VM's host sockets, `net`.
-    /// The answer goes in `answer`; returns its length.
+    /// from its journal): a WAIT on stdin here, which reads it with `read`
+    /// (it blocks, and may pause the VM there) for the RECV after; the rest
+    /// from `net`, the VM's host sockets (and that RECV). The answer goes
+    /// in `answer`; returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
-        let Request { op, channel, len, .. } = read_head(request);
-        if (op, channel) != (RECV, STDIN) {
+        let Request { op, .. } = read_head(request);
+        // The channel a WAIT lists first, after its timeout.
+        if op != WAIT || read_head::<u32>(&request[REQUEST_HEAD + size_of::<u64>()..]) != STDIN {
             return Ok(net.call(request, answer));
         }
-        let n = self.read(&mut answer[ANSWER_HEAD..][..len as usize])?;
-        write_head(answer, Answer { result: n as i64, time: self.now()? });
-        Ok(ANSWER_HEAD + n)
+        let mut bytes = [0; MAX_RECV];
+        let n = self.read(&mut bytes)?;
+        net.stdin = Some(bytes[..n].to_vec());
+        // Ready, and no time passed, as far as the guest knows.
+        write_head(answer, Answer { result: 0, time: self.now()? });
+        answer[ANSWER_HEAD..][..4].copy_from_slice(&(libc::POLLIN as u32).to_le_bytes());
+        Ok(ANSWER_HEAD + 4)
     }
 }
 
@@ -106,8 +112,8 @@ pub enum Exit {
     /// The program exited with this code.
     Code(u8),
     KernelPanic,
-    /// The host paused the VM at a RECV that waits for stdin (and for
-    /// good): `run` resumes it, with the RECV, and `save` reads it for a
+    /// The host paused the VM at a WAIT for stdin (and for good): `run`
+    /// resumes it, with the WAIT, and `save` reads it for a
     /// branch or snapshot.
     Paused,
 }
@@ -209,7 +215,7 @@ pub struct Vm {
     /// RAM's size: where the image starts.
     ram: u64,
     net: Net,
-    /// Paused at this RECV, which waits for stdin and for good.
+    /// Paused at this WAIT, for stdin and for good.
     paused: Option<Vec<u8>>,
 }
 
@@ -325,7 +331,7 @@ impl Vm {
     }
 
     /// Answer the guest's call, `request`, by `host`; false if `host`
-    /// paused the VM instead (at a RECV of stdin).
+    /// paused the VM instead (at a WAIT for stdin).
     fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
         let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         match host.call(&mut self.net, &request, buf) {

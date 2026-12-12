@@ -10,7 +10,8 @@ use std::os::fd::FromRawFd;
 use std::thread;
 use std::time::Duration;
 
-/// The network brings the host's time into a run (each answer carries it,
+/// The network brings the host's time into a run (each wait's and
+/// receive's answer carries it,
 /// and the wall clock moves to it), and with it which socket is ready
 /// first: two runs of a program that uses it can differ, as Chromium's
 /// dump-dom did (it asks Google's servers, and its threads read /proc in
@@ -296,7 +297,7 @@ except ConnectionResetError: print('reset')",
     });
     // A close with bytes queued for a peer that stopped reading returns at
     // once, as Linux's: the VMM sends them on in the background, and the
-    // VM goes on (the next connect brings the host's time).
+    // VM goes on (the next connect's wait brings the host's time).
     let deaf = TcpListener::bind("127.0.0.1:0").unwrap();
     let close = format!(
         "import socket, time

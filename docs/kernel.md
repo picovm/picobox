@@ -106,8 +106,9 @@ tid writes of `set_tid_address` and `CLONE_CHILD_SETTID` at a bad address
 are skipped, as Linux skips them. It reaches the
 VMM through `vmm.rs`: one call per VM exit, a request and its answer
 (`vmm::call`), and over them output, the run's end, the kernel's log,
-frames given back, and stdin, which `vmm::stdin_read` keeps ahead of the
-reads; the network's calls are `net/host.rs`'s (`network.md`).
+frames given back, waits (`vmm::wait`), and stdin, which
+`vmm::stdin_read` keeps ahead of the reads (a WAIT on it alone, then a
+RECV); the network's calls are `net/host.rs`'s (`network.md`).
 
 ## Programs (`proc/exec.rs`)
 

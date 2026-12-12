@@ -1,8 +1,8 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
 //! what ran and when (see `Header`), then a record per answer from outside
-//! (`R`: `Host::call`'s, all that comes in, stdin and the network, each
-//! with the host's time), and in a live environment's a `C`, with no
+//! (`R`: `Host::call`'s, all that comes in, stdin and the network, with
+//! the host's time where something came, `time.md`), and in a live environment's a `C`, with no
 //! fields, where each wait for a command begins (a step: `Record::mark`,
 //! where a replay can stop); at the end `E`: the exit (u32: the code, or
 //! the abi's `EXIT_PANIC` for a kernel panic) and a hash (u64) of all the
@@ -270,8 +270,8 @@ impl<H: Host> Host for Replay<'_, H> {
     }
 
     /// From the journal: the VM's sockets are never used (the outside
-    /// world isn't there). A step's mark comes before the RECV that waits
-    /// for its command.
+    /// world isn't there). A step's mark comes before the WAIT for its
+    /// command.
     fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
             self.take(1)?;

@@ -10,9 +10,9 @@ boundary's interface is the one `host` sees. About 650 lines of code:
 
 | File | Its job |
 |---|---|
-| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin or asks `Net`), and the `Snapshot` a branch or snapshot copies |
+| `crates/vmm/src/lib.rs` | `Vm`: guest RAM, the disk, the boot block, the run loop that answers the guest's calls (output to the `Host`, the rest by `Host::call`, whose default reads stdin for a WAIT on it or asks `Net`), and the `Snapshot` a branch or snapshot copies |
 | `crates/vmm/src/arch.rs` | the vCPU: boot page tables, 64-bit mode, CPUID, and its state for a branch |
-| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (reset in a branch's copy) |
+| `crates/vmm/src/net.rs` | `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them (reset in a branch's copy); and stdin read for a RECV to take |
 | `crates/abi` | what both sides share: the memory map, the boot block, the calls' heads (`Request`, `Answer`), the MSRs the kernel sets, the boot page tables' entries, and how an internet address reads (`socket_addr`, for the kernel's loopback and the VMM's sockets) |
 
 ## The boundary
@@ -51,11 +51,13 @@ reaches the userspace VMM with no decoding at all.
 
 The guest and the host exchange bytes on numbered channels, by seven
 calls, each synchronous: the guest stops while the host acts, so the
-only call a branch has in flight is a paused RECV of stdin, made again
+only call a branch has in flight is a paused WAIT for stdin, made again
 when it resumes, and every call is one request and
 one answer, each a fixed head and bytes (`Request`: the op, a channel, a
 length, flags; `Answer`: a result, a count or -errno, and the host's
-time). There are no messages and no queues: a channel's bytes wait in
+time, on answers that bring something from outside: a WAIT's, a RECV's
+of a connection that isn't -errno; 0 on the rest). Only WAIT waits, so a
+run pauses in one place. There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
@@ -70,8 +72,8 @@ bytes of each call are in `crates/abi`'s module doc, their one home:
 |---|---|---|
 | `DIAL` | channel; `STREAM` or `DATAGRAM`; the program's sockaddr | 0 (a TCP connect goes on in the background), or -errno (no channel then); a UDP socket uses only the sockaddr's family: its sends name their destination. With `AGAIN` on a stream dialed, how its connect goes, as Linux's repeated connect answers: `-EALREADY` (going on), 0 or `-EISCONN` (done), or its error |
 | `SEND` | channel; a datagram's destination sockaddr, then the bytes | how many the host's socket took now (`-EAGAIN`: none); stdout, stderr, and the log take all. |
-| `RECV` | channel; the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet). Stdin's waits for input |
-| `WAIT` | a timeout (ns, or `FOREVER`), then channels and the `POLL*` events awaited | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find) |
+| `RECV` | channel; the most to take; `MSG_PEEK` or not | how many came, a datagram's after its sender's sockaddr (0: the end; `-EAGAIN`: none yet); never waits. Stdin's: all the WAIT before read (`-EAGAIN` before one) |
+| `WAIT` | a timeout (ns, or `FOREVER`), then channels and the `POLL*` events awaited | the ns that passed, and each channel's events, once one has one or the timeout passes (one with an error or hung up: all it awaits, for its reader or writer to find). On `STDIN` alone, for good: 0 ns and `POLLIN`, once input (or its end) is read for the RECV after |
 | `HANGUP` | channel; Linux's `SHUT_RD`, `SHUT_WR`, `SHUT_RDWR`, or `CLOSE` | 0 or -errno; after `CLOSE` the channel is gone (the host socket closes as Linux's does: what it holds still goes out) |
 | `RELEASE` | free frames' addresses | how many bytes (ignored): the host may take them back (`memory.md`) |
 | `EXIT` | the exit code (or `EXIT_PANIC`) | none: the VM is done (`EXIT_PANIC`: the kernel panicked, after logging why; `nook` then exits 255) |
@@ -80,10 +82,11 @@ A call on a channel the host doesn't know (a branch's copy's, or one a
 replay dialed, once the run goes on live) is `-ECONNRESET` (a `CLOSE`,
 0), and WAIT says it is ready, at once. The answers of all but output, RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
-records, one record each, whatever the call. A RECV of stdin is made when
-a read of stdin finds nothing the kernel read ahead, whatever else could
-run, so the whole VM waits for input (a background job or a timer too),
-and a live environment pauses there; poll says stdin is always readable.
+records, one record each, whatever the call. A WAIT on stdin, then its
+RECV, is made when a read of stdin finds nothing the kernel read ahead,
+whatever else could run, so the whole VM waits for input (a background
+job or a timer too), and a live environment pauses there; poll says
+stdin is always readable.
 Frames go back by RELEASE, a call of its own (a list of frame
 addresses, wherever they are), not with an input. There is no listen
 or accept: no inbound connections, by decision (`design.md`); loopback
@@ -105,14 +108,14 @@ in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
 tests, a journal wrapping any of them), and the VMM answers it; every
 other call but RELEASE and EXIT goes whole to `Host::call`, whose
 default answers it unless the `Host` answers it itself (a replay: the
-world outside isn't there): a RECV of stdin from `Host::read`, with the
-time from `Host::now` (the host's clock unless the `Host` says
-otherwise: tests say none), the rest from the VM's `Net`, with the
-host's clock. A journal wrapping the `Host` records each answer, and a
+world outside isn't there): a WAIT on stdin by `Host::read`, with the time from `Host::now` (the
+host's clock unless the `Host` says otherwise: tests say none), what it
+read kept in `Net` for the RECV after; the rest from the VM's `Net`,
+with the host's clock. A journal wrapping the `Host` records each answer, and a
 replay gives the recorded one, the `Net` never serving it; so only the
 journals know of journals, and no `Host` holds sockets. A `Host` can
-pause the VM at a RECV of stdin (`Exit::Paused`); `run` resumes it with
-that RECV. A branch or snapshot copies a paused VM:
+pause the VM at a WAIT for stdin (`Exit::Paused`); `run` resumes it with
+that WAIT. A branch or snapshot copies a paused VM:
 `Vm::save` reads the vCPU's state where its KVM VM was made (KVM keeps a
 VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the

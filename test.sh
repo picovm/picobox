@@ -28,7 +28,7 @@ on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
 if on unit; then
 	echo "== unit"
 	cargo build --release --bin nook # the live tests drive it
-	cargo test --release --lib --bins --test docs --test size
+	cargo test --release --lib --bins --test docs --test size --test calls
 	cargo test --lib
 fi
 if on syscalls; then

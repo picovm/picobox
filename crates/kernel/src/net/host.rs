@@ -14,8 +14,8 @@ use crate::{Global, Result, vmm, would_block};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use kernook_abi::{
-    AGAIN, CLOSE, DATAGRAM, DIAL, FIRST_DIALED, FOREVER, HANGUP, RECV, SEND, SOCKADDR_IN_SIZE,
-    SOCKADDR_IN6_SIZE, STREAM, WAIT,
+    AGAIN, CLOSE, DATAGRAM, DIAL, FIRST_DIALED, FOREVER, HANGUP, MAX_RECV, RECV, SEND,
+    SOCKADDR_IN_SIZE, SOCKADDR_IN6_SIZE, STREAM,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::{POLLIN, POLLOUT};
@@ -167,7 +167,7 @@ impl HostSocket {
         let from_len = if self.stream { 0 } else { SOCKADDR_IN6_SIZE };
         let mut got = 0;
         loop {
-            let max = (out.len() - got).min(vmm::MAX_RECV);
+            let max = (out.len() - got).min(MAX_RECV);
             let n = match vmm::call(RECV, id, max as u32, flags, &[]) {
                 (Ok(n), data) => {
                     let (from, bytes) = data.split_at(from_len);
@@ -257,7 +257,7 @@ impl HostSocket {
     /// for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> (bool, bool) {
         let Some(id) = self.channel else { return (self.stream, true) };
-        let events = net_wait(0, &[(id, POLLIN | POLLOUT)])[0];
+        let events = vmm::wait(0, &[(id, POLLIN | POLLOUT)])[0];
         awaits(id, (POLLIN | POLLOUT) & !events);
         (events & POLLIN != 0, events & POLLOUT != 0)
     }
@@ -277,21 +277,6 @@ impl Drop for HostSocket {
     }
 }
 
-/// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
-/// took), until one of `channels` (each a channel and the POLL* events
-/// awaited) is ready: what each is ready for (an error or a hangup counts
-/// as what it awaits, for whoever reads or writes to find).
-fn net_wait(timeout: u64, channels: &[(u32, u32)]) -> Vec<u32> {
-    let mut data = timeout.to_le_bytes().to_vec();
-    for (id, events) in channels {
-        data.extend(id.to_le_bytes());
-        data.extend(events.to_le_bytes());
-    }
-    let (_, answer) = vmm::call(WAIT, 0, 0, 0, &[&data]);
-    let events = answer.as_chunks::<4>().0[..channels.len()].iter();
-    events.map(|e| u32::from_le_bytes(*e)).collect()
-}
-
 /// When no thread can run: wait until a channel one of the threads
 /// `blocked` (by tid) waits on is ready, or `timeout` ns (if any) pass.
 /// False if they wait on none.
@@ -308,7 +293,7 @@ pub fn wait(timeout: Option<u64>, blocked: &[u32]) -> bool {
         return false;
     }
     let awaited: Vec<(u32, u32)> = awaited.into_iter().collect();
-    let ready = net_wait(timeout.unwrap_or(FOREVER), &awaited);
+    let ready = vmm::wait(timeout.unwrap_or(FOREVER), &awaited);
     if ready.iter().any(|&ready| ready != 0) {
         crate::proc::notify();
     }

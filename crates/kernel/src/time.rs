@@ -15,8 +15,9 @@ pub const SEC: u64 = 1_000_000_000;
 static MONOTONIC_NS: Global<u64> = Global::new(0);
 /// When the guest booted, in ns since 1970: at first the boot block's
 /// (the image's creation), then moved on, never back, by the host's time
-/// in each network and stdin answer (less time since boot), so that what comes from outside
-/// (certificates, signed package lists) is not from the future. Only those
+/// in each answer that brings something from outside (a WAIT's, a connection's RECV's;
+/// less time since boot), so that what comes from outside (certificates,
+/// signed package lists) is not from the future. Only those
 /// answers bring real time in, and they are journaled: runs stay
 /// reproducible.
 static BOOT_TIME_NS: Global<u64> = Global::new(0);
@@ -25,7 +26,7 @@ pub fn init(boot_time: u64) {
     *BOOT_TIME_NS.get() = boot_time;
 }
 
-/// A network or stdin answer came at `host_ns` (ns since 1970): the boot
+/// An answer from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
     let boot_time = BOOT_TIME_NS.get();

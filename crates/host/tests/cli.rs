@@ -374,7 +374,7 @@ fn stdin_read_ahead() {
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
     // Each answer from outside is a record (R) after the header: here,
-    // a read of the host's stdin.
+    // two a read of the host's stdin (its WAIT, then its RECV).
     let journal = std::fs::read(journal).unwrap();
     let mut records = host::journal::parse(&journal).unwrap().1;
     let mut reads = 0;
@@ -383,7 +383,7 @@ fn stdin_read_ahead() {
         records = &records[1 + 4 + n..];
         reads += 1;
     }
-    assert!(reads < 10, "{reads} reads of the host");
+    assert!(reads / 2 < 10, "{} reads of the host", reads / 2);
 }
 
 /// `nook rmi` removes an image's name, and once no name is left, the image

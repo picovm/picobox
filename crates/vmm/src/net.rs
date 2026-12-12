@@ -9,7 +9,7 @@
 
 use kernook_abi::{
     AGAIN, ANSWER_HEAD, Answer, CLOSE, DIAL, FOREVER, HANGUP, RECV, REQUEST_HEAD, Request, SEND,
-    SOCKADDR_IN6_SIZE, STREAM, WAIT, read_head, sockaddr, socket_addr, write_head,
+    SOCKADDR_IN6_SIZE, STDIN, STREAM, WAIT, read_head, sockaddr, socket_addr, write_head,
 };
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -18,10 +18,12 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::time::Instant;
 
 /// A guest's host sockets, by the channel the guest dialed. They reach
-/// wherever the host's do.
+/// wherever the host's do. And stdin that a WAIT read (`Host::call`),
+/// until a RECV takes it all (`None`: nothing read; empty: its end).
 #[derive(Default)]
 pub struct Net {
     channels: BTreeMap<u32, Channel>,
+    pub(crate) stdin: Option<Vec<u8>>,
 }
 
 enum Channel {
@@ -89,8 +91,10 @@ impl Net {
     }
 
     /// Serve a DIAL, a SEND or RECV on a dialed channel, a WAIT, or a
-    /// HANGUP, the answer in `answer`; returns its length. Every answer
-    /// carries the host's time.
+    /// HANGUP, or a RECV of stdin (all a WAIT read, or -EAGAIN), the answer
+    /// in `answer`; returns its length. Answers that bring something from
+    /// outside (a WAIT, a RECV that isn't -errno) carry the host's time
+    /// (stdin's came with its WAIT), the rest 0.
     pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
         let Request { op, channel, len, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
@@ -108,6 +112,13 @@ impl Net {
                 Err(e) => (result(Err(e)), 0),
             },
             (WAIT, _) => self.wait(data, out),
+            (RECV, _) if channel == STDIN => match self.stdin.take() {
+                Some(bytes) => {
+                    out[..bytes.len()].copy_from_slice(&bytes);
+                    (bytes.len() as i64, bytes.len())
+                }
+                None => (-libc::EAGAIN as i64, 0),
+            },
             (HANGUP, _) if flags == CLOSE => {
                 self.channels.remove(&channel);
                 (0, 0)
@@ -119,7 +130,8 @@ impl Net {
             (HANGUP, Some(ch)) => (check(unsafe { libc::shutdown(ch.fd(), flags as i32) }), 0),
             _ => unreachable!("network op {op}"),
         };
-        write_head(answer, Answer { result, time: crate::host_time() });
+        let outside = op == WAIT || op == RECV && result >= 0 && channel != STDIN;
+        write_head(answer, Answer { result, time: if outside { crate::host_time() } else { 0 } });
         ANSWER_HEAD + extra
     }
 

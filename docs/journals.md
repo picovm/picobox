@@ -12,8 +12,9 @@ comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
 whether it had stdin, the wall clock at boot, and RAM's size); then a
 record per answer from outside (`R`, one kind for every call's,
-`Host::call`'s, `vmm.md`: stdin's bytes, a connect's, send's, receive's,
-wait's, or hangup's result and bytes, and the host's time; output, frames given
+`Host::call`'s, `vmm.md`: stdin's wait's and receive's, a connect's,
+send's, receive's, wait's, or hangup's result and bytes, and the host's
+time, 0 where nothing came (`time.md`); output, frames given
 back, and the exit aren't recorded), and in a recorded
 live environment a mark where each wait for a command begins (below);
 and at the end, a record like the others (`E`) of the exit (the code,

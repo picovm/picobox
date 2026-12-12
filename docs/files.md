@@ -73,11 +73,11 @@ leaves garbage there).
 
 fd 0 is `/dev/null`, or with `nook run -i` and in a live environment
 the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`): a read that
-finds nothing ahead is a RECV of stdin, and the whole VM
-waits for its answer, so nothing runs meanwhile (a background job or a
+finds nothing ahead is a WAIT on stdin, then its RECV, and the whole
+VM waits for the WAIT's answer, so nothing runs meanwhile (a background job or a
 daemon's timer would otherwise keep a live environment's next command
 out) and the run doesn't depend on when input comes (poll says it is
-always readable). A RECV brings as much as there is, up to 64 KiB, and
+always readable). The RECV brings all the WAIT read, up to 64 KiB, and
 the kernel keeps what the read didn't take for the next
 (`vmm::stdin_read`): a shell's `read` takes a byte at a time, and a call
 each cost a live environment's command 17 us a byte. What came is all a

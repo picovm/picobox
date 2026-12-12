@@ -36,7 +36,8 @@ it away (an RL episode that must repeat exactly replays its journal, or
 uses no network). The calls are `vmm.md`'s: a connection is a channel
 the kernel numbers and DIALs, its bytes go out by SEND and come in by
 RECV, a WAIT says which are ready, and HANGUP ends it. Each socket call
-is a call on its channel, answered at once from the host's socket, whose
+is a call on its channel, answered at once from the host's socket (only
+a WAIT waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
 keeps no bytes, and a send takes what the host's socket takes now, at
 most one SEND (64 KiB), and would block if none (a peer that doesn't

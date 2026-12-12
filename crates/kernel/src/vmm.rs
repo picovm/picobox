@@ -9,9 +9,10 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
 use kernook_abi::{
-    ANSWER_HEAD, Answer, EXIT, HYPERCALL_BUF_SIZE, LOG, RECV, RELEASE, REQUEST_HEAD, Request, SEND,
-    STDIN, WAIT,
+    ANSWER_HEAD, Answer, EXIT, FOREVER, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE,
+    REQUEST_HEAD, Request, SEND, STDIN, WAIT,
 };
+use linux_raw_sys::general::POLLIN;
 
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
@@ -64,8 +65,18 @@ pub fn call(
 
 /// The most one SEND carries.
 pub const MAX_SEND: usize = HYPERCALL_BUF_SIZE - REQUEST_HEAD;
-/// The most one RECV brings, past a datagram's sender.
-pub const MAX_RECV: usize = HYPERCALL_BUF_SIZE - ANSWER_HEAD - kernook_abi::SOCKADDR_IN6_SIZE;
+
+/// Ask the VMM to wait, up to `timeout` ns (time passing as long as that
+/// took), until one of `channels` (each a channel and the POLL* events
+/// awaited) is ready: what each is ready for (an error or a hangup counts
+/// as what it awaits, for whoever reads or writes to find).
+pub fn wait(timeout: u64, channels: &[(u32, u32)]) -> alloc::vec::Vec<u32> {
+    let listed = channels.iter().flat_map(|&(id, events)| [id, events]);
+    let data: alloc::vec::Vec<u8> = listed.flat_map(u32::to_le_bytes).collect();
+    let (_, answer) = call(WAIT, 0, 0, 0, &[&timeout.to_le_bytes(), &data]);
+    let events = answer.as_chunks::<4>().0[..channels.len()].iter();
+    events.map(|e| u32::from_le_bytes(*e)).collect()
+}
 
 /// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
 /// HYPERCALL_BUF full.
@@ -88,14 +99,16 @@ pub fn give_back(frames: &[u8]) {
 static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 
 /// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits
-/// (a RECV of STDIN), so nothing else runs meanwhile, a background job or
-/// a timer neither, and the run doesn't depend on timing.
+/// (a WAIT on STDIN alone, then its RECV), so nothing else runs meanwhile,
+/// a background job or a timer neither, and the run doesn't depend on
+/// timing.
 pub fn stdin_read(buf: &mut [u8]) -> usize {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
         // The program waits for input (a live environment, for its next
         // command): a time to give memory back, at no cost to running.
         frame::give_back();
+        wait(FOREVER, &[(STDIN, POLLIN)]);
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
         ahead.extend(&data[..n.unwrap()]);
     }
