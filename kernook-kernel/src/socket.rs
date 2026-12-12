@@ -856,9 +856,10 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     buf.truncate(len as usize);
     // A host stream may hold more than the buffer took: more while each
     // part comes full, all a read would take (an edge-triggered reader takes
-    // a short one as the socket drained). A datagram, at most MAX_RECV,
-    // never fills a part with room left.
-    while full && buf.len() < room && !peek {
+    // a short one as the socket drained). A datagram is one RECV's: one of
+    // MAX_RECV or more fills the part, and more would take the next.
+    let stream = socket.borrow().ty == SOCK_STREAM;
+    while full && buf.len() < room && !peek && stream {
         let State::Host(host) = &mut socket.borrow_mut().state else { break };
         let at = buf.len();
         buf.resize(room.min(at + MAX_RECV), 0);

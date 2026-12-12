@@ -249,6 +249,37 @@ print(got, time.monotonic() - start < 1)",
     echoing.join().unwrap();
 }
 
+/// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
+/// each recvmsg takes one. The first fills recvmsg's first part, and a
+/// loop for more of a stream took the second into it, cutting the first
+/// to the second's 5 bytes and losing the second. (The first itself
+/// comes cut to `MAX_RECV`, without MSG_TRUNC: a known gap.)
+#[test]
+fn recvmsg_takes_one_large_datagram() {
+    let host = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.sendto(b'go', ('172.17.0.1', {}))
+time.sleep(0.3)
+s.settimeout(2)
+first = s.recvmsg(70000)[0]
+try: second = s.recvmsg(70000)[0]
+except socket.timeout: second = b'(none)'
+print(len(first) >= 65484, set(first), second)",
+        host.local_addr().unwrap().port()
+    );
+    let sending = thread::spawn(move || {
+        let (_, from) = host.recv_from(&mut [0; 2]).unwrap();
+        host.send_to(&[b'a'; 65_500], from).unwrap();
+        host.send_to(b"hello", from).unwrap();
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let want = "True {97} b'hello'\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
+    sending.join().unwrap();
+}
+
 /// An ICMP datagram socket (Linux's ping socket, unprivileged within the
 /// host's `ping_group_range`: Wine's ping, busybox's and iputils') is the
 /// host's, as a UDP socket is: an echo to the gateway gets the reply
