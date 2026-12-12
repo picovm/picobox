@@ -105,6 +105,18 @@ fn main() -> u64 {
         at(__NR_unlinkat, path, 0);
     }
     at(__NR_unlinkat, c"data/w/t", AT_REMOVEDIR as u64);
+    // With O_PATH too, the link itself opens: glibc's fchmodat with
+    // AT_SYMLINK_NOFOLLOW (GNU tar -x on each symlink it makes) opens it
+    // so, and fstat's S_IFLNK tells it to answer EOPNOTSUPP, which tar
+    // takes for done.
+    symlink(c"a.txt", c"data/w/l");
+    let fd = new(c"data/w/l", O_PATH | O_NOFOLLOW);
+    let mut st: stat = unsafe { core::mem::zeroed() };
+    let ptr = &mut st as *mut stat as u64;
+    let ok = syscall4(__NR_newfstatat, fd, c"".as_ptr() as u64, ptr, AT_EMPTY_PATH as u64) == 0;
+    println!("O_PATH | O_NOFOLLOW: a link {}", ok && st.st_mode & S_IFMT == S_IFLNK);
+    guest::close(fd);
+    at(__NR_unlinkat, c"data/w/l", 0);
     // With O_CREAT a trailing slash is a directory's, there or not (EISDIR).
     let slashed = [c"data/w/a.txt/", c"data/w/none/"].map(|p| -(new(p, O_CREAT | O_WRONLY) as i64));
     println!("O_CREAT with a trailing slash: {slashed:?}");
