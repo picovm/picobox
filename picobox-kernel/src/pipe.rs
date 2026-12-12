@@ -11,7 +11,7 @@
 use crate::fd::{self, install_target};
 use crate::file::{OpenFileRef, Target};
 use crate::sched::{self, Key, would_block};
-use crate::{Result, process};
+use crate::{Global, Result, process};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -77,6 +77,28 @@ struct Message {
 }
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
+
+/// Files of dropped pipes' messages, left for the outermost pipe's drop
+/// to drop in a loop (None while no pipe's drop is emptying it): a file
+/// passed may hold a socket whose pipe holds files passed in turn, as
+/// deep as a program chains them (scmchain.rs).
+static PASSED: Global<Option<Vec<OpenFileRef>>> = Global::new(None);
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        let (Shape::Stream(messages) | Shape::Packets(messages)) = &mut self.shape else { return };
+        let files = messages.drain(..).flat_map(|m| m.files);
+        if let Some(passed) = PASSED.get() {
+            passed.extend(files);
+            return;
+        }
+        *PASSED.get() = Some(files.collect());
+        while let Some(file) = PASSED.get().as_mut().unwrap().pop() {
+            drop(file);
+        }
+        *PASSED.get() = None;
+    }
+}
 
 impl Pipe {
     /// Its read side's key, by its number: a write, and its last writer's

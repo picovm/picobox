@@ -402,6 +402,11 @@ pty's, or a loopback connection's has none (`Bytes`), a Unix stream's
 reads on through them (`Stream`), and a seqpacket, datagram, or netlink
 socket's takes one (`Packets`). A message keeps its length, the files it passed (`SCM_RIGHTS`,
 from `sendmsg`'s control messages), and the sender's pid, uid, and gid.
+A pipe's drop drops its messages' files; one dropped inside another's
+(a socket passed in a message of a socket passed in turn, as deep as a
+program chains them) leaves its files to the outermost, which drops them
+in a loop, not each inside the other (`pipe::PASSED`: a chain of 20,000
+overflowed the kernel's stack).
 `recvmsg` gives a message's files with its first byte, each a new fd, as
 control messages, and the sender's credentials (`SCM_CREDENTIALS`) if
 the reading end set `SO_PASSCRED`; what doesn't fit in the control

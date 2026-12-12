@@ -1030,6 +1030,16 @@ fn a_terminal_removes_only_its_own_name() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// A chain of 20,000 socketpairs, each passed inside the next, drops
+/// with its last close without overflowing the kernel's stack: see
+/// scmchain.rs.
+#[test]
+fn a_deep_chain_of_passed_sockets_drops() {
+    let out = run_in_vm(&program("scmchain"));
+    let expected = "passed 20000 of 20000, all closed\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// At most 40 symlinks in a path: against fixed text, not the host's
 /// (see symlinks.rs).
 #[test]
