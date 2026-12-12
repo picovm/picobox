@@ -161,20 +161,7 @@ const SLICE: u32 = 1000;
 /// this too, so spinning on sched_yield lets a sleeper wake.
 pub fn reschedule(frame: &mut TrapFrame) {
     let tasks = TASKS.get();
-    fire_timers();
-    let now = time::monotonic();
-    if tasks.soonest <= now {
-        if cfg!(debug_assertions) {
-            *SCANNED.get() += tasks.threads.len() as u64;
-        }
-        for i in 0..tasks.threads.len() {
-            time_out(i, frame);
-        }
-        // Not the deadlines passed, which those waits keep until they run
-        // again (to see they passed): each syscall would look again.
-        let later = tasks.threads.iter().filter_map(Thread::deadline).filter(|&w| w > now);
-        tasks.soonest = later.min().unwrap_or(u64::MAX);
-    }
+    expire(frame);
     let events_before = tasks.events;
     let yielded = core::mem::take(&mut tasks.yielded);
     if cur().runnable(events_before) && !yielded {
@@ -204,6 +191,30 @@ pub fn reschedule(frame: &mut TrapFrame) {
     switch(frame, next);
 }
 
+/// Time has passed (a syscall's clock reads, or a jump): SIGALRM for each
+/// timer due, and each wait past its deadline ends (`frame`: the running
+/// thread's registers).
+// Inlined: a call on every syscall cost find +0.98% of its guest
+// instructions (13 a syscall), as one codegen unit.
+#[inline(always)]
+fn expire(frame: &mut TrapFrame) {
+    let tasks = TASKS.get();
+    fire_timers();
+    let now = time::monotonic();
+    if tasks.soonest <= now {
+        if cfg!(debug_assertions) {
+            *SCANNED.get() += tasks.threads.len() as u64;
+        }
+        for i in 0..tasks.threads.len() {
+            time_out(i, frame);
+        }
+        // Not the deadlines passed, which those waits keep until they run
+        // again (to see they passed): each syscall would look again.
+        let later = tasks.threads.iter().filter_map(Thread::deadline).filter(|&w| w > now);
+        tasks.soonest = later.min().unwrap_or(u64::MAX);
+    }
+}
+
 /// The threads `reschedule` has looked at for a passed deadline, counted
 /// in debug builds only (0 in release), for the trace: once a deadline
 /// passes, they are looked at once, not again until the next.
@@ -218,19 +229,16 @@ fn next_runnable(events: u64) -> Option<usize> {
 }
 
 /// No thread can run: wait for the host sockets programs wait on, up to the
-/// earliest timeout (time passes as long as that took), or else jump to
-/// that timeout, and return the thread whose wait it ended; or None, to
-/// look again. A yielding thread only looks at the sockets (it may be
+/// earliest timeout or timer (time passes as long as that took), or else
+/// jump to it and `expire`; then None, to look again. A yielding thread only looks at the sockets (it may be
 /// waiting on none) and goes on. With no timeout, every thread is blocked
 /// for good (nothing will wake them): the run ends, as killed, as a
 /// harness's timeout would end it (decided, as running out of memory is:
 /// the repository's rules).
 fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     let tasks = TASKS.get();
-    let threads = tasks.threads.iter().enumerate();
-    let earliest = threads.filter_map(|(i, t)| Some((t.deadline()?, i))).min();
-    let timer = next_timer();
-    let soonest = [earliest.map(|(when, _)| when), timer].into_iter().flatten().min();
+    let earliest = tasks.threads.iter().filter_map(Thread::deadline).min();
+    let soonest = [earliest, next_timer()].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     // A yielding thread may wait on no socket: look, but don't wait.
     let wait = if yielded { Some(0) } else { left };
@@ -240,16 +248,10 @@ fn idle(yielded: bool, frame: &mut TrapFrame) -> Option<usize> {
     if net_host::wait(wait, awaited) && tasks.events != before_wait {
         return None; // a socket is ready
     }
-    // A timer first: time jumps to it, and its signal may wake someone.
-    if let Some(when) = timer.filter(|&t| earliest.is_none_or(|(w, _)| t <= w)) {
+    if let Some(when) = soonest {
         time::jump_to(when);
-        fire_timers();
+        expire(frame);
         return None;
-    }
-    if let Some((when, i)) = earliest {
-        time::jump_to(when);
-        time_out(i, frame);
-        return Some(i);
     }
     if yielded {
         return Some(tasks.current);
