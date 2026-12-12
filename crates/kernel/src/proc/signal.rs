@@ -177,12 +177,13 @@ pub fn deliver(frame: &mut TrapFrame) {
         t.sigmask = t.suspend_mask.take().unwrap_or(t.sigmask);
         return;
     }
-    act_on(frame, sig);
+    act_on(frame, sig, SI_USER, 0);
 }
 
 /// Act on `sig` for the current thread: run its handler, or end the
-/// process if that is the default.
-fn act_on(frame: &mut TrapFrame, sig: u32) {
+/// process if that is the default. `code` and `addr` are its siginfo's
+/// si_code and si_addr (a fault's; a sent signal's are SI_USER and 0).
+fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let t = cur();
     let Action { handler, flags, restorer, mask } = *t.actions.borrow().get(sig);
     if handler == SIG_DFL && fatal(sig) {
@@ -262,7 +263,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
             0 => [CLD_EXITED as u64, t.child.pid as u64, t.child.status as u64 >> EXIT_SHIFT],
             sig => [CLD_KILLED as u64, t.child.pid as u64, sig as u64],
         },
-        _ => [t.fault.code as u64, t.fault.addr, 0], // si_code, si_addr
+        _ => [code as u64, addr, 0], // si_code, si_addr
     });
     user::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
@@ -306,8 +307,7 @@ pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
         *action = Action::default();
     }
     drop(actions);
-    t.fault = Fault { code, addr };
-    act_on(frame, sig);
+    act_on(frame, sig, code, addr);
 }
 
 /// Whether a signal's default action ends the process (the rest's ignore

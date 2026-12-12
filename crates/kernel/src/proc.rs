@@ -59,13 +59,6 @@ struct ChildExit {
     status: u32,
 }
 
-/// A fault, for its signal's siginfo.
-#[derive(Clone, Copy, Default)]
-struct Fault {
-    code: u32,
-    addr: u64,
-}
-
 #[derive(Default)]
 struct Thread {
     ids: cred::Ids,
@@ -105,8 +98,6 @@ struct Thread {
     pending: u64,
     /// For a SIGCHLD waiting: the child that exited.
     child: ChildExit,
-    /// For a fault's signal: what faulted, and where.
-    fault: Fault,
     /// The process's handlers, shared by its threads (Linux's sighand).
     actions: SigActionsRef,
     /// The FPU state of each handler it is in, to restore at its return.

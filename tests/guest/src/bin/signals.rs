@@ -5,7 +5,8 @@
 //! writing to a pipe (tokio's self-pipe) runs though its thread waits in a
 //! futex, and one runs as its thread wakes from a futex wait. A read of
 //! address 0 is a SIGSEGV whose handler can skip it (the JVM's null
-//! checks), all registers kept. kill: a child's handler runs, or by
+//! checks), all registers kept, and a signal after it has its own
+//! si_code. kill: a child's handler runs, or by
 //! default it ends, killed.
 
 #![no_std]
@@ -91,6 +92,11 @@ extern "C" fn segv(_: i32, info: *const u64, uc: *mut u64) {
         *uc.add(5 + 13) = 42;
         *uc.add(5 + 16) += 8;
     }
+}
+
+/// A signal's si_code, for one sent after a fault.
+extern "C" fn code_of(_: i32, info: *const u64, _uc: *mut u64) {
+    unsafe { FAULT[0] = *info.add(1) & 0xffff_ffff };
 }
 
 extern "C" fn usr1(_: i32) {
@@ -193,6 +199,13 @@ fn main() -> u64 {
     mask(SIG_UNBLOCK, chld);
     let [sig, from, status, _] = unsafe { GOT };
     println!("then SIGCHLD: signal {sig}, from the child: {}, status {status}", from == pid);
+    // A signal sent after the fault has its own si_code, SI_USER, not the
+    // fault's.
+    let act = [code_of as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
+    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
+    syscall6(__NR_kill, me, SIGUSR1 as u64, 0, 0, 0, 0);
+    println!("then SIGUSR1: code {}", unsafe { FAULT[0] });
 
     // kill: a sleeping child, by default, ends; one with a handler runs it.
     let act = [0, 0, 0, 0];
