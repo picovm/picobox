@@ -221,9 +221,8 @@ fn a_trace_line_joins_its_journal() {
     let traced = |flag: &str| {
         let args = ["run", "-i", flag, "--journal", journal, &image, "cat"];
         let mut command = pbox_command();
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn().map(Owned::new).unwrap();
-        child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+        command.args(args).stdin(ready_stdin(b"hi\n")).stdout(Stdio::null()).stderr(Stdio::piped());
+        let child = command.spawn().map(Owned::new).unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap()
     };
     let trace = traced("--trace");
@@ -275,9 +274,12 @@ fn stat_counts_a_run_from_the_host() {
     let stat = |flags: &[&str]| {
         let args = [&["run", "-i"], flags, &[&image, "sh", "-c", "cat; exit 3"]].concat();
         let mut command = pbox_command();
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map(Owned::new).unwrap();
-        child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+        command
+            .args(args)
+            .stdin(ready_stdin(b"hi\n"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().map(Owned::new).unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!((out.status.code(), &out.stdout[..]), (Some(3), &b"hi\n"[..]));
         String::from_utf8(out.stderr).unwrap()
@@ -1940,6 +1942,18 @@ fn fresh(path: &str) -> &str {
     path
 }
 
+/// `bytes` as a stdin all there before the run reads it, then ended: a
+/// file's. Written to a pipe as the run goes, an input may not be there
+/// yet at a read, which the journal records as such (`journals.md`).
+fn ready_stdin(bytes: &[u8]) -> Stdio {
+    let thread = std::thread::current().id();
+    let path = format!("{}/stdin-{}-{thread:?}", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    std::fs::write(&path, bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    Stdio::from(file)
+}
+
 /// The events `journal` holds so far: an index after the commands that
 /// have returned.
 fn index(journal: &str) -> usize {
@@ -2193,14 +2207,13 @@ fn events_of(events: &[u8]) -> Vec<(i64, Vec<u8>)> {
 #[test]
 fn one_event_per_input() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.pbox"));
-    let mut child = pbox_command()
+    let child = pbox_command()
         .args(["run", "-i", "--journal", journal, &pinned("busybox"), "cat"])
-        .stdin(Stdio::piped())
+        .stdin(ready_stdin(b"x\n"))
         .stdout(Stdio::piped())
         .spawn()
         .map(Owned::new)
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"x\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &b"x\n"[..]));
     let inputs = [(2, b"x\n".to_vec()), (0, vec![])];

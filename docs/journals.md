@@ -33,6 +33,10 @@ channels), and a POLL awaiting another count fails there as a response
 that doesn't fit its call (below). It keeps its event, so indexes count
 it as before: 8 bytes with its length, not 28 and a word a channel, so
 a desktop's journal is about a quarter smaller.
+An input not there yet when the guest reads it is recorded as such
+(-EAGAIN, then the POLL that waited for it), so a journal's events
+depend on when its input came, as for any channel's, and its replay is
+exact either way.
 Output, the calls' requests, and the exit aren't recorded, nor the
 host's give-backs, which the guest never sees (`memory.md`). A journal
 replays under the build that recorded it: nothing marks a journal's
