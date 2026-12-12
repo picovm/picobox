@@ -90,14 +90,14 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
     task::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
     exec_ids(&elf.vnode.borrow());
-    let program = load_elf(&elf, base);
+    let (entry, phdr) = load_elf(&elf, base);
     mm::set_brk(end);
     // A dynamically linked program starts in its interpreter (ld.so),
     // which maps the libraries; with none, its base is 0.
-    let ld = ld.map(|ld| load_elf(&ld, ld_base));
-    let entry = ld.map_or(program.entry, |ld| ld.entry);
-    let sp = build_stack(&argv, &envp, &execfn, &program, ld_base);
-    Ok(Some(Regs::new(entry, sp)))
+    let ld_entry = ld.map(|ld| load_elf(&ld, ld_base).0);
+    let phnum = elf.header.e_phnum as u64;
+    let sp = build_stack(&argv, &envp, &execfn, entry, phdr, phnum, ld_base);
+    Ok(Some(Regs::new(ld_entry.unwrap_or(entry), sp)))
 }
 
 /// Set the ids after execve of `vnode`. A set-user-ID program runs as the
@@ -158,12 +158,6 @@ struct Elf {
     header: elf64_hdr,
     phdrs: Vec<elf64_phdr>,
     interp: Option<Vec<u8>>,
-}
-
-struct Loaded {
-    entry: u64,
-    phdr: u64,
-    phnum: u64,
 }
 
 /// The headers of `vnode`, if it is an x86-64 executable that loading
@@ -253,8 +247,9 @@ fn load_range(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64
 
 /// Map each PT_LOAD segment from the file at its address plus `base`
 /// (`load_range`'s, which checked them; its pages load on first touch), with
-/// zeros for the rest of it (.bss), and its permissions.
-fn load_elf(elf: &Elf, base: u64) -> Loaded {
+/// zeros for the rest of it (.bss), and its permissions. Returns its entry
+/// point and where its program headers are.
+fn load_elf(elf: &Elf, base: u64) -> (u64, u64) {
     let loads = || elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD);
     // Whole image pages map in place. A page two segments share is the
     // later's, as on Linux.
@@ -288,23 +283,22 @@ fn load_elf(elf: &Elf, base: u64) -> Loaded {
         Some(ph) => ph.p_vaddr,
         None => loads().find(|ph| ph.p_offset == 0).unwrap().p_vaddr + elf.header.e_phoff,
     };
-    Loaded {
-        entry: base.wrapping_add(elf.header.e_entry),
-        phdr: base.wrapping_add(phdr),
-        phnum: elf.header.e_phnum as u64,
-    }
+    (base.wrapping_add(elf.header.e_entry), base.wrapping_add(phdr))
 }
 
 // ## The first stack
 
 /// Linux starts a program with sp at argc, then argv, envp, and auxv, each
 /// NULL-terminated, with the strings, `execfn` (AT_EXECFN's: the path run),
-/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top.
+/// and the 16 AT_RANDOM bytes above them. Build that below the stack's top,
+/// for the program's entry point, program headers, and their number.
 fn build_stack(
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
     execfn: &[u8],
-    elf: &Loaded,
+    entry: u64,
+    phdr: u64,
+    phnum: u64,
     interp_base: u64,
 ) -> u64 {
     let top = mm::STACK_TOP;
@@ -323,12 +317,12 @@ fn build_stack(
     // The ids as exec's set-user-ID step left them.
     let cred = task::process().cred;
     let auxv = [
-        (AT_PHDR, elf.phdr),
+        (AT_PHDR, phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),
-        (AT_PHNUM, elf.phnum),
+        (AT_PHNUM, phnum),
         (AT_PAGESZ, frame::PAGE),
         (AT_BASE, interp_base),
-        (AT_ENTRY, elf.entry),
+        (AT_ENTRY, entry),
         (AT_UID, cred.ruid as u64),
         (AT_EUID, cred.euid as u64),
         (AT_GID, cred.rgid as u64),
