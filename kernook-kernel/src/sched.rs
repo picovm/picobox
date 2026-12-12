@@ -28,39 +28,30 @@ use linux_raw_sys::general::*;
 struct Sched {
     /// The threads that may run, other than the running one, by slot, in
     /// the order they were queued (`enqueue`).
-    queue: VecDeque<usize>,
+    queue: VecDeque<usize> = VecDeque::new(),
     /// No waiting thread, other than the running one, has a deadline before
     /// this (`None`: none has a deadline), so their deadlines are looked at
     /// only once the clock reaches it (`next_runnable`).
-    soonest: Option<u64>,
+    soonest: Option<u64> = None,
     /// The waiters, blocked or parked, in lists by a hash of what they wait
     /// on (`bucket`), each in the order they began to wait: Linux's wait
     /// queues, and its futex hash table. A list keeps its room, so waiting
     /// allocates nothing once warm.
-    waiters: [VecDeque<Waiter>; BUCKETS],
+    waiters: [VecDeque<Waiter>; BUCKETS] = [const { VecDeque::new() }; BUCKETS],
     /// The last wait's number (`Thread.wait_id`).
-    last_wait: u32,
+    last_wait: u32 = 0,
     /// Bumped by anything that may unblock a thread (`wake`).
-    wakes: u64,
+    wakes: u64 = 0,
     /// The running thread gave the CPU away (sched_yield): others go first.
-    yielded: bool,
+    yielded: bool = false,
     /// Syscalls since the host channels were last looked at (`look`),
     /// whichever threads made them (see `SLICE`).
-    syscalls: u32,
+    syscalls: u32 = 0,
     /// The earliest process's alarm (`alarms_changed`).
-    next_alarm: Option<u64>,
+    next_alarm: Option<u64> = None,
 }
 
-static SCHED: Global<Sched> = Global::new(Sched {
-    queue: VecDeque::new(),
-    soonest: None,
-    waiters: [const { VecDeque::new() }; BUCKETS],
-    last_wait: 0,
-    wakes: 0,
-    yielded: false,
-    syscalls: 0,
-    next_alarm: None,
-});
+static SCHED: Global<Sched> = Global::new(Sched { .. });
 
 /// Where a thread is: what the scheduler, and whatever wakes a thread,
 /// match on.

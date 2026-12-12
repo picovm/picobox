@@ -130,18 +130,17 @@ impl Thread {
 #[repr(C)] // `current` first: the host's trace reads it (kernook-cli/src/profile.rs)
 pub(crate) struct Tasks {
     /// The running thread's slot in `threads`.
-    pub(crate) current: usize,
+    pub(crate) current: usize = 0,
     /// Every thread in a slot it keeps for life, so `current` stays valid;
     /// an exited thread's slot is free for a new one once out of the run
     /// queue (`Thread.queued`).
-    pub(crate) threads: Vec<Thread>,
+    pub(crate) threads: Vec<Thread> = Vec::new(),
     /// Every process, live or a zombie, in the order they were made.
-    processes: Vec<ProcessRef>,
-    next_tid: u32,
+    processes: Vec<ProcessRef> = Vec::new(),
+    next_tid: u32 = 2,
 }
 
-pub(crate) static TASKS: Global<Tasks> =
-    Global::new(Tasks { threads: Vec::new(), processes: Vec::new(), current: 0, next_tid: 2 });
+pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks { .. });
 
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.

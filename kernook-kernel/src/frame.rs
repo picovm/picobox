@@ -260,13 +260,14 @@ const HEAP_END: u64 = HEAP_VIRT + (1 << 39);
 /// docs/memory.md says why).
 struct KernelHeap {
     /// Each class's free blocks, each holding the next's address.
-    free: Global<[*mut u8; CLASSES]>,
+    free: Global<[*mut u8; CLASSES]> = Global::new([ptr::null_mut(); CLASSES]),
     /// Each class's page being cut, as needed (threading a fresh page's
     /// blocks into the free list at once cost startup 3.3%): its next
     /// block and its end.
-    fresh: Global<[(*mut u8, *mut u8); CLASSES]>,
+    fresh: Global<[(*mut u8, *mut u8); CLASSES]> =
+        Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
     /// Where the next large block goes: past it, nothing is mapped.
-    top: Global<u64>,
+    top: Global<u64> = Global::new(HEAP_VIRT),
 }
 
 /// Size classes: powers of two from SMALLEST, up to all the memory the
@@ -277,11 +278,7 @@ const CLASSES: usize = (MEMORY_MAX.trailing_zeros() - SMALLEST.trailing_zeros() 
 const SMALL: usize = (PAGE.trailing_zeros() - SMALLEST.trailing_zeros() + 1) as usize;
 
 #[global_allocator]
-static HEAP: KernelHeap = KernelHeap {
-    free: Global::new([ptr::null_mut(); CLASSES]),
-    fresh: Global::new([(ptr::null_mut(), ptr::null_mut()); CLASSES]),
-    top: Global::new(HEAP_VIRT),
-};
+static HEAP: KernelHeap = KernelHeap { .. };
 
 /// The heap's allocations so far, counted in debug builds only (0 in
 /// release): hot paths make none (memory.md), as the trace's lines show.

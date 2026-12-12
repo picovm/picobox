@@ -96,7 +96,9 @@ unconnected socket names none, and is always ready (`POLLHUP`).
 The kernel's state is its statics (`Global`s, each file's in one place, a
 struct a part where a file has several: `Frames`, `Fs`, `Clock`),
 and what they hold; "boot" is set at boot and never reset, only changed
-as the run goes. What exists only once boot makes it (`FRAMES`, `FS`, the
+as the run goes. A state struct's fields carry their starting values
+(the unstable `default_field_values`: rust-toolchain.toml), so its static
+is `Global::new(Sched { .. })`. What exists only once boot makes it (`FRAMES`, `FS`, the
 root, /proc's numbers) is a `Late`, set once, with no placeholder or
 `Option` before; a debug build checks that it was set when read:
 

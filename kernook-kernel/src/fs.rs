@@ -766,15 +766,14 @@ struct Lookup {
     /// place: fts (rm -rf, find) opens each directory it reads twice, the
     /// first fd closed before the second, and a directory none holds is
     /// freed (rm conda +4% made again).
-    recent: ([Option<InodeRef>; 16], usize),
+    recent: ([Option<InodeRef>; 16], usize) = ([const { None }; 16], 0),
     /// The image name last looked up in a directory none holds, by its
     /// dinode's index in the metadata (`HINTS_LEN` of them, a dinode the
     /// one at its index modulo that): its dinode and the name's position.
-    hints: [(u32, u32); HINTS_LEN],
+    hints: [(u32, u32); HINTS_LEN] = [(0, 0); HINTS_LEN],
 }
 
-static LOOKUP: Global<Lookup> =
-    Global::new(Lookup { recent: ([const { None }; 16], 0), hints: [(0, 0); HINTS_LEN] });
+static LOOKUP: Global<Lookup> = Global::new(Lookup { .. });
 const HINTS_LEN: usize = 256;
 
 /// `dir`'s entry `name` and its spot: the program's, else the metadata's,

@@ -708,17 +708,16 @@ pub fn write_with_len(bytes: &[u8], buf: u64, len: u64) -> Result<()> {
 /// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
     /// Whether a syscall runs: only its faults are absorbed.
-    in_syscall: bool,
+    in_syscall: bool = false,
     /// The pages absorbed, each with the entry it had: 16 bytes a page, so
     /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
-    kept: Vec<(u64, u64)>,
+    kept: Vec<(u64, u64)> = Vec::new(),
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed as each syscall that used it returns (`absorbing`).
-    scratch: Option<u64>,
+    scratch: Option<u64> = None,
 }
 
-static ABSORBED: Global<Absorbed> =
-    Global::new(Absorbed { in_syscall: false, kept: Vec::new(), scratch: None });
+static ABSORBED: Global<Absorbed> = Global::new(Absorbed { .. });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
 /// refused (no mapping allows the access): during a syscall, the scratch

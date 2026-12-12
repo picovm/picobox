@@ -3,7 +3,11 @@
 # environment's identity, so the compiler should not drift. Nightly for
 # Cargo's artifact dependencies (.cargo/config.toml's bindeps: the kernel
 # and the test programs built as any other unit) and profile rustflags (the
-# profiling build's frame pointers, Cargo.toml).
+# profiling build's frame pointers, Cargo.toml). The one unstable language
+# feature: the kernel's `default_field_values` (rust-lang/rust#132162), so
+# a state static's struct says each field's start and the static is
+# `Global::new(S { .. })`; if a later pin changes it, `Late` set at boot or
+# a `const fn new()` per struct is the fallback.
 [toolchain]
 channel = "nightly-2026-11-10"
 profile = "minimal"

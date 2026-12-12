@@ -18,7 +18,7 @@ struct Clock {
     /// Time since boot: it advances 1 µs per read, so loops waiting for
     /// time to pass still finish, and jumps to the end of a sleep or
     /// timeout when every thread waits (sched.rs): waits take no real time.
-    monotonic: u64,
+    monotonic: u64 = 0,
     /// When the guest booted, since 1970: at first the boot block's (the
     /// image's creation), then moved on, never back, by the host's time in
     /// each response that brings something from outside (a WAIT's, a
@@ -26,10 +26,10 @@ struct Clock {
     /// what comes from outside (certificates, signed package lists) is not
     /// from the future. Only those responses bring real time in, and they
     /// are journaled: runs stay reproducible.
-    boot_time: u64,
+    boot_time: u64 = 0,
 }
 
-static CLOCK: Global<Clock> = Global::new(Clock { monotonic: 0, boot_time: 0 });
+static CLOCK: Global<Clock> = Global::new(Clock { .. });
 
 pub fn init(boot_time: u64, seed: u32) {
     CLOCK.get().boot_time = boot_time;
@@ -167,13 +167,12 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
 struct Random {
     /// rdtsc's noise's own, so that how often a program reads rdtsc
     /// doesn't change what getrandom gives.
-    noise: u64,
+    noise: u64 = 0x9e37_79b9_7f4a_7c15,
     /// `random`'s.
-    state: u64,
+    state: u64 = 0x2545_f491_4f6c_dd1d,
 }
 
-static RANDOM: Global<Random> =
-    Global::new(Random { noise: 0x9e37_79b9_7f4a_7c15, state: 0x2545_f491_4f6c_dd1d });
+static RANDOM: Global<Random> = Global::new(Random { .. });
 
 pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
     if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {

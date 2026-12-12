@@ -18,27 +18,22 @@ use linux_raw_sys::general::POLLIN;
 pub struct Port {
     /// A WAIT's pairs, built here and copied into the request: kept, so a
     /// WAIT takes nothing from the heap once it has room for its pairs.
-    interests: Vec<[u8; 8]>,
+    interests: Vec<[u8; 8]> = Vec::new(),
     /// Stdin that came and isn't read yet: a shell's `read` takes a byte
     /// at a time (it must not take past the line), and a READ_STDIN each
     /// cost 17 µs a byte of a live environment's command.
-    stdin_ahead: VecDeque<u8>,
+    stdin_ahead: VecDeque<u8> = VecDeque::new(),
     /// Whether the kernel logs (the boot block's `log`).
-    pub logging: bool,
+    pub logging: bool = false,
     /// The hashes of what `missing` has logged: a table, not a set of
     /// strings, so the log takes nothing from the heap and a run is the
     /// same at any log level. Two lines with one hash mean a line that is
     /// not logged; one not in the table once it is full is logged each
     /// time it comes (repeats, not silence); nothing else depends on it.
-    logged: [u64; 256],
+    logged: [u64; 256] = [0; 256],
 }
 
-pub static PORT: Global<Port> = Global::new(Port {
-    interests: Vec::new(),
-    stdin_ahead: VecDeque::new(),
-    logging: false,
-    logged: [0; 256],
-});
+pub static PORT: Global<Port> = Global::new(Port { .. });
 
 /// A call (docs/vmm.md's table): one VM exit. The result, and the response's
 /// data, in `Shared::response` until the next call; the wall clock catches

@@ -12,6 +12,7 @@
 //! - The system: `uname` and `sysinfo`'s answers.
 
 #![no_std]
+#![feature(default_field_values)] // a state static's fields say their start
 #![no_main]
 #![allow(non_upper_case_globals)] // linux-raw-sys names, e.g. __NR_read
 
