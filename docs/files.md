@@ -403,9 +403,14 @@ inodes, `NODES`, `from_image`, Node's `Drop`, `has_name`, the eviction
 sweep and its notes, `name_all`, dev's and procfs's naming,
 `proc::started`, `fs::read` and `write`'s twins, and `in_fd_dir`. `SLOT`
 over 64-byte slots: 16 times denser, and an unchanged inode touches
-neither. To measure before believing it: the directory's hint lost (one
-global last-lookup hint instead), a slot's word written per open and
-close (against today's node made once and kept), the `SLOT` load on every access, resident memory and host
+neither. The directory's hint, lost with the node, was measured
+(2026-11-12, measured, not adopted): gone, or one
+global last-lookup hint instead, git status in a SWE-bench image costs
+1.5% more either way (a path's directories are what it finds): the end
+state needs a hint per directory off the node, or pays that. To measure
+before believing it: a slot's word written per open and close (against
+today's node made once and kept), the `SLOT` load on every access,
+resident memory and host
 faults (the idle shell, `import django`, git status, the walk), and
 removals and creates. Order: a branch after step (4) takes pipes and
 sockets out of the tree, with the format bump the 64-byte record, the
