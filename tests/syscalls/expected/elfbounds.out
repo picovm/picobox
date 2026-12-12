@@ -9,3 +9,6 @@ data/long-interp made 1 TiB: 0
 "data/big-endian": status 0x0
 "data/phdrs-past-top": status 0xb
 "data/long-interp": status 0x800
+"data/offset-past-top": status 0xb
+"data/offset-past-files": status 0xb
+"data/bss-far-offset": status 0x0

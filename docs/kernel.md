@@ -398,7 +398,8 @@ file and its interpreter can be loaded (`ENOEXEC` if not, before the old
 program is gone; another machine's too, and an interpreter's path past
 PATH_MAX, as Linux's), places them (`exec::place`: each
 segment's end in user space, as the file gives it, a shared object's too,
-as Linux checks it, and as loaded, its file part no longer than it, its offset
+as Linux checks it, and as loaded, its file part no longer than it nor
+ending past the largest file (i64::MAX), its offset
 its address's in a page; the interpreter in the room under the stack),
 where Linux's failing map past its point of no return kills the process
 with SIGSEGV, and so does ours (a crafted file was a kernel panic), and

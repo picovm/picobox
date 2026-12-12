@@ -4,7 +4,9 @@
 //! address space; another machine's, a big-endian one (which Linux runs:
 //! it checks the machine, not the byte order), and a shared object at the
 //! top of the address space, its program headers' address past 2^64; and
-//! an interpreter's path 1 TiB long (Linux's limit is PATH_MAX). Each
+//! an interpreter's path 1 TiB long (Linux's limit is PATH_MAX); a
+//! segment whose file part ends past the largest file, but one with no
+//! file part (.bss only) runs, its offset whatever it is. Each
 //! ends as on Linux, ENOEXEC or killed by SIGSEGV past the point of no return,
 //! not a kernel panic (each was one once).
 
@@ -68,6 +70,20 @@ fn elf(e_type: u16, load: Load, interp: &[u8]) -> ([u8; 256], usize) {
     (file, at)
 }
 
+/// A file that runs, with a second PT_LOAD at 0x600000 from `offset` in
+/// the file, `filesz` of its page there.
+fn far_load(offset: u64, filesz: u64) -> ([u8; 256], usize) {
+    let full = HEADERS as u64 + CODE.len() as u64;
+    let (mut file, len) = elf(2, Load(BASE, full, full, PF_R | PF_X), b"");
+    file[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum
+    let head = [PT_LOAD as u64 | (PF_R as u64) << 32, offset, 0x600000, 0x600000];
+    let sizes = [filesz, 0x1000, 0x1000];
+    for (i, word) in head.iter().chain(&sizes).enumerate() {
+        file[HEADERS - 56 + 8 * i..][..8].copy_from_slice(&word.to_le_bytes());
+    }
+    (file, len)
+}
+
 fn write(path: &core::ffi::CStr, (file, len): ([u8; 256], usize)) {
     write_bytes(path, &file[..len]);
 }
@@ -122,6 +138,12 @@ fn main() -> u64 {
     let size = (1u64 << 40) + 0x1000;
     let sized = syscall3(__NR_truncate, c"data/long-interp".as_ptr() as u64, size, 0);
     println!("data/long-interp made 1 TiB: {sized}");
+    // A second PT_LOAD at an offset far in the file: past 2^64 with its
+    // size, past the largest file (2^63), and with no file part (.bss
+    // only, which Linux runs).
+    write(c"data/offset-past-top", far_load(0xffff_ffff_ffff_f000, 0x1000));
+    write(c"data/offset-past-files", far_load(1 << 63, 0x1000));
+    write(c"data/bss-far-offset", far_load(0xffff_ffff_ffff_f000, 0));
     let paths = [
         c"data/kernel-half",
         c"data/overflow",
@@ -132,6 +154,9 @@ fn main() -> u64 {
         c"data/big-endian",
         c"data/phdrs-past-top",
         c"data/long-interp",
+        c"data/offset-past-top",
+        c"data/offset-past-files",
+        c"data/bss-far-offset",
     ];
     for path in paths {
         // A signal's number, or an exit code shifted by 8 (here an errno).

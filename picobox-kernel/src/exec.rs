@@ -202,14 +202,19 @@ fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
 /// addresses add (a shared object's put its lowest page at `dyn_at(span)`,
 /// an executable's nothing), and its end. A segment's end must not pass
 /// user space, as the file gives it (a shared object's too, as Linux's
-/// check) and as loaded, its file part not be longer than it, and
-/// its offset be its address's in a page, as Linux's mapping asks.
+/// check) and as loaded, its file part not be longer than it nor end past
+/// the largest file, and its offset be its address's in a page, as Linux's
+/// mapping asks.
 fn place(elf: &Elf, dyn_at: impl FnOnce(u64) -> Option<u64>) -> Option<(u64, u64)> {
     let (mut lo, mut hi) = (u64::MAX, 0);
     for ph in elf.phdrs.iter().filter(|ph| ph.p_type == PT_LOAD) {
         let aligned = ph.p_filesz == 0 || ph.p_offset % frame::PAGE == ph.p_vaddr % frame::PAGE;
         let end = ph.p_vaddr.saturating_add(ph.p_memsz);
-        if !aligned || ph.p_filesz > ph.p_memsz || end > TASK_SIZE_MAX {
+        // Its file part past the largest file (i64::MAX), as Linux's mmap
+        // refuses: a fault adds to its offset.
+        let file_end = ph.p_offset.checked_add(ph.p_filesz);
+        let past_files = ph.p_filesz > 0 && file_end.is_none_or(|e| e > i64::MAX as u64);
+        if !aligned || ph.p_filesz > ph.p_memsz || end > TASK_SIZE_MAX || past_files {
             return None;
         }
         (lo, hi) = (lo.min(ph.p_vaddr), hi.max(end));
