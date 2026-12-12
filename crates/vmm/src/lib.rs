@@ -5,8 +5,8 @@
 //! sets up the vCPU.
 
 use kernook_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HUGE_PAGE_SIZE, HYPERCALL,
-    HYPERCALL_BUF, HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD,
+    ANSWER_HEAD, Answer, BOOT, Boot, EXIT, EXIT_PANIC, HYPERCALL, HYPERCALL_BUF,
+    HYPERCALL_BUF_SIZE, KERNEL_ADDR, LOG, MEMORY_MAX, PAGE_SIZE, RECV, RELEASE, REQUEST_HEAD,
     Request, SEND, STDERR, STDIN, STDOUT, read_head, write_head,
 };
 use kvm_bindings::*;
@@ -127,19 +127,36 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    /// Zeroed memory of at least `len` bytes for guest RAM, in 2 MiB host
-    /// pages where possible: shorter EPT walks make memory-heavy programs
-    /// up to 20% faster. Not below `small_pages`, where the kernel touches
-    /// little, nor in the top `SMALL_TOP`, where program pages start (frames
-    /// go from the top down) and an idle shell holds a few hundred KB:
-    /// whole 2 MiB pages there would cost each VM MBs for nothing.
-    fn anon(len: usize) -> io::Result<Self> {
+    /// A VM's memory: `ram` bytes of zeroed RAM, then its own copy of each
+    /// of an image's files (its layers, then its index), one after another.
+    /// Each file is mapped private, so its pages load on first touch, VMs
+    /// share those they only read in the host's page cache (any image with
+    /// the layer), and the host copies one when the guest first writes it;
+    /// fork copies them as it does RAM. RAM is in 2 MiB host pages where
+    /// possible: shorter EPT walks make memory-heavy programs up to 20%
+    /// faster. Not below `small_pages`, where the kernel touches little,
+    /// nor in RAM's top `SMALL_TOP`, where program pages start (frames go
+    /// from the top down) and an idle shell holds a few hundred KB: whole
+    /// 2 MiB pages there would cost each VM MBs for nothing.
+    fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
         const SMALL_TOP: usize = 2 << 20;
+        let len = ram + image.iter().map(|f| f.len).sum::<usize>();
+        let prot = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let m = Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?;
+        let m = Self::new(len, prot, flags, -1)?;
         let low = kernook_abi::small_pages(len as u64) as usize;
-        let high = m.len - SMALL_TOP;
+        let high = ram - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
+        let mut at = ram;
+        for file in image {
+            let fd = file.file.as_ref().unwrap().as_raw_fd();
+            let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
+            let to = unsafe { m.ptr.add(at) }.cast();
+            if unsafe { libc::mmap(to, file.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            at += file.len;
+        }
         Ok(m)
     }
 
@@ -151,38 +168,6 @@ impl Mmap {
         let mut m = Self::new(len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd())?;
         m.file = Some(file);
         Ok(m)
-    }
-
-    /// A VM's disk: its own copy of each of an image's files (its layers,
-    /// then its index), one after another, then zeros, DISK_SIZE in all.
-    /// Each is mapped private, so its pages load on first touch, VMs share
-    /// those they only read in the host's page cache (any image with the
-    /// layer), and the host copies one when the guest first writes it; fork
-    /// copies the disk as it does RAM. The host backs none of the rest
-    /// until touched.
-    fn disk(layers: &[Mmap]) -> io::Result<Self> {
-        let len: usize = layers.iter().map(|l| l.len).sum();
-        if len > DISK_SIZE as usize {
-            return Err(io::Error::other("the image is larger than the disk"));
-        }
-        let prot = libc::PROT_READ | libc::PROT_WRITE;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let disk = Self::new(DISK_SIZE as usize, prot, flags, -1)?;
-        let mut at = 0;
-        for layer in layers {
-            let fd = layer.file.as_ref().unwrap().as_raw_fd();
-            let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = unsafe { disk.ptr.add(at) }.cast();
-            if unsafe { libc::mmap(to, layer.len, prot, flags, fd, 0) } == libc::MAP_FAILED {
-                return Err(io::Error::last_os_error());
-            }
-            at += layer.len;
-        }
-        // Files' new pages in 2 MiB host pages: a write of many faults once
-        // for each 512.
-        let new = len.next_multiple_of(HUGE_PAGE_SIZE as usize);
-        unsafe { libc::madvise(disk.ptr.add(new).cast(), disk.len - new, libc::MADV_HUGEPAGE) };
-        Ok(disk)
     }
 
     fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
@@ -212,15 +197,17 @@ impl Drop for Mmap {
     }
 }
 
-/// A VM: guest RAM, its disk, one vCPU, and its host sockets. With no
-/// devices or interrupts, this and its memory are all of its state.
+/// A VM: its memory (RAM, then the image), one vCPU, and its host
+/// sockets. With no devices or interrupts, this and its memory are all of
+/// its state.
 pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
     /// Kept open: the vCPU belongs to it.
     _vm: VmFd,
-    ram: Mmap,
-    disk: Mmap,
+    memory: Mmap,
+    /// RAM's size: where the image starts.
+    ram: u64,
     net: Net,
     /// Paused at this RECV, which waits for stdin and for good.
     paused: Option<Vec<u8>>,
@@ -235,12 +222,13 @@ impl Vm {
         if kernel.len() > (BOOT - KERNEL_ADDR) as usize {
             return Err("the kernel overruns the boot block, which follows it".into());
         }
-        let memory = run.memory;
-        if !(64 << 20..=DISK).contains(&memory) {
-            return Err("a VM's memory is 64 MiB to 384 GiB (the disk is above)".into());
+        let ram = run.memory.next_multiple_of(PAGE_SIZE);
+        let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
+        if ram < 64 << 20 || ram + image_len > MEMORY_MAX {
+            return Err("a VM's RAM is 64 MiB or more, and 512 GiB at most with the image".into());
         }
-        let mut ram = Mmap::anon(memory as usize)?;
-        let mem = ram.as_mut_slice();
+        let mut memory = Mmap::memory(ram as usize, image)?;
+        let mem = memory.as_mut_slice();
         mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
         let head = Boot {
             index: image[..image.len() - 1].iter().map(|f| f.len as u64).sum(),
@@ -250,7 +238,7 @@ impl Vm {
             stdin: run.stdin,
             log: log != Log::Off,
             trace: log == Log::Trace,
-            memory: mem.len() as u64,
+            memory: ram,
         };
         let head = unsafe { slice::from_raw_parts((&raw const head).cast(), size_of::<Boot>()) };
         let mut boot = head.to_vec();
@@ -263,16 +251,15 @@ impl Vm {
         }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
-        let disk = Mmap::disk(image)?;
-        let vm = kvm_vm(&ram, &disk)?;
-        let vcpu = arch::create_vcpu(&vm, ram.as_mut_slice())?;
-        Ok(Vm { vcpu, _vm: vm, ram, disk, net: Net::default(), paused: None })
+        let vm = kvm_vm(&memory)?;
+        let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
+        Ok(Vm { vcpu, _vm: vm, memory, ram, net: Net::default(), paused: None })
     }
 
-    /// Where guest RAM and the disk are in this process, for measuring what
-    /// the host holds of them.
-    pub fn memory(&self) -> [std::ops::Range<usize>; 2] {
-        [&self.ram, &self.disk].map(|m| m.ptr as usize..m.ptr as usize + m.len)
+    /// Where the guest's memory (RAM, then the image) is in this process,
+    /// for measuring what the host holds of it.
+    pub fn memory(&self) -> std::ops::Range<usize> {
+        self.memory.ptr as usize..self.memory.ptr as usize + self.memory.len
     }
 
     /// The state of this paused VM's vCPU, read here, where its KVM VM was
@@ -283,13 +270,13 @@ impl Vm {
     }
 
     /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
-    /// process, whose guest RAM and disk are the host's copy-on-write copy
-    /// of ours, a VM to `resume` there (KVM keeps a VM to the process that
+    /// process, whose guest memory is the host's copy-on-write copy of
+    /// ours, a VM to `resume` there (KVM keeps a VM to the process that
     /// made it) or keep as a snapshot. Its host sockets are reset: their
     /// connections stay the original's.
     pub fn snapshot(mut self, state: State) -> Snapshot {
         self.net.reset();
-        Snapshot { ram: self.ram, disk: self.disk, net: self.net, state, paused: self.paused }
+        Snapshot { memory: self.memory, ram: self.ram, net: self.net, state, paused: self.paused }
     }
 
     /// Run until the program exits, the kernel panics, or `host` pauses
@@ -304,7 +291,7 @@ impl Vm {
             match self.vcpu.run()? {
                 VcpuExit::IoOut(HYPERCALL, data) => {
                     let len = u32::from_le_bytes(data.try_into().unwrap()) as usize;
-                    let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..]
+                    let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..]
                         [..HYPERCALL_BUF_SIZE];
                     let Request { op, channel, flags, .. } = read_head(buf);
                     let data = &buf[REQUEST_HEAD..len];
@@ -314,7 +301,7 @@ impl Vm {
                         (SEND, LOG) => host.log(data)?,
                         (RELEASE, _) => {
                             let frames = data.to_vec(); // they are in guest RAM
-                            release(&frames, &self.ram, &self.disk)
+                            release(&frames, &self.memory, self.ram)
                         }
                         (EXIT, _) if flags == EXIT_PANIC => return Ok(Exit::KernelPanic),
                         (EXIT, _) => return Ok(Exit::Code(flags as u8)),
@@ -329,7 +316,7 @@ impl Vm {
                     // Output, and frames given back: all taken, nothing
                     // from outside.
                     let result = (len - REQUEST_HEAD) as i64;
-                    let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..];
+                    let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..];
                     write_head(buf, Answer { result, time: 0 });
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
@@ -340,7 +327,7 @@ impl Vm {
     /// Answer the guest's call, `request`, by `host`; false if `host`
     /// paused the VM instead (at a RECV of stdin).
     fn call(&mut self, host: &mut dyn Host, request: Vec<u8>) -> Result<bool, Box<dyn Error>> {
-        let buf = &mut self.ram.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
+        let buf = &mut self.memory.as_mut_slice()[HYPERCALL_BUF as usize..][..HYPERCALL_BUF_SIZE];
         match host.call(&mut self.net, &request, buf) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
@@ -352,12 +339,12 @@ impl Vm {
     }
 }
 
-/// A paused VM without a KVM VM: guest RAM, the disk, the vCPU's state,
-/// and its host sockets, reset. A process holding one forks to `resume`
-/// it, so that it stays for the next.
+/// A paused VM without a KVM VM: its memory, the vCPU's state, and its
+/// host sockets, reset. A process holding one forks to `resume` it, so
+/// that it stays for the next.
 pub struct Snapshot {
-    ram: Mmap,
-    disk: Mmap,
+    memory: Mmap,
+    ram: u64,
     net: Net,
     state: State,
     paused: Option<Vec<u8>>,
@@ -366,51 +353,46 @@ pub struct Snapshot {
 impl Snapshot {
     /// A VM again, in a KVM VM of its own.
     pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
-        let vm = kvm_vm(&self.ram, &self.disk)?;
+        let vm = kvm_vm(&self.memory)?;
         let vcpu = arch::restore(&vm, &self.state)?;
-        let Snapshot { ram, disk, net, paused, .. } = self;
-        Ok(Vm { vcpu, _vm: vm, ram, disk, net, paused })
+        let Snapshot { memory, ram, net, paused, .. } = self;
+        Ok(Vm { vcpu, _vm: vm, memory, ram, net, paused })
     }
 }
 
-/// Give the host back the guest's free `frames`, in RAM or on its disk
-/// (from the guest: only page-aligned ones in them count), a run of
-/// adjacent ones at a time,
-/// lazily: the host takes them when it is short of memory, and until then
-/// the guest's next use costs no fault-in. What they read after is the old
-/// data or zeros, so the guest zeroes a frame it reuses.
-fn release(frames: &[u8], ram: &Mmap, disk: &Mmap) {
+/// Give the host back the guest's free `frames` (from the guest: only
+/// page-aligned ones in its memory count), a run of adjacent ones at a
+/// time. RAM's lazily: the host takes them when it is short of memory,
+/// and until then the guest's next use costs no fault-in. The image's
+/// (frames of files deleted) at once, as `MADV_FREE` takes only anonymous
+/// memory: the host drops its copy, and they read as the image again. So
+/// the guest zeroes a frame it reuses.
+fn release(frames: &[u8], memory: &Mmap, ram: u64) {
     let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
     frames.sort_unstable();
-    for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE) {
-        let (memory, at) = if run[0] < DISK { (ram, run[0]) } else { (disk, run[0] - DISK) };
+    for run in frames.chunk_by(|a, b| b - a == PAGE_SIZE && (*a < ram) == (*b < ram)) {
         let len = run.len() * PAGE_SIZE as usize;
-        if at % PAGE_SIZE == 0 && at as usize + len <= memory.len {
-            let addr = unsafe { memory.ptr.add(at as usize) };
-            unsafe { libc::madvise(addr.cast(), len, libc::MADV_FREE) };
+        if run[0] % PAGE_SIZE == 0 && run[0] as usize + len <= memory.len {
+            let addr = unsafe { memory.ptr.add(run[0] as usize) };
+            let advice = if run[0] < ram { libc::MADV_FREE } else { libc::MADV_DONTNEED };
+            unsafe { libc::madvise(addr.cast(), len, advice) };
         }
     }
 }
 
-/// A KVM VM with `ram` and the disk in its memory, a slot each: on 7.0 a
-/// slot costs the same whatever its size (`docs/vmm.md`).
-fn kvm_vm(ram: &Mmap, disk: &Mmap) -> Result<VmFd, Box<dyn Error>> {
+/// A KVM VM with `memory`, RAM and the image, as one memory slot: a
+/// slot's cost grows with its size on 6.8, not on 7.0 (`docs/vmm.md`).
+fn kvm_vm(memory: &Mmap) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
-    map(&vm, 0, 0, ram)?;
-    map(&vm, 1, DISK, disk)?;
-    Ok(vm)
-}
-
-/// Map `memory` into `vm` at `at`, as memory slot `slot`.
-fn map(vm: &VmFd, slot: u32, at: u64, memory: &Mmap) -> io::Result<()> {
     let region = kvm_userspace_memory_region {
-        slot,
+        slot: 0,
         flags: 0,
-        guest_phys_addr: at,
+        guest_phys_addr: 0,
         memory_size: memory.len as u64,
         userspace_addr: memory.ptr as u64,
     };
-    unsafe { vm.set_user_memory_region(region) }.map_err(io::Error::from)
+    unsafe { vm.set_user_memory_region(region) }?;
+    Ok(vm)
 }
 
 #[cfg(test)]

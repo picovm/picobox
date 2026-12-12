@@ -93,14 +93,13 @@ fn an_idle_shell_is_small() {
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
 }
 
-/// Files are on the disk, not in RAM: with 256 MiB of RAM a 1 GiB file
-/// fits, and a program beside it can still have 200 MiB (`-m` limits
-/// programs, as docker's does), mostly in 2 MiB host pages. Once the
-/// program has exited and the file is deleted, their pages go back to the
-/// host, but the 32 MiB each of RAM and the disk keeps for the next step
+/// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
+/// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
+/// fits once it is deleted. Once the program has exited, their pages go
+/// back to the host, but the 32 MiB RAM keeps for the next step
 /// (`frame::give_back`).
 #[test]
-fn files_are_on_the_disk() {
+fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
     let run = Run {
         cmd: vec!["sh".into()],
@@ -111,17 +110,47 @@ fn files_are_on_the_disk() {
         memory: 256 << 20,
     };
     let mut vm = host::boot(busybox, &run, host::Log::On).unwrap();
-    let file = "dd if=/dev/zero of=/f bs=1M count=1024 2>/dev/null && echo file\n";
+    let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
+";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
-    let mut host = Captured::lines(&[file, program]);
+    let mut host = Captured::lines(&[file, "echo $?\n"]);
     while !host.input.is_empty() {
         assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
     }
     assert_eq!(String::from_utf8_lossy(&host.output), "file\n0\n");
-    assert!(resident(&vm) >> 20 > 1024, "the file isn't on the disk");
-    assert_eq!(vm.run(&mut Captured::lines(&["rm /f\n"])).unwrap(), Exit::Paused);
+    assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
+    let mut host = Captured::lines(&["rm /f\n", program]);
+    while !host.input.is_empty() {
+        assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.output), "0\n");
     let held = resident(&vm) >> 20;
-    assert!(held < 96, "the host holds {held} MiB");
+    assert!(held < 64, "the host holds {held} MiB");
+}
+
+/// An image file's pages are frames like any other: written, the host
+/// copies them (anonymous memory in the image's mapping); deleted, they
+/// are freed and, once the 32 MiB kept for the next step are newer, given
+/// back (the host drops its copies, and they read as the image again), and
+/// they read as zeros when they serve again.
+#[test]
+fn image_frames_are_freed() {
+    let python = image(&reference("python"));
+    let env = ["PATH=/usr/local/bin:/usr/bin:/bin"];
+    let mut vm = boot(python, &["sh"], &env, "/", true);
+    let lib = "/usr/lib/x86_64-linux-gnu/libcrypto.so.3";
+    let write = format!("dd if=/dev/urandom of={lib} bs=1M count=6 conv=notrunc 2>/dev/null\n");
+    assert_eq!(vm.run(&mut Captured::lines(&[&write])).unwrap(), Exit::Paused);
+    let copied = image_copies(&vm) >> 10;
+    assert!(copied >= 6 << 10, "the host copied {copied} KiB of the image");
+    let free = format!("rm {lib}; dd if=/dev/zero of=/dev/null bs=40M count=1 2>/dev/null\n");
+    assert_eq!(vm.run(&mut Captured::lines(&[&free])).unwrap(), Exit::Paused);
+    let copied = image_copies(&vm) >> 10;
+    assert!(copied < 1 << 10, "the host still holds {copied} KiB of the image's copies");
+    let check = "python3 -c \"import mmap; m = mmap.mmap(-1, 64 << 20); print(m[:].count(0) == len(m))\"\n";
+    let mut host = Captured::lines(&[check]);
+    assert_eq!(vm.run(&mut host).unwrap(), Exit::Paused);
+    assert_eq!(String::from_utf8_lossy(&host.output), "True\n");
 }
 
 /// The kernel's half of the address space is mapped global (with CR4.PGE),
@@ -133,7 +162,7 @@ fn kernel_pages_are_global() {
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/", false);
-    let ram = vm.memory()[0].start;
+    let ram = vm.memory().start;
     let table = |phys: u64| unsafe {
         std::slice::from_raw_parts((ram + phys as usize) as *const u64, TABLE_ENTRIES)
     };
@@ -154,6 +183,24 @@ pub fn resident(vm: &Vm) -> usize {
     (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
 }
 
+/// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
+/// memory in its mappings of the image's files (smaps' header lines with
+/// a path).
+fn image_copies(vm: &Vm) -> usize {
+    let smaps = smaps(vm);
+    let mut file = false;
+    let mut kb = 0;
+    for line in smaps.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words[0].contains('-') {
+            file = words.len() == 6;
+        } else if file && words[0] == "Anonymous:" {
+            kb += words[1].parse::<usize>().unwrap();
+        }
+    }
+    kb << 10
+}
+
 /// The sum of `field` (in kB) over the mappings in `smaps`.
 pub fn kb(smaps: &str, field: &str) -> usize {
     let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
@@ -172,7 +219,7 @@ pub fn smaps(vm: &Vm) -> String {
         let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
         // Only a mapping's first line has a '-' in its first word.
         if let Some((from, to)) = range {
-            inside = memory.iter().any(|m| parse(from) < m.end && parse(to) > m.start);
+            inside = parse(from) < memory.end && parse(to) > memory.start;
         }
         if inside {
             out += line;

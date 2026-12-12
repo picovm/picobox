@@ -11,10 +11,9 @@
 //!   0x001c_0000    HYPERCALL_BUF: what crosses the boundary, HYPERCALL_BUF_SIZE bytes
 //!   0x0020_0000    HEAP_START: the rest, the kernel's to lay out
 //!                  (docs/memory.md)
-//! 0x60_0000_0000  DISK: the image's layers (kernook-image), then its
-//!                 index, one after another, then
-//!                 room for files' new pages, DISK_SIZE bytes in all; the
-//!                 VM's own copy, written in place (docs/memory.md)
+//! Boot::memory    the image: its layers (kernook-image), then its index,
+//!                 one after another; the VM's own copy, its frames files'
+//!                 pages, written in place (docs/memory.md)
 //! ```
 //!
 //! The kernel runs in the higher half: it is linked at
@@ -77,15 +76,15 @@ pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// Where the kernel's frame counts start, then its free list and its
 /// heap's frames, after the kernel and the boot block.
 pub const HEAP_START: u64 = 2 << 20;
-/// The kernel's frame lists' bytes for each frame of RAM: a frame's count
-/// (u32), and a free frame's address (u64).
+/// The kernel's frame lists' bytes for each frame of RAM and the image: a
+/// frame's count (u32), and a free frame's address (u64).
 pub const FRAME_LIST_BYTES: u64 = 12;
 
 /// The host backs RAM above this with 2 MiB pages, below it with 4 KiB
 /// ones: the kernel, its frame lists, and the heap's next 2 MiB touch
-/// little of theirs.
-pub const fn small_pages(ram: u64) -> u64 {
-    let frame_lists = (ram / PAGE_SIZE * FRAME_LIST_BYTES).next_multiple_of(HUGE_PAGE_SIZE);
+/// little of theirs. `memory` is RAM and the image.
+pub const fn small_pages(memory: u64) -> u64 {
+    let frame_lists = (memory / PAGE_SIZE * FRAME_LIST_BYTES).next_multiple_of(HUGE_PAGE_SIZE);
     HEAP_START + frame_lists + HUGE_PAGE_SIZE
 }
 
@@ -107,9 +106,8 @@ pub const BOOT: u64 = 0x18_0000;
 /// The boot information's fixed part, at BOOT, written by the VMM.
 #[repr(C, packed)]
 pub struct Boot {
-    /// Where on the disk the image's index is: after its layers, oldest
-    /// first, one after another from DISK, each from a page boundary. The
-    /// disk's free frames start after the index.
+    /// Where in the image the index is: after its layers, oldest first,
+    /// one after another from the end of RAM, each from a page boundary.
     pub index: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
@@ -242,11 +240,8 @@ pub fn sockaddr(at: SocketAddr) -> ([u8; SOCKADDR_IN6_SIZE], usize) {
     (sa, len)
 }
 
-/// Far above RAM (384 GiB), within the kernel's 512 GiB direct map, so
-/// RAM can grow.
-pub const DISK: u64 = 0x60_0000_0000;
-/// To the end of the 512 GiB the kernel's direct map covers.
-pub const DISK_SIZE: u64 = 128 << 30;
+/// RAM and the image together: the 512 GiB the kernel's direct map covers.
+pub const MEMORY_MAX: u64 = 512 << 30;
 
 /// The kernel's code and data segment selectors, Linux's: the VMM starts
 /// the vCPU in them, and the kernel's GDT has them.

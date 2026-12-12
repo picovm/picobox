@@ -1,11 +1,13 @@
-//! Physical memory: RAM, one pool for the kernel heap and page frames, and
-//! the disk, for files' pages. RAM:
+//! Physical memory: RAM, then the image, one pool of frames for the kernel
+//! heap, programs, and files:
 //!
 //! ```text
 //! 0 .. HEAP_START   boot page tables, the kernel and its stack, the boot block
 //! HEAP_START ..     each frame's count, the free list, then the kernel heap's
 //!                   frames, growing up
-//!          .. top   page frames for programs and page tables, growing down
+//!          .. RAM   page frames for programs, page tables, and files' new
+//!                   pages, growing down
+//! RAM .. END        the image: its files' pages, theirs from the start
 //! ```
 //!
 //! The heap is mapped at HEAP_VIRT a page at a time, so it takes freed
@@ -16,16 +18,16 @@
 //! addresses are the same every run. Freed frames go back to the host
 //! (`give_back`) while the program waits for input, so a live environment
 //! holds what it uses, not its peak. Frames are counted: fork shares them
-//! until one side writes. The disk (DISK) is the image, whose pages files
-//! are written in place and never counted or freed, then frames for files'
-//! new pages, handed out from the image's end up, counted, and given back
-//! as RAM's are.
+//! until one side writes. An image file's pages are frames like any other,
+//! with its data from the start, counted from when its node is made
+//! (`claim`), and freed when the file is: a freed one reads as the image
+//! again once given back, and is zeroed for reuse as any freed frame is.
 
 use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
-use kernook_abi::{DISK, DISK_SIZE, FRAME_LIST_BYTES, HEAP_START};
+use kernook_abi::{FRAME_LIST_BYTES, HEAP_START};
 use linked_list_allocator::Heap;
 
 pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
@@ -38,22 +40,17 @@ static NEXT: Global<u64> = Global::new(0);
 /// The heap's next frame from the bottom: from it up to NEXT, frames never
 /// were handed out.
 static BOTTOM: Global<u64> = Global::new(0);
-/// RAM's size, from the boot block.
+/// RAM's size, from the boot block: where the image starts.
 static RAM: Global<u64> = Global::new(0);
+/// The image's end, page-aligned.
+static END: Global<u64> = Global::new(0);
 static FREE: Global<Pool> = Global::new(Pool::new());
-/// How many mappings share each RAM frame, from the top down; a file's
-/// frame (shared anonymous memory's) counts one more. At HEAP_START, not
-/// on the heap, which counts the frames it takes; never used, they read as
-/// zero, as the host gave them.
+/// How many mappings share each frame, from END down (the image's, then
+/// programs' from RAM's top); a file's frame counts one more, the file's
+/// own (`fs::Data`). At HEAP_START, not on the heap, which counts the
+/// frames it takes; never used, they read as zero, as the host gave them.
 static REFS: Global<&mut [u32]> = Global::new(&mut []);
 const _: () = assert!(size_of::<u64>() + size_of::<u32>() == FRAME_LIST_BYTES as usize);
-
-/// The disk's first frame after the image.
-static DISK_START: Global<u64> = Global::new(0);
-static DISK_FREE: Global<Pool> = Global::new(Pool::new());
-/// As RAM's counts, for the disk's frames from DISK_START up; a file's
-/// frame counts one more, the file's own (`fs::Data`).
-static DISK_REFS: Global<Vec<u32>> = Global::new(Vec::new());
 
 /// Freed frames, reused last freed first.
 struct Pool {
@@ -93,13 +90,8 @@ impl Pool {
     }
 }
 
-/// `frame`'s count, in REFS or DISK_REFS; None for the image's pages.
-fn refs(frame: u64) -> Option<&'static mut u32> {
-    let (refs, index) = match frame.checked_sub(*DISK_START.get()) {
-        Some(on_disk) => (&mut DISK_REFS.get()[..], on_disk / PAGE),
-        None => (&mut REFS.get()[..], RAM.get().checked_sub(frame + PAGE)? / PAGE),
-    };
-    refs.get_mut(index as usize)
+fn refs(frame: u64) -> &'static mut u32 {
+    &mut REFS.get()[((*END.get() - frame) / PAGE - 1) as usize]
 }
 
 /// It carves allocations from the bottom, which touches few host pages (a
@@ -188,10 +180,12 @@ fn map_heap(addr: u64, len: u64) {
     });
 }
 
+/// RAM of `ram` bytes, then the image, `image_len` bytes.
 pub fn init(ram: u64, image_len: u64) {
     *RAM.get() = ram;
     *NEXT.get() = ram;
-    let frames = (ram / PAGE) as usize;
+    *END.get() = ram + image_len.next_multiple_of(PAGE);
+    let frames = (*END.get() / PAGE) as usize;
     *REFS.get() = unsafe { core::slice::from_raw_parts_mut(phys(HEAP_START).cast(), frames) };
     // The free list after the counts (FRAME_LIST_BYTES a frame in all,
     // which the VMM's small_pages counts on), off the heap too: it takes
@@ -201,7 +195,6 @@ pub fn init(ram: u64, image_len: u64) {
     let list = HEAP_START + (frames * size_of::<u32>()).next_multiple_of(size_of::<u64>()) as u64;
     FREE.get().free = unsafe { Vec::from_raw_parts(phys(list).cast(), 0, frames) };
     *BOTTOM.get() = (list + (frames * size_of::<u64>()) as u64).next_multiple_of(PAGE);
-    *DISK_START.get() = DISK + image_len.next_multiple_of(PAGE);
     map_heap(HEAP_VIRT, PAGE);
     unsafe { HEAP.heap.get().init(HEAP_VIRT as *mut u8, PAGE as usize) };
 }
@@ -220,25 +213,6 @@ pub fn out_of_memory() -> ! {
 
 pub fn bytes(frame: u64) -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(phys(frame), PAGE as usize) }
-}
-
-/// A zeroed frame on the disk, for a file's page; None if the disk is
-/// full.
-pub fn alloc_disk() -> Option<u64> {
-    let frame = match DISK_FREE.get().pop() {
-        Some(frame) => frame,
-        None => {
-            let refs = DISK_REFS.get();
-            let next = *DISK_START.get() + refs.len() as u64 * PAGE;
-            if next == DISK + DISK_SIZE {
-                return None;
-            }
-            refs.push(0);
-            next
-        }
-    };
-    *refs(frame).unwrap() = 1;
-    Some(frame)
 }
 
 /// RAM not in use: never handed out, and freed.
@@ -260,43 +234,52 @@ pub fn alloc() -> u64 {
             *next
         }
     };
-    *refs(frame).unwrap() = 1;
+    *refs(frame) = 1;
     frame
+}
+
+/// A zeroed frame for a file's page; None if RAM is all used, so that a
+/// write is ENOSPC and the run goes on (the writer's exit frees enough for
+/// the next step to delete files).
+pub fn alloc_file() -> Option<u64> {
+    (free_bytes() > 0).then(alloc)
+}
+
+/// The image's `pages` from `first`, a file's from now: counted one each,
+/// the file's own.
+pub fn claim(first: u64, pages: u64) {
+    let last = (*END.get() - first) / PAGE;
+    REFS.get()[(last - pages) as usize..last as usize].fill(1);
 }
 
 /// One more mapping of `frame`.
 pub fn share(frame: u64) {
-    if let Some(refs) = refs(frame) {
-        *refs += 1;
-    }
+    *refs(frame) += 1;
 }
 
 /// Whether a write must copy `frame` first (a shared mapping's never is).
 pub fn needs_copy(frame: u64) -> bool {
-    refs(frame).is_none_or(|r| *r > 1)
+    *refs(frame) > 1
 }
 
 /// One mapping of `frame` fewer; the last frees it.
 pub fn release(frame: u64) {
-    if let Some(refs) = refs(frame) {
-        *refs -= 1;
-        if *refs == 0 {
-            let pool = if frame < DISK { FREE.get() } else { DISK_FREE.get() };
-            pool.free.push(frame);
-        }
+    let refs = refs(frame);
+    *refs -= 1;
+    if *refs == 0 {
+        FREE.get().free.push(frame);
     }
 }
 
-/// Free frames kept back from the host (32 MiB), RAM's and the disk's each,
-/// the last freed, which are reused first: a typical next step runs in
-/// them, without the host faulting pages in again (giving all back cost a
-/// Python step 9%, and a step writing and deleting a 32 MiB file 2x).
+/// Free frames kept back from the host (32 MiB), the last freed, which are
+/// reused first: a typical next step runs in them, without the host
+/// faulting pages in again (giving all back cost a Python step 9%, and a
+/// step writing and deleting a 32 MiB file 2x).
 const KEEP: usize = 8192;
 
 /// Give the host back the frames freed since the last time, but `KEEP`.
 pub fn give_back() {
     FREE.get().give_back(KEEP);
-    DISK_FREE.get().give_back(KEEP);
 }
 
 /// Uptime, total and free RAM (bytes), and one process: what programs size

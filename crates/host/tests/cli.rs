@@ -149,8 +149,9 @@ fn a_stuck_command_ends_the_environment() {
 
 /// Out of memory (`-m 128m`), the run ends, killed (137), whether a
 /// program or the kernel (a read into its memory) touches the page: not a
-/// kernel panic. Files aren't in that memory (they are on the disk), so
-/// one larger than it fits, as under Docker's `-m`.
+/// kernel panic. Files are in that memory too, as Docker's memory cgroup
+/// counts tmpfs and the page cache, but a write past it is ENOSPC, and the
+/// run goes on.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -180,8 +181,13 @@ fn out_of_memory() {
     assert_eq!(run(shared), (Some(137), String::new()));
     let again = "import mmap\nfor i in range(5):\n    m = mmap.mmap(-1, 64 << 20)\n    m[::4096] = b'x' * (16 << 10)\n    m.close()\nprint('ok')";
     assert_eq!(run(again), (Some(0), "ok\n".into()));
-    let fill = "import os\nf = open('/tmp/f', 'wb')\nfor i in range(300): f.write(b'x' * (1 << 20))\nf.close()\nprint(os.path.getsize('/tmp/f') >> 20)";
-    assert_eq!(run(fill), (Some(0), "300\n".into()));
+    // A file that fills it: ENOSPC (28), and once it is deleted its pages
+    // serve the next.
+    let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
+    assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
+    // So in a shell that goes on: dd until ENOSPC, then the next step.
+    let dd = "dd if=/dev/zero of=/tmp/f bs=1M 2>&1 | grep -c 'No space left'\nrm /tmp/f\necho on\n";
+    assert_eq!(run_in("128m", &["sh"], dd), (Some(0), "1\non\n".into()));
     // In a shell that goes on (a live environment's), the run ends all the
     // same.
     let child = format!("python3 -c \"{grab}\"\necho $?\n");

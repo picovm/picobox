@@ -90,7 +90,7 @@ extern "C" fn kmain() -> ! {
     *vmm::LOGGING.get() = boot.log;
     *vmm::TRACING.get() = boot.trace;
     time::init(boot.boot_time_ns);
-    let index = unsafe { kernook_image::index::Index::at(phys(kernook_abi::DISK + boot.index)) };
+    let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
     fs::init(index);
     proc::init(fd::init(boot.stdin));

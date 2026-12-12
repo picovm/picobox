@@ -1,9 +1,9 @@
 //! The file system: one in-memory tree that starts as the image (the
-//! image's index, which merges its layers, after them on the disk, DISK)
+//! image's index, which merges its layers, after them past RAM's end)
 //! and is filled in lazily. A directory's entries are read from the index the first time
 //! it is listed or changed, and a lookup before then makes only the node
-//! it finds (`child`); a file's data is its pages on the disk, a layer's
-//! written in place (`Data`). Deleting just
+//! it finds (`child`); a file's data is its pages, a layer's written in
+//! place (`Data`). Deleting just
 //! removes the node, so the guest writes no whiteouts, and since the tree
 //! lives in guest memory, a fork of the VM copies it too.
 
@@ -73,13 +73,12 @@ pub enum Kind {
 /// hasher is fixed, so runs repeat.
 pub type Entries = hashbrown::HashMap<Rc<[u8]>, NodeRef, BuildHasherDefault<rustc_hash::FxHasher>>;
 
-/// A regular file's contents, in pages on the disk, which mappings of the
-/// file map too: a file from the image starts as its pages there (its
-/// own, as conversion page-aligns every file), written in place, and
-/// pages past them are frames of its own, given back when it is deleted
-/// (shared anonymous memory's, in RAM, when its last mapping goes).
-/// A page's bytes past the end are zeros; a page it has none of reads as
-/// zeros.
+/// A regular file's contents, in frames, which mappings of the file map
+/// too: a file from the image starts as its pages there (its own, as
+/// conversion page-aligns every file), written in place, and pages past
+/// them are frames from RAM; all are freed when it is deleted (shared
+/// anonymous memory's when its last mapping goes). A page's bytes past
+/// the end are zeros; a page it has none of reads as zeros.
 #[derive(Default)]
 pub struct Data {
     /// The file's first page in the image, and how many of its pages there
@@ -89,16 +88,9 @@ pub struct Data {
     /// Page index to frame, for pages past the image's.
     frames: BTreeMap<u64, u64>,
     len: u64,
-    /// Its frames are RAM's, not the disk's: shared anonymous memory's, so
-    /// `-m` counts it, as Linux's memory cgroup counts shmem.
-    ram: bool,
 }
 
 impl Data {
-    pub fn in_ram() -> Data {
-        Data { image: 0, image_pages: 0, frames: BTreeMap::new(), len: 0, ram: true }
-    }
-
     pub fn len(&self) -> u64 {
         self.len
     }
@@ -117,7 +109,7 @@ impl Data {
     }
 
     /// Write `bytes` at `off`, growing the file: how much went in before
-    /// the disk was full (ENOSPC if nothing did).
+    /// RAM was full (ENOSPC if nothing did).
     pub fn write(&mut self, off: u64, bytes: &[u8]) -> Result<usize> {
         if bytes.is_empty() {
             return Ok(0);
@@ -138,7 +130,9 @@ impl Data {
     pub fn truncate(&mut self, len: u64) {
         // The image's pages past the end are no longer the file's (a
         // mapping of one keeps it as it was: a known difference from Linux).
-        self.image_pages = self.image_pages.min(len.div_ceil(PAGE));
+        let pages = self.image_pages.min(len.div_ceil(PAGE));
+        (pages..self.image_pages).for_each(|i| frame::release(self.image + i * PAGE));
+        self.image_pages = pages;
         if let Some(frame) = self.page(len / PAGE) {
             frame::bytes(frame)[(len % PAGE) as usize..].fill(0);
         }
@@ -156,11 +150,11 @@ impl Data {
         self.len = len;
     }
 
-    /// Page `index`, made (zeroed) if the file has none; None if the disk
-    /// (or RAM, for one `in_ram`) is full.
+    /// Page `index`, made (zeroed) if the file has none; None if RAM is
+    /// full (but its reserve).
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         self.page(index).or_else(|| {
-            let frame = if self.ram { frame::alloc() } else { frame::alloc_disk()? };
+            let frame = frame::alloc_file()?;
             self.frames.insert(index, frame);
             Some(frame)
         })
@@ -177,7 +171,8 @@ impl Data {
 
 impl Drop for Data {
     fn drop(&mut self) {
-        self.frames.values().for_each(|&frame| frame::release(frame));
+        let image = (0..self.image_pages).map(|i| self.image + i * PAGE);
+        image.chain(self.frames.values().copied()).for_each(frame::release);
     }
 }
 
@@ -244,8 +239,9 @@ static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
 /// The image's files with hard links, by inode (their first entry): their
-/// names share one node.
-static LINKED: Global<BTreeMap<u32, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
+/// names share one node, kept for the run: one made again would claim its
+/// pages again, freed with the first.
+static LINKED: Global<BTreeMap<u32, NodeRef>> = Global::new(BTreeMap::new());
 
 pub fn tree_root() -> NodeRef {
     ROOT.get().clone().unwrap()
@@ -292,20 +288,18 @@ fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
     let dir = meta.mode & S_IFMT == S_IFDIR;
     let (ino, nlink) = if dir { (at, e.dir_nlink()) } else { index.link(at) };
     let linked = nlink > 1 && !dir;
-    if linked && let Some(node) = LINKED.get().get(&ino).and_then(Weak::upgrade) {
-        return node;
+    if linked && let Some(node) = LINKED.get().get(&ino) {
+        return node.clone();
     }
     let kind = match meta.mode & S_IFMT {
         S_IFDIR => Kind::Dir { entries: Entries::default(), unread: Some(at) },
         S_IFLNK => Kind::Symlink(index.target(e).to_vec()),
-        // Its data is on the disk, in its layer, from page `off`.
-        _ => Kind::File(Data {
-            image: kernook_abi::DISK + e.off as u64 * PAGE,
-            image_pages: e.size.div_ceil(PAGE),
-            frames: BTreeMap::new(),
-            len: e.size,
-            ram: false,
-        }),
+        // Its data is in its layer, from page `off`.
+        _ => {
+            let (image, image_pages) = (frame::ram() + e.off as u64 * PAGE, e.size.div_ceil(PAGE));
+            frame::claim(image, image_pages);
+            Kind::File(Data { image, image_pages, frames: BTreeMap::new(), len: e.size })
+        }
     };
     let node = Rc::new(RefCell::new(Node {
         ino: ino as u64 + 1,
@@ -318,7 +312,7 @@ fn from_image(at: u32, e: &Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
         kind,
     }));
     if linked {
-        LINKED.get().insert(ino, Rc::downgrade(&node));
+        LINKED.get().insert(ino, node.clone());
     }
     node
 }
