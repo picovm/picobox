@@ -78,7 +78,8 @@ pub fn stdin_read(buf: &mut [u8]) -> usize {
         ahead.extend(&data[..n.unwrap()]);
     }
     let n = buf.len().min(ahead.len());
-    buf.iter_mut().zip(ahead.drain(..n)).for_each(|(to, from)| *to = from);
+    crate::pipe::copy_front(ahead, &mut buf[..n]);
+    ahead.drain(..n);
     n
 }
 

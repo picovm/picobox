@@ -145,7 +145,7 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
 /// Copy the first bytes of `buf` into all of `out`, a slice at a time:
 /// byte by byte, the cost hung on what the compiler inlined (tar | gzip
 /// took 6% more instructions).
-fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
+pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
     let (front, back) = buf.as_slices();
     let k = front.len().min(out.len());
     out[..k].copy_from_slice(&front[..k]);
