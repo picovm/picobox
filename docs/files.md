@@ -85,14 +85,27 @@ changes a name takes the place too (`fs::create`, `link`, `remove`,
 while other names come and go (rename's two, across its removal of what
 was there). The walk hands its end to a closure rather than returning
 it, so that a lookup builds nothing it doesn't use (returned, the walk's
-end had cost every lookup about 20 instructions: the measurements). A
+end had cost every lookup about 20 instructions: the measurements).
+But a closure makes a copy of the walk (4 to 6 KB of text), so only the
+calls on measured paths have their own: the lookups behind open, stat,
+access, and readlink (`path_at`, `found_at`), open's create
+(`find_or_create`), exec's (`exe_path`), and unlinkat (rm conda +3.58%
+through the shared copy). The nine others that change a name (rename's
+two, mkdir, mknod, symlink, link, a Unix socket's bind, a pty's
+/dev/pts/N made and removed, and `mkdir_p`) share one: `fs::walk_to`
+(from a dirfd) and `walk_from` (from a directory) return the end. None
+of them follows a symlink at the end, so its name is the path's own
+last (`fs::last_name`), and the end borrows the path; file.rs's `walk`
+lends it to the call rather than moving it out of the `Result`, which
+copied it whole. A
 path with no last name to make is one Linux has there: ".", "..", and
 "/" make `EEXIST` (`mkdir`, `symlink`, `link`, `mknod`; tar makes "."
 first), and a Unix socket's `bind` `EADDRINUSE`, as Linux's; unlinking
 or renaming one is `EINVAL` (a known gap); "" is `ENOENT`, and so is a
 symlink to "". A process's names in /proc are none to make (`ENOENT`)
 or remove (`EPERM`), as Linux's. A path in /proc, /sys, or /dev that a
-call fails with `ENOENT` is logged, whichever call walked it.
+call fails with `ENOENT` is logged; for the calls through `walk_to`, only
+where the walk itself fails.
 Inode numbers are the metadata's inode indices plus one (a hard link's two
 names in the image are one dinode there, and one inode), then a counter
 from there, so an image's are the same whatever a run did first, and
