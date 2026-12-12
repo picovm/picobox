@@ -25,7 +25,17 @@ enum Wait {
     Sleep,
 }
 
+/// Whom a thread acts as: its user and group ids (each real, effective,
+/// and saved), and supplementary groups. Root at first.
+#[derive(Clone, Default)]
+struct Ids {
+    uid: [u32; 3],
+    gid: [u32; 3],
+    groups: Vec<u32>,
+}
+
 struct Thread {
+    ids: Ids,
     tid: u32,
     pid: u32,
     ppid: u32,
@@ -65,6 +75,7 @@ struct Thread {
 impl Thread {
     fn new(tid: u32, pid: u32, ppid: u32, mm: u32, frame: TrapFrame, cpu: Cpu) -> Self {
         Thread {
+            ids: Ids::default(),
             tid,
             pid,
             ppid,
@@ -144,6 +155,90 @@ pub fn exe() -> Vec<u8> {
 /// The program pid 1 runs, from boot.
 pub fn set_exe(exe: Vec<u8>) {
     (cur().exe, cur().mm) = (exe, mm::id());
+}
+
+/// getuid and geteuid, getgid and getegid: `which` is 0 for the real id,
+/// 1 for the effective one.
+pub fn getid(gid: bool, which: usize) -> Result<u64> {
+    let ids = &cur().ids;
+    Ok(if gid { ids.gid } else { ids.uid }[which] as u64)
+}
+
+/// getresuid and getresgid.
+pub fn getresid(ptrs: [u64; 3], gid: bool) -> Result<u64> {
+    let ids = &cur().ids;
+    let ids = if gid { ids.gid } else { ids.uid };
+    for (p, id) in ptrs.into_iter().zip(ids) {
+        user_bytes_mut(p, 4).copy_from_slice(&id.to_le_bytes());
+    }
+    Ok(0)
+}
+
+/// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
+/// may pick ids it doesn't already have, so a process that dropped all
+/// three can't come back (apt checks that).
+pub fn setresid(new: [u64; 3], gid: bool) -> Result<u64> {
+    let ids = &mut cur().ids;
+    let root = ids.uid[1] == 0;
+    let ids = if gid { &mut ids.gid } else { &mut ids.uid };
+    let new = new.map(|n| n as u32);
+    if !root && new.iter().any(|&n| n != u32::MAX && !ids.contains(&n)) {
+        return Err(EPERM);
+    }
+    for (id, n) in ids.iter_mut().zip(new) {
+        if n != u32::MAX {
+            *id = n;
+        }
+    }
+    Ok(0)
+}
+
+/// setreuid and setregid: the saved id follows the effective one when the
+/// real one changes or the effective one leaves it.
+pub fn setreid(real: u64, effective: u64, gid: bool) -> Result<u64> {
+    let ids = &cur().ids;
+    let old = if gid { ids.gid } else { ids.uid };
+    let (r, e) = (real as u32, effective as u32);
+    let saved = match r != u32::MAX || e != u32::MAX && e != old[0] {
+        true if e == u32::MAX => old[1] as u64,
+        true => effective,
+        false => u64::MAX,
+    };
+    setresid([real, effective, saved], gid)
+}
+
+/// setuid and setgid: root sets all three ids, others the effective one.
+pub fn setid(id: u64, gid: bool) -> Result<u64> {
+    match cur().ids.uid[1] {
+        0 => setresid([id; 3], gid),
+        _ => setresid([u64::MAX, id, u64::MAX], gid),
+    }
+}
+
+pub fn getgroups(size: u64, list: u64) -> Result<u64> {
+    let groups = &cur().ids.groups;
+    match size as usize {
+        0 => {}
+        n if n < groups.len() => return Err(EINVAL),
+        _ => {
+            let bytes: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
+            user_bytes_mut(list, bytes.len()).copy_from_slice(&bytes);
+        }
+    }
+    Ok(groups.len() as u64)
+}
+
+pub fn setgroups(size: u64, list: u64) -> Result<u64> {
+    let ids = &mut cur().ids;
+    if ids.uid[1] != 0 {
+        return Err(EPERM);
+    }
+    let bytes = user_bytes(list, size as usize * 4);
+    ids.groups = bytes
+        .chunks(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    Ok(0)
 }
 
 pub fn getppid() -> Result<u64> {
@@ -351,6 +446,7 @@ pub fn clone(
         t.clear_tid = ctid;
     }
     t.exe = me.exe.clone();
+    t.ids = me.ids.clone();
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }

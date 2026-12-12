@@ -39,7 +39,7 @@ into `data/` on first use.
 ./wl.sh run busybox:musl sh -c 'echo hello | tr a-z A-Z'          # HELLO
 ./wl.sh run ubuntu:24.04 bash -c 'for i in 1 2 3; do echo $((i * i)); done'
 ./wl.sh run python:3-slim python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
-echo 'print(6 * 7)' | ./wl.sh run -i python:3-slim python3       # 42 (-i: our stdin)
+./wl.sh run -i python:3-slim python3 <<< 'print(6 * 7)'           # 42 (-i: our stdin)
 ./wl.sh run --entrypoint sh alpine/git:latest -c 'git --version'
 ```
 
@@ -87,7 +87,7 @@ runs it again from the journal alone and stops at the first output that
 differs.
 
 ```sh
-echo 'print(6 * 7)' | ./wl.sh run -i --record j.wl python:3-slim python3   # 42
+./wl.sh run -i --record j.wl python:3-slim python3 <<< 'print(6 * 7)'   # 42
 ./wl.sh replay j.wl                                               # 42 again, without our stdin
 ```
 

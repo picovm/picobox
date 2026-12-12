@@ -202,7 +202,12 @@ locks always succeed (one environment, few contenders; `F_GETLK` finds
 nothing in the way), `statfs` describes a tmpfs, `fallocate` is
 unsupported (callers fall back), and `utimensat` only checks that the file
 exists (a file's time is its creation's). `chown` and `chmod` change the
-node as for root, with no permission checks (none are made anywhere). `/proc/self/exe` is a symlink to the running
+node as for root, with no permission checks (none are made anywhere,
+but on changing ids). A thread has a user and a group id, each real,
+effective, and saved, and supplementary groups (root at first, copied by
+`clone`); the set*id calls follow Linux's rules, so a process that drops
+root can switch back only while an id it kept is 0 (apt drops to `_apt`
+and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
 program's file, the only file in `/proc` so far.
 
 `poll.rs` has readiness: a pipe's or socketpair's end is readable with
@@ -232,7 +237,7 @@ auxv (`AT_PHDR`, `AT_BASE`, `AT_ENTRY`, `AT_RANDOM`, ...).
 `handle_syscall` dispatches on the number; x86-64's older calls (`open`,
 `stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
 calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
-Each one is real, a fixed answer (`uname`, `prlimit64`, uid 0), a no-op
+Each one is real, a fixed answer (`uname`, `prlimit64`), a no-op
 (`madvise`, `fsync`), or the error Linux would give in our situation
 (`rseq`; `socket` without the network; the `*xattr` calls, as on a file
 system without extended attributes) when programs cope with it.
