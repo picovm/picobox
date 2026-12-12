@@ -156,8 +156,10 @@ snapshot replaces the first's). The processes that serve environments
 and snapshots ignore `SIGCHLD`, so the copies they fork, ended, leave
 nothing behind. Each forked child first lets go of its parent's socket
 path (`disown`), so that if it fails before it has its own, it doesn't
-remove the parent's on its way out. With `--log`, copies and snapshots
-go on writing the original's `run/<id>.log`.
+remove the parent's on its way out. With `--log`, each copy (of an
+environment or a snapshot) writes its kernel's log to its own
+`run/<id>.log` (a restored environment appends to its id's); a snapshot
+runs nothing, so it logs nothing.
 
 Costs (`python/worldline.py`, a `python:3-slim` environment after a
 Python step, unpinned; medians of 50, over runs): a checkpoint takes

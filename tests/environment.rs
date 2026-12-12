@@ -7,7 +7,7 @@ use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::{process, thread};
@@ -17,7 +17,8 @@ use worldline_tests::{Captured, image, reference};
 /// with stderr merged into the output, the exit code, a directory, and
 /// arguments holding backslashes and newlines. A fork makes a copy that
 /// goes on apart, with its own journal, the original's up to the fork
-/// (forking the copy, the copy's); stopping ends each.
+/// (forking the copy, the copy's), and its own kernel log; stopping ends
+/// each.
 #[test]
 fn environment() {
     // Short: a socket's path has at most 107 bytes.
@@ -45,10 +46,11 @@ fn environment() {
         let socket = socket.clone();
         let record = record.clone();
         move || {
-            let env = Server::new(listener, socket, nonce, Box::new(io::sink()));
+            let log = File::create(socket.with_extension("log")).unwrap();
+            let env = Server::new(listener, socket, nonce, Some(log));
             let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
             let host = Record::new(env, journal, &header).unwrap();
-            let vm = host::boot(image(&header.image), &header.run, false).unwrap();
+            let vm = host::boot(image(&header.image), &header.run, true).unwrap();
             host::env::serve(vm, host, Some(record)).unwrap();
             if process::id() != pid {
                 unsafe { libc::_exit(0) }; // the copy: not back into the harness
@@ -75,6 +77,8 @@ fn environment() {
     let id = copy.id().to_owned();
     assert_eq!(run(&copy, "", &["sh", "-c", "echo copy > /tmp/f"]), out("", 0));
     assert_eq!(run(&env, "", &["cat", "/tmp/f"]), out("kept\n", 0));
+    // The copy's kernel log is its own: a missing /proc path, logged.
+    assert_eq!(run(&copy, "", &["cat", "/proc/in-the-copy"]).1, 1);
     assert_eq!(run(&copy, "", &["cat", "/tmp/f"]), out("copy\n", 0));
     let copy2 = copy.fork().unwrap();
     let id2 = copy2.id().to_owned();
@@ -82,6 +86,10 @@ fn environment() {
     copy.stop().unwrap();
     env.stop().unwrap();
     serving.join().unwrap();
+    let copy_log = fs::read_to_string(dir.join(format!("{id}.log"))).unwrap();
+    assert!(copy_log.contains("missing /proc/in-the-copy"), "{copy_log}");
+    let log = fs::read_to_string(dir.join("env.log")).unwrap();
+    assert!(!log.contains("in-the-copy"), "{log}");
 
     // Each journal replays its own branch, from the start (a copy of the
     // copy, the copy's).

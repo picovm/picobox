@@ -80,11 +80,12 @@ pub struct Server {
     /// What paused the VM, `f` (fork) or `c` (checkpoint), and the client
     /// that asked, answered by the copy.
     paused_by: Option<(u8, UnixStream)>,
-    log: Box<dyn Write>,
+    /// The kernel's log, with `--log`: `<id>.log` beside the socket.
+    log: Option<File>,
 }
 
 impl Server {
-    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Box<dyn Write>) -> Self {
+    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Option<File>) -> Self {
         Server {
             listener,
             path,
@@ -140,7 +141,10 @@ impl Host for Server {
     }
 
     fn log(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.log.write_all(bytes)
+        match &mut self.log {
+            Some(log) => log.write_all(bytes),
+            None => Ok(()),
+        }
     }
 
     /// The server asks for its next command: wait for a client.
@@ -247,6 +251,13 @@ fn copy(
     disown(&mut host);
     let vm = snapshot.resume()?;
     own(&mut host, &journal, path, restore, client)?;
+    let server = host.host();
+    if server.log.is_some() {
+        // Its own, not interleaved with the original's (a restored one's
+        // goes on with the environment's).
+        let log = server.path.with_extension("log");
+        server.log = Some(File::options().create(true).append(true).open(log)?);
+    }
     serve(vm, host, journal)
 }
 
