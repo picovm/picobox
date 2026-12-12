@@ -61,7 +61,7 @@ enum Shape {
     /// A pipe's, a FIFO's, a pty half's, a loopback connection's.
     Bytes,
     /// A Unix stream's: a read goes on through messages (see `recv`).
-    Stream(VecDeque<Message>),
+    MessageStream(VecDeque<Message>),
     /// SOCK_SEQPACKET's, and a datagram or netlink socket's queue: a read
     /// takes one message, dropping what doesn't fit; a write goes in whole.
     Packets(VecDeque<Message>),
@@ -86,7 +86,9 @@ static PASSED: Unchecked<Option<Vec<OpenFileRef>>> = Unchecked::new(None);
 
 impl Drop for Pipe {
     fn drop(&mut self) {
-        let (Shape::Stream(messages) | Shape::Packets(messages)) = &mut self.shape else { return };
+        let (Shape::MessageStream(messages) | Shape::Packets(messages)) = &mut self.shape else {
+            return;
+        };
         let files = messages.drain(..).flat_map(|m| m.files);
         let outermost = PASSED.get().is_none();
         PASSED.get().get_or_insert_default().extend(files);
@@ -139,7 +141,7 @@ impl Pipe {
 
     /// One direction of a Unix stream's connection: its writes are messages.
     pub fn stream() -> PipeRef {
-        Pipe::with(Shape::Stream(VecDeque::new()))
+        Pipe::with(Shape::MessageStream(VecDeque::new()))
     }
 
     /// One direction of a SOCK_SEQPACKET connection, or a netlink socket's
@@ -294,7 +296,7 @@ impl PipeEnds {
         let end = match shape {
             Shape::Bytes => buf.len(),
             Shape::Packets(messages) => messages.front().unwrap().len,
-            Shape::Stream(messages) => {
+            Shape::MessageStream(messages) => {
                 let ucred { pid, uid, gid } = messages.front().unwrap().cred;
                 let mut end = 0;
                 for m in messages.iter() {
@@ -319,7 +321,7 @@ impl PipeEnds {
         // A packet goes whole, what didn't fit dropped.
         let taken = if packets { end } else { n };
         let mut passed = Passed::default();
-        if let Shape::Stream(messages) | Shape::Packets(messages) = shape {
+        if let Shape::MessageStream(messages) | Shape::Packets(messages) = shape {
             passed.cred = passcred.then_some(messages.front().unwrap().cred);
             let mut left = taken;
             while left > 0 {
@@ -434,7 +436,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     let n = if all_of_it { bytes.len() } else { bytes.len().min(room) };
     pipe.buf.extend(&bytes[..n]);
     // An empty datagram is dropped: a read finds nothing (Linux delivers it).
-    if let Shape::Stream(messages) | Shape::Packets(messages) = &mut pipe.shape
+    if let Shape::MessageStream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
         messages.push_back(Message { len: n, files, cred: process::ucred() });

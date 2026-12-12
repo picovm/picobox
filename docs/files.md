@@ -417,7 +417,7 @@ pipe's read end has only the first and its write end only the second. A
 Unix socket's pipe also keeps each write as a message, its shape
 (`pipe::Shape`) saying how a read takes them: a pipe's, a FIFO's, a
 pty's, or a loopback connection's has none (`Bytes`), a Unix stream's
-reads on through them (`Stream`), and a seqpacket, datagram, or netlink
+reads on through them (`MessageStream`), and a seqpacket, datagram, or netlink
 socket's takes one (`Packets`). A message keeps its length, the files it passed (`SCM_RIGHTS`,
 from `sendmsg`'s control messages, at most 253 a send as Linux's, one
 more `EINVAL`), and the sender's pid, uid, and gid.
