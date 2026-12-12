@@ -30,7 +30,13 @@ data directory, and serves the environment (`host::env::serve`); `nook`
 prints the id once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes
 (with `--log`, the kernel's log goes to `run/<id>.log` beside it; with
-`--log=trace`, a line per syscall too: `kernel.md`).
+`--log=trace`, a line per syscall too: `kernel.md`). Each guest socket
+is two host fds (the socket and its epoll) in that process, so `nook`
+raises its soft `RLIMIT_NOFILE` to the hard limit at start, as docker
+and Go do: under systemd's default soft limit of 1024 a guest ran out
+at about 500 sockets. A client the server can't accept (out of fds at
+the hard limit) waits while the guest runs on, not ending the
+environment.
 
 The kernel knows nothing of this: the VM's program is a small POSIX `sh`
 script, the command server, which starts the environment's own command

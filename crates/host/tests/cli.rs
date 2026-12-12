@@ -401,6 +401,56 @@ fn a_request_cut_short_is_dropped() {
     assert_eq!((after.status.code(), &after.stdout[..]), (Some(0), &b"ok\n"[..]));
 }
 
+/// Each guest socket is two of the host's fds in the environment's
+/// process: under a soft limit of 1024 (systemd's default, many
+/// containers'), a guest's 600 UDP sockets (connect sends nothing) all
+/// open, held by a child in the background, and the next command runs
+/// (state audit, vmm-host: input 1).
+#[test]
+fn many_sockets_under_a_low_fd_limit() {
+    use std::os::unix::process::CommandExt;
+    let id = format!("fds-{}", std::process::id());
+    let mut run = nook_command();
+    run.args(["run", "-d", "--name", &id, &pinned("python")]);
+    let soft_limit = || {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+        limit.rlim_cur = 1024;
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        Ok(())
+    };
+    unsafe { run.pre_exec(soft_limit) };
+    assert!(run.output().unwrap().status.success());
+    let script = "import os, socket, time
+held = []
+try:
+    for _ in range(600):
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect(('8.8.8.8', 53))
+        held.append(u)
+except OSError as e:
+    print(e)
+print(len(held), flush=True)
+if os.fork() == 0:
+    time.sleep(1000)";
+    let exec = |args: &[&str]| {
+        let mut timeout = Command::new("timeout");
+        timeout.args(["20", env!("CARGO_BIN_EXE_nook"), "exec", &id]).args(args);
+        timeout.output().unwrap()
+    };
+    let opened = exec(&["python3", "-c", script]);
+    let after = exec(&["true"]);
+    let mut stop = Command::new("timeout");
+    stop.args(["10", env!("CARGO_BIN_EXE_nook"), "stop", &id]);
+    if !stop.status().unwrap().success() {
+        let pattern = format!("--name {id} ");
+        Command::new("pkill").args(["-KILL", "-f", "--", &pattern]).status().unwrap();
+        let _ = std::fs::remove_file(host::store::data_dir().join(format!("run/{id}.sock")));
+    }
+    assert_eq!(String::from_utf8_lossy(&opened.stdout), "600\n");
+    assert_eq!(after.status.code(), Some(0), "{}", String::from_utf8_lossy(&after.stderr));
+}
+
 /// `nook exec`'s options, as mini-swe-agent passes them: `-w` the
 /// command's directory, each `-e K=V` a variable of its environment, and
 /// `-i` its stdin.

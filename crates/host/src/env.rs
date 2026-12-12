@@ -223,7 +223,11 @@ impl Host for Server {
             if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            let (mut client, _) = self.listener.accept()?;
+            let Ok((mut client, _)) = self.listener.accept() else {
+                // Out of fds (EMFILE, the guest's sockets at the hard
+                // limit): the client waits, and the guest runs on.
+                return Err(io::ErrorKind::WouldBlock.into());
+            };
             let mut ask = Vec::new();
             if client.read_to_end(&mut ask).is_err() {
                 continue; // a client gone: the next one's
