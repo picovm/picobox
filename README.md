@@ -99,6 +99,7 @@ it with maturin). The module uses
 CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer.
 [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
+From Rust, the entry points are `picobox_host::env`'s `Env` and `Snapshot`.
 
 ## What runs
 

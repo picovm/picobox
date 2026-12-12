@@ -19,7 +19,6 @@ pub mod trace;
 
 use counts::{Calls, Counting};
 use picobox_abi::*;
-use picobox_init::{COUNTS, FLAGS};
 pub use picobox_vmm::live::{HostIo, Input, Live, Net};
 pub use picobox_vmm::{Exit, Ran, Responder, Then, Vm, VmState};
 use picobox_vmm::{Image, Mmap};
@@ -46,18 +45,18 @@ pub const KERNEL_DIGEST: &str = env!("PICOBOX_KERNEL_DIGEST");
 /// Our init (picobox-init), built for its own target, as the kernel is: a
 /// file of our layer (`import::ours`, /pbox-init), which the kernel
 /// boots as pid 1.
-pub const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
+pub(crate) const INIT: &[u8] = include_bytes!(env!("CARGO_BIN_FILE_PICOBOX_INIT"));
 /// INIT's file in our layer, zeros after it: one length whatever its bytes,
 /// so our layer's changeset, and so every image's metadata, stay the same as
 /// init changes, and only our layer's blocks are kept per init
 /// (`store::ours`, by `INIT_DIGEST`).
-pub const INIT_ROOM: usize = 32 << 10;
+pub(crate) const INIT_ROOM: usize = 32 << 10;
 const _: () = assert!(
     INIT.len() <= INIT_ROOM,
     "init outgrew INIT_ROOM: raise INIT_ROOM, and bump store.rs's META (every image's metadata changes)"
 );
 /// INIT's FNV-1a, at compile time.
-pub const INIT_DIGEST: u64 = {
+pub(crate) const INIT_DIGEST: u64 = {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut i = 0;
     while i < INIT.len() {
@@ -126,16 +125,6 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
     let len = picobox_init::FLAGS + picobox_init::COUNTS + strings.len();
     let head = picobox_init::head(picobox_init::EXEC, len);
     [&head[..], &[flags], counts.as_flattened(), &strings].concat()
-}
-
-/// The arguments of the EXEC whose payload is `payload` (`exec_message`'s),
-/// for people to read (a journal's commands).
-pub fn argv(payload: &[u8]) -> Vec<String> {
-    let Some(argc) = payload.get(FLAGS..FLAGS + 4) else { return Vec::new() };
-    let argc = u32::from_le_bytes(argc.try_into().unwrap()) as usize;
-    let strings = payload.get(FLAGS + COUNTS..).unwrap_or_default().split(|&b| b == 0);
-    // After the directory and the user.
-    strings.skip(2).take(argc).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
 
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`

@@ -34,7 +34,7 @@ impl<H: Responder, W: Write> Recorder<H, W> {
     /// Record to `out` from now on, a forked copy's own journal, `name`,
     /// a file beside this one's: a header pointing at this one as far as
     /// it is now, then the responses from here. Only a recorded run's.
-    pub fn branch(&mut self, mut out: W, name: String) -> io::Result<()> {
+    pub(crate) fn branch(&mut self, mut out: W, name: String) -> io::Result<()> {
         let journal = self.journal.as_mut().expect("a recorded run");
         out.write_all(&frame(&journal.branch()))?;
         self.out = out;

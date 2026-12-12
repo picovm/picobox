@@ -58,7 +58,7 @@ const RIP: u64 = 17;
 const NAMES: &str = include_str!("syscall-names.txt");
 
 /// A syscall's name, or its number where it has none.
-pub fn name(nr: u64) -> String {
+pub(crate) fn name(nr: u64) -> String {
     let named = NAMES.lines().nth(nr as usize).filter(|name| !name.is_empty());
     named.map_or_else(|| nr.to_string(), str::to_string)
 }
@@ -76,7 +76,7 @@ pub fn name(nr: u64) -> String {
 /// where it does (`reschedule`, given the frame of the thread that leaves):
 /// the result is in that frame either way. What the registers point at
 /// outside the kernel's memory costs its line, nothing else.
-pub struct Trace<'a> {
+pub(crate) struct Trace<'a> {
     pending: Option<Entry>,
     instructions: File,
     out: &'a mut dyn Write,
@@ -93,7 +93,7 @@ impl<'a> Trace<'a> {
     /// `vm` stopped at the probe `at` (`debugged`'s), at the journal's
     /// `index`: a syscall's entry, its return, or a switch, where its
     /// line is written; its instruction runs on resuming (RF).
-    pub fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
         let mut regs = vm.vcpu.get_regs()?;
         regs.rflags |= RFLAGS_RF;
         vm.vcpu.set_regs(&regs)?;
@@ -260,7 +260,7 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
 /// for the caller to handle (`Trace::hit`, which runs on past it); or else
 /// a program's own (its trap flag's: with probes armed KVM sends every #DB
 /// to the VMM), the guest's, so back to it, and None.
-pub fn debugged(vm: &Vm, pc: u64, dr6: u64) -> io::Result<Option<u64>> {
+pub(crate) fn debugged(vm: &Vm, pc: u64, dr6: u64) -> io::Result<Option<u64>> {
     if dr6 & DR6_BREAKPOINTS != 0 {
         return Ok(Some(pc));
     }

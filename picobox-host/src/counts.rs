@@ -115,7 +115,7 @@ pub fn timed_counter() -> io::Result<TimedCounter> {
 /// it has counters), so its counts are short. Not pinned: a pinned one,
 /// once it lost its counters, would read nothing for the rest of the run.
 /// Branches are unavailable where the host has no branch counter.
-pub fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
+pub(crate) fn timed_count(counter: &TimedCounter) -> io::Result<Counts> {
     // The group's read, a word each: its members' number, the time it was
     // enabled, the time it ran, then each member's count.
     const WORD: usize = 8;

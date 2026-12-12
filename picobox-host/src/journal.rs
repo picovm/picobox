@@ -60,7 +60,7 @@ impl Prefix {
 
 /// Where a journal starts: a run from boot, or a branch of its parent
 /// (its image and run its chain's first journal's, so not repeated).
-pub enum Origin {
+pub(crate) enum Origin {
     Boot(Header),
     Branch(Prefix),
 }
@@ -173,24 +173,6 @@ pub(crate) fn event<'a>(events: &mut &'a [u8]) -> io::Result<Event<'a>> {
         Some(channels) => Event::Timeout(channels),
         None => Event::Response(Response::read(bytes), &bytes[RESPONSE_HEAD..]),
     })
-}
-
-/// The commands among a journal's events: each RECV on CONTROL that
-/// begins with an EXEC message, at its index, its host time (ns since
-/// 1970), with its arguments. The server gives one message at a time, so a
-/// RECV starts at one; an EXEC longer than `MAX_RECV` spans two, and its
-/// arguments are cut short.
-pub fn commands(recorded: &[u8]) -> Vec<(usize, u64, Vec<String>)> {
-    let read = |(at, event): (usize, Event)| match event {
-        Event::Response(Response { op: RECV, channel: CONTROL, time, .. }, data)
-            if data.first() == Some(&picobox_init::EXEC) =>
-        {
-            let message = data.get(picobox_init::HEAD..).unwrap_or_default();
-            Some((at, time, crate::argv(message)))
-        }
-        _ => None,
-    };
-    events(recorded).enumerate().filter_map(read).collect()
 }
 
 /// A journal as a person reads it (`pbox journal`), with no VM: a line
@@ -428,26 +410,6 @@ mod tests {
     fn ask(replay: &mut Replay<Fake>, size: usize) -> io::Result<(usize, Then)> {
         let (_, n, then) = replay.respond(STDIN_READ, &mut vec![0; size], &mut || {})?;
         Ok((n, then))
-    }
-
-    /// A journal's commands are its RECVs on CONTROL that begin with an
-    /// EXEC, at their indexes: not a STDIN there, an EXEC's bytes on
-    /// another channel, or a read with none yet.
-    #[test]
-    fn commands_are_control_execs() {
-        let argv = ["echo".to_string(), "hi".to_string()];
-        let exec = crate::exec_message(0, "", "", &argv, &[]);
-        let stdin = picobox_init::head(picobox_init::STDIN, 0);
-        let none_yet = -libc::EAGAIN as i64;
-        let recorded = [
-            response(RECV, CONTROL, exec.len() as i64, 0, &exec),
-            response(RECV, CONTROL, stdin.len() as i64, 0, &stdin),
-            response(RECV, 5, exec.len() as i64, 0, &exec),
-            response(RECV, CONTROL, none_yet, 0, &[]),
-            response(RECV, CONTROL, exec.len() as i64, 0, &exec),
-        ]
-        .concat();
-        assert_eq!(commands(&recorded), [(0, 0, argv.to_vec()), (4, 0, argv.to_vec())]);
     }
 
     /// No arguments, one empty one, and several read back as written.

@@ -31,7 +31,7 @@ impl<'a, H: HostIo> Replay<'a, H> {
 
     /// The replay of a VM already at `index` (a checkpoint's): its
     /// responses up to there given, the next is the one after.
-    pub fn starting_at(mut self, index: usize) -> io::Result<Self> {
+    pub(crate) fn starting_at(mut self, index: usize) -> io::Result<Self> {
         for _ in 0..index {
             field(&mut self.events)?;
         }
@@ -41,7 +41,7 @@ impl<'a, H: HostIo> Replay<'a, H> {
     /// The journal's length as far as the VM was given it, as `read`
     /// gives it: a recording going on from here is a branch of the
     /// journal there, so it can't go on from responses its VM wasn't given.
-    pub fn end(&self) -> u64 {
+    pub(crate) fn end(&self) -> u64 {
         (self.journal.len() - self.events.len()) as u64
     }
 

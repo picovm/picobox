@@ -206,15 +206,6 @@ mod tests {
         assert_eq!(read_exited(&unknown), None);
     }
 
-    /// An EXEC's arguments read back, not its directory, user, or
-    /// variables.
-    #[test]
-    fn an_execs_arguments_read_back() {
-        let argv = ["echo".to_string(), "two words".to_string()];
-        let message = exec("/tmp", "nobody", &argv, &["A=1".to_string()], 0).unwrap();
-        assert_eq!(crate::argv(&message[HEAD..]), argv);
-    }
-
     /// A counted EXEC, its flag taken off, is an uncounted one's bytes.
     #[test]
     fn a_counted_exec_reaches_init_as_an_uncounted_one() {
