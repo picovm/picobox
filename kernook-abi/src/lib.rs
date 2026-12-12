@@ -169,6 +169,14 @@ pub enum How {
     Both,
 }
 
+/// A request's data's fixed part, before its bytes: none, an address (a
+/// sockaddr_in's or sockaddr_in6's bytes), or a WAIT's timeout.
+enum Fixed {
+    None,
+    Address(SocketAddr),
+    Timeout(u64),
+}
+
 /// A request, as `decode` reads it: each operation, its fields in range.
 /// `Connect` dials a stream to `to` (going on in the background), and
 /// `ConnectStatus` asks how that goes (`to` again, for the repeated
@@ -201,55 +209,63 @@ use Hypercall::*;
 
 impl Hypercall<'_> {
     /// Its request in `buf`: the head, then its data; returns its length.
+    #[inline]
     pub fn encode(&self, buf: &mut [u8]) -> usize {
-        let (request, head, n, bytes) = self.parts();
+        let (request, fixed, bytes) = self.parts();
         write_head(buf, request);
         let data = &mut buf[REQUEST_HEAD..];
-        data[..n].copy_from_slice(&head[..n]);
+        let n = match fixed {
+            Fixed::None => 0,
+            Fixed::Timeout(ns) => {
+                data[..size_of::<u64>()].copy_from_slice(&ns.to_le_bytes());
+                size_of::<u64>()
+            }
+            Fixed::Address(at) => {
+                let at = sockaddr(at);
+                data[..at.len()].copy_from_slice(&at);
+                at.len()
+            }
+        };
         data[n..][..bytes.len()].copy_from_slice(bytes);
         REQUEST_HEAD + n + bytes.len()
     }
 
-    /// Its request's head, the data's fixed part (an address, a timeout:
-    /// so many bytes of the array), and the bytes after it.
-    fn parts(&self) -> (Request, [u8; SOCKADDR_IN6_SIZE], usize, &[u8]) {
-        let (address, timeout);
-        let (op, channel, arg, flags, head, bytes): (u32, u32, u32, u32, &[u8], &[u8]) = match *self
-        {
-            Connect { channel, to } => {
-                address = sockaddr(to);
-                (CONNECT, channel.0, 0, 0, &address, &[])
-            }
+    /// Its request's head, the data's fixed part, and the bytes after it.
+    #[inline]
+    fn parts(&self) -> (Request, Fixed, &[u8]) {
+        let none: &[u8] = &[];
+        let (op, channel, arg, flags, fixed, bytes) = match *self {
+            Connect { channel, to } => (CONNECT, channel.0, 0, 0, Fixed::Address(to), none),
             ConnectStatus { channel, to } => {
-                address = sockaddr(to);
-                (CONNECT_STATUS, channel.0, 0, 0, &address, &[])
+                (CONNECT_STATUS, channel.0, 0, 0, Fixed::Address(to), none)
             }
             Datagram { channel, v6, protocol } => {
-                (DATAGRAM, channel.0, v6 as u32, protocol as u32, &[], &[])
+                (DATAGRAM, channel.0, v6 as u32, protocol as u32, Fixed::None, none)
             }
-            Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, &[], &[]),
-            Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, &[], &[]),
-            ReadStdin { most } => (READ_STDIN, STDIN, most as u32, 0, &[], &[]),
-            Recv { channel, most, peek } => (RECV, channel.0, most as u32, peek as u32, &[], &[]),
-            Send { channel, bytes } => (SEND, channel.0, 0, 0, &[], bytes),
+            Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
+            Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
+            ReadStdin { most } => (READ_STDIN, STDIN, most as u32, 0, Fixed::None, none),
+            Recv { channel, most, peek } => {
+                (RECV, channel.0, most as u32, peek as u32, Fixed::None, none)
+            }
+            Send { channel, bytes } => (SEND, channel.0, 0, 0, Fixed::None, bytes),
             SendTo { channel, to, bytes } => {
-                address = sockaddr(to);
-                (SEND_TO, channel.0, address.len() as u32, 0, &address, bytes)
+                let len = if to.is_ipv4() { SOCKADDR_IN_SIZE } else { SOCKADDR_IN6_SIZE };
+                (SEND_TO, channel.0, len as u32, 0, Fixed::Address(to), bytes)
             }
-            WriteOutput { stream, bytes } => (WRITE_OUTPUT, stream as u32, 0, 0, &[], bytes),
-            Shutdown { channel, how } => (SHUTDOWN, channel.0, 0, how as u32, &[], &[]),
-            Close { channel } => (CLOSE, channel.0, 0, 0, &[], &[]),
-            Wait { timeout: ns, freed, interests } => {
-                timeout = ns.to_le_bytes();
-                (WAIT, 0, freed, 0, &timeout, interests.as_flattened())
+            WriteOutput { stream, bytes } => {
+                (WRITE_OUTPUT, stream as u32, 0, 0, Fixed::None, bytes)
             }
-            Release { pages } => (RELEASE, 0, 0, 0, &[], pages.as_flattened()),
-            Exit { code } => (EXIT, 0, 0, code.into(), &[], &[]),
-            Panic => (PANIC, 0, 0, 0, &[], &[]),
+            Shutdown { channel, how } => (SHUTDOWN, channel.0, 0, how as u32, Fixed::None, none),
+            Close { channel } => (CLOSE, channel.0, 0, 0, Fixed::None, none),
+            Wait { timeout, freed, interests } => {
+                (WAIT, 0, freed, 0, Fixed::Timeout(timeout), interests.as_flattened())
+            }
+            Release { pages } => (RELEASE, 0, 0, 0, Fixed::None, pages.as_flattened()),
+            Exit { code } => (EXIT, 0, 0, code.into(), Fixed::None, none),
+            Panic => (PANIC, 0, 0, 0, Fixed::None, none),
         };
-        let mut fixed = [0; SOCKADDR_IN6_SIZE];
-        fixed[..head.len()].copy_from_slice(head);
-        (Request { op, channel, arg, flags }, fixed, head.len(), bytes)
+        (Request { op, channel, arg, flags }, fixed, bytes)
     }
 
     /// The request in `request` (a head at least), or why it is one the
