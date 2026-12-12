@@ -252,7 +252,11 @@ thread's mask; SIGKILL and SIGSTOP can't be caught or blocked. A child's
 exit makes SIGCHLD pending on its parent if it has a handler (its
 siginfo: `CLD_EXITED` and the exit code, or `CLD_KILLED` and the
 signal, of the child that exited last, kept on the parent process); any other sent signal's siginfo has `SI_USER` and no sender
-(`raise`'s too, where Linux has `SI_TKILL`). On the way back from any syscall, a signal the thread doesn't
+(`raise`'s too, where Linux has `SI_TKILL`). A signal sent to the
+process (kill, a child's SIGCHLD) is pending on one thread and marked
+as the process's (`Thread::shared`), and at that thread's exit goes on to
+another, so one outlives any thread; one sent to a thread (tkill,
+tgkill, a fault) is the thread's own and goes with it, as Linux's. On the way back from any syscall, a signal the thread doesn't
 block runs its handler: the kernel puts Linux's x86-64 frame on the
 program's stack (the restorer to return to, a ucontext with the
 registers and the old mask, a siginfo, and above them, 64-byte aligned,

@@ -308,7 +308,9 @@ stops to set them. `madvise(MADV_DONTNEED)` (and `MADV_FREE`)
 drops a private mapping's pages, so they read as zeros, or the file,
 again, as allocators expect (jemalloc checks); `mincore` says which
 pages are present, and `ENOMEM` past a mapping (GNU grep finds the
-stack's end so).
+stack's end so), the range checked a mapping at a time and the vector
+writable throughout first (`EFAULT`), so a huge range costs no more
+than its mappings.
 
 Layout: a program linked at a fixed address lives there; a
 position-independent one at `0x5555_5555_4000`, as Linux does without
