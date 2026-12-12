@@ -76,7 +76,7 @@ pub(crate) struct Thread {
     /// basename of the path exec was given (a script's, not its
     /// interpreter's, because pgrep finds it that way), or what PR_SET_NAME
     /// set (Python's thread names).
-    pub(crate) comm: [u8; COMM_LEN],
+    pub(crate) comm: [u8; COMM_LEN] = [0; COMM_LEN],
     pub(crate) context: Context,
 }
 
@@ -88,10 +88,6 @@ pub(crate) const COMM_LEN: usize = 15;
 const _: () = assert!(size_of::<Thread>() <= 1216);
 
 impl Thread {
-    fn new(tid: u32, process: Rc<Unchecked<Process>>, comm: [u8; COMM_LEN]) -> Thread {
-        Thread { tid, process, comm, context: Context::default(), .. }
-    }
-
     pub(crate) fn pid(&self) -> u32 {
         self.process.get().pid
     }
@@ -126,7 +122,7 @@ pub fn init(files: fd::Files) {
     let first = Rc::new(Unchecked::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
-    tasks.threads.push(Thread::new(1, first, [0; COMM_LEN]));
+    tasks.threads.push(Thread { tid: 1, process: first, context: Context::default(), .. });
 }
 
 /// The running thread.
@@ -278,9 +274,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         tasks.processes.push(child.clone());
         child
     };
-    let mut t = Thread::new(tid, process, me.comm);
     me.context.save_fpu();
-    t.context = me.context.clone();
+    let mut t = Thread { tid, process, comm: me.comm, context: me.context.clone(), .. };
     t.context.regs = regs.clone();
     t.context.regs.rax = 0;
     if stack != 0 {
