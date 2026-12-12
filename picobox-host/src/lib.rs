@@ -69,7 +69,7 @@ const _: () = assert!(KERNEL.len() <= (KERNEL_SLOT.1 - KERNEL_SLOT.0) as usize);
 /// allocates only what the guest touches. Files aren't in it: SWE-bench
 /// Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
-// The image starts on a 2 MiB boundary (`-m` is rounded up to one too).
+// RAM is whole 2 MiB pages, for its huge pages (`-m` is rounded up to one too).
 const _: () = assert!(RAM_SIZE.is_multiple_of(HUGE_PAGE_SIZE));
 
 /// What a VM runs: a command, as `docker run` gives it.
@@ -95,13 +95,12 @@ pub struct Run {
 }
 
 impl Run {
-    /// The boot block that starts this run, on an image whose metadata is
-    /// at `meta` (past its layers), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, console: bool) -> Vec<u8> {
+    /// The boot block that starts this run, the kernel logging as `log`
+    /// says.
+    pub fn boot_block(&self, console: bool) -> Vec<u8> {
         let flags = if self.serve { picobox_init::BACKGROUND } else { 0 };
         let entry = exec_message(flags, &self.cwd, &self.user, &self.cmd, &self.env);
         let head = Boot {
-            meta,
             boot_time_ns: self.boot_time_ns,
             control: entry.len() as u32,
             console: console as u8,
@@ -133,11 +132,8 @@ pub fn exec_message(flags: u8, cwd: &str, user: &str, argv: &[String], env: &[St
 pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Error>> {
     let (meta_file, layer_files) = layers.split_last().unwrap();
     let layers_len = files_end(layer_files);
-    // SAFETY: the metadata is mapped from its start (a page boundary), and
-    // `layers` holds it while it is read.
-    let inodes = unsafe { picobox_image::meta::Meta::at(meta_file.as_ptr()) }.dinodes.len();
-    within_limits(run.ram, layers_len, meta_file.len() as u64, inodes as u64)?;
-    let boot = run.boot_block(layers_len.next_multiple_of(HUGE_PAGE_SIZE), console);
+    within_limits(run.ram, layers_len, meta_file.len() as u64)?;
+    let boot = run.boot_block(console);
     if boot.len() > (HYPERCALL_AREA.1 - HYPERCALL_AREA.0) as usize {
         return Err("the command and its environment are too long".into());
     }
@@ -145,17 +141,16 @@ pub fn boot(layers: &[Layer], run: &Run, console: bool) -> Result<Vm, Box<dyn Er
 }
 
 /// Whether `ram` bytes of RAM, and an image whose layers lie `layers` bytes
-/// long and whose metadata is `meta` bytes of `inodes` inodes, are within
-/// the limits the kernel's tables have room for (abi's).
-fn within_limits(ram: u64, layers: u64, meta: u64, inodes: u64) -> Result<(), &'static str> {
+/// long and whose metadata is `meta` bytes, are within the limits the
+/// kernel's tables have room for (abi's). Its inodes were counted as it was
+/// made (picobox-image's `write_meta` refuses past INODES_MAX): the
+/// metadata's length can't bound them, as 1 GiB holds 32 million.
+fn within_limits(ram: u64, layers: u64, meta: u64) -> Result<(), &'static str> {
     if !(64 << 20..=RAM_MAX).contains(&ram) {
         return Err("a VM's RAM is 64 MiB or more, and 64 GiB at most");
     }
-    let image_fits = layers <= LAYERS_MAX && meta <= META_MAX && inodes <= INODES_MAX;
-    if !image_fits {
-        return Err(
-            "an image's layers are 128 GiB at most, its metadata 128 GiB, its inodes 64 million",
-        );
+    if layers > LAYERS_MAX || meta > META_MAX {
+        return Err("an image's layers are 128 GiB at most, and its metadata 1 GiB");
     }
     Ok(())
 }
@@ -230,8 +225,10 @@ impl std::ops::Deref for Layer {
 /// An image's files `layers` (its layers, then its metadata) as a VM maps
 /// them: each one's fd and length, and the kernel's file (`kernel`).
 pub fn image(layers: &[Layer]) -> io::Result<Image> {
-    let files = layers.iter().map(|layer| (layer.file.as_raw_fd(), layer.len())).collect();
-    Ok(Image { files, kernel: kernel()? })
+    let (meta, rest) = layers.split_last().unwrap();
+    let file = |layer: &Layer| (layer.file.as_raw_fd(), layer.len());
+    let layers = rest.iter().map(file).collect();
+    Ok(Image { layers, meta: file(meta), kernel: kernel()? })
 }
 
 /// `vm.run` until it ends or `host` stops it: a signal that interrupted
@@ -305,13 +302,12 @@ mod tests {
     /// Each limit is the most it takes, and one past it is refused.
     #[test]
     fn a_vm_fits_up_to_each_limit() {
-        let most = (RAM_MAX, LAYERS_MAX, META_MAX, INODES_MAX);
-        assert_eq!(within_limits(most.0, most.1, most.2, most.3), Ok(()));
-        assert!(within_limits(64 << 20, 0, 0, 0).is_ok());
-        assert!(within_limits((64 << 20) - 1, 0, 0, 0).is_err());
-        assert!(within_limits(most.0 + 1, 0, 0, 0).is_err());
-        assert!(within_limits(most.0, most.1 + 1, 0, 0).is_err());
-        assert!(within_limits(most.0, 0, most.2 + 1, 0).is_err());
-        assert!(within_limits(most.0, 0, 0, most.3 + 1).is_err());
+        let most = (RAM_MAX, LAYERS_MAX, META_MAX);
+        assert_eq!(within_limits(most.0, most.1, most.2), Ok(()));
+        assert!(within_limits(64 << 20, 0, 0).is_ok());
+        assert!(within_limits((64 << 20) - 1, 0, 0).is_err());
+        assert!(within_limits(most.0 + 1, 0, 0).is_err());
+        assert!(within_limits(most.0, most.1 + 1, 0).is_err());
+        assert!(within_limits(most.0, 0, most.2 + 1).is_err());
     }
 }

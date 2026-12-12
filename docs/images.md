@@ -4,9 +4,9 @@ An OCI image (layers of tarballs) is pulled once and each of its layers
 converted, once whatever images share it, into its blocks (its files'
 data, each page-aligned) and its changeset (its paths and what each is,
 in JSON); the changesets are merged once into the image's metadata, the
-binary form the kernel reads in place. A VM maps an image's blocks and
-its metadata privately, each from a 2 MiB boundary, into guest memory after
-its RAM, and the kernel reads the metadata for names, modes, and sizes, and
+binary form the kernel reads in place. A VM maps an image's metadata and
+its blocks privately into guest memory at fixed bases (`META`, `LAYERS`),
+each layer's blocks from a 2 MiB boundary, and the kernel reads the metadata for names, modes, and sizes, and
 the blocks for files' data: no unpacking per run, and VMs share one copy
 of a layer's blocks in the host's page cache, whatever image they run.
 
@@ -233,8 +233,8 @@ same order everywhere (`files.md`); a directory's link count is counted
 (2 and one per subdirectory), so `stat` of one needs no listing; a
 file's data is where it is in its layer's blocks, by its first page
 counted from the first layer's start (the blocks are one after another,
-each from a 2 MiB boundary of guest memory, where the VMM maps them, and
-the metadata after them, so a layer's place is the sum of the files before it, each
+each from a 2 MiB boundary of guest memory from `LAYERS`, where the VMM
+maps them, so a layer's place is the sum of the files before it, each
 rounded up to 2 MiB); and a name's inode number is its inode's place
 (a hard link's two names one inode), inode 0 an empty record that
 nothing names, as 0 is no inode (glibc's readdir skips it), and the root

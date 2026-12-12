@@ -149,7 +149,8 @@ pub enum Exit {
     Refused(String),
 }
 
-/// A VM: its memory (RAM, then the image) and one vCPU. With no devices
+/// A VM: its memory (the kernel's part and RAM, the image's metadata and
+/// layers) and one vCPU. With no devices
 /// or interrupts, this and its memory are all of its state.
 pub struct Vm {
     // Dropped in this order: the vCPU and the VM before the memory they map.
@@ -178,11 +179,18 @@ impl Vm {
         Ok(Vm { vcpu, kvm: vm, memory })
     }
 
-    /// The guest's memory (RAM, then the image), as this process has it:
-    /// the host reads the kernel's words in it (a trace's, a profile's)
-    /// and measures what it holds of it.
+    /// The memory the guest writes (the kernel's part and RAM), as this
+    /// process has it: the host reads the kernel's words in it (a trace's,
+    /// a profile's) and measures what it holds of it.
     pub fn guest_memory(&self) -> &[u8] {
         &self.memory.map
+    }
+
+    /// Where the image's mapping is in this process, for the tests to
+    /// measure what the host holds of it.
+    pub fn image_place(&self) -> std::ops::Range<*const u8> {
+        let image = self.memory.image.as_ref().expect("a VM's memory has its image");
+        image.ptr.cast_const()..image.ptr.wrapping_add(image.len).cast_const()
     }
 
     /// The vCPU: the host's profiler and trace (`picobox-host/src/profile.rs`)
@@ -274,7 +282,7 @@ pub fn hypercall(
 
 // ## Lifecycle: save, freeze, resume
 
-/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
+/// A stopped VM without a KVM VM: its memory (as `Vm`'s), the
 /// vCPU's state; not its host sockets: in
 /// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
 /// process holding one forks to `resume` it, so that it stays for the
@@ -373,21 +381,24 @@ pub struct Mmap {
     len: usize,
 }
 
-/// Guest memory and RAM's size: the mapping's first part is the kernel's
-/// (abi's, below `RAM`), then RAM, `ram` bytes, both read-write; the image
-/// past them (`new`). Its fields are private, so every Memory passes
-/// `over`'s check: both parts are within the mapping, which `give_back`'s
-/// madvise, `writable_mut`, the KVM slots, and `hypercall`'s call area rely
-/// on.
+/// Guest memory and RAM's size: the writable mapping's first part is the
+/// kernel's (abi's, below `RAM_START`), then RAM, `ram` bytes; the image in a
+/// mapping of its own from META, read-only (`new`). Its
+/// fields are private, so every Memory passes `over`'s check: both
+/// writable parts are within the mapping, which `give_back`'s madvise,
+/// `writable_mut`, the KVM slots, and `hypercall`'s call area rely on.
 pub struct Memory {
     map: Mmap,
     ram: u64,
+    /// From META: none in a fuzz target's (`over`).
+    image: Option<Mmap>,
 }
 
-/// An image as a VM maps it into its disk: each of its files (its layers,
-/// oldest first, then its metadata) by fd and length.
+/// An image as a VM maps it: its layers' files, oldest first, and its
+/// metadata's, each by fd and length.
 pub struct Image {
-    pub files: Vec<(RawFd, usize)>,
+    pub layers: Vec<(RawFd, usize)>,
+    pub meta: (RawFd, usize),
     /// The kernel, a flat binary in a file, by fd and page-padded length.
     pub kernel: (RawFd, usize),
 }
@@ -403,42 +414,30 @@ unsafe impl Sync for Mmap {}
 
 impl Memory {
     /// A VM's memory: the kernel's part and `ram` bytes of RAM, zeroed (but
-    /// the kernel's slot, its file's, copy-on-write), then each of an image's
-    /// files (its layers, then its metadata), each from a 2 MiB boundary,
-    /// read-only: the guest copies a file into RAM before it changes it
-    /// (files.md's I1), so its pages load on first touch, VMs share them in
-    /// the host's page cache (any image with the layer), and a guest write
-    /// to one ends the run (`kvm_vm`'s read-only slot) where the host would
-    /// have copied it. RAM is in 2 MiB host pages where possible: shorter
-    /// EPT walks make memory-heavy programs up to 20% faster. Not the
-    /// kernel's part, whose tables are written sparsely, nor RAM's first
-    /// 2 MiB, where the heap starts, nor its top 2 MiB, where program pages
-    /// start (frames go from the top down) and an idle shell holds a few
-    /// hundred KB: whole 2 MiB pages there would cost each VM MBs for
-    /// nothing.
+    /// the kernel's slot, its file's, copy-on-write), then the image's
+    /// metadata at META and its layers at LAYERS, each file from a 2 MiB
+    /// boundary, read-only: the guest copies a file into RAM before it
+    /// changes it (files.md's I1), so its pages load on first touch, VMs
+    /// share them in the host's page cache (any image with the layer), and
+    /// a guest write to one ends the run (`kvm_vm`'s read-only slot) where
+    /// the host would have copied it. RAM is in 2 MiB host pages where
+    /// possible: shorter EPT walks make memory-heavy programs up to 20%
+    /// faster. Not the kernel's part, whose tables are written sparsely,
+    /// nor RAM's first 2 MiB, where the heap starts, nor its top 2 MiB,
+    /// where program pages start (frames go from the top down) and an idle
+    /// shell holds a few hundred KB: whole 2 MiB pages there would cost
+    /// each VM MBs for nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
-        let ram_end = (RAM + ram) as usize;
-        let image_len =
-            image.files.iter().fold(0usize, |end, (_, len)| end.next_multiple_of(huge) + len);
-        let len = ram_end + image_len;
+        let ram_end = (RAM_START + ram) as usize;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        // Whole 2 MiB pages, which Linux (6.7 on) places on a 2 MiB
-        // boundary: KVM maps a 2 MiB host page as one only where guest and
-        // host addresses agree within it. The tail is unmapped after: left,
-        // it merged with writable memory mapped just past it (another VM's
-        // RAM, in tests), which smaps then counted as this VM's.
-        let mut m = Mmap::new(len.next_multiple_of(huge), prot, flags, -1)?;
-        // SAFETY: the tail past `len` is the mapping's own, and no one's.
-        unsafe { libc::munmap(m.ptr.wrapping_add(len).cast(), m.len - len) };
-        m.len = len;
-        let low = RAM as usize + huge;
+        let m = reserve(ram_end, prot)?;
+        let low = RAM_START as usize + huge;
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
-        // Flags of its own, too: the next VM's memory, placed just below
-        // and one writable mapping until its image goes in, merged with it.
+        // Flags of its own, too: else the next VM's memory, placed just
+        // below, merges with it.
         // SAFETY: as the hint above.
         unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
         // The kernel in its slot, copy-on-write from its file: the guest's
@@ -452,35 +451,21 @@ impl Memory {
         if unsafe { libc::mmap(slot, kernel_len, prot, flags, fd, 0) } == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let mut at = 0usize; // from RAM's end
-        for &(fd, len) in &image.files {
-            at = at.next_multiple_of(huge);
-            let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
-            let to = m.ptr.wrapping_add(ram_end + at).cast();
-            // SAFETY: MAP_FIXED over the mapping's own range past RAM, which
-            // nothing has touched: the file's bytes go where zeros were.
-            if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
-                return Err(io::Error::last_os_error());
-            }
-            // So the page cache's 2 MiB pieces map whole, here and in KVM.
-            // SAFETY: a hint on the range just mapped.
-            unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
-            at += len;
-        }
-        Ok(Memory::over(m, ram))
+        let image = Some(map_image(image)?);
+        Ok(Memory { image, ..Memory::over(m, ram) })
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of
     /// RAM: `new`'s, or a fuzz target's mapping of those alone. The one way
     /// to make a Memory.
     pub fn over(map: Mmap, ram: u64) -> Self {
-        assert!((RAM + ram) as usize <= map.len, "RAM is in the mapping");
-        Memory { map, ram }
+        assert!((RAM_START + ram) as usize <= map.len, "RAM is in the mapping");
+        Memory { map, ram, image: None }
     }
 
     /// The kernel's part and RAM, all the guest writes, to read.
     pub fn writable(&self) -> &[u8] {
-        &self.map[..(RAM + self.ram) as usize]
+        &self.map[..(RAM_START + self.ram) as usize]
     }
 
     /// Give the host back each 2 MiB page of RAM whose frames are all
@@ -511,21 +496,58 @@ impl Memory {
             slice::from_raw_parts(at.cast::<[u8; 2]>(), pages)
         };
         for run in free_runs(counts) {
-            let at = RAM as usize + run.start;
+            let at = RAM_START as usize + run.start;
             // SAFETY: the run is RAM's (`free_runs`), the guest's to give
             // up; no reference of ours reads it after.
             unsafe { libc::madvise(self.map.ptr.add(at).cast(), run.len(), advice) };
         }
     }
 
-    /// The kernel's part and RAM, to write: the image past them is
-    /// read-only, so no `&mut` reaches it.
+    /// The kernel's part and RAM, to write.
     pub fn writable_mut(&mut self) -> &mut [u8] {
         // SAFETY: the mapping's first part (within it: `over`) lives as long
         // as self and `&mut` borrows it alone; it is mapped read-write
         // (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
-        unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM + self.ram) as usize) }
+        unsafe { slice::from_raw_parts_mut(self.map.ptr, (RAM_START + self.ram) as usize) }
     }
+}
+
+/// At least `len` bytes of fresh anonymous memory, `prot`, in whole 2 MiB
+/// pages, which Linux (6.7 on) places on a 2 MiB boundary: KVM maps a
+/// 2 MiB host page as one only where guest and host addresses agree
+/// within it.
+fn reserve(len: usize, prot: i32) -> io::Result<Mmap> {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    Mmap::new(len.next_multiple_of(HUGE_PAGE_SIZE as usize), prot, flags, -1)
+}
+
+/// The image as the guest sees it from META: its metadata, then from
+/// LAYERS its layers, each file from a 2 MiB boundary, so the host and
+/// KVM map the page cache's 2 MiB pieces of each whole. The rest (the
+/// metadata's room past it, the gaps between files) stays reserved,
+/// `PROT_NONE`: no other mapping is placed there, and a guest's access
+/// ends its VM with KVM_RUN's error.
+fn map_image(image: &Image) -> io::Result<Mmap> {
+    let huge = HUGE_PAGE_SIZE as usize;
+    let mut files = vec![(0, image.meta)];
+    let mut end = (LAYERS - META) as usize;
+    for &file in &image.layers {
+        files.push((end, file));
+        end += file.1.next_multiple_of(huge);
+    }
+    let m = reserve(end, libc::PROT_NONE)?;
+    for (at, (fd, len)) in files {
+        let flags = libc::MAP_PRIVATE | libc::MAP_FIXED;
+        let to = m.ptr.wrapping_add(at).cast();
+        // SAFETY: MAP_FIXED over the reservation's own range, which
+        // nothing has touched.
+        if unsafe { libc::mmap(to, len, libc::PROT_READ, flags, fd, 0) } == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a hint on the range just mapped.
+        unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
+    }
+    Ok(m)
 }
 
 impl Mmap {
@@ -558,24 +580,23 @@ impl Drop for Mmap {
 }
 
 /// A KVM VM with `memory`: the kernel's part and RAM one memory slot, and
-/// the image another, read-only, so that a guest write to it is an exit (`run`'s unexpected
-/// one, `MmioWrite`) where the host would make a private copy (a slot's
-/// cost grows with its size on 6.8, not on 7.0: `docs/vmm.md`).
+/// the image another from META, read-only, so that a guest write to it is
+/// an exit (`run`'s unexpected one, `MmioWrite`) where the host would make
+/// a private copy (a slot's cost grows with its size: `docs/vmm.md`).
 fn kvm_vm(memory: &Memory) -> Result<VmFd, Box<dyn Error>> {
     let vm = Kvm::new()?.create_vm()?;
     // First: setting the filter waits out an SRCU grace period, which on
     // a VM with none yet is expedited (40 us); after the slots' it was a
     // normal one, 4 ms of every start (`vmm.md`).
     msr_filter(&vm)?;
-    let ram_end = RAM + memory.ram;
-    let slots = [(0, 0, 0..ram_end), (1, KVM_MEM_READONLY, ram_end..memory.map.len as u64)];
-    for (slot, flags, range) in slots {
+    let image = memory.image.as_ref().expect("a VM's memory has its image");
+    for (slot, base, map, flags) in [(0, 0, &memory.map, 0), (1, META, image, KVM_MEM_READONLY)] {
         let region = kvm_userspace_memory_region {
             slot,
             flags,
-            guest_phys_addr: range.start,
-            memory_size: range.end - range.start,
-            userspace_addr: memory.map.ptr as u64 + range.start,
+            guest_phys_addr: base,
+            memory_size: map.len as u64,
+            userspace_addr: map.ptr as u64,
         };
         // SAFETY: `memory` outlives the VM: a VM's are both `Vm`'s, its
         // fds dropped first, and a teardown child's forgotten together.
@@ -837,7 +858,7 @@ mod tests {
     fn ram_past_the_mapping_is_refused() {
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM as usize, rw, flags, -1);
+        let map = Mmap::new(RAM_START as usize, rw, flags, -1);
         Memory::over(map.unwrap(), PAGE_SIZE);
     }
 
@@ -925,10 +946,10 @@ mod tests {
         let huge = HUGE_PAGE_SIZE as usize;
         let rw = libc::PROT_READ | libc::PROT_WRITE;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let map = Mmap::new(RAM as usize + PAGES * huge, rw, flags, -1);
+        let map = Mmap::new(RAM_START as usize + PAGES * huge, rw, flags, -1);
         let mut memory = Memory::over(map.unwrap(), (PAGES * huge) as u64);
         memory.writable_mut()[..huge].fill(1);
-        memory.writable_mut()[RAM as usize..].fill(1);
+        memory.writable_mut()[RAM_START as usize..].fill(1);
         let all = HUGE_PAGE_FRAMES;
         for (page, count) in [all, all - 1, all, u16::MAX, all, all].into_iter().enumerate() {
             let at = FREE_COUNTS.0 as usize + page * FREE_COUNT_BYTES as usize;
@@ -936,7 +957,7 @@ mod tests {
         }
         memory.give_back(libc::MADV_DONTNEED);
 
-        let page = |p: usize| &memory.writable()[RAM as usize + p * huge..][..huge];
+        let page = |p: usize| &memory.writable()[RAM_START as usize + p * huge..][..huge];
         let all_are = |byte: u8, bytes: &[u8]| bytes.iter().all(|&b| b == byte);
         assert!(all_are(1, page(1)) && all_are(1, page(3)), "a page kept is changed");
         assert!(all_are(1, &memory.writable()[..huge]), "the kernel's part is changed");

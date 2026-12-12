@@ -3,16 +3,16 @@
 //! Guest physical memory map, the same whatever RAM's size or the image's:
 //!
 //! ```text
-//! 0 .. RAM        the kernel's: the boot page tables, its stack, itself
+//! 0 .. RAM_START  the kernel's: the boot page tables, its stack, itself
 //!                 and the call area in the first 2 MiB, then its tables,
 //!                 each at a fixed base (`LAYOUT` below)
-//! RAM             RAM, Boot::ram long: its frames, the kernel's to hand
+//! RAM_START       RAM, Boot::ram long: its frames, the kernel's to hand
 //!                 out (docs/memory.md)
-//! RAM + Boot::ram the image: its layers (picobox-image), then its
-//!                 metadata, each from a HUGE_PAGE_SIZE boundary (the gaps
-//!                 between never used), mapped read-only (a guest write
-//!                 ends the run); a file's first change copies it into RAM
-//!                 (docs/memory.md)
+//! META            the image's metadata (picobox-image), mapped read-only
+//! LAYERS          the image's layers, each from a HUGE_PAGE_SIZE boundary
+//!                 (the gaps between never used), mapped read-only (a
+//!                 guest write ends the run); a file's first change copies
+//!                 it into RAM (docs/memory.md)
 //! ```
 //!
 //! The kernel runs in the higher half: it is linked at
@@ -43,13 +43,14 @@ pub const HYPERCALL_AREA: (u64, u64) = (KERNEL_SLOT.1, FREE_COUNTS.0);
 /// reading the counts only while the vCPU is stopped at a call, never
 /// inside an allocation. Read as the guest's words, never trusted.
 pub const FREE_COUNTS: (u64, u64) = table(2 << 20, RAM_MAX / HUGE_PAGE_SIZE, FREE_COUNT_BYTES);
-/// How many hold each frame of RAM and then of the layers, less one
-/// (picobox-kernel's frame.rs): RAM's from its first, the layers' right
-/// after RAM's last.
+/// How many hold each frame from RAM's first to the layers' last, less
+/// one (picobox-kernel's frame.rs), by its place past RAM's start: the
+/// bases follow one another, so one subtraction finds any frame's (the
+/// metadata's are never counted, as no program maps them).
 pub const SHARE_COUNTS: (u64, u64) =
-    table(4 << 20, RAM_FRAMES + LAYERS_MAX / PAGE_SIZE, SHARE_COUNT_BYTES);
+    table(4 << 20, (LAYERS + LAYERS_MAX - RAM_START) / PAGE_SIZE, SHARE_COUNT_BYTES);
 /// The free lists' slots, a frame's address each, one for each frame of RAM.
-pub const FREE_SLOTS: (u64, u64) = table(256 << 20, RAM_FRAMES, FREE_SLOT_BYTES);
+pub const FREE_SLOTS: (u64, u64) = table(256 << 20, RAM_MAX_FRAMES, FREE_SLOT_BYTES);
 /// The image's inodes' slots, one for each of the metadata's: a pointer
 /// to the kernel's inode made of it, if one is (picobox-kernel's
 /// `fs::Fs.inodes`).
@@ -74,9 +75,9 @@ const _: () = {
         assert!(LAYOUT[i - 1].1 <= LAYOUT[i].0);
         i += 1;
     }
-    assert!(LAYOUT[LAYOUT.len() - 1].1 <= RAM);
+    assert!(LAYOUT[LAYOUT.len() - 1].1 <= RAM_START);
     assert!(HYPERCALL_AREA.0 + size_of::<Shared>() as u64 <= HYPERCALL_AREA.1);
-    assert!(RAM + RAM_MAX + LAYERS_MAX + META_MAX <= MEMORY_MAX);
+    assert!(LAYERS + LAYERS_MAX <= MEMORY_MAX);
 };
 
 /// A table at `start` of `entries` entries of `bytes` each.
@@ -86,21 +87,27 @@ const fn table(start: u64, entries: u64, bytes: u64) -> (u64, u64) {
 
 /// Where RAM starts: past the kernel's part, the 1 GiB the boot page
 /// tables' kernel window maps at KERNEL_VIRT.
-pub const RAM: u64 = 1 << 30;
-/// The limits the kernel's tables have room for, which the host checks
-/// before a boot: RAM, the image's layers and its metadata (each as it
-/// lies in guest memory), and the metadata's inodes.
+pub const RAM_START: u64 = 1 << 30;
+/// Where the image's metadata and its layers start, whatever RAM's size,
+/// each past the room before it: a file's first page is LAYERS plus its
+/// page number.
+pub const META: u64 = RAM_START + RAM_MAX;
+pub const LAYERS: u64 = META + META_MAX;
+/// The limits the kernel's tables have room for: RAM, the image's layers
+/// and its metadata (each as it lies in guest memory), which the host
+/// checks before a boot, and the metadata's inodes, which picobox-image
+/// counts as it makes the metadata.
 pub const RAM_MAX: u64 = 64 << 30;
 pub const LAYERS_MAX: u64 = 128 << 30;
-pub const META_MAX: u64 = 128 << 30;
-pub const INODES_MAX: u64 = 64 << 20;
-const RAM_FRAMES: u64 = RAM_MAX / PAGE_SIZE;
+pub const META_MAX: u64 = 1 << 30;
+pub const INODES_MAX: u64 = 4 << 20;
+const RAM_MAX_FRAMES: u64 = RAM_MAX / PAGE_SIZE;
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM but its first and last, and
-/// what the host takes back; RAM is a whole number of them, so each of the
-/// image's files starts on one and the host and KVM map its page cache's
-/// 2 MiB pieces whole.
+/// what the host takes back; RAM is a whole number of them, and each of
+/// the image's files starts on one, so the host and KVM map its page
+/// cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 pub const FREE_COUNT_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;

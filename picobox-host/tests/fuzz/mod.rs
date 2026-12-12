@@ -55,8 +55,7 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
 }
 
 /// Guest RAM's size, past the kernel's part (with the call area), then a
-/// page no one may touch, where the image would start: a write past RAM
-/// faults.
+/// page no one may touch: a write past RAM faults.
 const RAM_LEN: usize = 2 << 20;
 
 /// `bytes` as one VM's steps, each a hypercall a guest chooses, after a
@@ -73,7 +72,8 @@ pub fn steps(mut bytes: &[u8]) {
     }
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-    let map = Mmap::new(RAM as usize + RAM_LEN + PAGE_SIZE as usize, rw, private, -1).unwrap();
+    let map =
+        Mmap::new(RAM_START as usize + RAM_LEN + PAGE_SIZE as usize, rw, private, -1).unwrap();
     let mut memory = Memory::over(map, RAM_LEN as u64);
     let guard = memory.writable_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);

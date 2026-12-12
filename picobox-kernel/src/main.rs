@@ -97,10 +97,9 @@ extern "C" fn kmain() -> ! {
     arch::init();
     let (boot, control) = read_boot(hypercall::boot_block());
     time::init_clock(boot.boot_time_ns);
-    let meta_at = picobox_abi::RAM + boot.ram + boot.meta;
-    // SAFETY: the image's metadata is where the boot block says, past
-    // RAM, whole, and never written while the run lasts.
-    let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(meta_at)) };
+    // SAFETY: the image's metadata is at META, whole, and never written
+    // while the run lasts.
+    let meta = unsafe { picobox_image::meta::Meta::at(paging::phys(picobox_abi::META)) };
     frame::init(boot.ram);
     // Copied before the first call, which writes over the boot block.
     let control = control.to_vec();

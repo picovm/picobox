@@ -270,6 +270,33 @@ pub fn write_meta(layers: &[(u64, &Changeset)], mut out: impl Write) -> io::Resu
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }
+    inodes_fit(t.dinodes.len())?;
     t.write(&mut out)?;
     out.flush()
+}
+
+/// Whether an image of `inodes` inodes fits the kernel's table of them
+/// (abi's INODES_MAX): one past it is refused as it is made, not at a
+/// run's boot.
+fn inodes_fit(inodes: usize) -> io::Result<()> {
+    if inodes as u64 <= picobox_abi::INODES_MAX {
+        return Ok(());
+    }
+    let why = std::format!("{inodes} files: an image holds {} at most", picobox_abi::INODES_MAX);
+    Err(io::Error::new(io::ErrorKind::InvalidData, why))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::string::ToString;
+
+    /// The most inodes fit; one more is refused, saying why.
+    #[test]
+    fn an_image_past_the_inodes_the_kernel_holds_is_refused() {
+        let most = picobox_abi::INODES_MAX as usize;
+        assert!(inodes_fit(most).is_ok());
+        let why = inodes_fit(most + 1).unwrap_err().to_string();
+        assert!(why.contains("an image holds 4194304 at most"), "{why}");
+    }
 }

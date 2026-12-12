@@ -664,9 +664,17 @@ print(mapped, same, free() - before)";
 /// How a "kernel" of `code` (instructions the VMM starts at, which read no
 /// boot block) ends: refused, why.
 fn refused(code: &[u8]) -> String {
+    match ran(code) {
+        Ok(Ran::Exited(Exit::Refused(why))) => why,
+        ran => panic!("{ran:?}"),
+    }
+}
+
+/// How a "kernel" of `code` ends: `refused`'s, or the run's error.
+fn ran(code: &[u8]) -> Result<Ran, String> {
     let memory = 64 << 20;
     let run = Run { ram: memory, ..test_run(&[], &[], "/") };
-    let boot = run.boot_block(0, false);
+    let boot = run.boot_block(false);
     // The "kernel" in a file, page-padded, as a VM maps it (`Vm::new`).
     let thread = std::thread::current().id();
     let path = std::env::temp_dir().join(format!("pbox-refused-{}-{thread:?}", std::process::id()));
@@ -683,25 +691,38 @@ fn refused(code: &[u8]) -> String {
     let mut image = picobox_host::image(image(&reference("busybox"))).unwrap();
     image.kernel = (std::os::fd::AsRawFd::as_raw_fd(&file), len);
     let mut vm = Vm::new(&image, &boot).unwrap();
-    match picobox_host::run(&mut vm, &mut picobox_host::Live::new(Captured::default())).unwrap() {
-        Ran::Exited(Exit::Refused(why)) => why,
-        ran => panic!("{ran:?}"),
-    }
+    let mut host = picobox_host::Live::new(Captured::default());
+    picobox_host::run(&mut vm, &mut host).map_err(|e| e.to_string())
+}
+
+/// A guest read of the image's slot where no file is (here the room past
+/// the metadata, just below the layers) ends the run with KVM_RUN's
+/// EFAULT: the host keeps it reserved and unreadable, so nothing else of
+/// the host's is there.
+#[test]
+fn a_read_between_the_images_files_ends_the_run() {
+    let mut code = vec![0x48, 0xb8]; // movabs rax, the page below the layers
+    code.extend((picobox_abi::DIRECT_MAP + picobox_abi::LAYERS - 4096).to_le_bytes());
+    code.extend([0x8a, 0x00, 0xf4]); // mov al, [rax]; hlt
+    let ran = ran(&code);
+    assert!(ran.as_ref().is_err_and(|e| e.contains("Bad address")), "{ran:?}");
 }
 
 /// A guest write to the image ends the run, refused, a VM exit, where the
-/// host would have copied the page unseen: the image is in a read-only
-/// memory slot, mapped read-only. The guest is a "kernel" of three
-/// instructions that writes the image's first byte, through the boot page
-/// tables' direct map, then halts (an exit too, but only once the write
-/// went in).
+/// host would have copied the page unseen: the metadata and the layers are
+/// each in a read-only memory slot, mapped read-only. The guest is a
+/// "kernel" of three instructions that writes the first byte of one,
+/// through the boot page tables' direct map, then halts (an exit too, but
+/// only once the write went in).
 #[test]
 fn a_write_to_the_image_ends_the_run() {
-    let mut code = vec![0x48, 0xb8]; // movabs rax, the image's first byte
-    code.extend((picobox_abi::DIRECT_MAP + picobox_abi::RAM + (64 << 20)).to_le_bytes());
-    code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
-    let why = refused(&code);
-    assert!(why.contains("an exit no guest of ours makes: MmioWrite"), "{why}");
+    for base in [picobox_abi::META, picobox_abi::LAYERS] {
+        let mut code = vec![0x48, 0xb8]; // movabs rax, its first byte
+        code.extend((picobox_abi::DIRECT_MAP + base).to_le_bytes());
+        code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
+        let why = refused(&code);
+        assert!(why.contains("an exit no guest of ours makes: MmioWrite"), "{base:#x}: {why}");
+    }
 }
 
 /// The guest reads and writes its own MSRs only (`GUEST_MSRS`): a read of
@@ -779,8 +800,7 @@ fn a_vms_mappings_are_its_own() {
 }
 
 /// Nor does RAM's head merge with the next VM's memory, which Linux
-/// places just below it, while that is still one writable mapping (before
-/// its image goes in): a VM was seen with its low 12 MiB merged with the
+/// places just below it: a VM was seen with its low 12 MiB merged with the
 /// next VM's 2 GiB of RAM and its image. Here a page mapped as that is.
 /// A test running at once in this process may hold the page below; that VM
 /// is then dropped and another made, at a new address.
@@ -807,16 +827,17 @@ fn the_next_vms_memory_is_not_its_own() {
     panic!("the page below each of {TRIES} VMs' memory was another mapping's");
 }
 
-/// Every mapping smaps gives for `vm` lies in its memory.
+/// Every mapping smaps gives for `vm` lies in one of its own.
 fn mappings_are_its_own(vm: &Vm) {
-    let memory = place(vm);
+    let places = picobox_tests::places(vm);
     for line in smaps(vm).lines() {
         let Some((from, to)) = line.split_whitespace().next().unwrap().split_once('-') else {
             continue;
         };
         let range =
             usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
-        assert!(memory.start <= range.start && range.end <= memory.end, "{line} in {memory:x?}");
+        let within = |p: &std::ops::Range<usize>| p.start <= range.start && range.end <= p.end;
+        assert!(places.iter().any(within), "{line} in {places:x?}");
     }
 }
 

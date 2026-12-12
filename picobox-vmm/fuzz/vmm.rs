@@ -54,7 +54,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut bytes = bytes;
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-    let map = Mmap::new(RAM as usize + RAM_LEN, rw, private, -1).unwrap();
+    let map = Mmap::new(RAM_START as usize + RAM_LEN, rw, private, -1).unwrap();
     let mut memory = Memory::over(map, RAM_LEN as u64);
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(Shared, response);

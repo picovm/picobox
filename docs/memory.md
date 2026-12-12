@@ -1,8 +1,9 @@
 # Memory
 
 Guest physical memory is the kernel's first GiB, then one pool of
-frames, RAM from a fixed base (`RAM`, 1 GiB) and the image right after
-it, which the kernel splits between its heap, programs, and files: the
+frames, RAM and the image, each from a fixed base (`RAM_START` at 1 GiB, the
+image's metadata at `META` and its layers at `LAYERS`), which the kernel
+splits between its heap, programs, and files: the
 image's files start as its frames, never written, and files' copies and
 new pages are RAM's. Each process gets an address space whose pages
 arrive on first touch: zeroed, copied, or, for a file's pages, mapped in
@@ -41,12 +42,13 @@ host checks the kernel fits its slot as it builds (an assert on
 `KERNEL`; an unoptimized kernel would outgrow it, so debug builds
 compile it with `opt-level = 1`). From 2 MiB, the kernel's tables of RAM's
 frames, each at a fixed base with room for the limits (RAM 64 GiB, the
-image's layers 128 GiB and its metadata 128 GiB, 64 million inodes,
-which the host checks before a boot: `picobox_host::boot`): the free
+image's layers 128 GiB and its metadata 1 GiB, which the host checks
+before a boot, `picobox_host::boot`, and 4 million inodes, which an
+image is refused past as it is imported, picobox-image's `write_meta`): the free
 counts of RAM's 2 MiB pages at 2 MiB (`FREE_COUNTS`), each frame's share count at
 4 MiB (`SHARE_COUNTS`), the free lists' slots at 256 MiB
 (`FREE_SLOTS`), and the image's inodes' at 512 MiB (`INODE_SLOTS`).
-RAM starts at 1 GiB (`RAM`), past all the boot page tables map at
+RAM starts at 1 GiB (`RAM_START`), past all the boot page tables map at
 `KERNEL_VIRT`: files' pages and the kernel heap's frames (and the
 kernel's own page tables, and the scratch frame an absorbed fault maps)
 grow up from its bottom; programs' pages and their page tables are
@@ -101,9 +103,11 @@ the frames it takes and takes freed ones; they are reached through the
 direct map, so boot maps nothing for them (on the heap, mapping the
 list's pages cost startup 4% in guest instructions). Each has room for
 its limit at a fixed base (2 bytes for each 2 MiB page of RAM; 4, a
-share count, for each frame of RAM and of the layers, the layers' right
-after RAM's last, so that programs' frames, from RAM's top, and the
-image's share the pages they touch, `frame::extra_refs`; 8, a frame's
+share count, for each frame from RAM's first to the layers' last, by
+its place past RAM's start, as the bases follow one another: one
+subtraction, no compare, on the paths that take and free every frame
+(a compare cost fork 4% in guest instructions), the metadata's never
+written, `frame::extra_refs`; 8, a frame's
 address, for each frame of RAM in the free lists), and the host backs only what
 they fill, so the list never grows:
 a doubling would need a new buffer while the old is held, when a process
@@ -194,8 +198,10 @@ says why): 32 bits, as one page mapped 65,536 times wrapped a
 
 ## The image's frames
 
-The image sits in physical memory right after RAM's end, `RAM` plus
-RAM's size (`vmm.md`): its layers, then its metadata, each from a 2 MiB boundary (the VMM maps each file
+The image sits in physical memory at fixed bases, whatever RAM's size
+(`vmm.md`): its metadata at `META` (65 GiB, past RAM's most), its layers
+at `LAYERS` (66 GiB, past the metadata's most), so a file's first page is `LAYERS` plus its page number;
+each layer from a 2 MiB boundary (the VMM maps each file
 private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The
 boundaries, with `MADV_HUGEPAGE`, let the host map the page cache's 2 MiB
@@ -206,8 +212,9 @@ memory and address space: one cold SWE-bench trial left
 105 MB (about 4 times as much; shared by every VM that maps the layer,
 and evictable as any clean page cache); and the gaps between files
 (under 2 MiB a file: 1.39 GiB over the 129 images in the old host's store,
-56 MiB at most for one) are guest address space the host never backs
-(their frames' share counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
+56 MiB at most for one) are guest address space the host never backs,
+reserved `PROT_NONE`, so a guest's access there ends its VM (`vmm.md`;
+their frames' share counts, in the tables' fixed room, never written). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
 (`fs::Pages`: a write, a write to a shared mapping, or a truncate, which

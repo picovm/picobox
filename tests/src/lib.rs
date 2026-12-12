@@ -443,10 +443,18 @@ pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     layers
 }
 
-/// Where `vm`'s guest memory (RAM, then the image) is in this process.
+/// Where `vm`'s writable guest memory (the kernel's part and RAM) is in
+/// this process.
 pub fn place(vm: &Vm) -> std::ops::Range<usize> {
     let memory = vm.guest_memory().as_ptr_range();
     memory.start as usize..memory.end as usize
+}
+
+/// Where each of `vm`'s mappings is in this process: the writable part,
+/// the image.
+pub fn places(vm: &Vm) -> [std::ops::Range<usize>; 2] {
+    let image = vm.image_place();
+    [place(vm), image.start as usize..image.end as usize]
 }
 
 /// The sum of `field` (in kB) over the mappings in `smaps`.
@@ -459,7 +467,7 @@ pub fn kb(smaps: &str, field: &str) -> usize {
 /// mappings, and what the host holds of it.
 pub fn smaps(vm: &Vm) -> String {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let memory = place(vm);
+    let places = places(vm);
     let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
     let mut out = String::new();
     let mut inside = false;
@@ -467,7 +475,8 @@ pub fn smaps(vm: &Vm) -> String {
         let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
         // Only a mapping's first line has a '-' in its first word.
         if let Some((from, to)) = range {
-            inside = parse(from) < memory.end && parse(to) > memory.start;
+            let (from, to) = (parse(from), parse(to));
+            inside = places.iter().any(|p| from < p.end && to > p.start);
         }
         if inside {
             out += line;

@@ -2,13 +2,14 @@
 //! for the kernel heap, programs, and files from RAM's two ends:
 //!
 //! ```text
-//! 0 .. RAM          boot page tables, the kernel and its stack, the boot
+//! 0 .. RAM_START    boot page tables, the kernel and its stack, the boot
 //!                   block, then each 2 MiB page's free frames, each
 //!                   frame's count, the free lists, the image's inodes
 //!                   (`fs::Fs.inodes`), each at abi's fixed base
-//! RAM ..            files' and the heap's frames, growing up
-//!     .. RAM + ram  programs' pages and page tables, growing down
-//! RAM + ram ..      the image: its files' pages, never written
+//! RAM_START ..      files' and the heap's frames, growing up
+//!   .. RAM_START + ram  programs' pages and page tables, growing down
+//! META ..           the image's metadata
+//! LAYERS ..         its layers: its files' pages, never written
 //! ```
 //!
 //! Files' pages outlive the programs that wrote them, so they are kept
@@ -129,7 +130,7 @@ impl FreeLists {
     /// frame on the lists is RAM's (the image's are never freed: `put`),
     /// whose pages `counts` covers.
     fn count(&mut self, frame: u64) -> &mut u16 {
-        let page = ((frame - RAM) / HUGE_PAGE_SIZE) as usize;
+        let page = ((frame - RAM_START) / HUGE_PAGE_SIZE) as usize;
         debug_assert!(page < self.counts.len(), "{frame:#x} past RAM");
         // SAFETY: a frame on the lists is RAM's (above), and `counts` has
         // a u16 for each of RAM's 2 MiB pages (RAM is a whole number of
@@ -155,7 +156,7 @@ pub fn init(ram: u64) {
     // SAFETY: as above.
     let slots = unsafe { slice::from_raw_parts_mut(phys(FREE_SLOTS.0).cast(), frames) };
     let free = FreeLists { slots, counts, .. };
-    *FRAMES.get() = Frames { unused: RAM..RAM + ram, ram, free, extra_refs };
+    *FRAMES.get() = Frames { unused: RAM_START..RAM_START + ram, ram, free, extra_refs };
     // The large blocks' tables made before any address space copies the
     // top level: mapped later, they would be the boot tables' alone.
     paging::leaf_table(picobox_abi::BOOT_PAGE_TABLES.0, crate::heap::HEAP_VIRT).unwrap();
@@ -166,20 +167,15 @@ pub fn ram() -> u64 {
     FRAMES.get().ram
 }
 
-/// Where the image starts: RAM's end.
-fn image_start() -> u64 {
-    RAM + ram()
-}
-
 /// Whether `frame` is the image's, which is never written (I1:
 /// `docs/files.md`).
 pub fn in_image(frame: u64) -> bool {
-    frame >= image_start()
+    frame >= LAYERS
 }
 
 /// Page `index` in the image of a lower file whose pages start at `first`.
 pub fn image_page(first: u32, index: u64) -> u64 {
-    image_start() + (first as u64 + index) * PAGE
+    LAYERS + (first as u64 + index) * PAGE
 }
 
 /// A frame's bytes, for its owner (the entry or table that holds it, the
@@ -264,11 +260,11 @@ pub fn put(frame: u64) {
     }
 }
 
-/// `frame`'s share count: RAM's frames from the first, the image's right
-/// after RAM's last, so programs' (from RAM's top) and the image's share
-/// the pages they touch.
+/// `frame`'s share count, RAM's or a layer's: by its place past RAM's
+/// start (abi's SHARE_COUNTS), no compare on the paths that take and free
+/// every frame (a compare cost fork 4% in guest instructions).
 fn extra_refs(frame: u64) -> &'static mut u32 {
-    let index = (frame - RAM) / PAGE;
+    let index = (frame - RAM_START) / PAGE;
     &mut FRAMES.get().extra_refs[index as usize]
 }
 

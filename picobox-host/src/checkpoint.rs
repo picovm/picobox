@@ -44,15 +44,15 @@ pub(crate) fn write(
     journal: &Parent,
     snapshot: &Frozen,
 ) -> io::Result<()> {
-    let ram = snapshot.memory.writable();
-    let extents = extents(ram)?;
+    let memory = snapshot.memory.writable();
+    let extents = extents(memory)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_frame(header, Some(journal)))?;
     out.write_all(bytes(&snapshot.cpu))?;
     for extent in extents {
         out.write_all(&(extent.start as u64).to_le_bytes())?;
         out.write_all(&((extent.len() / PAGE) as u64).to_le_bytes())?;
-        out.write_all(&ram[extent])?;
+        out.write_all(&memory[extent])?;
     }
     out.write_all(&END)?;
     out.flush()
@@ -133,15 +133,15 @@ fn read_field(input: &mut dyn Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The pages of guest memory `ram` (in this process: the kernel's first
+/// The pages of guest `memory` (in this process: the kernel's first
 /// GiB and RAM, `Memory::writable`) a checkpoint holds, as
 /// ranges of it: by `PAGEMAP_SCAN` (Linux 6.7), those present or swapped
 /// out, not the shared zero page; then not those all zeros, as RAM's 2 MiB
 /// pages are mostly.
-fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
+fn extents(memory: &[u8]) -> io::Result<Vec<Range<usize>>> {
     let pagemap = File::open("/proc/self/pagemap")?;
-    let base = ram.as_ptr() as u64;
-    let end = base + ram.len() as u64;
+    let base = memory.as_ptr() as u64;
+    let end = base + memory.len() as u64;
     let mut regions = vec![PageRegion::default(); 1024];
     let mut scanned = Vec::new();
     let mut start = base;
@@ -172,7 +172,7 @@ fn extents(ram: &[u8]) -> io::Result<Vec<Range<usize>>> {
     for page in scanned.into_iter().flat_map(|r| r.step_by(PAGE)) {
         // The kernel's slot starts as its file, not zeros (`Memory::new`).
         let kernel = (KERNEL_SLOT.0..KERNEL_SLOT.1).contains(&(page as u64));
-        if !kernel && ram[page..][..PAGE] == [0; PAGE] {
+        if !kernel && memory[page..][..PAGE] == [0; PAGE] {
             continue;
         }
         match extents.last_mut() {

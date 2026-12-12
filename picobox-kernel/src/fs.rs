@@ -1,5 +1,5 @@
 //! The file system: one in-memory tree that starts as the image (the
-//! image's metadata, which merges its layers, after them past RAM's end)
+//! image's metadata, which merges its layers, at abi's `META`)
 //! and is filled in lazily. A directory is its names in the metadata, read
 //! in place, under the program's changes to them (`Dir`); a lookup finds
 //! one name (`lookup_one`), and a call makes the inode only if it wants it
@@ -284,9 +284,9 @@ pub enum Pages {
 
 // ## The tree and its inodes
 
-/// The tree, from the boot block (`init`).
+/// The tree (`init`).
 struct Fs {
-    /// The image's metadata, where the boot block says.
+    /// The image's metadata, at abi's `META`.
     lower: Meta<'static> = Meta::EMPTY,
     next_ino: u64 = 0,
     /// Each distinct (mode, uid, gid) an inode has, by index: the image's

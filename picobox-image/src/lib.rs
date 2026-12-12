@@ -39,9 +39,10 @@
 //!
 //! An image's metadata is the image as the guest sees it, its layers merged as
 //! the OCI image spec merges them (`merge`): no whiteouts and no flags, and
-//! its files' data the blocks', where the layers' blocks lie oldest first,
-//! each from a 2 MiB boundary (`picobox_abi::HUGE_PAGE_SIZE`, where the VMM
-//! maps them), and the metadata after them.
+//! its files' data the blocks', where the layers' blocks lie oldest first
+//! from `picobox_abi::LAYERS`, each from a 2 MiB boundary
+//! (`picobox_abi::HUGE_PAGE_SIZE`, where the VMM maps them); the metadata
+//! at `picobox_abi::META`.
 
 #![no_std]
 // Each unsafe block with a `// SAFETY:` comment saying why it holds

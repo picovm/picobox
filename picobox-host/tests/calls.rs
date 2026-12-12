@@ -184,7 +184,7 @@ fn the_largest_poll() {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let ram = 2 << 20;
-    let map = Mmap::new(RAM as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
+    let map = Mmap::new(RAM_START as usize + ram, rw, private | libc::MAP_NORESERVE, -1).unwrap();
     let mut memory = Memory::over(map, ram as u64);
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
     let pairs = pair(5, libc::POLLIN).repeat(most);

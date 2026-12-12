@@ -2,7 +2,7 @@
 
 The file system a program sees is the image plus its own writes: a tree
 that starts as the image and fills in on first use, over the image's
-pages, mapped into guest memory after RAM, never written: a file from
+pages, mapped into guest memory at `LAYERS`, never written: a file from
 the image is copied whole into the guest's frames on its first change.
 No overlay file system at run time (the host merged the layers into the
 image's metadata, once, at import), no host files, and since it is the VM's

@@ -18,9 +18,6 @@ use alloc::vec::Vec;
 /// which the host zeroes on first touch.
 #[repr(C, packed)]
 pub struct Boot {
-    /// Where in the image its metadata is: after its layers, which lie
-    /// oldest first from the end of RAM, each from a 2 MiB boundary.
-    pub meta: u64,
     /// The wall clock at boot, in ns since 1970.
     pub boot_time_ns: u64,
     /// The length of CONTROL's first message, after it.
@@ -122,11 +119,11 @@ mod tests {
     /// message.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { meta: 1, boot_time_ns: 2, control: 2, console: 1, ram: 5 };
+        let head = Boot { boot_time_ns: 2, control: 2, console: 1, ram: 5 };
         let block = boot_block(head, b"rx");
         let (boot, control) = read_boot(&block);
-        let (meta, time, console, ram) = (boot.meta, boot.boot_time_ns, boot.console, boot.ram);
-        assert_eq!((meta, time, console, ram), (1, 2, 1, 5));
+        let (time, console, ram) = (boot.boot_time_ns, boot.console, boot.ram);
+        assert_eq!((time, console, ram), (2, 1, 5));
         assert_eq!(control, b"rx");
     }
 }

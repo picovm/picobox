@@ -13,8 +13,8 @@ comment has the bytes): a header of what ran, a length and the bytes:
 the image's manifest digest, then the boot block the guest is handed
 first, in abi's encoding (`vmm.md`: the command and environment as
 resolved from its config, the directory, the wall clock at boot, and
-RAM's size; the metadata's place, the program's path, and the console flag, which aren't the run's, as 0 or
-empty: a replay finds the first two in the image again), read back by
+RAM's size; the program's path and the console flag, which aren't the run's, as
+empty or 0: a replay finds the path in the image again), read back by
 abi's decoder, so the journal has no encoding of its own, then its parent (a branch's, below;
 empty and 0 for a run's; a checkpoint starts with the same record);
 then the events: each response from outside, as written into the

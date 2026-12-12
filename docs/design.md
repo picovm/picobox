@@ -358,8 +358,9 @@ An image's layers are each converted once into a format whose files
 are page-aligned, and the host merges them once, when the image is
 imported, into the image's metadata (the newest layer's name wins, a
 whiteout hides older ones, rather than the kernel merging each
-directory as it reads it). Each VM maps the layers and the
-metadata privately, each from a 2 MiB boundary, right after its RAM: the kernel
+directory as it reads it). Each VM maps the metadata and the
+layers privately, at fixed bases whatever its RAM, each layer from a
+2 MiB boundary: the kernel
 reads the metadata alone for the tree, maps the files' pages,
 in their layers, straight into programs (shared libraries, Python's
 standard library), and never writes them: a file from the image is

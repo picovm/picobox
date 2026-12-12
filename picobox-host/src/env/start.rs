@@ -158,8 +158,8 @@ pub fn plan(
         run.cwd = dir.into();
     }
     if let Some(memory) = opts.memory {
-        // Whole 2 MiB pages, so the image's files after it start on 2 MiB
-        // boundaries of guest memory (`Memory::new`).
+        // Whole 2 MiB pages, the host's huge pages RAM is in
+        // (`Memory::new`).
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
     // A journal is never written over, so what points at one (a branch,
