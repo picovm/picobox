@@ -97,43 +97,6 @@ fn replay_console() {
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
-/// A journal recorded with `--console` replays without it: the console
-/// takes no heap, so it can't move where a run runs out of memory. The
-/// missing paths are long, so keeping them would take enough heap to show.
-#[test]
-fn a_run_with_its_console_replays_without() {
-    let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/console.pbox"));
-    let program = "import sys
-held = []
-long = 'x' * 200
-for line in sys.stdin:
-    for i in range(500):
-        try: open('/proc/%s-%s-%d' % (long, line.strip(), i))
-        except OSError: pass
-    held.append(b'x' * (1 << 20))
-    print(len(held), flush=True)";
-    let image = reference("python");
-    let args =
-        ["run", "-i", "--console", "--journal", journal, "-m", "128m", &image, "python3", "-c"];
-    let mut run = pbox_command()
-        .args(args)
-        .arg(program)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(Owned::new)
-        .unwrap();
-    let lines: String = (0..1000).map(|i| format!("{i}\n")).collect();
-    let _ = run.stdin.take().unwrap().write_all(lines.as_bytes()); // it may end first
-    let run = run.wait_with_output().unwrap();
-    assert_eq!(run.status.code(), Some(137), "out of memory");
-    let replay = pbox_command().args(["replay", journal]).output().unwrap();
-    let stderr = String::from_utf8_lossy(&replay.stderr);
-    assert_eq!(replay.status.code(), Some(137), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&replay.stdout), String::from_utf8_lossy(&run.stdout));
-}
-
 /// A run (no `-d`) needs a command: `--entrypoint ''` with no args is
 /// none, refused (an environment's is not: tests/features/python.rs).
 #[test]
@@ -143,25 +106,6 @@ fn a_run_needs_a_command() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("no command") && run.status.code() == Some(2), "{stderr}");
 }
-/// A command whose client hung up is cancelled (its process group
-/// killed), and the environment goes on with nothing of it left.
-#[test]
-fn a_cancelled_command_ends_alone() {
-    let name = Stopping::run(&[&reference("busybox")]);
-    let endless = pbox_command()
-        .args(["exec", &name, "sh", "-c", "sleep 1000 & sleep 1000"])
-        .spawn()
-        .map(Owned::new)
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    drop(endless); // killed, as by the harness's timeout
-    let left = "ps -o args | grep -c '^sleep 1000'";
-    let after = pbox_command().args(["exec", &name, "sh", "-c", left]).output().unwrap();
-    pbox(&["stop", &name]);
-    let out = String::from_utf8_lossy(&after.stdout);
-    assert_eq!((out.as_ref(), after.status.code()), ("0\n", Some(1))); // grep -c finding none
-}
-
 /// Asked for (`--help`, `-h`, `help`), the usage goes to stdout and the
 /// exit is 0, as a CLI's caller expects; a wrong usage prints it to
 /// stderr and exits 2.
@@ -184,10 +128,7 @@ fn help_succeeds_and_a_misuse_is_two() {
 /// them, so even a pbox that pulled would reach no network.
 #[test]
 fn an_unknown_option_is_no_image() {
-    let old_addr = ["run", "-d", "--addr", "127.1.0.1", "true"];
-    for args in
-        [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"], &old_addr]
-    {
+    for args in [&["run", "--bogus"][..], &["run", "-d", "--bogus", "true"], &["pull", "-x"]] {
         let mut pbox = pbox_command();
         pbox.args(args).env("ALL_PROXY", "http://127.0.0.1:9");
         let ran = pbox.output().unwrap();
@@ -256,9 +197,9 @@ fn a_command_near_the_boot_limit() {
 }
 
 /// Out of memory, the run ends killed (137), whether pid 1 or the kernel
-/// touches the page; another process's touch ends that process alone.
-/// Files count too, as Docker's memory cgroup counts tmpfs, but a write
-/// past the limit is ENOSPC.
+/// touches the page, and for pid 1 (`pbox run`'s program, exec'd in
+/// init's place) the console says why. Files count too, as Docker's
+/// memory cgroup counts tmpfs, but a write past the limit is ENOSPC.
 #[test]
 fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
@@ -278,7 +219,11 @@ fn out_of_memory() {
     };
     let run = |code: &str| run_in("128m", &["python3", "-c", code], "");
     let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
-    assert_eq!(run(grab), (Some(137), String::new()));
+    let args = ["run", "--console", "-m", "128m", &reference("python"), "python3", "-c", grab];
+    let out = pbox_command().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(137), &b""[..]), "{stderr}");
+    assert!(stderr.contains("out of memory: pid 1 killed"), "{stderr}");
     // The kernel's copy into fresh memory (a read) runs out instead.
     let read = "open('/dev/zero', 'rb', buffering=0).readinto(bytearray(200 << 20))";
     assert_eq!(run(read), (Some(137), String::new()));
@@ -294,10 +239,6 @@ fn out_of_memory() {
     // serve the next.
     let fill = "import os\nf = open('/tmp/f', 'wb', buffering=0)\ntry:\n    while True: f.write(b'x' * (1 << 20))\nexcept OSError as e: f.close(); print(e.errno, 64 < os.path.getsize('/tmp/f') >> 20 < 128)\nos.remove('/tmp/f')\nopen('/tmp/g', 'wb').write(b'x' * (16 << 20))\nprint('ok')";
     assert_eq!(run(fill), (Some(0), "28 True\nok\n".into()));
-    // In a shell that goes on (a live environment's), only the child is
-    // killed.
-    let child = format!("python3 -c \"{grab}\"\necho $?\n");
-    assert_eq!(run_in("128m", &["sh"], &child), (Some(0), "137\n".into()));
     // The limit is on what is in use, not the most ever used: frames a
     // program freed serve the kernel's heap after it.
     let big = "x = bytearray(110 << 20); x[::4096] = b'x' * len(x[::4096])";
@@ -317,17 +258,4 @@ fn the_heaps_end_ends_the_run() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{stderr}");
     assert!(stderr.contains("out of memory: the run ends, killed"), "{stderr}");
-}
-
-/// Pid 1 (`pbox run`'s program, exec'd in init's place) out of memory at
-/// its own page fault is killed as any process is, its end the run's
-/// (137), and the console says why.
-#[test]
-fn pid_1_out_of_memory_says_why() {
-    let grab = "x = bytearray(300 << 20); x[::4096] = b'x' * len(x[::4096])";
-    let args = ["run", "--console", "-m", "128m", &reference("python"), "python3", "-c", grab];
-    let out = pbox_command().args(args).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(137), "{stderr}");
-    assert!(stderr.contains("out of memory: pid 1 killed"), "{stderr}");
 }

@@ -3,46 +3,22 @@
 
 use super::*;
 
-/// A step that never ends (a harness gave up on it) doesn't take the
-/// environment hostage: `pbox stop` still ends it.
-#[test]
-fn stop_a_busy_environment() {
-    let name = format!("busy-{}", std::process::id());
-    let id = Stopping::start(&["run", "-d", "--name", &name, &reference("busybox")]);
-    let endless = pbox_command()
-        .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
-        .spawn()
-        .map(Owned::new)
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    drop(endless); // killed, as by the harness's timeout
-    // A stop that hangs ends in test.sh's timeout.
-    let pattern = format!("--name {name} ");
-    let found = Command::new("pgrep").args(["-f", "--", &pattern]).output().unwrap();
-    let pid: i32 = String::from_utf8_lossy(&found.stdout).trim().parse().expect("its VM's pid");
-    // SAFETY: pidfd_open takes no pointers.
-    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-    assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
-    pbox_command().args(["stop", &id]).status().unwrap();
-    // At stop's answer the socket is gone; the process exits after, in
-    // KVM's teardown (environments.md), given five seconds on a loaded host.
-    let socket = picobox_tests::data().join(format!("run/{}.sock", id.0));
-    assert!(!socket.exists(), "{} is left", socket.display());
-    let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one pollfd, ours.
-    let ready = unsafe { libc::poll(&mut exited, 1, 5000) };
-    // SAFETY: our fd, not used after.
-    unsafe { libc::close(pidfd) };
-    assert_eq!(ready, 1, "its VM is left running");
-}
-
 /// A stop ends the environment at once, as `docker kill` does: an
 /// entrypoint that ignores SIGTERM and spins on syscalls doesn't hold it.
+/// At stop's answer the socket is gone; its VM's process (the default
+/// forked server's) exits after, in KVM's teardown (environments.md),
+/// given five seconds on a loaded host.
 #[test]
 fn a_stop_waits_for_no_entrypoint() {
     let script = "trap '' TERM; while :; do echo > /dev/null; done";
-    let name = Stopping::run(&[&reference("busybox"), "sh", "-c", script]);
+    let name = format!("spinning-{}", std::process::id());
+    let name =
+        Stopping::start(&["run", "-d", "--name", &name, &reference("busybox"), "sh", "-c", script]);
     std::thread::sleep(std::time::Duration::from_millis(300)); // the trap set
+    let [pid] = picobox_tests::pids_with(&["--name", &name])[..] else { panic!("its VM's pid") };
+    // SAFETY: pidfd_open takes no pointers.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+    assert!(pidfd >= 0, "pidfd_open: {}", io::Error::last_os_error());
     let mut stop = pbox_command().args(["stop", &name]).spawn().map(Owned::new).unwrap();
     let start = std::time::Instant::now();
     let stopped = loop {
@@ -58,6 +34,12 @@ fn a_stop_waits_for_no_entrypoint() {
     assert!(stopped.success(), "pbox stop: {stopped}");
     let socket = picobox_tests::data().join(format!("run/{}.sock", name.0));
     assert!(!socket.exists(), "{} is left", socket.display());
+    let mut exited = libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, ours.
+    let ready = unsafe { libc::poll(&mut exited, 1, 5000) };
+    // SAFETY: our fd, not used after.
+    unsafe { libc::close(pidfd) };
+    assert_eq!(ready, 1, "its VM is left running");
 }
 
 /// A loop that takes a second or so, as a shell command, and what it

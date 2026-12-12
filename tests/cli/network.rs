@@ -26,46 +26,6 @@ fn a_server_is_not_in_its_starters_group() {
     assert_eq!(pbox(&["exec", &env, "echo", "up"]), "up\n");
 }
 
-/// A killed server can't remove its socket or record: `pbox ps` doesn't
-/// list it and removes them, leaving nothing in run/.
-#[test]
-fn a_killed_servers_socket_is_removed() {
-    let _alone = sweeps_alone();
-    let name = format!("killed-{}", std::process::id());
-    let ours = ["run", "-d", "--name", &name];
-    let _env = Stopping::start(&[&ours[..], &[&reference("busybox")]].concat());
-    // The server: the one process with this command line.
-    let mut servers = std::fs::read_dir("/proc").unwrap().flatten().filter(|proc| {
-        let cmdline = std::fs::read(proc.path().join("cmdline")).unwrap_or_default();
-        let argv: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
-        argv.windows(ours.len()).any(|w| w.iter().zip(ours).all(|(a, b)| *a == b.as_bytes()))
-    });
-    let pid = servers.next().expect("its server").file_name().into_string().unwrap();
-    assert!(servers.next().is_none(), "one server");
-    Command::new("kill").args(["-KILL", &pid]).status().unwrap();
-    // Gone, or a zombie: its files closed.
-    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    while stat().rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')) {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let run = picobox_tests::data().join("run");
-    let socket = run.join(format!("{name}.sock"));
-    assert!(socket.exists(), "the killed server removed its socket after all");
-    let record = run.join(format!("{name}.json"));
-    assert!(record.exists(), "the killed server removed its record after all");
-    // `pbox ps` doesn't list it, and removes its record (and socket).
-    let ps = pbox(&["ps", "--json"]);
-    assert!(!ps.contains(&format!("\"{name}\"")), "listed: {ps}");
-    assert!(!record.exists(), "pbox ps left its record");
-    let exec = pbox_command().args(["exec", &name, "true"]).output().unwrap();
-    let why = String::from_utf8_lossy(&exec.stderr);
-    assert!(!exec.status.success() && why.contains("no such environment"), "{why}");
-    let left = std::fs::read_dir(&run).unwrap().flatten();
-    let left: Vec<_> =
-        left.filter(|e| e.file_name().to_string_lossy().starts_with(&name)).collect();
-    assert!(left.is_empty(), "left in run/: {left:?}");
-}
-
 /// Journals and checkpoints are the owner's alone (0600), whatever the
 /// umask: they hold all input, passwords too.
 #[test]

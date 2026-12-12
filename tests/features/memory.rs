@@ -948,10 +948,11 @@ fn image_copies(vm: &Vm) -> usize {
     kb << 10
 }
 
-/// The kernel's console takes nothing from the run: a journal recorded without it
-/// replays the same with it or without. Fifteen hundred distinct paths
-/// missing under /proc (each a `missing` line), then a file written until
-/// the 64 MiB are full: the pages it got are what the heap left.
+/// The kernel's console takes nothing from the run: a journal recorded
+/// with it or without replays the same with it or without. Fifteen
+/// hundred distinct paths missing under /proc (each a `missing` line),
+/// then a file written until the 64 MiB are full: the pages it got are
+/// what the heap left.
 #[test]
 fn the_console_is_no_part_of_a_run() {
     let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done
@@ -959,11 +960,13 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { ram: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
     let header = picobox_host::journal::Header { image: String::new(), run };
-    let (first, journal) = record(busybox, &header, Captured::default(), false);
-    assert!(first.0.output.contains("records out"), "{}", first.0.output);
-    for console in [false, true] {
-        let again = replay(busybox, &journal, console).0;
-        assert_eq!(first.0, again, "replayed with the console {console:?}");
+    for recorded in [false, true] {
+        let (first, journal) = record(busybox, &header, Captured::default(), recorded);
+        assert!(first.0.output.contains("records out"), "{}", first.0.output);
+        for console in [false, true] {
+            let again = replay(busybox, &journal, console).0;
+            assert_eq!(first.0, again, "the console recorded {recorded:?}, replayed {console:?}");
+        }
     }
 }
 

@@ -196,8 +196,7 @@ fn start(args: &[&str]) -> picobox_host::env::Env {
     picobox_host::env::Env::open(picobox_tests::data(), &name).unwrap()
 }
 
-/// Held by the tests whose `pbox ps` sweeps run/ and by the one whose
-/// killed server's files must stay until it sweeps them itself.
+/// Held by the tests whose `pbox ps` sweeps run/.
 fn sweeps_alone() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -146,8 +146,12 @@ fn exec_options() {
     cat.stdin.take().unwrap().write_all(b"in\n").unwrap();
     let cat = cat.wait_with_output().unwrap();
     pbox(&["stop", &name]);
+    // Its name, once it is gone, is no environment's.
+    let gone = pbox_command().args(["exec", &name, "true"]).output().unwrap();
     assert_eq!((set.as_str(), unset.as_str()), ("/tmp\n1,two words\n", "/\n,\n"));
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
+    let why = String::from_utf8_lossy(&gone.stderr);
+    assert!(!gone.status.success() && why.contains("no such environment"), "{why}");
 }
 
 /// `pbox exec -it` from a host pty of 30x100: the guest's terminal is
@@ -364,18 +368,22 @@ fn pid_1_is_our_init() {
     assert_eq!((next.stdout.as_slice(), next.stderr.as_slice()), (&b"next\n"[..], &b""[..]));
 }
 
-/// A command stuck for good (a thread waiting on a lock it holds) doesn't
-/// end the environment, as init still awaits CONTROL: once its client
-/// gives up, the command is cancelled and the next one runs.
+/// A command whose client hung up is cancelled, its process group
+/// killed, even one stuck for good (a thread waiting on a lock it holds),
+/// which doesn't end the environment, as init still awaits CONTROL: the
+/// next command runs, and finds nothing of it left.
 #[test]
-fn a_stuck_command_is_cancelled() {
+fn a_hung_up_command_is_cancelled() {
     let name = Stopping::run(&[&reference("python")]);
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
-    let client = pbox_command().args(["exec", &name, "python3", "-c", stuck]).spawn();
+    let command = format!("sleep 1000 & python3 -c '{stuck}'");
+    let client = pbox_command().args(["exec", &name, "sh", "-c", &command]).spawn();
     let client = client.map(Owned::new).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1000));
     drop(client); // killed, as by the harness's timeout
-    let after = pbox_command().args(["exec", &name, "echo", "alive"]).output().unwrap();
+    let left = "cat /proc/[0-9]*/comm | grep -c '^sleep$'";
+    let after = pbox_command().args(["exec", &name, "sh", "-c", left]).output().unwrap();
     pbox(&["stop", &name]);
-    assert_eq!((after.status.success(), after.stdout.as_slice()), (true, &b"alive\n"[..]));
+    let out = String::from_utf8_lossy(&after.stdout);
+    assert_eq!((out.as_ref(), after.status.code()), ("0\n", Some(1))); // grep -c finding none
 }
