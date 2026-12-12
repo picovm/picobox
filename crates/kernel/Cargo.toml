@@ -10,7 +10,7 @@ edition.workspace = true
 
 [dependencies]
 kernook-image.workspace = true
-linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "ioctl", "net", "no_std", "prctl", "ptrace", "system"] }
+linux-raw-sys = { version = "0.12.1", default-features = false, features = ["auxvec", "elf_uapi", "errno", "general", "if_arp", "ioctl", "net", "netlink", "no_std", "prctl", "ptrace", "system"] }
 kernook-abi.workspace = true
 
 [build-dependencies]

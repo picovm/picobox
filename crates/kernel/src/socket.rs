@@ -26,11 +26,19 @@ use core::ops::Range;
 use kernook_abi::HYPERCALL_BUF_SIZE;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::if_arp::{ARPHRD_ETHER, ARPHRD_LOOPBACK};
+use linux_raw_sys::net::net_device_flags::*;
 use linux_raw_sys::net::{
-    AF_INET, AF_INET6, AF_NETLINK, AF_UNIX, AF_UNSPEC, IP_OPTIONS, MSG_CMSG_CLOEXEC, MSG_CTRUNC,
-    MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD, SHUT_RDWR, SHUT_WR,
-    SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET,
-    SOCK_STREAM, SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
+    AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, AF_UNIX, AF_UNSPEC, IP_OPTIONS, MSG_CMSG_CLOEXEC,
+    MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SCM_CREDENTIALS, SCM_RIGHTS, SHUT_RD,
+    SHUT_RDWR, SHUT_WR, SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_SNDBUF, SO_TYPE, SOCK_DGRAM,
+    SOCK_RAW, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET, cmsghdr, mmsghdr, msghdr, sockaddr_in,
+    sockaddr_in6, sockaddr_un,
+};
+use linux_raw_sys::netlink::{
+    IFA_ADDRESS, IFA_F_PERMANENT, IFA_LABEL, IFA_LOCAL, IFLA_IFNAME, NETLINK_ROUTE, NLM_F_DUMP,
+    NLM_F_MULTI, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, RTM_GETADDR, RTM_GETLINK, RTM_NEWADDR,
+    RTM_NEWLINK,
 };
 
 pub struct Socket {
@@ -98,15 +106,22 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
             State::Connected { ends, peer: Addr::Unix(Vec::new()) }
         }
         (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => State::Host(Outbound::new(family, ty)),
+        // A route netlink socket's answers (`route`) wait in a pipe of its
+        // own, each request's one message.
+        (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
+            let pipe = Pipe::socket(true);
+            let ends = Ends { rx: Some(pipe.clone()), tx: Some(pipe) };
+            State::Connected { ends, peer: Addr::Netlink }
+        }
         // Raw sockets, netlink, other families.
         _ => {
             let e = match family {
                 AF_UNIX => EOPNOTSUPP,
                 AF_INET | AF_INET6 => EINVAL,
-                // So getifaddrs fails with EINVAL, which ZeroMQ's bind (a
-                // Jupyter kernel's) takes for no interfaces, as on WSL 1;
-                // EAFNOSUPPORT, for a family Linux lacks, it aborts on.
-                AF_NETLINK => EINVAL,
+                AF_NETLINK if !matches!(ty, SOCK_RAW | SOCK_DGRAM) => ESOCKTNOSUPPORT,
+                // Another protocol (audit, sock_diag), as one not built in:
+                // libaudit takes it for no audit.
+                AF_NETLINK => EPROTONOSUPPORT,
                 _ => EAFNOSUPPORT,
             };
             return Err(crate::unsupported!(e, "socket({family}, {ty}, {protocol})"));
@@ -136,6 +151,11 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
 pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     let mut s = socket.borrow_mut();
+    if s.family == AF_NETLINK {
+        // Port id 0, the kernel's, which its answers carry too.
+        s.local = Some(Addr::Netlink);
+        return Ok(0);
+    }
     if s.local.is_some() {
         return Err(EINVAL);
     }
@@ -378,6 +398,15 @@ pub fn send(
             };
             // A receiver gone or shut is refused, not a broken pipe.
             return sent.map(|n| n as u64).map_err(|e| if e == EPIPE { ECONNREFUSED } else { e });
+        }
+        // A request's answer, into the socket's own pipe; files passed go
+        // nowhere.
+        State::Connected { ends, .. } if s.family == AF_NETLINK => {
+            let answer = route(bytes);
+            if answer.len() > ends.room() {
+                return Err(ENOBUFS);
+            }
+            ends.send(&answer, Vec::new(), true).map(|_| bytes.len() as u64)
         }
         State::Connected { ends, .. } => ends.send(bytes, files, nonblock).map(|n| n as u64),
         State::Host(host) => host.send(bytes, to, nonblock),
@@ -843,6 +872,8 @@ pub(crate) fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
 enum Addr {
     Unix(Vec<u8>),
     Inet(SocketAddr),
+    /// The kernel's, port id 0: a netlink socket's peer, and its own name.
+    Netlink,
 }
 
 impl Addr {
@@ -853,6 +884,8 @@ impl Addr {
             Addr::Unix(path) if path.is_empty() => UNNAMED_UNIX.to_vec(),
             Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
             Addr::Inet(at) => sockaddr(*at),
+            // struct sockaddr_nl: family, padding, port id, groups.
+            Addr::Netlink => [&(AF_NETLINK as u16).to_le_bytes()[..], &[0; 10]].concat(),
         }
     }
 }
@@ -878,7 +911,7 @@ fn is_family(addr: &[u8], family: u32) -> bool {
 /// address.
 fn is_own_addr(at: SocketAddr) -> bool {
     let ip = at.ip().to_canonical();
-    ip.is_loopback() || ip.is_unspecified()
+    ip.is_loopback() || ip.is_unspecified() || ip == GUEST_IP
 }
 
 /// Any internet address of `family`, port 0.
@@ -895,6 +928,7 @@ fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
     let v4_peer = matches!(peer, Some(Addr::Inet(at)) if at.ip().to_canonical().is_ipv4());
     match family {
         AF_UNIX => Addr::Unix(Vec::new()),
+        AF_NETLINK => Addr::Netlink,
         AF_INET6 if v4_peer => Addr::Inet((Ipv4Addr::UNSPECIFIED.to_ipv6_mapped(), 0).into()),
         _ => Addr::Inet(any_ip(family)),
     }
@@ -923,4 +957,88 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     let path = &addr[SUN_PATH..];
     let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
     if path.is_empty() { Err(EINVAL) } else { Ok(path) }
+}
+
+/// The guest's own address beside loopback: a container's on Docker's
+/// network, its eth0's.
+const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
+
+/// The interfaces a route netlink socket lists, as a container on
+/// Docker's network has them: their names, hardware types, flags beyond
+/// up and running, addresses, and prefix lengths. glibc's AI_ADDRCONFIG
+/// then finds IPv4 and no IPv6, as there.
+const INTERFACES: [(&[u8], u32, u32, Ipv4Addr, u8); 2] = [
+    (b"lo\0", ARPHRD_LOOPBACK, IFF_LOOPBACK as u32, Ipv4Addr::LOCALHOST, 8),
+    (b"eth0\0", ARPHRD_ETHER, IFF_BROADCAST as u32 | IFF_MULTICAST as u32, GUEST_IP, 16),
+];
+
+/// struct nlmsghdr's size.
+const NLMSG_HDRLEN: usize = 16;
+
+/// A route netlink socket's answer to the request sent (a struct
+/// nlmsghdr, then its body): a dump of the interfaces (RTM_GETLINK) or of
+/// their IPv4 addresses (RTM_GETADDR), then NLMSG_DONE; any other an
+/// error, EOPNOTSUPP, logged as missing. As Linux's, nothing for a message
+/// whose length is wrong or without NLM_F_REQUEST. glibc sends one
+/// message at a time: those after it are logged and dropped.
+fn route(sent: &[u8]) -> Vec<u8> {
+    let len = sent.get(..4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    if len < NLMSG_HDRLEN || len > sent.len() {
+        return Vec::new();
+    }
+    if sent.len() > len.next_multiple_of(4) {
+        crate::missing!("netlink messages after a send's first");
+    }
+    let request = &sent[..len];
+    let ty = u16::from_le_bytes([request[4], request[5]]) as u32;
+    let flags = u16::from_le_bytes([request[6], request[7]]) as u32;
+    if flags & NLM_F_REQUEST == 0 {
+        return Vec::new();
+    }
+    let seq = &request[8..12];
+    let message = |ty: u32, flags: u32, body: &[u8]| {
+        let len = (NLMSG_HDRLEN + body.len()) as u32;
+        let (ty, flags) = ((ty as u16).to_le_bytes(), (flags as u16).to_le_bytes());
+        [&len.to_le_bytes()[..], &ty, &flags, seq, &[0; 4], body].concat()
+    };
+    let dump = flags & NLM_F_DUMP == NLM_F_DUMP;
+    let (link, addr) = (ty == RTM_GETLINK as u32, ty == RTM_GETADDR as u32);
+    if !dump || !link && !addr {
+        crate::missing!("netlink route request {ty}, flags {flags:#x}");
+        let error = (-(EOPNOTSUPP as i32)).to_le_bytes();
+        return message(NLMSG_ERROR, 0, &[&error[..], request].concat());
+    }
+    // An address dump asks for one family (rtgenmsg's), or all.
+    let family = request.get(NLMSG_HDRLEN).copied().unwrap_or(0) as u32;
+    let ipv4 = matches!(family, AF_UNSPEC | AF_INET | AF_PACKET);
+    let mut answer = Vec::new();
+    for (i, &(name, hardware, kind, ip, prefix)) in INTERFACES.iter().enumerate() {
+        let index = (i as u32 + 1).to_le_bytes();
+        if link {
+            let flags = IFF_UP as u32 | IFF_RUNNING as u32 | IFF_LOWER_UP as u32 | kind;
+            // struct ifinfomsg: family, padding, type, index, flags, change.
+            let head =
+                [&[0, 0][..], &(hardware as u16).to_le_bytes(), &index, &flags.to_le_bytes()];
+            let body = [&head.concat()[..], &[0; 4], &attr(IFLA_IFNAME as u32, name)].concat();
+            answer.extend(message(RTM_NEWLINK as u32, NLM_F_MULTI, &body));
+        } else if ipv4 {
+            let scope: u8 = if ip.is_loopback() { 254 } else { 0 }; // host, universe
+            // struct ifaddrmsg: family, prefix length, flags, scope, index.
+            let head = [AF_INET as u8, prefix, IFA_F_PERMANENT as u8, scope];
+            let mut body = [&head[..], &index].concat();
+            body.extend(attr(IFA_ADDRESS as u32, &ip.octets()));
+            body.extend(attr(IFA_LOCAL as u32, &ip.octets()));
+            body.extend(attr(IFA_LABEL as u32, name));
+            answer.extend(message(RTM_NEWADDR as u32, NLM_F_MULTI, &body));
+        }
+    }
+    answer.extend(message(NLMSG_DONE, NLM_F_MULTI, &[0; 4]));
+    answer
+}
+
+/// A struct rtattr: its length, type, and data, padded to 4 bytes.
+fn attr(ty: u32, data: &[u8]) -> Vec<u8> {
+    let len = 4 + data.len();
+    let pad = &[0; 3][..len.next_multiple_of(4) - len];
+    [&(len as u16).to_le_bytes()[..], &(ty as u16).to_le_bytes(), data, pad].concat()
 }

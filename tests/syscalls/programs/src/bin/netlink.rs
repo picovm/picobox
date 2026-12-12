@@ -1,0 +1,141 @@
+//! A route netlink socket, as getifaddrs reads it (Postfix's postmap,
+//! gloo): an RTM_GETLINK dump lists loopback first, index 1, with its
+//! name, type, and flags; an RTM_GETADDR dump of IPv4 its 127.0.0.1/8,
+//! permanent, scope host, labeled; each dump ends in NLMSG_DONE. Only
+//! loopback is compared: the host's other interfaces are its own. A
+//! message too short for its length is dropped, one without NLM_F_REQUEST
+//! passed over (nothing to read), and an unknown request is an
+//! NLMSG_ERROR of EOPNOTSUPP echoing it. A netlink stream is
+//! ESOCKTNOSUPPORT.
+
+#![no_std]
+#![no_main]
+
+use guest::errno::{EAGAIN, ESOCKTNOSUPPORT};
+use guest::linux::*;
+use guest::net::{AF_INET, MSG_DONTWAIT, SOCK_RAW, SOCK_STREAM};
+use guest::{println, syscall6};
+
+guest::entry!(main);
+
+const AF_NETLINK: u64 = 16;
+const NETLINK_ROUTE: u64 = 0;
+const RTM_NEWLINK: u16 = 16;
+const RTM_GETLINK: u16 = 18;
+const RTM_NEWADDR: u16 = 20;
+const RTM_GETADDR: u16 = 22;
+const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+const NLM_F_REQUEST: u16 = 1;
+const NLM_F_DUMP: u16 = 0x300;
+const IFLA_IFNAME: u16 = 3;
+const IFA_ADDRESS: u16 = 1;
+const IFA_LABEL: u16 = 3;
+
+/// A request of `ty` with `flags` and a 1-byte rtgenmsg of `family`
+/// (padded to 4), as glibc's getifaddrs sends it, whose length field says
+/// `len` (20 if right).
+fn send(fd: u64, ty: u16, flags: u16, family: u8, len: u32) -> i64 {
+    let mut m = [0u8; 20];
+    m[..4].copy_from_slice(&len.to_le_bytes());
+    m[4..6].copy_from_slice(&ty.to_le_bytes());
+    m[6..8].copy_from_slice(&flags.to_le_bytes());
+    m[8..12].copy_from_slice(&7u32.to_le_bytes()); // seq
+    m[16] = family;
+    syscall6(__NR_sendto, fd, m.as_ptr() as u64, 20, 0, 0, 0)
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// The attribute of `ty` among a message's rtattrs from `at`.
+fn attr(m: &[u8], mut at: usize, ty: u16) -> &[u8] {
+    while at + 4 <= m.len() {
+        let len = u16_at(m, at) as usize;
+        if u16_at(m, at + 2) == ty {
+            return &m[at + 4..at + len];
+        }
+        at += len.next_multiple_of(4);
+    }
+    &[]
+}
+
+fn name(b: &[u8]) -> &str {
+    core::str::from_utf8(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).unwrap()
+}
+
+/// Every message of the answer up to NLMSG_DONE, each passed to `each`.
+fn messages(fd: u64, buf: &mut [u8], mut each: impl FnMut(u16, &[u8])) {
+    loop {
+        let n = syscall6(__NR_recvfrom, fd, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0);
+        let mut at = 0;
+        while at + 16 <= n as usize {
+            let (len, ty) = (u32_at(buf, at) as usize, u16_at(buf, at + 4));
+            if ty == NLMSG_DONE {
+                println!("done, seq {}", u32_at(buf, at + 8));
+                return;
+            }
+            each(ty, &buf[at..at + len]);
+            at += len.next_multiple_of(4);
+        }
+    }
+}
+
+fn main() -> u64 {
+    let fd = syscall6(__NR_socket, AF_NETLINK, SOCK_RAW as u64, NETLINK_ROUTE, 0, 0, 0) as u64;
+    let mut buf = [0u8; 32768];
+    send(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 17, 20); // AF_PACKET, as glibc
+    let mut first = true;
+    messages(fd, &mut buf, |ty, m| {
+        // struct ifinfomsg after the header: family, pad, type, index, flags.
+        let (index, flags) = (u32_at(m, 20), u32_at(m, 24));
+        if first {
+            let (new, hardware) = (ty == RTM_NEWLINK, u16_at(m, 18));
+            let name = name(attr(m, 32, IFLA_IFNAME));
+            println!(
+                "first link: new {new}, type {hardware}, index {index}, flags {flags:#x}, {name}"
+            );
+            first = false;
+        }
+    });
+    send(fd, RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, AF_INET as u8, 20);
+    messages(fd, &mut buf, |ty, m| {
+        // struct ifaddrmsg: family, prefix length, flags, scope, index.
+        if u32_at(m, 20) == 1 {
+            let a = attr(m, 24, IFA_ADDRESS);
+            let label = name(attr(m, 24, IFA_LABEL));
+            println!(
+                "lo's address: new {}, family {}, {}.{}.{}.{}/{}, flags {:#x}, scope {}, {label}",
+                ty == RTM_NEWADDR,
+                m[16],
+                a[0],
+                a[1],
+                a[2],
+                a[3],
+                m[17],
+                m[18],
+                m[19]
+            );
+        }
+    });
+
+    // Too short for its length, and without NLM_F_REQUEST: no answer.
+    send(fd, RTM_GETLINK, NLM_F_REQUEST | NLM_F_DUMP, 0, 64);
+    send(fd, RTM_GETLINK, NLM_F_DUMP, 0, 20);
+    let b = buf.as_mut_ptr() as u64;
+    let none = syscall6(__NR_recvfrom, fd, b, buf.len() as u64, MSG_DONTWAIT as u64, 0, 0);
+    println!("bad length, no request: EAGAIN {}", -none == EAGAIN as i64);
+    send(fd, 1000, NLM_F_REQUEST | NLM_F_DUMP, 0, 20);
+    let n = syscall6(__NR_recvfrom, fd, b, buf.len() as u64, 0, 0, 0);
+    let error = u32_at(&buf, 16) as i32;
+    println!("unknown: {n} bytes, NLMSG_ERROR {}, error {error}", u16_at(&buf, 4) == NLMSG_ERROR);
+
+    let stream = syscall6(__NR_socket, AF_NETLINK, SOCK_STREAM as u64, NETLINK_ROUTE, 0, 0, 0);
+    println!("a stream: ESOCKTNOSUPPORT {}", -stream == ESOCKTNOSUPPORT as i64);
+    0
+}

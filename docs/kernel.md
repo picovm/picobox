@@ -168,7 +168,7 @@ size but glibc's 88 bytes (`EINVAL`); root's supplementary groups (not kept); `S
 counter); `close_range`'s flags (`EINVAL`); `waitid` but for `P_PID` and `P_ALL`
 (`EINVAL`); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
-`EINVAL`, for ZeroMQ: `network.md`). What is approximated on
+protocols but route's `EPROTONOSUPPORT`: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
 when the boot block's level asks (its `log`, a `Log`, kept in
 `vmm::LOG_LEVEL`: `On` for `nook run --log`, the benchmark runners, and

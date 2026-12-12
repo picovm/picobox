@@ -148,7 +148,7 @@ socket's is `EINVAL`, a stream connected inside the guest `EISCONN`
 (a known gap).
 
 Loopback stays in the guest, as a container's own localhost does:
-binding is to a loopback address or any address (others
+binding is to a loopback address, eth0's (below), or any address (others
 `EADDRNOTAVAIL`), ports kept per family (port 0 picks the next free one
 in 32768-60999 after the last it picked, so a port bound and closed isn't
 picked again at once: Jupyter finds free ports so), `listen` makes a queue, and a stream's connect to that port at
@@ -204,15 +204,28 @@ the host's), private and link-local networks, and cloud metadata at
 as for containers. Refusing them would fail requests' timeout tests
 (they connect to 10.255.255.1, which drops it, and expect the timeout).
 
-There is no netlink: an `AF_NETLINK` socket is `EINVAL`, logged as
-missing (not Linux's `EAFNOSUPPORT` for a family it lacks: ZeroMQ, a
-Jupyter kernel's, takes `EINVAL` from `getifaddrs` for no interfaces, as
-on WSL 1, and aborts on any other error), so `getifaddrs` and `if_nameindex` fail, and glibc's
-`AI_ADDRCONFIG`, unable to look, assumes both IPv4 and IPv6 (a name
-resolves to its IPv6 addresses too, where a Docker container with no IPv6
-address gets IPv4 only). The programs that listed the interfaces, Postfix
-(mailman) and gloo (the torch parallelism tasks), are left out
-(the measurements).
+Netlink is route sockets alone (`socket.rs`'s `route`), enough for
+`getifaddrs` and `if_nameindex`: an `AF_NETLINK` socket of
+`NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
+pipe of its own, a message per send. The interfaces are a container's on
+Docker's network: lo (127.0.0.1/8) and eth0 (172.17.0.2/16, no broadcast
+address), up, running, and lower up, indexes 1 and 2; eth0's
+address is the guest's own, as loopback's (a bind to it stays in the
+guest, a connect to it reaches a listener there: gloo listens on the
+address it finds). An RTM_GETLINK dump lists them, an RTM_GETADDR dump
+their IPv4 addresses (none for an IPv6 dump: so glibc's `AI_ADDRCONFIG`
+finds IPv4 and no IPv6, as in a Docker container), each dump ended by
+NLMSG_DONE, with the request's sequence number, from port id 0 (the
+kernel's, as `bind` and `getsockname` name the socket too). As Linux's,
+a message whose length is wrong or without NLM_F_REQUEST gets no
+answer (only a send's first message is read, glibc sending one; more
+are logged as missing), and any other request (not a dump, or
+another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
+missing; an answer that doesn't fit what is unread is `ENOBUFS`, and
+files passed with a request go nowhere. Another netlink protocol (audit,
+sock_diag) is `EPROTONOSUPPORT`, as a kernel without it (libaudit takes
+it for no audit), a netlink stream `ESOCKTNOSUPPORT`, both logged as
+missing.
 
 DNS is the program's own (libc reads `/etc/resolv.conf` and asks over
 UDP), so it needs only that file: our layer on top puts one in place of
