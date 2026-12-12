@@ -206,7 +206,7 @@ fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
 pub fn record(image: &[Mmap], header: &Header, host: Captured) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let record = Record::new(host, &mut journal, header).unwrap();
-    (run_on(image, &header.run, record, Record::finish), journal)
+    (run_on(image, &header.run, record, |record, _| record.finish()), journal)
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
@@ -215,7 +215,7 @@ pub fn replay(image: &[Mmap], journal: &[u8]) -> (Outcome, String) {
     let mut replay = Replay::new(Captured::default(), records);
     let mut vm = host::start(image, &header, host::Log::On).unwrap();
     let exit = exited(vm.run(&mut replay).unwrap());
-    outcome(replay.finish(&exit).unwrap(), exit)
+    outcome(replay.finish().unwrap(), exit)
 }
 
 /// What the kernel logged as missing in `log` (syscalls, /proc and /sys

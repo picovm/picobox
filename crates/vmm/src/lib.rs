@@ -77,11 +77,6 @@ pub trait Host {
     fn input(&self) -> i32 {
         -1
     }
-    /// Whether a RECV of stdin now asks for a command (a live
-    /// environment's between commands): a step, which a recording marks.
-    fn waits(&self) -> bool {
-        false
-    }
     /// When the input just read came, in ns since 1970, or 0 for no real
     /// time: the guest's wall clock catches up to it (a live environment's
     /// clock moves on between commands, as real time does).

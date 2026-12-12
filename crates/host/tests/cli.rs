@@ -294,7 +294,7 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
 }
 
 /// Fill the empty FIFO `pipe` but for room for the WAIT's answer a stop
-/// wakes (25 bytes), journaled before the stop is taken: the bytes put
+/// wakes (24 bytes), journaled before the stop is taken: the bytes put
 /// in. Whole pages, then all but 30 bytes of the last, which a write
 /// small enough fills up first.
 fn fill_but_a_wait(pipe: &std::fs::File) -> usize {
@@ -312,15 +312,21 @@ fn mkfifo(path: &str) {
 }
 
 /// The journal `read` gives (into what it has read so far), once it is at
-/// the environment's first wait for a command (its step marked, then the
-/// RECVs that found none yet, a 10 ms read bringing nothing more): then
-/// nothing more is written until a client asks.
+/// the environment's first wait for a command (its last answer a RECV's
+/// none yet, -EAGAIN, a 10 ms read bringing nothing more): then nothing
+/// more is written until a client asks.
 fn until_waiting(mut read: impl FnMut(&mut Vec<u8>)) -> Vec<u8> {
     let mut journal = Vec::new();
     let mut before = None;
     let start = std::time::Instant::now();
-    let marked = |journal: &[u8]| tags(journal).is_some_and(|tags| tags.contains(&b'C'));
-    while !(marked(&journal) && before == Some(journal.len())) {
+    let none_yet = -libc::EAGAIN as i64;
+    let waiting = |journal: &[u8]| {
+        host::journal::parse(journal).is_ok_and(|(_, records)| {
+            let answers = records_of(records);
+            answers.last().is_some_and(|(result, _)| *result == none_yet)
+        })
+    };
+    while !(waiting(&journal) && before == Some(journal.len())) {
         assert!(start.elapsed().as_secs() < 30, "no wait for a command: {journal:?}");
         std::thread::sleep(std::time::Duration::from_millis(10));
         before = Some(journal.len());
@@ -335,22 +341,6 @@ fn drain(mut pipe: &std::fs::File, into: &mut Vec<u8>) {
     while let Ok(n) = io::Read::read(&mut pipe, &mut buf) {
         into.extend(&buf[..n]);
     }
-}
-
-/// The tags of a journal's records after its header (`journal.rs`), if
-/// it ends at a record's end.
-fn tags(journal: &[u8]) -> Option<Vec<u8>> {
-    let mut records = host::journal::parse(journal).ok()?.1;
-    let mut tags = Vec::new();
-    while let Some((&tag, rest)) = records.split_first() {
-        records = rest;
-        if tag != b'C' {
-            let len = u32::from_le_bytes(*records.first_chunk()?) as usize;
-            records = records.get(4 + len..)?;
-        }
-        tags.push(tag);
-    }
-    Some(tags)
 }
 
 /// A live environment's clock catches up to the host's when a command
@@ -778,18 +768,20 @@ fn stdin_read_ahead() {
     assert!(reads < 10, "{reads} reads of the host");
 }
 
-/// The records (R) after a journal's header, each an answer from outside
-/// (here a read of the host's stdin): its result and its data, past the
-/// answer's head.
+/// The answers after a journal's header, each from outside (here a read
+/// of the host's stdin): its result and its data, past the answer's head.
 fn records(journal: &[u8]) -> Vec<(i64, Vec<u8>)> {
-    let mut records = host::journal::parse(journal).unwrap().1;
+    records_of(host::journal::parse(journal).unwrap().1)
+}
+
+/// `records`' answers in a journal's answers, the whole ones.
+fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
     let mut answers = Vec::new();
-    while let [b'R', len @ ..] = records {
-        let len = u32::from_le_bytes(*len.first_chunk().unwrap()) as usize;
-        let answer = &records[1 + 4..][..len];
+    while let Some((len, rest)) = records.split_first_chunk() {
+        let Some(answer) = rest.get(..u32::from_le_bytes(*len) as usize) else { break };
         let result = i64::from_le_bytes(*answer.first_chunk().unwrap());
         answers.push((result, answer[kernook_abi::ANSWER_HEAD..].to_vec()));
-        records = &records[1 + 4 + len..];
+        records = &rest[answer.len()..];
     }
     answers
 }

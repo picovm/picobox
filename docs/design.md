@@ -184,14 +184,15 @@ read the clock appears to take no time.
 
 ### Journals hold inputs
 
-A journal is the header (image digest, command, environment, directory,
-start time), each answer from outside (stdin and the network: all that
-comes in), a mark at each wait for a command in a recorded environment,
-and the exit. Output is not stored: replay produces it again. A replay
-checks that the run asks for as many answers as were recorded and exits
-as it did, not what it asks or sends out (an earlier change removed the hashes that
-did), so a replay that diverged but asks as often and
-exits the same passes (`journals.md`).
+A journal is the abi's messages to the guest, in order: the header
+(image digest, command, environment, directory, start time), then each
+answer from outside (stdin and the network: all that comes in), as the
+guest got it; nothing from the guest, not even its exit. Output is not
+stored: replay produces it again. A replay checks that the run asks for
+exactly the answers recorded and then exits by itself, not what it asks
+or sends out (a later change removed the hashes that did), so a
+replay that diverged but asks as often passes; its exit code is its own
+result (`journals.md`).
 A run with no input journals in a few hundred bytes, however much it prints;
 a run that fetched from the internet replays offline, years later. The
 journal is written at the boundary, so it covers what the guest does in
@@ -211,16 +212,16 @@ but branches new environments in its state; to take back a step that
 failed or never ends, the snapshot taken before it is branched and the
 environment stopped (a new id: there is no restore in place). And because a
 run is a function of its image and its journal, a recorded environment
-branches at any step after the fact, even once it is gone: `nook branch
-<journal> --at <k>` replays its first k commands and goes on live
-(`journals.md`). So a state is held in four forms: **live**, an
+branches at any answer after the fact, even once it is gone: `nook
+branch <journal> --at <n>` replays its first n answers and goes on live,
+mid-command or between commands (`journals.md`). So a state is held in four forms: **live**, an
 environment running in its VM; a **snapshot**, its guest memory and vCPU
 kept in a process with no VM (fast, gone with that process); a
 **checkpoint**, a snapshot written out as a byte stream, its memory's own
 pages and the vCPU but not the image (a file, or anything holding a
 stream: it outlives the host and moves to another machine, which maps
 the image from its own store, `running.md`); and a **recording**, a
-journal and a step (any step, at the cost of replaying it). One command,
+journal and a position in it (any answer, at the cost of replaying to it). One command,
 `nook branch`, makes a live environment from any of the four; `nook
 snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
 `--record` a recording. Snapshots

@@ -124,7 +124,7 @@ only the guest makes requests.
 `nook branch <state>` is the one command that makes an environment from
 a state, as `nook run -d` makes one from an image: from a live
 environment's id or a snapshot's (here and below), a checkpoint's file
-or `-` for stdin (Checkpoint, below), or `<journal> --at <k>`
+or `-` for stdin (Checkpoint, below), or `<journal> --at <n>`
 (`journals.md`); it prints the new environment's id. An argument that is
 `-` or a file that exists is a checkpoint, any other an id (random hex,
 or `nook run -d --name`'s), so a file wins over an environment of the

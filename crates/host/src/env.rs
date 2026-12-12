@@ -20,16 +20,14 @@
 //! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
 //! journal is whole (the VM torn down after).
 //!
-//! A branch pauses the VM between commands (`Ran::Paused`), reads its vCPU
+//! A branch stops the VM between commands (`Ran::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, `c` writes it as a
 //! checkpoint, and `s` ends it. A checkpoint's child writes the snapshot
-//! it holds to the client and exits. Each wait for a command is a step
-//! (`Host::waits`), which a journal marks (`Record::call`), where a
-//! replay can stop.
+//! it holds to the client and exits.
 
 use crate::checkpoint;
 use crate::journal::Record;
@@ -264,10 +262,6 @@ impl Host for Server {
     fn input(&self) -> i32 {
         self.listener.as_raw_fd()
     }
-
-    fn waits(&self) -> bool {
-        self.request.is_empty()
-    }
 }
 
 impl Drop for Server {
@@ -288,9 +282,9 @@ type Served = Record<Server, Box<dyn Write>>;
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-    let exit = loop {
-        if let Ran::Exited(exit) = vm.run(&mut host)? {
-            break exit;
+    loop {
+        if let Ran::Exited(_) = vm.run(&mut host)? {
+            break;
         }
         let (ask, client) = host.host().paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
@@ -303,8 +297,8 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
             0 => answer(ask, vm.snapshot(state), host, from, path, client),
             _ => drop(client), // theirs: the child answers
         }
-    };
-    let mut env = host.finish(&exit)?;
+    }
+    let mut env = host.finish()?;
     let stopper = env.stopper.take();
     drop(env); // its socket removed: the name is free once the stop returns
     if let Some(mut stopper) = stopper {
