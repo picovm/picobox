@@ -7,6 +7,7 @@ use crate::{BLOCK, Global, Result, console_write, user_bytes, user_bytes_mut, us
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::ops::Bound::{Excluded, Included, Unbounded};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ioctl::{FIOCLEX, FIONBIO, FIONCLEX};
@@ -16,6 +17,10 @@ pub struct OpenFile {
     pub node: NodeRef,
     pos: u64,
     pub flags: u32,
+    /// A directory's position and the name of the last entry getdents64
+    /// returned there: it resumes after that name, so entries removed
+    /// meanwhile don't make it skip others.
+    cursor: Option<(u64, Vec<u8>)>,
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
@@ -25,6 +30,7 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
         node,
         pos: 0,
         flags,
+        cursor: None,
     }))
 }
 
@@ -376,7 +382,13 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let dir = f.node.clone();
     let parent = fs::parent(&dir);
     let entries = fs::entries(&dir)?;
-    let mut rest = entries.iter().skip((f.pos as usize).saturating_sub(2));
+    let from = match &f.cursor {
+        Some((pos, name)) if *pos == f.pos => Some(Excluded(name.clone())),
+        _ => (entries.keys().nth((f.pos as usize).saturating_sub(2))).map(|n| Included(n.clone())),
+    };
+    let mut rest = from
+        .into_iter()
+        .flat_map(|from| entries.range((from, Unbounded)));
     let out = user_bytes_mut(buf, len as usize);
     let mut used = 0;
     // Positions 0 and 1 are "." and "..", then the entries in name order.
@@ -413,6 +425,9 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         rec[19..19 + name.len()].copy_from_slice(name);
         used += reclen;
         f.pos += 1;
+        if f.pos > 2 {
+            f.cursor = Some((f.pos, name.to_vec()));
+        }
     }
     Ok(used as u64)
 }

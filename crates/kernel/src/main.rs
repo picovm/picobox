@@ -213,7 +213,7 @@ fn syscall(frame: &mut TrapFrame) {
     match ret {
         Err(BLOCK) => proc::block(frame),
         _ => {
-            proc::set_timeout(None); // the syscall is done: no wait to end
+            proc::clear_timeout();
             frame.set_ret(ret.unwrap_or_else(|e| -(e as i64) as u64));
         }
     }
