@@ -5,6 +5,13 @@
 //! tid), parent, group, handlers, alarm timer, address space, and files,
 //! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, parked, or exited.
+//!
+//! Sections, in order:
+//! - Processes and threads: `Process`, `Thread`, `TASKS`, and finding them.
+//! - Made, replaced, ended, waited for: clone, exec's part, exit, wait.
+//! - Ids and groups.
+//! - Limits, usage, and settings.
+//! - Whom a process acts as: its user and group ids.
 
 use crate::arch::{Context, Regs};
 use crate::fs::Inode;
@@ -19,6 +26,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::ucred;
 use linux_raw_sys::prctl::*;
+
+// ## Processes and threads
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
@@ -96,10 +105,9 @@ pub(crate) struct Thread {
     pub(crate) arch: Context,
 }
 
-/// A wait status: the signal that killed the process in its low bits, or
-/// else its exit code above them.
-const TERMSIG: u32 = 0x7f;
-const EXIT_SHIFT: u32 = 8;
+/// A thread's name's room: Linux's TASK_COMM_LEN, 16, less its NUL,
+/// which its readers (/proc, PR_GET_NAME) add as they copy it out.
+pub(crate) const COMM_LEN: usize = 15;
 
 impl Thread {
     /// Take `sig` from what is pending: the only way a pending bit is
@@ -237,12 +245,24 @@ pub fn is_thread(tid: u32) -> bool {
     threads_of(process().pid).any(|t| t.tid == tid)
 }
 
-// Processes: made, replaced, ended, waited for.
+// ## Made, replaced, ended, waited for
 
 /// clone's flags: glibc's clone() takes an int, whose register's upper half
 /// the x86-64 ABI leaves undefined (Linux's lower_32_bits); clone3's are 64
 /// bits.
 pub const CLONE_LEGACY_FLAGS: u64 = u32::MAX as u64;
+
+/// A wait status: the signal that killed the process in its low bits, or
+/// else its exit code above them.
+const TERMSIG: u32 = 0x7f;
+const EXIT_SHIFT: u32 = 8;
+
+/// A child that ended, and its wait status.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChildExit {
+    pub(crate) pid: u32,
+    pub(crate) status: u32,
+}
 
 /// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets a
 /// copy of the memory (with CLONE_VM, the same) and of the file table,
@@ -373,6 +393,54 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     clone(regs, flags, a.stack.wrapping_add(a.stack_size), a.parent_tid, a.child_tid, a.tls)
 }
 
+/// exit: the thread ends, and its process with its last thread.
+pub fn exit(code: u64) -> Result<u64> {
+    let me = current();
+    if me.clear_child_tid != 0 {
+        // At a bad address, the tid stays, as on Linux.
+        mm::write_if_mapped(me.clear_child_tid, &0u32);
+        futex_wake(futex_key(me.clear_child_tid, 0), 1);
+        // Its joiner waits on that futex; nothing else waits for it.
+    }
+    me.run = Run::Exited;
+    let (pid, shared) = (me.pid(), core::mem::take(&mut me.shared));
+    if threads_of(pid).next().is_some() {
+        // Its process's signals go on, each to a thread as `send` picks
+        // one: one that doesn't block it if there is, queued to see it (a
+        // signal it doesn't block ends its wait).
+        signal::signals(shared).for_each(|sig| signal::send(pid, sig, None));
+        return Ok(0);
+    }
+    end_process(exited_with(code))
+}
+
+pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
+    let Some(child) = wait_child(pid as i32, options as u32)? else {
+        return Ok(0);
+    };
+    mm::write_unless_null(status, &child.status)?;
+    Ok(child.pid as u64)
+}
+
+/// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED: no
+/// child stops), as asyncio's child watcher waits, with WNOWAIT before it
+/// reaps with waitpid. Linux writes only the fields up to si_status, all
+/// zeros when WNOHANG finds none; so does this.
+pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
+    let pid = match idtype as u32 {
+        P_ALL => -1,
+        P_PID => id as i32,
+        _ => return Err(crate::unsupported!(EINVAL, "waitid's idtype {idtype}")),
+    };
+    let mut siginfo = [0u64; 4];
+    if let Some(child) = wait_child(pid, options as u32)? {
+        siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
+        siginfo[1..].copy_from_slice(&child_info(child));
+    }
+    mm::write_unless_null(info, &siginfo)?;
+    Ok(0)
+}
+
 /// The process's part of execve, once the new program is loaded: its
 /// other threads end (it keeps its pid), its close-on-exec fds close, its
 /// handlers are reset, and the old program's thread state goes with it;
@@ -396,27 +464,6 @@ pub fn begin_new_exec() {
     t.arch = Context::default();
     t.arch.restore();
     unpark(Key::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
-}
-
-/// exit: the thread ends, and its process with its last thread.
-pub fn exit(code: u64) -> Result<u64> {
-    let me = current();
-    if me.clear_child_tid != 0 {
-        // At a bad address, the tid stays, as on Linux.
-        mm::write_if_mapped(me.clear_child_tid, &0u32);
-        futex_wake(futex_key(me.clear_child_tid, 0), 1);
-        // Its joiner waits on that futex; nothing else waits for it.
-    }
-    me.run = Run::Exited;
-    let (pid, shared) = (me.pid(), core::mem::take(&mut me.shared));
-    if threads_of(pid).next().is_some() {
-        // Its process's signals go on, each to a thread as `send` picks
-        // one: one that doesn't block it if there is, queued to see it (a
-        // signal it doesn't block ends its wait).
-        signal::signals(shared).for_each(|sig| signal::send(pid, sig, None));
-        return Ok(0);
-    }
-    end_process(exited_with(code))
 }
 
 /// The wait status of a process that exited with `code`.
@@ -464,40 +511,6 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     Ok(0)
 }
 
-pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
-    let Some(child) = wait_child(pid as i32, options as u32)? else {
-        return Ok(0);
-    };
-    mm::write_unless_null(status, &child.status)?;
-    Ok(child.pid as u64)
-}
-
-/// waitid, for a child (P_PID) or any (P_ALL) that exited (WEXITED: no
-/// child stops), as asyncio's child watcher waits, with WNOWAIT before it
-/// reaps with waitpid. Linux writes only the fields up to si_status, all
-/// zeros when WNOHANG finds none; so does this.
-pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
-    let pid = match idtype as u32 {
-        P_ALL => -1,
-        P_PID => id as i32,
-        _ => return Err(crate::unsupported!(EINVAL, "waitid's idtype {idtype}")),
-    };
-    let mut siginfo = [0u64; 4];
-    if let Some(child) = wait_child(pid, options as u32)? {
-        siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
-        siginfo[1..].copy_from_slice(&child_info(child));
-    }
-    mm::write_unless_null(info, &siginfo)?;
-    Ok(0)
-}
-
-/// A child that ended, and its wait status.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct ChildExit {
-    pub(crate) pid: u32,
-    pub(crate) status: u32,
-}
-
 /// A child that has ended (`pid`, or any if it is 0 or less), reaped
 /// unless WNOWAIT; None if WNOHANG finds none.
 fn wait_child(pid: i32, options: u32) -> Result<Option<ChildExit>> {
@@ -537,7 +550,12 @@ pub(crate) fn child_info(ChildExit { pid, status }: ChildExit) -> [u64; 3] {
     }
 }
 
-// Ids and groups.
+// ## Ids and groups
+
+pub fn set_tid_address(addr: u64) -> Result<u64> {
+    current().clear_child_tid = addr;
+    gettid()
+}
 
 pub fn getpid() -> Result<u64> {
     Ok(process().pid as u64)
@@ -551,9 +569,15 @@ pub fn getppid() -> Result<u64> {
     Ok(process().ppid as u64)
 }
 
-pub fn set_tid_address(addr: u64) -> Result<u64> {
-    current().clear_child_tid = addr;
-    gettid()
+/// getpgid: `pid`'s group (0 for this process's). A thread's tid, which
+/// names its process on Linux, isn't looked up: no traced program asks.
+pub fn getpgid(pid: u64) -> Result<u64> {
+    if pid == 0 {
+        return Ok(process().pgid as u64);
+    }
+    // Without the pid, so a run logs it once.
+    let missing = || crate::unsupported!(ESRCH, "getpgid of a pid not a process (or a thread)");
+    Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
 }
 
 /// setpgid: `pid` (0 for this process), itself or a child, into group
@@ -569,17 +593,6 @@ pub fn setpgid(pid: u64, pgid: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// getpgid: `pid`'s group (0 for this process's). A thread's tid, which
-/// names its process on Linux, isn't looked up: no traced program asks.
-pub fn getpgid(pid: u64) -> Result<u64> {
-    if pid == 0 {
-        return Ok(process().pgid as u64);
-    }
-    // Without the pid, so a run logs it once.
-    let missing = || crate::unsupported!(ESRCH, "getpgid of a pid not a process (or a thread)");
-    Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
-}
-
 /// setsid: a new session, and group, led by this process, without a
 /// controlling terminal (one session is kept, so only those change).
 pub fn setsid() -> Result<u64> {
@@ -588,7 +601,7 @@ pub fn setsid() -> Result<u64> {
     getpid()
 }
 
-// A process's limits and usage, and its settings.
+// ## Limits, usage, and settings
 
 /// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 524,288
 /// files hard, the rest unlimited; only the soft limit on files (at first
@@ -617,37 +630,6 @@ pub fn getrusage(usage: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
-/// (a raw socket is missing), effective and permitted.
-const CAPABILITIES: u32 = 0xa80405fb;
-
-/// capget: libcap's (iputils' ping asks before its ping socket), version
-/// 3's, two words a set; another version is EINVAL, the header then saying
-/// version 3 (with no data, 0: libcap asks the version so). Every process
-/// has the same.
-pub fn capget(header: u64, data: u64) -> Result<u64> {
-    let version: u32 = mm::read_struct(header)?;
-    if version != _LINUX_CAPABILITY_VERSION_3 {
-        mm::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
-        return if data == 0 { Ok(0) } else { Err(EINVAL) };
-    }
-    // Effective, permitted, inheritable: the low words, then the high.
-    mm::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
-    Ok(0)
-}
-
-/// A thread's name's room: Linux's TASK_COMM_LEN, 16, less its NUL,
-/// which its readers (/proc, PR_GET_NAME) add as they copy it out.
-pub(crate) const COMM_LEN: usize = 15;
-
-/// Name the running thread `name`, cut to fit `comm`.
-pub(crate) fn set_comm(name: &[u8]) {
-    let n = name.len().min(COMM_LEN);
-    let comm = &mut current().comm;
-    *comm = [0; COMM_LEN];
-    comm[..n].copy_from_slice(&name[..n]);
-}
-
 /// prctl: a thread's name is kept; other settings change nothing here (a
 /// signal at the parent's exit, no new privileges, ...) and succeed, as
 /// on Linux for root; what isn't here is EINVAL, as for an option Linux
@@ -673,6 +655,35 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
     }
 }
 
+/// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
+/// (a raw socket is missing), effective and permitted.
+const CAPABILITIES: u32 = 0xa80405fb;
+
+/// capget: libcap's (iputils' ping asks before its ping socket), version
+/// 3's, two words a set; another version is EINVAL, the header then saying
+/// version 3 (with no data, 0: libcap asks the version so). Every process
+/// has the same.
+pub fn capget(header: u64, data: u64) -> Result<u64> {
+    let version: u32 = mm::read_struct(header)?;
+    if version != _LINUX_CAPABILITY_VERSION_3 {
+        mm::write_struct(header, &_LINUX_CAPABILITY_VERSION_3)?;
+        return if data == 0 { Ok(0) } else { Err(EINVAL) };
+    }
+    // Effective, permitted, inheritable: the low words, then the high.
+    mm::write_unless_null(data, &[CAPABILITIES, CAPABILITIES, 0, 0, 0, 0])?;
+    Ok(0)
+}
+
+/// Name the running thread `name`, cut to fit `comm`.
+pub(crate) fn set_comm(name: &[u8]) {
+    let n = name.len().min(COMM_LEN);
+    let comm = &mut current().comm;
+    *comm = [0; COMM_LEN];
+    comm[..n].copy_from_slice(&name[..n]);
+}
+
+// ## Whom a process acts as
+//
 // Whom a process acts as: its user and group ids (real, effective, and
 // saved), and the syscalls that read and change them. Root at first; apt
 // drops to its own user and checks it can't come back.
@@ -704,13 +715,6 @@ impl Cred {
     }
 }
 
-/// The current process's credentials, as SCM_CREDENTIALS gives them: its
-/// pid and effective uid and gid.
-pub fn ucred() -> ucred {
-    let p = process();
-    ucred { pid: p.pid, uid: p.cred.euid, gid: p.cred.egid }
-}
-
 /// getresuid and getresgid.
 pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
     let ids = process().cred.triple(kind).map(|id| *id);
@@ -718,6 +722,12 @@ pub fn getresid(kind: IdKind, ptrs: [u64; 3]) -> Result<u64> {
         mm::write_struct(p, &value)?;
     }
     Ok(0)
+}
+
+/// setuid and setgid: root sets all three ids, others the effective one.
+pub fn setid(kind: IdKind, value: u64) -> Result<u64> {
+    let new = if process().cred.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
+    setresid(kind, new)
 }
 
 /// setresuid and setresgid (-1: unchanged). Only root (effective uid 0)
@@ -738,6 +748,13 @@ pub fn setresid(kind: IdKind, new: [u64; 3]) -> Result<u64> {
     Ok(0)
 }
 
+/// The current process's credentials, as SCM_CREDENTIALS gives them: its
+/// pid and effective uid and gid.
+pub fn ucred() -> ucred {
+    let p = process();
+    ucred { pid: p.pid, uid: p.cred.euid, gid: p.cred.egid }
+}
+
 /// After execve of `inode`: a set-user-ID program runs as the file's owner
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
@@ -751,10 +768,4 @@ pub fn exec_ids(inode: &Inode) {
         cred.euid = perm.uid;
     }
     cred.suid = cred.euid;
-}
-
-/// setuid and setgid: root sets all three ids, others the effective one.
-pub fn setid(kind: IdKind, value: u64) -> Result<u64> {
-    let new = if process().cred.euid == 0 { [value; 3] } else { [u64::MAX, value, u64::MAX] };
-    setresid(kind, new)
 }
