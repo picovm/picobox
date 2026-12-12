@@ -1045,6 +1045,19 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         user::write_with_len(&from, m.msg_name as u64, name_len)?;
     }
     let control = user::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
+    let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
+    let (used, control_cut) = put_control(control, passed, cloexec);
+    let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
+    user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
+    user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
+    Ok(n)
+}
+
+/// What came with a receive's bytes as control messages in `control`: the
+/// sender's credentials, then the files `passed`, each given an fd (with
+/// `cloexec`). The length used, and MSG_CTRUNC if any was dropped (it
+/// didn't fit, or no fd was left for it), else 0.
+fn put_control(control: &mut [u8], passed: pipe::Passed, cloexec: bool) -> (usize, u32) {
     let mut used = 0;
     let mut truncated = false;
     if let Some(cred) = passed.cred {
@@ -1052,7 +1065,6 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     }
     let sent = passed.files.len();
     let fit = (control.len().saturating_sub(used + CMSG_HEAD) / FD_SIZE).min(sent);
-    let cloexec = flags as u32 & MSG_CMSG_CLOEXEC != 0;
     let mut fds = Vec::new();
     for file in passed.files.into_iter().take(fit) {
         // No fd left for one (EMFILE): it and the rest are dropped.
@@ -1063,10 +1075,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
         put_cmsg(control, &mut used, SCM_RIGHTS, &fds);
     }
     let control_cut = if truncated || fds.len() / FD_SIZE < sent { MSG_CTRUNC } else { 0 };
-    let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
-    user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
-    user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
-    Ok(n)
+    (used, control_cut)
 }
 
 /// A send from a struct msghdr `m`: its iovecs, to its address, passing
