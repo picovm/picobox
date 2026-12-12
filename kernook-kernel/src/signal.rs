@@ -36,17 +36,14 @@ struct Action {
     mask: u64,
 }
 
-/// The signals are 1 to NSIG (Linux's _NSIG), a bit each in a mask.
-const NSIG: u32 = 64;
-
-/// Every signal's action (Default isn't derived for arrays over 32, hence
-/// the impl).
+/// Every signal's action, the signals 1 to _NSIG, a bit each in a mask
+/// (Default isn't derived for arrays over 32, hence the impl).
 #[derive(Clone, Copy)]
-pub(crate) struct SigActions([Action; NSIG as usize]);
+pub(crate) struct SigActions([Action; _NSIG as usize]);
 
 impl Default for SigActions {
     fn default() -> Self {
-        SigActions([Action::default(); NSIG as usize])
+        SigActions([Action::default(); _NSIG as usize])
     }
 }
 
@@ -85,7 +82,7 @@ const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
 
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
-    if !(1..=NSIG).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
+    if !(1..=_NSIG).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
         return Err(EINVAL);
     }
     let new = if new == 0 { None } else { Some(user::read_struct::<Action>(new)?) };
@@ -290,9 +287,9 @@ pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     ret
 }
 
-/// Signal 0 only checks the target is there; one past NSIG is EINVAL.
+/// Signal 0 only checks the target is there; one past _NSIG is EINVAL.
 fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
-    if sig > NSIG as u64 {
+    if sig > _NSIG as u64 {
         return Err(EINVAL);
     }
     if sig != 0 {
