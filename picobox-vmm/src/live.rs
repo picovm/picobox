@@ -192,8 +192,8 @@ impl Net {
         };
         let family = if v6 { libc::AF_INET6 } else { libc::AF_INET };
         let socket = socket(family, ty, protocol)?;
-        let stream = ty == libc::SOCK_STREAM;
-        if stream {
+        let kind = if ty == libc::SOCK_STREAM { SocketKind::Stream } else { SocketKind::Datagram };
+        if let SocketKind::Stream = kind {
             set_int(socket.as_raw_fd(), NODELAY, 1)?;
         }
         if let Some(to) = to {
@@ -202,7 +202,6 @@ impl Net {
                 return Err(e);
             }
         }
-        let kind = if stream { SocketKind::Stream } else { SocketKind::Datagram };
         self.add_socket(channel, socket, kind)
     }
 
