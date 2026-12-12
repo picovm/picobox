@@ -1,7 +1,8 @@
 //! The docs (the Markdown files at the root and in docs/) name only what
 //! exists: every path they put in backticks is a file or directory, every
-//! Rust item (`a::b`) is defined in `a`, and every relative link is a file. What
-//! they say about it is for review to check.
+//! Rust item (`a::b`) is defined in `a` (or in the file defining `a`), and
+//! every relative link is a file. What they say about it is for review to
+//! check.
 
 use picobox_tests::root;
 use std::fs;
@@ -143,10 +144,12 @@ fn docs_name_what_exists() {
             let is_item = q.contains("::")
                 && q.split("::")
                     .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'));
-            let mut segments = q.rsplit("::");
-            let name = segments.next().unwrap();
-            if is_item && !defined(segments.next().unwrap_or(name), name) {
-                wrong.push(format!("{doc}: nothing defines {q}"));
+            if is_item {
+                let (parent, name) = q.rsplit_once("::").unwrap();
+                let parent = parent.rsplit("::").next().unwrap();
+                if !defined(parent, name) {
+                    wrong.push(format!("{doc}: nothing defines {q}"));
+                }
             }
         }
     }
