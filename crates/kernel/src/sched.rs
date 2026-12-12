@@ -33,7 +33,7 @@ pub(crate) enum Run {
     /// or exit. A futex wait also runs again past its deadline (its retry
     /// returns ETIMEDOUT) or for a signal.
     Parked { on: ParkedOn, deadline: Option<u64> },
-    /// Its slot is free for a new thread (`Tasks.threads`).
+    /// Its slot is free once out of the run queue (`Tasks.threads`).
     Exited,
 }
 
@@ -140,7 +140,8 @@ fn hash(n: u64) -> u64 {
 /// bits' hash.
 pub(crate) const BUCKETS: usize = 64;
 
-/// The list of `Tasks.parked` the threads parked on `on` are in.
+/// The list of `Tasks.parked` the threads parked on `on` are in, with
+/// those of any other `ParkedOn` of the same hash (`unpark` matches `on`).
 fn bucket(on: ParkedOn) -> usize {
     hash(match on {
         ParkedOn::Futex(FutexKey::Shared(physical)) => physical,
@@ -273,8 +274,14 @@ pub fn reschedule(regs: &mut Regs) {
 /// taken by another), once those past their deadlines have joined it.
 fn next_runnable() -> Option<usize> {
     let tasks = TASKS.get();
-    if tasks.soonest.is_some_and(|when| when <= time::monotonic()) {
-        queue_past_deadlines();
+    let now = time::monotonic();
+    // The clock reached `Tasks.soonest`: the waiting threads past their
+    // deadlines join the queue, and the soonest of the rest is found.
+    if tasks.soonest.is_some_and(|when| when <= now) {
+        let past = |i: &usize| tasks.threads[*i].deadline().is_some_and(|when| when <= now);
+        (0..tasks.threads.len()).filter(past).for_each(enqueue);
+        let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
+        tasks.soonest = deadlines.filter(|&when| when > now).min();
     }
     while let Some(i) = tasks.queue.pop_front() {
         tasks.threads[i].queued = false;
@@ -283,17 +290,6 @@ fn next_runnable() -> Option<usize> {
         }
     }
     None
-}
-
-/// The clock reached `Tasks.soonest`: each waiting thread past its
-/// deadline joins the run queue, and the soonest of the rest is found.
-fn queue_past_deadlines() {
-    let tasks = TASKS.get();
-    let now = time::monotonic();
-    let past = |i: &usize| tasks.threads[*i].deadline().is_some_and(|when| when <= now);
-    (0..tasks.threads.len()).filter(past).for_each(enqueue);
-    let deadlines = tasks.threads.iter().filter_map(Thread::deadline);
-    tasks.soonest = deadlines.filter(|&when| when > now).min();
 }
 
 /// How long a thread that yielded, with nothing else to run, waits for the
@@ -362,21 +358,22 @@ fn switch(regs: &mut Regs, next: usize) {
         t.arch.restore();
         *regs = t.regs.clone();
         // Off the CPU, it waits in the run queue if it can run, else for
-        // what will queue it, its deadline among them (`Tasks.soonest`).
+        // what will queue it; its deadline counts either way, as one that
+        // could run when queued may not by its turn (another thread took
+        // its signal: `next_runnable` passes it over).
         let me = &tasks.threads[left];
         if me.runnable() {
             enqueue(left);
-        } else if let Some(when) = me.deadline() {
-            tasks.soonest = Some(tasks.soonest.map_or(when, |s| s.min(when)));
+        }
+        if let Some(when) = me.deadline() {
+            tasks.soonest = Some(tasks.soonest.unwrap_or(when).min(when));
         }
         // A parked thread off the CPU waits among its futex's waiters (or
-        // its vfork child's), until unparked or switched to again.
+        // its vfork child's), until unparked, switched to again, or ended.
         if let Run::Parked { on, .. } = me.run {
             tasks.parked[bucket(on)].push_back(left);
         }
-        if let Run::Parked { on, .. } = tasks.threads[next].run {
-            unlist(on, tasks.threads[next].tid);
-        }
+        unlist(&tasks.threads[next]);
     }
     // Switched to at a syscall that blocked: it runs it again.
     if let Run::Blocked { woken, .. } = &mut tasks.threads[next].run {
@@ -466,18 +463,19 @@ pub(crate) fn unpark(what: ParkedOn, n: u64, ret: Result<u64>) -> u64 {
     woken
 }
 
-/// Thread `tid`, parked on `on`, waits there no more: it runs again (past
-/// its deadline, or for a signal), or it ended.
-fn unlist(on: ParkedOn, tid: u32) {
-    let tasks = TASKS.get();
-    tasks.parked[bucket(on)].retain(|&i| tasks.threads[i].tid != tid);
+/// Thread `t`, if parked, is in its list no more: it runs again (past its
+/// deadline, or for a signal), or it ended.
+fn unlist(t: &Thread) {
+    if let Run::Parked { on, .. } = t.run {
+        let tasks = TASKS.get();
+        tasks.parked[bucket(on)].retain(|&i| tasks.threads[i].tid != t.tid);
+    }
 }
 
-/// A thread ends (its process exec'd or ended), out of its futex's waiters.
+/// A thread ends (its process exec'd or ended), out of its list if parked
+/// (on a futex, or a vfork parent). The running thread is in none (`exit`).
 pub(crate) fn end(t: &mut Thread) {
-    if let Run::Parked { on, .. } = t.run {
-        unlist(on, t.tid);
-    }
+    unlist(t);
     t.run = Run::Exited;
 }
 

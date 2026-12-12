@@ -9,7 +9,7 @@
 use crate::arch::{ArchState, Regs};
 use crate::fs::Inode;
 use crate::sched::{
-    BUCKETS, ParkedOn, Run, alarms_changed, end, enqueue, futex_key, futex_wake, unpark, wake_all,
+    ParkedOn, Run, alarms_changed, end, enqueue, futex_key, futex_wake, unpark, wake_all,
 };
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
@@ -130,15 +130,15 @@ pub(crate) struct Tasks {
     /// The threads that may run but the running one, by slot, in the order
     /// they came to (`sched::enqueue`).
     pub(crate) queue: VecDeque<usize>,
-    /// No thread waiting off the queue has a deadline before this (none:
-    /// none has one), so their deadlines are looked at only once the clock
-    /// reaches it (`sched::next_runnable`).
+    /// No waiting thread but the running one has a deadline before this
+    /// (none: none has one), so their deadlines are looked at only once the
+    /// clock reaches it (`sched::next_runnable`).
     pub(crate) soonest: Option<u64>,
     /// The parked threads but the running one, by slot, in lists by a hash
     /// of what they wait on (`sched::bucket`), each in the order they
     /// parked: Linux's futex hash table. A list keeps its room, so parking
     /// allocates nothing once warm.
-    pub(crate) parked: [VecDeque<usize>; BUCKETS],
+    pub(crate) parked: [VecDeque<usize>; crate::sched::BUCKETS],
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
     /// The running thread's slot in `threads`.
@@ -158,7 +158,7 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
     threads: Vec::new(),
     queue: VecDeque::new(),
     soonest: None,
-    parked: [const { VecDeque::new() }; BUCKETS],
+    parked: [const { VecDeque::new() }; crate::sched::BUCKETS],
     processes: Vec::new(),
     current: 0,
     next_tid: 2,
@@ -312,7 +312,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     if has(CLONE_VFORK) {
         me.run = Run::Parked { on: ParkedOn::Vfork { child: tid }, deadline: None };
     }
-    // An exited thread's slot, the first out of the run queue, or a new one.
+    // The first exited thread's slot not in the run queue (one there would
+    // be queued twice), or a new one.
     let free = tasks.threads.iter().position(|t| !t.live() && !t.queued);
     let slot = free.unwrap_or(tasks.threads.len());
     match free {
@@ -380,7 +381,7 @@ pub fn exit(code: u64) -> Result<u64> {
         let _ = mm::write_struct(me.clear_child_tid, &0u32);
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
     }
-    me.run = Run::Exited;
+    me.run = Run::Exited; // running, so in no parked list (`sched::end`)
     if thread_count() > 0 {
         wake_all();
         return Ok(0);

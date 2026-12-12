@@ -14,7 +14,9 @@
 //! make it look again; an absolute sleep ends at its time, at once if
 //! that has passed; and one for i64::MAX seconds (`sleep infinity`'s)
 //! still sleeps when the process ends. A negative time to wait, or
-//! nanoseconds past a second, is EINVAL.
+//! nanoseconds past a second, is EINVAL. Waiters on one futex wake in the
+//! order they waited, one whose timed wait ran out and waited again
+//! behind one that waited meanwhile.
 
 #![no_std]
 #![no_main]
@@ -32,6 +34,12 @@ static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
 static mut STACK3: [u64; 2048] = [0; 2048];
 static mut STACK4: [u64; 2048] = [0; 2048];
+static mut STACK5: [u64; 2048] = [0; 2048];
+static mut STACK6: [u64; 2048] = [0; 2048];
+/// The futex two threads wait on in turn, and whether each has woken.
+static mut QUEUED: u32 = 0;
+static mut RETRIED_WOKE: u32 = 0;
+static mut LATER_WOKE: u32 = 0;
 static mut GATE: u32 = 0;
 static mut DONE: u32 = 0;
 static mut SLEPT: u32 = 0;
@@ -54,6 +62,20 @@ extern "C" fn forever() {
     let forever = [i64::MAX as u64, 0];
     guest::syscall6(__NR_nanosleep, forever.as_ptr() as u64, 0, 0, 0, 0, 0);
     unsafe { (&raw mut WOKE_FROM_FOREVER).write_volatile(1) };
+}
+
+/// Waits 1 ms on QUEUED, times out, and waits on it again.
+extern "C" fn retrier() {
+    let one_ms = [0u64, 1_000_000];
+    futex(&raw const QUEUED, FUTEX_WAIT, 0, one_ms.as_ptr() as u64);
+    futex(&raw const QUEUED, FUTEX_WAIT, 0, 0);
+    unsafe { (&raw mut RETRIED_WOKE).write_volatile(1) };
+}
+
+/// Waits on QUEUED at once, so before the retrier waits again.
+extern "C" fn later() {
+    futex(&raw const QUEUED, FUTEX_WAIT, 0, 0);
+    unsafe { (&raw mut LATER_WOKE).write_volatile(1) };
 }
 
 extern "C" fn timed_waiter() {
@@ -208,6 +230,25 @@ fn main() -> u64 {
             && (!tv || einval(guest::syscall6(__NR_select, 0, 0, 0, 0, t, 0)))
     });
     println!("negative times, or past a second's ns, EINVAL: {all}");
+
+    // FIFO: the retrier waited first, but its second wait came after the
+    // later thread's.
+    guest::thread(&raw mut STACK5, retrier);
+    guest::thread(&raw mut STACK6, later);
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let woke = || unsafe {
+        ((&raw const RETRIED_WOKE).read_volatile(), (&raw const LATER_WOKE).read_volatile())
+    };
+    let first = futex(&raw const QUEUED, FUTEX_WAKE, 1, 0);
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let after_first = woke();
+    let second = futex(&raw const QUEUED, FUTEX_WAKE, 1, 0);
+    guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
+    println!(
+        "one futex's waiters in turn: woke {first} then {second}, (retrier, later) {:?} then {:?}",
+        after_first,
+        woke()
+    );
 
     guest::thread(&raw mut STACK3, forever);
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);

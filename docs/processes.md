@@ -42,8 +42,9 @@ past its deadline is runnable, as one woken is, and the scheduler looks
 at deadlines only where it looks for a thread to run, never after a
 syscall that goes on: there it looks at the waiting threads' deadlines
 only once the clock has reached the soonest it knows (`Tasks.soonest`,
-lowered as a thread with a deadline is switched from, found again at
-each look), and those past theirs join the run queue (below). When no thread can
+lowered as a thread with a deadline is switched from, found again
+when the clock reaches it), and those past theirs join the run queue
+(below). When no thread can
 run and a program waits for a socket, the VMM waits for the network, up
 to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
@@ -72,7 +73,8 @@ address space, and file table (fds, cwd, umask), which give way to its
 wait status once it has exited, a zombie's until `wait4` (`State`:
 `Live` or `Zombie`). Its threads hold it by a
 reference-counted handle, and a table (`Tasks`) keeps every thread, in
-a slot it keeps for life (an exited thread's is free for a new one),
+a slot it keeps for life (an exited thread's, once out of the run
+queue, is free for a new thread),
 so the running thread is a slot that a switch never has to find again,
 and every process, live or a zombie, in the order they were made, for
 `wait4`, `kill`, and groups. A new process's space is a
@@ -96,7 +98,7 @@ waits in one of 64 lists by a hash of what it waits on, in the order it
 parked (`Tasks.parked`, as Linux's futex hash table), so a wake looks
 only at the threads of its list (it leaves the list as it is unparked,
 switched to again, or ended; a list keeps its room, so a park allocates
-nothing once warm); or exited, its slot free. The syscall entry saves all
+nothing once warm); or exited, its slot free once out of the run queue. The syscall entry saves all
 of a thread's registers (`Regs`), in the layout an exception's
 entry saves them in (as Linux's `pt_regs`), so a fault's signal works on
 the frame it came with, and a syscall that must leave by `iretq` does so
@@ -109,8 +111,9 @@ yielded), the next one that can runs, round robin: the threads that
 can run, but the running one, wait in a run queue (`Tasks.queue`, as
 Linux's runqueue), joining its end as they come to (made, woken by a
 change or an unpark, sent a signal, past their deadline, or switched
-from while they still could), so the scheduler takes its first and
-never walks the table; one that can't any more by its turn (it exited,
+from while they still could), so the scheduler takes its first,
+walking the table only once a deadline has passed (above) or when no
+thread can run; one that can't any more by its turn (it exited,
 or another thread took its signal) is passed over, and an exited
 thread's slot is free only once out of the queue. Switching to
 a thread in another address space loads its page tables. Nearly always
