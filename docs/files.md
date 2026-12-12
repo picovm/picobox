@@ -427,20 +427,30 @@ SWE-bench image; pip installing, then its cache removed) check that
 memory is given back.
 
 Where the branch needs every node a stored file, its first commit takes
-objects out of the tree without a table (the design reviewer,
-2026-11-12, after the table's +181): OpenFile's `of` one flat enum
-whose arms hold what they hold today, each behind the `Rc` it has or one
-added (an inode, a pipe's end, a socket, an eventfd, an epoll, the two
-output channels, stdin), matched one level deep, an object's inode
-number for fstat a field beside it; the node, and its clock read, made
-per pipe, socket, eventfd, and epoll go, and so do those arms of `Kind`.
-Expected about even in lines, judged there on a real script that pipes.
+objects out of the tree as a trait (the design reviewer, 2026-11-12, in
+place of a flat enum, which kept every kind's name and catch-all arms in
+file.rs): `trait Object` with what an open file needs (read, write, one
+status query, what fstat reports), each defaulting to the right refusal
+(EINVAL, ESPIPE, ENOTTY, always ready); pipe.rs, socket.rs, poll.rs
+(eventfd, epoll), dev.rs (devices, the output channels, stdin), and
+procfs.rs (a text, a listing) implement what they do. An OpenFile holds
+an inode or an `Rc<dyn Object>`, so file.rs has two cases, not about
+forty matches on `Kind`; a special file's inode becomes its object at
+open (a FIFO's pipe end, a device, a bound socket), as Linux's
+file_operations. Calls that need the concrete type (connect, accept,
+setsockopt, epoll_ctl, splice between pipes) get it by one method per
+type (`fn socket(&self) -> Option<&Socket>`), not a downcast. Its cost
+is an indirect call per operation on an object (stored files don't pay
+it), judged as one codegen unit on a real script that pipes and on the
+five Chromes, against today. Then the mis-homes: eventfd out of poll.rs,
+stdin and the output channels out of `Dev`, a socket file holding its
+socket in place of socket.rs's table.
 
 Order: the /proc router first (on today's tree, with the proc-pid rows),
-then a branch whose first commit is that flat `of`, with the format bump
+then a branch whose first commit is that trait, with the format bump
 the 64-byte record, the stored parent, and the kernel's layer need
 together; if it loses, only the kernel's layer, the router, and the
-flat `of` (if it measures) stay.
+trait (if it measures) stay.
 
 Considered and not taken (so not proposed again without a new reason):
 
