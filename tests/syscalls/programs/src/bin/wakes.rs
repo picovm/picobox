@@ -9,6 +9,7 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3};
 
@@ -17,12 +18,13 @@ guest::entry!(main);
 const N: usize = 4;
 static mut STACKS: [[u64; 2048]; N + 1] = [[0; 2048]; N + 1];
 static mut READ_ENDS: [u64; N] = [0; N];
-static mut NEXT: usize = 0;
-static mut DONE: u32 = 0;
+// Atomic: natively the threads run on other CPUs, and a lost add (two
+// readers on one pipe, or a done not counted) left the host run spinning.
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+static DONE: AtomicU32 = AtomicU32::new(0);
 
 extern "C" fn reader() {
-    let i = unsafe { (&raw mut NEXT).read_volatile() };
-    unsafe { (&raw mut NEXT).write_volatile(i + 1) };
+    let i = NEXT.fetch_add(1, SeqCst);
     guest::read(unsafe { READ_ENDS[i] }, &mut [0]);
     done();
 }
@@ -30,7 +32,7 @@ extern "C" fn reader() {
 /// One more done; then wait for good, as an exit would wake every
 /// blocked thread.
 fn done() {
-    unsafe { (&raw mut DONE).write_volatile(DONE + 1) };
+    DONE.fetch_add(1, SeqCst);
     let never = 0u32;
     guest::futex(&never, FUTEX_WAIT, 0, 0);
 }
@@ -59,14 +61,14 @@ fn main() -> u64 {
     syscall3(__NR_sched_yield, 0, 0, 0); // it sleeps
     let (rx, tx) = guest::pipe(0);
     let mut ts = [0u64; 2]; // a clock read moves virtual time on, 1 us
-    while unsafe { (&raw const DONE).read_volatile() } < 3 {
+    while DONE.load(SeqCst) < 3 {
         syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
         guest::write(tx, b"x");
         guest::read(rx, &mut [0]);
         syscall3(__NR_sched_yield, 0, 0, 0);
     }
     syscall3(__NR_getppid, 0, 0, 0);
-    println!("two readers and the sleeper done: {}", unsafe { (&raw const DONE).read_volatile() });
+    println!("two readers and the sleeper done: {}", DONE.load(SeqCst));
     guest::syscall3(__NR_exit_group, 0, 0, 0); // the threads still wait
     0
 }
