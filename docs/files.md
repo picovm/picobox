@@ -442,7 +442,12 @@ setsockopt, epoll_ctl, splice between pipes) get it by one method per
 type (`fn socket(&self) -> Option<&Socket>`), not a downcast. Its cost
 is an indirect call per operation on an object (stored files don't pay
 it), judged as one codegen unit on a real script that pipes and on the
-five Chromes, against today. Then the mis-homes: eventfd out of poll.rs,
+five Chromes, against today; it lands only if fewer lines than today's
+`Kind` matches and no slower, and per-type accessors past two or three
+mean stop and keep today's code (no added
+complexity unless truly necessary; every step of the
+branch deletes more than it adds or fixes a named program). Then the
+mis-homes: eventfd out of poll.rs,
 stdin and the output channels out of `Dev`, a socket file holding its
 socket in place of socket.rs's table.
 
