@@ -284,13 +284,31 @@ fn boot_files() {
 /// been half the kernel's instructions there (the measurements).
 #[test]
 fn a_mapped_file_s_path_is_not_searched_for() {
+    maps_cost_alike("mapped");
+}
+
+/// The same for a directory on its path that was made as an ancestor
+/// (`zz`, of `sub`, found by no dentry of its own), last of 4,000 names:
+/// it had walked them for each line (Python's /usr and /usr/lib in the benchmarks
+/// check's maps row), and now finds its name once, at
+/// its first print.
+#[test]
+fn an_ancestor_s_name_is_not_searched_for() {
+    maps_cost_alike("zz/sub/mapped");
+}
+
+/// A file at `path` in /big, beside 4,000 names, and in /small, alone,
+/// mapped as `a_mapped_file_s_path_is_not_searched_for` says: the same
+/// lines, at a cost within 1%.
+fn maps_cost_alike(path: &str) {
     use kernook_tests::{Content::File, layer_of, vm_instructions};
     let (_, mut layers) = cli::store::image(&cli::store::data_dir(), &reference("python")).unwrap();
     layers.pop(); // its metadata: ours is made below
     let names: Vec<String> = (0..4000).map(|i| format!("big/f{i:04}")).collect();
     let page = File(&[1; 4096], 0o644);
     let files = names.iter().map(|n| (&n[..], File(b"", 0o644)));
-    let files: Vec<_> = files.chain([("big/mapped", page), ("small/mapped", page)]).collect();
+    let (big, small) = (format!("big/{path}"), format!("small/{path}"));
+    let files: Vec<_> = files.chain([(&big[..], page), (&small[..], page)]).collect();
     layers.push(layer_of("maps-dirs", &files));
     let layers = with_meta("maps-dirs", layers);
     let script = "import mmap, os, sys
@@ -299,13 +317,41 @@ maps = [mmap.mmap(fds[i % 2], 4096 * (1 - i % 2), prot=mmap.PROT_READ) for i in 
 for _ in range(4):
     lines = open('/proc/self/maps').read().count(sys.argv[1])
 print(lines)";
-    let run = |path| vm_instructions(&layers, &["python3", "-c", script, path]);
-    let ((big, big_n), (small, small_n)) = (run("/big/mapped"), run("/small/mapped"));
+    let run =
+        |path: &str| vm_instructions(&layers, &["python3", "-c", script, &format!("/{path}")]);
+    let ((big, big_n), (small, small_n)) = (run(&big), run(&small));
     assert_eq!((&big.output[..], &big.exit), ("250\n", &Exit::Code(0)));
     assert_eq!((&small.output, &small.exit), (&big.output, &big.exit));
     let more = big_n as f64 / small_n as f64 - 1.0;
     println!("guest instructions: {big_n} in the large directory, {small_n} in the small");
     assert!(more < 0.01, "in the large directory {:.1}% more instructions", more * 100.0);
+}
+
+/// An ancestor's image name, kept at its first print, is not read
+/// once the ancestor moves, nor once another takes the name, and is read
+/// again once it moves back: an open file's path under it, printed
+/// between each step.
+#[test]
+fn an_ancestor_s_kept_name_follows_its_renames() {
+    use kernook_tests::{Content::File, layer_of};
+    let (_, mut layers) = cli::store::image(&cli::store::data_dir(), &reference("python")).unwrap();
+    layers.pop(); // its metadata: ours is made below
+    layers.push(layer_of("ancestor-renames", &[("top/zz/sub/f", File(b"", 0o644))]));
+    let layers = with_meta("ancestor-renames", layers);
+    let script = "import os
+fd = os.open('/top/zz/sub/f', os.O_RDONLY)
+link = lambda: print(os.readlink(f'/proc/self/fd/{fd}'))
+link()
+os.rename('/top/zz', '/top/yy')
+link()
+os.mkdir('/top/zz')
+link()
+os.rmdir('/top/zz')
+os.rename('/top/yy', '/top/zz')
+link()";
+    let out = vm(&layers, &["python3", "-c", script]);
+    let expected = "/top/zz/sub/f\n/top/yy/sub/f\n/top/yy/sub/f\n/top/zz/sub/f\n";
+    assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));
 }
 
 /// /proc/self/maps' listing is made at the open's first read, not at the

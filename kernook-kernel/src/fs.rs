@@ -30,7 +30,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{RefCell, RefMut};
+use core::cell::{Cell, RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
 use kernook_image::tree::{Dentry, Dinode, MAX_SYMLINKS, Perm, Stat, Tree, key};
@@ -94,8 +94,10 @@ impl Body {
 }
 
 /// Where an inode's name is: the root's; or in a directory, its parent
-/// (`dir`), and the metadata's dentry it was first found by, 0 for none
-/// (an upper name); or none (never named: an object's, /proc's, shared
+/// (`dir`), and the metadata's dentry it was first found by: 0 for none
+/// yet (an ancestor's, a ".."'s, a name the program gave, until its first
+/// print looks among the parent's image names: `push_name`), `u32::MAX`
+/// once that found none; or none (never named: an object's, /proc's, shared
 /// anonymous memory's). A directory's parent is exact; a file's is one
 /// directory that names it, for printing its path (a known difference from Linux). Held,
 /// so that a directory freed when nothing holds it is never a parent
@@ -104,7 +106,7 @@ impl Body {
 /// parent's names.
 enum Name {
     Root,
-    In { dir: InodeRef, dentry: u32 },
+    In { dir: InodeRef, dentry: Cell<u32> },
     None,
 }
 
@@ -698,7 +700,7 @@ impl Found {
             Found::Inode(inode) => inode,
             Found::Lower { ino, dentry, .. } => match FS.get().inodes[ino as usize] {
                 Some(p) => alive(p),
-                None => from_lower(ino, Name::In { dir: parent(), dentry }),
+                None => from_lower(ino, Name::In { dir: parent(), dentry: Cell::new(dentry) }),
             },
         }
     }
@@ -860,7 +862,7 @@ fn found_dinode(ino: u32, dentry: u32, ty: u32) -> Found {
 /// parent now (a file's: the directory that last named it), its count of
 /// names one more for a directory's "..", its time now.
 fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
-    inode.borrow_mut().name = Name::In { dir: dir.clone(), dentry: 0 };
+    inode.borrow_mut().name = Name::In { dir: dir.clone(), dentry: Cell::new(0) };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
     n.stat.mtime = crate::sched::realtime_ns();
@@ -1518,7 +1520,17 @@ fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
     let lower = d.lower_dentries(&p.stat);
-    let at = dentry.wrapping_sub(d.first) as usize;
+    // Found by no dentry yet (an ancestor made by `Found::into_dir`, a
+    // "..", a name the program gave): its image name here, by one scan,
+    // kept as its dentry, or `u32::MAX` for none, which no image name is,
+    // so each is scanned for once, at its first print. A `Cell`:
+    // the walk below borrows the parent's inodes, this one among them if
+    // it was renamed there.
+    let scan = || lower.iter().position(|e| e.ino() as u64 == n.ino);
+    if dentry.get() == 0 {
+        dentry.set(scan().map_or(u32::MAX, |at| d.first + at as u32));
+    }
+    let at = dentry.get().wrapping_sub(d.first) as usize;
     let gone = d.changes.as_ref().is_some_and(|c| c.is_gone(at));
     let name = lower.get(at).filter(|_| !gone).map(|e| FS.get().lower.name(e));
     // Named here since, or that name gone: another name here for it.

@@ -707,10 +707,17 @@ its parent being the metadata's dentry it was first found by
 (the place's `dentry`, set as the inode is made) while that dentry is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
-renamed, or an image directory made as another's ancestor, which has no
-dentry: a known gap): so an image file's own name, /proc/self/maps'
-commonest, costs no walk (Chrome's libraries' 593-name directory had made
-it half the kernel's instructions at Chrome's start: see the measurements).
+renamed): so an image file's own name, /proc/self/maps' commonest, costs
+no walk (Chrome's libraries' 593-name directory had made it half the
+kernel's instructions at Chrome's start: see the measurements). An inode
+found by no dentry (an image directory made as another's ancestor by
+`Found::into_dir` or by a "..", or a name the program gave) has its
+first print look for it among the parent's image names, by one scan for
+its inode number, and keep the dentry found, or `u32::MAX` for none
+(a `Cell`, as the walk of the parent may borrow the inode again), read
+under the same rule: so it is scanned once, and only if printed
+(scanned as each ancestor was made instead, rm pycache had cost
++0.23%). A rename or link gives it 0 again.
 Keeping where each open file was opened (Linux's `f_path`: V1,
 which landed and was cut back to the program's alone)
 gave a hard-linked file the name it was opened by for 80
