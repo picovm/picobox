@@ -5,8 +5,8 @@ use host::Exit;
 use host::journal::{self, Header, Record, Replay};
 use kernook_tests::{Captured, Outcome, image, reference, run_on, vm};
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::os::fd::FromRawFd;
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::thread;
 use std::time::Duration;
 
@@ -89,18 +89,9 @@ print(before < {} <= time.time())",
     // a connection fills drops the next SYN, as a firewall would): the
     // program's own connect timeout ends it, as requests' timeout tests
     // expect, not the host's two minutes of retries.
-    let full = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-    let any = libc::sockaddr_in {
-        sin_family: libc::AF_INET as u16,
-        sin_port: 0,
-        sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) },
-        sin_zero: [0; 8],
-    };
-    let len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    assert_eq!(unsafe { libc::bind(full, (&raw const any).cast(), len) }, 0);
-    assert_eq!(unsafe { libc::listen(full, 0) }, 0);
-    let full = unsafe { TcpListener::from_raw_fd(full) };
-    let _held = std::net::TcpStream::connect(full.local_addr().unwrap()).unwrap();
+    let full = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 0) }, 0);
+    let _held = TcpStream::connect(full.local_addr().unwrap()).unwrap();
     let connect_timeout = format!(
         "import socket, select, errno
 P = {}
@@ -263,12 +254,7 @@ except BrokenPipeError: print('EPIPE')",
         let (mut conn, _) = rude.accept().unwrap();
         conn.write_all(b"hi").unwrap();
         thread::sleep(Duration::from_millis(100));
-        // A zero linger time makes the close an RST.
-        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
-        let len = size_of::<libc::linger>() as libc::socklen_t;
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&conn);
-        let set = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
-        assert_eq!(unsafe { libc::setsockopt(fd, set.0, set.1, set.2, len) }, 0);
+        close_with_reset(conn);
     });
     // A reset just after as many bytes as one RECV brings (64 KiB less the
     // heads and a sockaddr's room): the read gets them all and meets the
@@ -289,11 +275,7 @@ except ConnectionResetError: print('reset')",
     let aborting = thread::spawn(move || {
         let (mut conn, _) = abrupt.accept().unwrap();
         conn.write_all(&vec![b'r'; 65536 - 16 - 28]).unwrap();
-        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
-        let len = size_of::<libc::linger>() as libc::socklen_t;
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&conn);
-        let set = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
-        assert_eq!(unsafe { libc::setsockopt(fd, set.0, set.1, set.2, len) }, 0);
+        close_with_reset(conn);
     });
     // A close with bytes queued for a peer that stopped reading returns at
     // once, as Linux's: the VMM sends them on in the background, and the
@@ -404,4 +386,12 @@ print(time.time() - before < 5)",
             });
         }
     });
+}
+
+/// Closes `conn` with an RST: a zero linger time makes the close one.
+fn close_with_reset(conn: TcpStream) {
+    let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+    let len = size_of::<libc::linger>() as libc::socklen_t;
+    let (level, name, value) = (libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast());
+    assert_eq!(unsafe { libc::setsockopt(conn.as_raw_fd(), level, name, value, len) }, 0);
 }
