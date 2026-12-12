@@ -3,7 +3,7 @@
 //! and is filled in lazily. A directory is its names in the index, read
 //! in place, under the program's changes to them (`Dir`); a lookup makes
 //! only the inode it finds (`child`); a file's data is its pages, a
-//! layer's until its first change copies it into RAM's frames (`Data`). Deleting just removes the name, so
+//! layer's until its first change copies it into RAM's frames (`Pages`). Deleting just removes the name, so
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
 
@@ -48,11 +48,11 @@ pub struct Inode {
 // heap's 128-byte class: an inode is made per file looked up.
 const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Inode>>() <= 128);
 
-/// A tag of its own: in the niche of `Data`'s Vec, each match on a kind
+/// A tag of its own: in the niche of `Pages`'s Vec, each match on a kind
 /// compared that Vec's capacity (an `rm -rf` of conda's packages +0.43%).
 #[repr(u8)]
 pub enum Kind {
-    File(Data),
+    File(Pages),
     /// Its target: an image symlink's borrowed from the index, not copied.
     Symlink(Cow<'static, [u8]>),
     Dir(Dir),
@@ -207,7 +207,7 @@ impl Dir {
 /// length, are its inode's dinode's (`off`, `size`): the inode's methods below
 /// read and write it.
 #[derive(Default)]
-pub struct Data {
+pub struct Pages {
     /// How many of its pages in the image are its: all a lower file's
     /// (then it has no frames), none once it is copied, or a new file's.
     image_pages: u64,
@@ -217,12 +217,12 @@ pub struct Data {
 
 /// A regular file's methods: each panics on any other inode.
 impl Inode {
-    fn data(&self) -> &Data {
+    fn data(&self) -> &Pages {
         let Kind::File(data) = &self.kind else { unreachable!("not a file") };
         data
     }
 
-    fn data_mut(&mut self) -> &mut Data {
+    fn data_mut(&mut self) -> &mut Pages {
         let Kind::File(data) = &mut self.kind else { unreachable!("not a file") };
         data
     }
@@ -253,7 +253,7 @@ impl Inode {
                 frame::bytes(frame).copy_from_slice(frame::bytes(self.image_page(index)));
                 frame
             };
-            *self.data_mut() = Data { image_pages: 0, frames: (0..pages).map(copy).collect() };
+            *self.data_mut() = Pages { image_pages: 0, frames: (0..pages).map(copy).collect() };
         }
         Some(&mut self.data_mut().frames)
     }
@@ -425,7 +425,7 @@ fn from_image(ino: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let kind = match dinode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
         S_IFLNK => Kind::Symlink(index.target(&dinode).into()),
-        _ => Kind::File(Data { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
+        _ => Kind::File(Pages { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
     let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, kind }));
     INODES.get()[ino as usize] = Some(inode.clone());

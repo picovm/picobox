@@ -38,7 +38,7 @@ static RAM: Global<u64> = Global::new(0);
 static END: Global<u64> = Global::new(0);
 static FREE: Global<Pool> = Global::new(Pool::new());
 /// How many hold each frame, less one, from END down (the image's, then
-/// programs' from RAM's top): a file's frame counts the file (`fs::Data`)
+/// programs' from RAM's top): a file's frame counts the file (`fs::Pages`)
 /// and each mapping. Less one, so that an image page, held by its file
 /// (or the image, once its file is copied: never freed) until a mapping
 /// shares it, needs no count written: the host gave them all zero. At HEAP_START, not on the

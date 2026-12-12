@@ -2,7 +2,7 @@
 //! systems: the devices, then /proc.
 
 use crate::file::FileRef;
-use crate::fs::{self, Data, Dir, InodeRef, Kind, mkdir_p, new_inode};
+use crate::fs::{self, Dir, InodeRef, Kind, Pages, mkdir_p, new_inode};
 use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -191,7 +191,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let inode = new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
+    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::default()));
     fs::write(&inode, 0, &text)?;
     Ok(inode)
 }

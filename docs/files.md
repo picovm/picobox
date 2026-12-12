@@ -20,7 +20,7 @@ inode alone, so running `/bin/sh` doesn't make busybox's 400 others
 a file's data is its pages: a file from the image is its pages where
 the image is mapped, read in place and never written, until its first
 change copies it whole into frames of its own, as a new file's are
-(`fs::Data`, the inode's methods over it; mappings of the file map them:
+(`fs::Pages`, the inode's methods over it; mappings of the file map them:
 see memory.md). Its frames are a `Vec` by page index, 0 for a page it
 has none of: 8 bytes of kernel heap a page up to the highest one
 written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
@@ -104,7 +104,7 @@ tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its inode's kind, and call that kind's own code, beside its
-type: a regular file's `Inode` methods over its `Data` in `fs.rs`, a
+type: a regular file's `Inode` methods over its `Pages` in `fs.rs`, a
 device's `Dev` in `pseudo.rs`, a pipe's `Ends` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write

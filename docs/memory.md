@@ -99,7 +99,7 @@ private and read-only, so its pages stay shared with other VMs in the
 host's page cache, and a write to one ends the run: `vmm.md`). The kernel never writes them (`files.md`'s I1):
 conversion gives every file pages of its own, which a file from the
 image is until its first change copies it whole into RAM's frames
-(`fs::Data`: a write, a write to a shared mapping, or a truncate, which
+(`fs::Pages`: a write, a write to a shared mapping, or a truncate, which
 copies only what it keeps, so `> file` copies nothing), and they are
 never freed, so the free list holds RAM's frames alone. They are counted
 as RAM's are, holders less one, the image one holder of each of its

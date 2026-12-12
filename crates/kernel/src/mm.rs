@@ -7,7 +7,7 @@
 //! here too, each pointer checked against the VMAs.
 
 use crate::frame::{self, PAGE};
-use crate::fs::{Data, InodeRef, Kind};
+use crate::fs::{InodeRef, Kind, Pages};
 use crate::{Global, Result, paging};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -43,7 +43,7 @@ pub struct FileMap {
     pub inode: InodeRef,
     /// Where the mapping's start is in the file.
     pub offset: u64,
-    /// MAP_SHARED: it maps the file's own frames (`fs::Data`), writable, as
+    /// MAP_SHARED: it maps the file's own frames (`fs::Pages`), writable, as
     /// every shared mapping of the file does, in any process, so they and
     /// read() and write() see one another at once.
     pub shared: bool,
@@ -384,7 +384,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => Some(crate::fs::new_inode(S_IFREG | 0o600, Kind::File(Data::default()))),
+        _ if shared => Some(crate::fs::new_inode(S_IFREG | 0o600, Kind::File(Pages::default()))),
         _ => None,
     };
     let file = inode.map(|inode| FileMap { inode, offset: off, shared });

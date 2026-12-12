@@ -5,12 +5,12 @@
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its inode's `Kind`, and what each kind does is
-//! with its type: a regular file's `Inode` methods over its `Data` in fs.rs,
+//! with its type: a regular file's `Inode` methods over its `Pages` in fs.rs,
 //! a device's `Dev` in pseudo.rs, a pipe's `Ends` in pipe.rs, a socket's
 //! in socket.rs, an eventfd's in poll.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Data, InodeRef, Kind, lookup, start};
+use crate::fs::{self, InodeRef, Kind, Pages, lookup, start};
 use crate::proc::files;
 use crate::pseudo::{self, Dev, ProcFile};
 use crate::time::SEC;
@@ -168,7 +168,7 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // its text, made now; a named pipe as an end of its pipe.
     let inode = match &mut inode.borrow_mut().kind {
         Kind::Proc(ProcFile::Text(text)) => {
-            let inode = fs::new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
+            let inode = fs::new_inode(S_IFREG | 0o444, Kind::File(Pages::default()));
             fs::write(&inode, 0, &text())?;
             inode
         }
@@ -224,7 +224,7 @@ fn create_file(
     match target {
         Some(_) if follow && depth == fs::MAX_SYMLINKS => Err(ELOOP),
         Some(target) if follow => create_file(&dir, &target, mode, follow, depth + 1),
-        _ => fs::insert(&dir, name, mode, Kind::File(Data::default())),
+        _ => fs::insert(&dir, name, mode, Kind::File(Pages::default())),
     }
 }
 
@@ -675,7 +675,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     let (ty, kind) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
-        0 | S_IFREG => (S_IFREG, Kind::File(Data::default())),
+        0 | S_IFREG => (S_IFREG, Kind::File(Pages::default())),
         _ => return Err(crate::unsupported!(EPERM, "mknod of a device")),
     };
     let (dir, name) = parent_of(dirfd, path)?;

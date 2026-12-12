@@ -450,7 +450,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr)?;
     let (dir, name) = fs::resolve_parent(&fd::cwd(), path)?;
     let mode = S_IFSOCK | 0o777 & !proc::files().umask;
-    let inode = fs::insert(&dir, name, mode, Kind::File(fs::Data::default()));
+    let inode = fs::insert(&dir, name, mode, Kind::File(fs::Pages::default()));
     let inode = inode.map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     UNIX.get().insert(inode.borrow().ino, Rc::downgrade(socket));
     s.local = Some([&UNNAMED_UNIX[..], path, b"\0"].concat());
