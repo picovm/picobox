@@ -6,7 +6,7 @@
 //! MSG_NOSIGNAL spares a sender to a closed peer. Python's
 //! multiprocessing, PyTorch's DataLoader, and Chrome's processes pass fds
 //! so; Python's forkserver passes them on a socket bound to a path,
-//! connected.
+//! connected. Last, getresuid and getgroups write only their ids.
 
 #![no_std]
 #![no_main]
@@ -142,5 +142,15 @@ fn main() -> u64 {
     let pid = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u32;
     let uid = syscall6(__NR_getuid, 0, 0, 0, 0, 0, 0) as u32;
     println!("SO_PEERCRED: our pid {}, our uid {}", cred[0] == pid, cred[1] == uid);
+
+    // getresuid and getgroups write their ids, and nothing past them.
+    let mut ids = [u32::MAX; 4];
+    let at = ids.as_mut_ptr() as u64;
+    syscall6(__NR_getresuid, at, at + 4, at + 8, 0, 0, 0);
+    let mut groups = [u32::MAX; 65];
+    let n = syscall6(__NR_getgroups, 64, groups.as_mut_ptr() as u64, 0, 0, 0, 0) as usize;
+    let written = groups[..n].iter().all(|&g| g != u32::MAX);
+    println!("getresuid: {} {}", ids[..3] == [uid; 3], ids[3] == u32::MAX);
+    println!("getgroups: {} {}", written, groups[n] == u32::MAX);
     0
 }

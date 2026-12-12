@@ -149,7 +149,9 @@ pub fn init(files: fd::FilesRef) {
     THREADS.get().all.push(first);
 }
 
-/// Whether pid 1 is there yet (fs::init's lookups come before it).
+/// Whether pid 1 is there yet: fs::init's lookups come before it, and an
+/// absolute symlink on their way (some images' /dev/shm) is followed from
+/// `fd::root`, which then has no process to ask.
 pub fn started() -> bool {
     !THREADS.get().all.is_empty()
 }
@@ -418,8 +420,7 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         threads.current = next;
         t.syscalls = 0;
         if t.set_tid != 0 {
-            user::bytes_mut(core::mem::take(&mut t.set_tid), 4)
-                .copy_from_slice(&t.tid.to_le_bytes());
+            user::write_struct(core::mem::take(&mut t.set_tid), &t.tid);
         }
         t.fpu.restore();
         *frame = t.frame.clone();
@@ -472,7 +473,7 @@ pub fn clone(
         Rc::new(RefCell::new(*me.actions.borrow()))
     };
     if has(CLONE_PARENT_SETTID) {
-        user::bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
+        user::write_struct(ptid, &tid);
     }
     if has(CLONE_VFORK) {
         me.vfork_child = Some(tid);
@@ -517,7 +518,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
 fn user_strings(mut ptr: u64) -> Result<Vec<Vec<u8>>> {
     let mut strings = Vec::new();
     while ptr != 0 {
-        let s = crate::user::read_struct::<u64>(ptr);
+        let s = user::read_struct::<u64>(ptr);
         if s == 0 {
             break;
         }
@@ -611,7 +612,7 @@ pub fn wait4(pid: u64, status: u64, options: u64) -> Result<u64> {
         threads.current -= 1;
     }
     if status != 0 {
-        user::bytes_mut(status, 4).copy_from_slice(&child.zombie.unwrap().to_le_bytes());
+        user::write_struct(status, &child.zombie.unwrap());
     }
     Ok(child.pid as u64)
 }

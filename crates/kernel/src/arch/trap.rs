@@ -171,9 +171,14 @@ impl TrapFrame {
     pub fn restart_syscall(&mut self) {
         self.rip -= 2; // the syscall instruction
     }
-    pub fn finish_syscall(&mut self, ret: u64) {
+    /// A syscall's result as the program sees it: a value, or -errno.
+    pub fn set_result(&mut self, ret: crate::Result<u64>) {
+        self.rax = ret.unwrap_or_else(|e| -(e as i64) as u64);
+    }
+    /// End a syscall that was to run again.
+    pub fn finish_syscall(&mut self, ret: crate::Result<u64>) {
         self.rip += 2;
-        self.rax = ret;
+        self.set_result(ret);
     }
     /// The registers in a signal frame's order (Linux's sigcontext): r8 to
     /// r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags.

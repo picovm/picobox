@@ -26,12 +26,12 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `net.rs` | sockets: internet ones through the VMM, loopback and Unix ones inside | `network.md` |
 | `net/msg.rs` | `sendmsg`, `recvmsg`, and control messages | `network.md` |
 | `time.rs` | virtual clocks, and the random source | `time.md` |
-| `arch/mod.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
+| `arch.rs` | the CPU's setup: GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state | here |
 | `arch/trap.rs` | entering and leaving the kernel: syscalls, faults, the saved registers | `processes.md` |
 | `arch/paging.rs` | page tables | `memory.md` |
 
 `main.rs` names the parts inside the directories crate-wide by their short
-names (`fd`, `file`, `poll`, `cred`, `exec`, `signal`).
+names (`fd`, `file`, `pipe`, `poll`, `cred`, `exec`, `signal`).
 
 ## Syscalls (`main.rs`, `sys.rs`, `user.rs`, `host.rs`)
 

@@ -104,7 +104,7 @@ and the first 512 GiB of physical memory (RAM, MMIO, the disk) at
 kernel's entry. The lower half of every address space belongs to the
 program.
 
-The kernel's `kmain` (`main.rs`) has `arch/mod.rs` install its GDT, TSS,
+The kernel's `kmain` (`main.rs`) has `arch.rs` install its GDT, TSS,
 and IDT and enable `syscall` (the MSRs it sets are `KERNEL_MSRS`, which
 `Vm::fork` copies), then sets up the heap and frames, the file tree, and
 pid 1, and runs the command from the boot block. `CR4.TSD` makes `rdtsc`

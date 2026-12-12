@@ -110,7 +110,7 @@ fn docs_name_what_exists() {
         let in_src = rel.components().any(|c| c.as_os_str() == "src");
         if !rel.starts_with("crates")
             || !in_src
-            || ["lib.rs", "main.rs", "mod.rs", "build.rs"]
+            || ["lib.rs", "main.rs", "build.rs"]
                 .contains(&&*f.file_name().unwrap().to_string_lossy())
         {
             continue;

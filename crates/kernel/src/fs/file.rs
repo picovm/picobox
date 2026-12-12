@@ -1,6 +1,5 @@
 //! Open files and the file syscalls: paths, reading and writing, metadata,
-//! directories, and making pipes (which pipe.rs has). The fd table is in
-//! fd.rs.
+//! directories. The fd table is in fd.rs, pipes in pipe.rs.
 
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
@@ -19,6 +18,16 @@ pub struct OpenFile {
     pos: u64,
     pub flags: u32,
     cursor: Option<DirCursor>,
+}
+
+impl OpenFile {
+    pub fn readable(&self) -> bool {
+        self.flags & O_ACCMODE != O_WRONLY
+    }
+
+    pub fn writable(&self) -> bool {
+        self.flags & O_ACCMODE != O_RDONLY
+    }
 }
 
 /// Where getdents64 left off in a directory: it resumes after the last
@@ -96,7 +105,7 @@ pub fn pread64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
 }
 
 fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
-    if f.flags & O_ACCMODE == O_WRONLY {
+    if !f.readable() {
         return Err(EBADF);
     }
     let nonblock = f.flags & O_NONBLOCK != 0;
@@ -152,7 +161,7 @@ fn write_at(f: &FileRef, bytes: &[u8], pos: u64) -> Result<u64> {
 
 pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
     let mut f = f.borrow_mut();
-    if f.flags & O_ACCMODE == O_RDONLY {
+    if !f.writable() {
         return Err(EBADF);
     }
     let nonblock = f.flags & O_NONBLOCK != 0;
@@ -215,7 +224,7 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = f.borrow();
     let mut node = f.node.borrow_mut();
     match &mut node.kind {
-        Kind::File(d) if f.flags & O_ACCMODE != O_RDONLY => d.truncate(len),
+        Kind::File(d) if f.writable() => d.truncate(len),
         _ => return Err(EINVAL),
     }
     node.mtime = crate::time::wall_ns();
@@ -223,7 +232,8 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    user::write_struct(buf, &fs::stat(&fd::get(fd)?.borrow().node))
+    user::write_struct(buf, &fs::stat(&fd::get(fd)?.borrow().node));
+    Ok(0)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
@@ -257,11 +267,13 @@ pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
     x.stx_ctime = time(st.st_ctime, st.st_ctime_nsec);
     x.stx_mtime = time(st.st_mtime, st.st_mtime_nsec);
     x.stx_dev_minor = st.st_dev as u32;
-    user::write_struct(buf, &x)
+    user::write_struct(buf, &x);
+    Ok(0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    user::write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?))
+    user::write_struct(buf, &fs::stat(&stat_node(dirfd, path, flags)?));
+    Ok(0)
 }
 
 /// Positions 0 and 1 are "." and "..", then the entries in name order.
@@ -468,13 +480,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if in_off != 0 && stream(&input) || out_off != 0 && stream(&out) {
         return Err(ESPIPE);
     }
-    if out.borrow().flags & O_ACCMODE == O_RDONLY {
+    if !out.borrow().writable() {
         return Err(EBADF);
     }
     if count == 0 {
         return Ok(0);
     }
-    let at = |off: u64| (off != 0).then(|| crate::user::read_struct::<u64>(off));
+    let at = |off: u64| (off != 0).then(|| user::read_struct::<u64>(off));
     // No more than a pipe out has room for: what was read would be lost.
     let room = match &out.borrow().node.borrow().kind {
         Kind::Pipe(stream) => stream.room(),
@@ -493,13 +505,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         None => write_bytes(&out, bytes)?,
         Some(to) => {
             let w = write_at(&out, bytes, to)?;
-            crate::user::write_u64s(out_off, &[to + w]);
+            user::write_u64s(out_off, &[to + w]);
             w
         }
     };
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
-        _ => crate::user::write_u64s(in_off, &[pos + written]),
+        _ => user::write_u64s(in_off, &[pos + written]),
     }
     Ok(written)
 }
@@ -514,18 +526,6 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     };
     let (dir, name) = parent_of(dirfd, path)?;
     fs::insert(&dir, name, ty | mode & 0o7777 & !files().umask, kind)?;
-    Ok(0)
-}
-
-pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
-    let flags = flags as u32;
-    let pipe = fs::pipe::Pipe::new();
-    let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
-    for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let node = fs::new_node(S_IFIFO | 0o600, Kind::Pipe(fs::pipe::Stream { rx, tx }));
-        let fd = install(open_file(node, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)?;
-        user::write_struct(fds + 4 * i as u64, &(fd as u32))?;
-    }
     Ok(0)
 }
 
@@ -551,7 +551,8 @@ pub fn statfs(buf: u64) -> Result<u64> {
     st.f_blocks = 1 << 20;
     st.f_bfree = 1 << 19;
     st.f_bavail = 1 << 19;
-    user::write_struct(buf, &st)
+    user::write_struct(buf, &st);
+    Ok(0)
 }
 
 /// Reads into each buffer in turn, as far as the data goes; once some is

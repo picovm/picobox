@@ -32,16 +32,19 @@ mod proc;
 mod sys;
 mod time;
 mod user;
-use fs::{fd, file, poll};
+use fs::{fd, file, pipe, poll};
 use proc::cred::{self, EFFECTIVE, Id, REAL};
 use proc::{exec, signal};
 
 use alloc::vec::Vec;
 use arch::TrapFrame;
 
-/// Kernel state. Safe to hand out as `&mut`: one CPU and no preemption, so
-/// nothing else runs while a syscall uses it (callers don't hold it across
-/// calls that may use it again).
+/// Kernel state: the statics, and a process's space and files (shared by
+/// its threads behind an `Rc`). Safe to hand out as `&mut`: one CPU and no
+/// preemption, so nothing else runs while a syscall uses it, and callers
+/// don't hold it across calls that change what they use. Not a `RefCell`:
+/// a page fault while a syscall writes to the program takes the space the
+/// syscall may hold (`mincore`), which a `RefCell` would refuse.
 pub struct Global<T>(core::cell::UnsafeCell<T>);
 
 unsafe impl<T> Sync for Global<T> {}
@@ -153,7 +156,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             // sendfile(out, in, offset, count)
             __NR_sendfile => file::splice(a1, a2, a0, 0, a3),
             __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
-            __NR_pipe2 => file::pipe2(a0, a1),
+            __NR_pipe2 => pipe::pipe2(a0, a1),
 
             // File descriptors: fs/fd.rs
             __NR_close => fd::close(a0),
@@ -317,7 +320,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_epoll_create => poll::epoll_create1(0),
             __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, a3),
             __NR_eventfd => poll::eventfd2(a0, 0),
-            __NR_pipe => file::pipe2(a0, 0),
+            __NR_pipe => pipe::pipe2(a0, 0),
             __NR_fork => proc::clone(frame, SIGCHLD as u64, 0, 0, 0, 0),
             __NR_vfork => proc::clone(frame, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
             __NR_poll => poll::poll(a0, a1, poll::from_ms(a2)),
@@ -335,7 +338,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
         Err(BLOCK) => proc::block(frame),
         _ => {
             proc::clear_timeout();
-            frame.rax = ret.unwrap_or_else(|e| -(e as i64) as u64);
+            frame.set_result(ret);
         }
     }
     proc::reschedule(frame);

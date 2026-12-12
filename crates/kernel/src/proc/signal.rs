@@ -95,7 +95,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let mut actions = cur().actions.borrow_mut();
     let action = actions.get_mut(sig);
     if old != 0 {
-        crate::user::write_struct(old, action)?;
+        user::write_struct(old, action);
     }
     if let Some(new) = new {
         *action = new;
@@ -107,7 +107,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
     let t = cur();
     let mask = t.sigmask;
     if set != 0 {
-        let set = crate::user::read_struct::<u64>(set);
+        let set = user::read_struct::<u64>(set);
         t.sigmask = match how as u32 {
             SIG_BLOCK => mask | set,
             SIG_UNBLOCK => mask & !set,
@@ -115,7 +115,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             _ => return Err(EINVAL),
         } & !UNBLOCKABLE;
     }
-    crate::user::write_u64s(old, &[mask]);
+    user::write_u64s(old, &[mask]);
     Ok(0)
 }
 
@@ -141,7 +141,7 @@ pub fn with_sigmask(set: u64, ret: Result<u64>) -> Result<u64> {
     if set == 0 || ret != Err(BLOCK) {
         return ret;
     }
-    rt_sigsuspend(Some(crate::user::read_struct::<u64>(set)))
+    rt_sigsuspend(Some(user::read_struct::<u64>(set)))
 }
 
 /// Linux's x86-64 ucontext, in words: flags, link, the stack_t, the
@@ -200,7 +200,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
     // Woken from a wait, the thread's syscall ends first; else the handler's
     // first syscall (Go's rt_sigreturn) would end with its result.
     if let Some(ret) = t.woken.take() {
-        frame.finish_syscall(ret.unwrap_or_else(|e| -(e as i64) as u64));
+        frame.finish_syscall(ret);
         t.retry = false;
     }
     // Blocked in a syscall that would run again: Linux ends it, EINTR,
@@ -225,7 +225,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
         );
         if flags & SA_RESTART as u64 == 0 || waits {
             t.timeout = None;
-            frame.finish_syscall(-(EINTR as i64) as u64);
+            frame.finish_syscall(Err(EINTR));
         }
     }
     let old_mask = t.suspend_mask.take().unwrap_or(t.sigmask);
@@ -264,7 +264,7 @@ fn act_on(frame: &mut TrapFrame, sig: u32) {
         },
         _ => [t.fault.code as u64, t.fault.addr, 0], // si_code, si_addr
     });
-    crate::user::write_u64s(sp, &words);
+    user::write_u64s(sp, &words);
     frame.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.sigmask |= bit(sig) | mask & !UNBLOCKABLE;
 }
@@ -287,7 +287,7 @@ pub fn rt_sigreturn(frame: &mut TrapFrame) -> Result<u64> {
 pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
     let t = cur();
     if old != 0 {
-        user::write_struct(old, &t.sigaltstack)?;
+        user::write_struct(old, &t.sigaltstack);
     }
     if new != 0 {
         t.sigaltstack = user::read_struct(new);
@@ -397,7 +397,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     }
     // struct itimerval: the interval, then the value, as timevals.
     let left = timer();
-    crate::user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
+    user::write_u64s(old, &[0, 0, left / SEC, left % SEC / 1000]);
     if new != 0 {
         let [is, ius, vs, vus]: [u64; 4] = user::read_struct(new);
         if is != 0 || ius != 0 {
@@ -426,7 +426,7 @@ pub fn sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     if let Some(t) = THREADS.get().all.iter_mut().find(mine) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
-        crate::user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
+        user::write_u64s(info, &[sig as u64, 0, 0, 0]); // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
     let wait = time::timeout(timeout);

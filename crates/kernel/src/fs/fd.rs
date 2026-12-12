@@ -197,7 +197,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
                 Kind::Socket(s) => crate::net::waiting(s).ok_or(ENOTTY)?,
                 _ => return Err(ENOTTY), // glibc's resolver asks a UDP socket, and copes
             };
-            user::bytes_mut(arg, 4).copy_from_slice(&(n as u32).to_le_bytes());
+            user::write_struct(arg, &(n as u32));
             Ok(0)
         }
         // Succeeds (as F_SETOWN does) though SIGIO is never sent: nginx
@@ -235,14 +235,16 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
         // read-only connection gets a write lock as it closes).
         F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => {
             let l_type = user::read_struct::<i16>(arg) as u32; // flock's first field
-            match (l_type, f.borrow().flags & O_ACCMODE) {
-                (F_WRLCK, O_RDONLY) | (F_RDLCK, O_WRONLY) => Err(EBADF),
+            let f = f.borrow();
+            match l_type {
+                F_WRLCK if !f.writable() => Err(EBADF),
+                F_RDLCK if !f.readable() => Err(EBADF),
                 _ => Ok(0),
             }
         }
         // Nothing is in the way: l_type (flock's first field) becomes F_UNLCK.
         F_GETLK | F_OFD_GETLK => {
-            user::bytes_mut(arg, 2).copy_from_slice(&(F_UNLCK as i16).to_le_bytes());
+            user::write_struct(arg, &(F_UNLCK as i16));
             Ok(0)
         }
         _ => Err(EINVAL),

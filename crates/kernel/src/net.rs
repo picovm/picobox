@@ -235,7 +235,7 @@ pub fn socketpair(domain: u64, ty: u64, sv: u64) -> Result<u64> {
         end.peer = Some(UNNAMED.to_vec());
         end.stream = Some(Stream { rx: Some(rx), tx: Some(tx) });
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
-        user::write_struct(sv + 4 * i as u64, &(fd as u32))?;
+        user::write_struct(sv + 4 * i as u64, &(fd as u32));
     }
     Ok(0)
 }
@@ -510,7 +510,7 @@ fn write_addr(sockaddr: &[u8], addr: u64, addr_len: u64) {
     let room = user::read_struct::<u32>(addr_len) as usize;
     let n = room.min(sockaddr.len());
     user::bytes_mut(addr, n).copy_from_slice(&sockaddr[..n]);
-    user::bytes_mut(addr_len, 4).copy_from_slice(&(sockaddr.len() as u32).to_le_bytes());
+    user::write_struct(addr_len, &(sockaddr.len() as u32));
 }
 
 pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {

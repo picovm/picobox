@@ -127,6 +127,26 @@ fn main() -> u64 {
         let write = guest::syscall3(__NR_fcntl, fd, setlk as u64, ptr);
         println!("write lock, read-only: EBADF {}", -write == EBADF as i64);
     }
+    // Writing a file open only to read: EBADF, and ftruncate EINVAL.
+    let write = guest::write(fd, b"x");
+    let truncate = guest::syscall3(__NR_ftruncate, fd, 0, 0);
+    println!(
+        "read-only: write EBADF {}, ftruncate EINVAL {}",
+        -write == EBADF as i64,
+        -truncate == EINVAL as i64
+    );
+    guest::close(fd);
+    // Reading one open only to write: EBADF, and a read lock too.
+    let fd = guest::open(c"data/hello.txt", O_WRONLY) as u64;
+    let read = guest::read(fd, &mut [0u8; 4]);
+    let mut lock = [0u8; 32];
+    lock[..2].copy_from_slice(&(F_RDLCK as i16).to_le_bytes());
+    let rdlck = guest::syscall3(__NR_fcntl, fd, F_SETLK as u64, lock.as_mut_ptr() as u64);
+    println!(
+        "write-only: read EBADF {}, read lock EBADF {}",
+        -read == EBADF as i64,
+        -rdlck == EBADF as i64
+    );
     guest::close(fd);
 
     // statx, and a NULL path (Rust's standard library probes so: EFAULT).

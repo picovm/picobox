@@ -55,8 +55,7 @@ pub enum Kind {
     Dev(Dev),
     /// A pipe's end.
     Pipe(pipe::Stream),
-    /// A socket: an internet one, a Unix one (a socketpair's end too), or
-    /// a netlink one.
+    /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,

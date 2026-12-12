@@ -27,9 +27,9 @@ fn ready(f: &OpenFile) -> u32 {
         Kind::Pty(end) => (end.ready(), false),
         _ => ((true, true), false),
     };
-    let readable = if read && f.flags & O_ACCMODE != O_WRONLY { POLLIN } else { 0 };
-    let writable = if write && f.flags & O_ACCMODE != O_RDONLY { POLLOUT } else { 0 };
-    let error = if broken && f.flags & O_ACCMODE != O_RDONLY { POLLERR } else { 0 };
+    let readable = if read && f.readable() { POLLIN } else { 0 };
+    let writable = if write && f.writable() { POLLOUT } else { 0 };
+    let error = if broken && f.writable() { POLLERR } else { 0 };
     readable | writable | error
 }
 
@@ -61,7 +61,7 @@ pub fn poll(fds: u64, count: u64, timeout: Option<u64>) -> Result<u64> {
             ..0 => 0,
             fd => fd::get(fd as u64).map_or(POLLNVAL, |f| events & ready(&f.borrow())),
         };
-        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16))?;
+        user::write_struct(at + offset_of!(pollfd, revents) as u64, &(revents as i16));
         if revents != 0 {
             found += 1;
         }
