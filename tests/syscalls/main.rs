@@ -130,10 +130,10 @@ fn kept_form(output: &str) -> String {
 }
 
 /// The expected outputs are still the host's, up to listing order
-/// (`by_name`) and 5-level paging (`comparable`). Run by `cargo test --test
-/// syscalls -- --ignored`, so no VM's fds sit beside the native runs. With
-/// PBOX_BLESS=1 it writes the files instead (a new program's: an empty
-/// file first).
+/// (`by_name`) and 5-level paging (`comparable`). Run by `cargo test
+/// --release --test syscalls -- --ignored`, so no VM's fds sit beside the
+/// native runs. With PBOX_BLESS=1 it writes the files instead (a new
+/// program's: an empty file first).
 #[test]
 #[ignore]
 fn expected_is_the_hosts() {

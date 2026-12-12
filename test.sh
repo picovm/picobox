@@ -13,8 +13,8 @@
 #     [seed]         kernel (the first run builds its image)       2 min
 #   stress [s]       stress-ng in rounds in an environment         1 min
 # Slow, internet and native-output cases are #[ignore]d: run them with
-# `cargo test --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
-# native outputs).
+# `cargo test --release --test NAME -- --ignored` (PBOX_BLESS=1 rewrites
+# native outputs, the same from a debug build).
 set -e
 cd "$(dirname "$0")"
 # A hung test fails after 5 minutes.
