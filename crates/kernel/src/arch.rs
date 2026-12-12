@@ -132,16 +132,20 @@ pub fn init() {
         // base bits 24-31; then base bits 32-63. The fields are split where
         // 32-bit x86 put them.
         let limit = size_of::<Tss>() as u64 - 1;
-        GDT[TSS_ENTRY] =
-            limit | (tss & 0xff_ffff) << 16 | TSS_AVAILABLE << 40 | (tss >> 24 & 0xff) << 56;
+        GDT[TSS_ENTRY] = limit
+            | ((tss & 0xff_ffff) << 16)
+            | (TSS_AVAILABLE << 40)
+            | (((tss >> 24) & 0xff) << 56);
         GDT[TSS_ENTRY + 1] = tss >> 32;
         for v in 0..EXCEPTIONS {
             // Each exception's stub (exception_stubs, below).
             let h = exception_stubs as *const () as u64 + (STUB_SIZE * v) as u64;
             // A gate: handler bits 0-15, its cs, its type, handler bits
             // 16-31; then bits 32-63. DPL 0: a program's `int n` faults.
-            IDT[2 * v] =
-                h & 0xffff | KERNEL_CS << 16 | INTERRUPT_GATE << 40 | (h >> 16 & 0xffff) << 48;
+            IDT[2 * v] = (h & 0xffff)
+                | (KERNEL_CS << 16)
+                | (INTERRUPT_GATE << 40)
+                | (((h >> 16) & 0xffff) << 48);
             IDT[2 * v + 1] = h >> 32;
         }
         let (gdt, idt) = (table_pointer(&raw const GDT), table_pointer(&raw const IDT));
@@ -432,7 +436,7 @@ impl Regs {
     /// Run the syscall again when the program resumes (rax still holds its
     /// number).
     pub fn rewind_syscall(&mut self) {
-        self.rip -= 2; // the syscall instruction
+        self.rip -= SYSCALL_LEN;
     }
     /// A syscall's result as the program sees it: a value, or -errno.
     pub fn set_result(&mut self, ret: crate::Result<u64>) {
@@ -440,7 +444,7 @@ impl Regs {
     }
     /// End a syscall that was to run again.
     pub fn finish_syscall(&mut self, ret: crate::Result<u64>) {
-        self.rip += 2;
+        self.rip += SYSCALL_LEN;
         self.set_result(ret);
     }
     /// The registers in a signal frame's order (Linux's sigcontext): r8 to
@@ -456,7 +460,7 @@ impl Regs {
     /// Back from a signal handler. Of rflags, only what a program may
     /// change comes back.
     pub fn set_sigcontext(&mut self, r: [u64; 18]) {
-        let rflags = self.rflags & !FIX_EFLAGS | r[17] & FIX_EFLAGS;
+        let rflags = (self.rflags & !FIX_EFLAGS) | (r[17] & FIX_EFLAGS);
         let s = self;
         [
             s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
@@ -489,6 +493,9 @@ pub struct Context {
     pub regs: Regs,
     gs_base: u64,
 }
+
+/// The syscall instruction's length (0f 05): a syscall's rip is past it.
+const SYSCALL_LEN: u64 = 2;
 
 /// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
 /// ZF, AF, PF, CF, RF.
