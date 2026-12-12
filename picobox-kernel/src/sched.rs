@@ -320,6 +320,10 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
 /// off the exit path's common case, which tests `time::next_alarm` itself.
 fn fire_alarms() {
     let now = time::monotonic();
+    // None due: no process need be looked up (each is a search of time.rs's).
+    if !time::next_alarm().is_some_and(|when| when <= now) {
+        return;
+    }
     let due = |pid: &u32| time::alarm_of(*pid).is_some_and(|when| when <= now);
     // Found afresh after each: `signal::send` takes the table, so the
     // search's iterator, though it lives to the body's end, is not used
