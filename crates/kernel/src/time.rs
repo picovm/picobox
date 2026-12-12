@@ -106,7 +106,7 @@ fn offset(clock: u32) -> u64 {
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
     let ns = read_clock() + offset(clock as u32);
-    user::write_unless_null(ts, &[ns / SEC, ns % SEC])?;
+    user::write_struct(ts, &[ns / SEC, ns % SEC])?;
     Ok(0)
 }
 

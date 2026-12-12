@@ -18,6 +18,8 @@ fn main() -> u64 {
     let efault = |ret: i64| ret == -(EFAULT as i64);
     let clock = syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, BAD, 0);
     println!("clock_gettime into a bad pointer: EFAULT {}", efault(clock));
+    let clock = syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, 0, 0);
+    println!("clock_gettime into NULL: EFAULT {}", efault(clock));
     let uname = syscall3(__NR_uname, BAD, 0, 0);
     println!("uname into a bad pointer: EFAULT {}", efault(uname));
     let (r, w) = guest::pipe(0);

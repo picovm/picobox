@@ -352,13 +352,13 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         None => out.borrow_mut().write(bytes)?,
         Some(to) => {
             let w = out.borrow_mut().write_at(bytes, to)?;
-            user::write_unless_null(out_off, &(to + w))?;
+            user::write_struct(out_off, &(to + w))?;
             w
         }
     };
     match in_off {
         0 => input.borrow_mut().pos = pos + written,
-        _ => user::write_unless_null(in_off, &(pos + written))?,
+        _ => user::write_struct(in_off, &(pos + written))?,
     }
     Ok(written)
 }

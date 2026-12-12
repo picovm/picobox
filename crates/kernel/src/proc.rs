@@ -661,9 +661,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64) -> Result<u64> {
         siginfo[0] = SIGCHLD as u64; // si_signo, si_errno
         siginfo[1..].copy_from_slice(&signal::child_info(child, status));
     }
-    if info != 0 {
-        user::write_unless_null(info, &siginfo)?;
-    }
+    user::write_unless_null(info, &siginfo)?;
     Ok(0)
 }
 
