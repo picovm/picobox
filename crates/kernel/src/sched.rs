@@ -5,7 +5,7 @@
 //! made `SLICE` syscalls.
 
 use crate::arch::TrapFrame;
-use crate::proc::{TASKS, Thread, cur, process, processes};
+use crate::proc::{State, TASKS, Thread, cur, process, processes};
 use crate::time::{self, SEC};
 use crate::{BLOCK, Global, Result, mm, outbound, signal, vmm};
 use alloc::rc::Rc;
@@ -333,9 +333,10 @@ fn switch(frame: &mut TrapFrame, next: usize) {
             me.frame = frame.clone();
             me.fpu.save();
         }
-        let old = me.process.get().mm.clone();
+        let old =
+            if let State::Live { mm, .. } = &me.process.get().state { mm.clone() } else { None };
         let t = &mut tasks.threads[next];
-        let new = t.process.get().mm.as_ref().unwrap();
+        let State::Live { mm: Some(new), .. } = &t.process.get().state else { unreachable!() };
         if !old.is_some_and(|old| Rc::ptr_eq(&old, new)) {
             new.get().activate();
         }

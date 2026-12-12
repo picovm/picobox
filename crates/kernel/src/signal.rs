@@ -3,7 +3,8 @@
 //! process.
 
 use crate::arch::{FpuState, TrapFrame};
-use crate::proc::{TASKS, Thread, child_info, cur, end_process, process, processes, threads_of};
+use crate::proc::threads_of;
+use crate::proc::{State, TASKS, Thread, child_info, cur, end_process, process, processes};
 use crate::sched::{Run, notify, reschedule, wait_until};
 use crate::{BLOCK, Result, mm, time};
 use alloc::vec::Vec;
@@ -417,7 +418,8 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
         }
         _ => {
             let group = if pid == 0 { process().pgid } else { pid.unsigned_abs() };
-            let live = processes().filter(|p| p.exit.is_none() && p.pgid == group);
+            let live =
+                processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
             live.map(|p| p.pid).collect()
         }
     };

@@ -3,14 +3,14 @@
 //!
 //! A `Process` is what its threads share: its pid (its first thread's
 //! tid), parent, group, handlers, alarm timer, address space, and files,
-//! and its exit status. A `Thread` is its own registers, signal mask, and
+//! or its exit status. A `Thread` is its own registers, signal mask, and
 //! where it is (`Run`): ready, blocked, waiting, woken, or exited.
 
 use crate::arch::{FpuState, TrapFrame};
 use crate::fs::Node;
 use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
 use crate::signal::{self, AltStack, ChildExit, SigActions};
-use crate::{BLOCK, Global, Result, fd, mm, vmm};
+use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -19,7 +19,6 @@ use linux_raw_sys::net::ucred;
 
 /// What a process's threads share (Linux's signal_struct and sighand, and
 /// the mm and files its threads point to).
-#[derive(Default)]
 pub(crate) struct Process {
     pub(crate) pid: u32,
     ppid: u32,
@@ -29,15 +28,17 @@ pub(crate) struct Process {
     /// Its real-time timer (setitimer's ITIMER_REAL, alarm): when it fires,
     /// in virtual time, once. A fork's child has none; exec keeps it.
     pub(crate) alarm: Option<u64>,
-    /// Its wait status, once it has exited: a zombie until waited for.
-    pub(crate) exit: Option<u32>,
-    /// Its address space (a vfork child shares its parent's) and files;
-    /// None once it exits.
-    pub(crate) mm: Option<mm::SpaceRef>,
-    files: Option<fd::Files>,
+    pub(crate) state: State,
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
     pub(crate) ids: Ids,
+}
+
+pub(crate) enum State {
+    /// Its space (a vfork child shares its parent's; pid 1's is its exec's) and files.
+    Live { mm: Option<mm::SpaceRef>, files: fd::Files },
+    /// Its wait status, once it has exited: a zombie until waited for.
+    Zombie(u32),
 }
 
 type ProcessRef = Rc<Global<Process>>;
@@ -142,7 +143,9 @@ pub(crate) static TASKS: Global<Tasks> = Global::new(Tasks {
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
 pub fn init(files: fd::Files) {
-    let first = Process { pid: 1, pgid: 1, files: Some(files), ..Default::default() };
+    let state = State::Live { mm: None, files };
+    let (actions, ids) = (SigActions::default(), Ids::default());
+    let first = Process { pid: 1, ppid: 0, pgid: 1, actions, alarm: None, state, ids };
     let first = Rc::new(Global::new(first));
     let tasks = TASKS.get();
     tasks.processes.push(first.clone());
@@ -195,12 +198,14 @@ pub fn fpu() -> &'static mut FpuState {
 
 /// The running process's address space (`mm::space` is the space itself).
 pub fn space_slot() -> &'static mut Option<mm::SpaceRef> {
-    &mut process().mm
+    let State::Live { mm, .. } = &mut process().state else { unreachable!() };
+    mm
 }
 
 /// The running process's files.
 pub fn files() -> &'static mut fd::Files {
-    process().files.as_mut().unwrap()
+    let State::Live { files, .. } = &mut process().state else { unreachable!() };
+    files
 }
 
 /// How many threads the current process has.
@@ -271,15 +276,15 @@ pub fn clone(
         me.process.clone()
     } else {
         let p = me.process.get();
+        let State::Live { mm, files } = &p.state else { unreachable!() };
         let child = Process {
             pid: tid,
             ppid: p.pid,
             pgid: p.pgid,
             actions: if clear { signal::after_exec(&p.actions) } else { p.actions },
-            mm: Some(space.unwrap_or_else(|| p.mm.clone().unwrap())),
-            files: p.files.clone(),
+            alarm: None,
+            state: State::Live { mm: space.or_else(|| mm.clone()), files: files.clone() },
             ids: p.ids,
-            ..Default::default()
         };
         let child = Rc::new(Global::new(child));
         tasks.processes.push(child.clone());
@@ -395,13 +400,11 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     p.alarm = None;
     alarms_changed();
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
-    mm::drop_space(&mut p.mm);
-    p.files = None;
+    // Off its page tables first: the last to let go of its space frees them.
+    paging::activate(kernook_abi::PAGE_TABLES);
+    p.state = State::Zombie(status);
     unpark(On::Vfork { child: p.pid }, 1, Ok(p.pid as u64));
-    p.exit = Some(status);
-    for child in processes().filter(|c| c.ppid == p.pid) {
-        child.ppid = 1;
-    }
+    processes().filter(|c| c.ppid == p.pid).for_each(|c| c.ppid = 1);
     signal::sigchld(p.ppid, p.pid, status);
     notify();
     Ok(0)
@@ -443,7 +446,7 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
         let p = p.get();
         p.ppid == me && (pid <= 0 || p.pid == pid as u32)
     };
-    let zombie = table.iter().position(|p| wanted(p) && p.get().exit.is_some());
+    let zombie = table.iter().position(|p| wanted(p) && matches!(p.get().state, State::Zombie(_)));
     let Some(i) = zombie else {
         return if !table.iter().any(wanted) {
             Err(ECHILD)
@@ -454,7 +457,8 @@ fn wait_child(pid: i32, options: u32) -> Result<Option<(u32, u32)>> {
         };
     };
     let child = table[i].get();
-    let found = (child.pid, child.exit.unwrap());
+    let State::Zombie(status) = child.state else { unreachable!() };
+    let found = (child.pid, status);
     if options & WNOWAIT == 0 {
         table.remove(i);
     }

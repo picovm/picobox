@@ -62,8 +62,9 @@ not yielding, though no other thread can run.)
 A process (`Process`) is what its threads share, as Linux's
 signal_struct and sighand are with the mm and files its tasks point to:
 its pid (its first thread's tid), parent, group, handlers, `alarm` timer,
-address space, and file table (fds, cwd, umask), and once it has exited
-its wait status, a zombie's until `wait4`. Its threads hold it by a
+address space, and file table (fds, cwd, umask), which give way to its
+wait status once it has exited, a zombie's until `wait4` (`State`:
+`Live` or `Zombie`). Its threads hold it by a
 reference-counted handle, and a table (`Tasks`) keeps every thread and
 every process, live or a zombie, in the order they were made, for
 `wait4`, `kill`, and groups. A new process's space is a

@@ -117,13 +117,6 @@ pub fn new_space(exe: Vec<u8>) {
     *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
 }
 
-/// An ending process lets go of its space (`slot`, the running one's):
-/// off its page tables first, since the last to let go frees it.
-pub fn drop_space(slot: &mut Option<SpaceRef>) {
-    paging::activate(kernook_abi::PAGE_TABLES);
-    *slot = None;
-}
-
 pub fn exe() -> Vec<u8> {
     space().exe.clone()
 }

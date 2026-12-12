@@ -150,7 +150,7 @@ A process's address space (`Space`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and optionally a file and offset
 (for `mmap` of a file), shared by its threads and by a vfork child; the
 last process to let go of it frees it, off its page tables first
-(`mm::drop_space`). A range's VMAs are found by binary search
+(`proc::end_process`). A range's VMAs are found by binary search
 (`overlapping`), and an unmap drains them from the list in place. Mappings of a file map its pages, as
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see
