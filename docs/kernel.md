@@ -8,13 +8,13 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`, the release strings); what the files share (`Global`, `Late`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; the system's answers (`uname`, `sysinfo`; the release strings are the abi's, `UTS_RELEASE` and `UTS_VERSION`); what the files share (`Global`, `Late`, `Result`, `BLOCK`, `log!`, `copy_front`) | here |
 | **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
-| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
+| **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps; and reaches up for the current process's space (`process::mm_slot`) and an fd's file to map (`file::mappable`) | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
@@ -46,7 +46,7 @@ in the code) only breaks a clash of two names. The code doesn't follow
 it everywhere yet (a known gap: imports not yet by the rule). The lowest (`arch.rs`, `paging.rs`, `frame.rs`, `hypercall.rs`)
 call nothing above them but `main.rs`'s shared items, except the clocks
 (`sched.rs`'s: a response's time moves them on, `hypercall::call`, and
-rdtsc reads them, `arch.rs`), where the CPU enters the kernel (`arch.rs` hands a page
+rdtsc reads them, `arch.rs`), stdin's wait (`hypercall::stdin_read` waits as a host socket's reader, `net::awaits`), where the CPU enters the kernel (`arch.rs` hands a page
 fault to `mm::page_fault` and a program's fault to `signal::fault`, and
 a syscall to `main.rs`'s `handle_syscall`) and where they read or write
 the program's memory (`arch.rs`'s look at a faulting instruction), through `user.rs`.
@@ -112,7 +112,7 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | State | File | Holds | Reset |
 |---|---|---|---|
 | Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`sched::ThreadSched`: `awaits`, `keys`); each process's ids, handlers and last child's exit (`signal::ProcessSignals`), alarm (`sched::Alarm`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
-| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the slice's syscalls, those since the last look) | boot; the slice's count at each switch (added to the count since the last look); the count since the last look at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
+| The scheduler (`SCHED`) | `sched.rs` | the run queue and the soonest deadline, the waiters' lists, the earliest alarm, and its counts (wakes, the last wait's number, a yield, the syscalls since the last look) | boot; the syscalls' count at each look (`look`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no WAIT when nothing is awaited) |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Record locks (`LOCKS`) | `fd.rs` | each lock's file (by inode number, the list sorted by it), process, byte range, and kind | boot; a lock goes at its unlock, or as its process closes any fd of the file (an exit closes them all) |
@@ -126,7 +126,7 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks (`CLOCK`) | `sched.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
 | The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
-| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
+| The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, whether it logs, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
 
@@ -202,7 +202,7 @@ ignored; either way it is logged once (`hypercall::missing`), so a run's log
 says what to add next. The log line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
 it (`unsupported!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
-(`(ignored)`, `(shares them)`). Logged: a syscall not there (`ENOSYS`); a path
+(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` or `unsupported!` in the code is one): a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a

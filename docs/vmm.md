@@ -4,17 +4,17 @@
 vCPU, guest RAM, the image mapped read-only after it, and one hypercall
 through which the guest asks the host for anything. It is the security
 boundary: whatever the guest does, it reaches the host only through that
-hypercall. Only `kernook-cli` uses it, re-exporting what `nook`, the tests,
-and the benchmarks need (`Vm`, `Host`, `check`, `Exit`, `Ran`, `Then`, `Mmap`, `Image`, `State`), so the
+hypercall. Only `kernook-cli` uses it, its files naming what they take from it, and its root re-exporting what `nook`,
+the tests, and the benchmarks need (`Vm`, `Host`, `Exit`, `Ran`, `Then`, `State`), so the
 boundary's interface is the one `cli` sees. Responding to the guest's calls
 live, stdin and the network, is the host's (`kernook-cli/src/respond.rs`),
 counted with the VMM. Its code:
 
 | File | Its job |
 |---|---|
-| `kernook-vmm/src/lib.rs` | in this order: the Policy section (`request_len`, `check`, `outside`, where an address goes on the host: the host's own addresses only at the gateway, `request_len`, `check`, and RELEASE's range check `runs`; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU, its boot page tables and 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
+| `kernook-vmm/src/lib.rs` | in this order: the Policy section (the port write's length, `request_len`; each response against its call, `check`; RELEASE's range check, `runs`; where an address goes on the host, `outside`: the host's own addresses only at the gateway; the MSRs the guest may touch are abi's `GUEST_MSRS`, which the x86 section's `msr_filter` installs), which checks what needs the VM's facts and never acts: with abi's `decode`, what a security review reads; the `Host` and `Vm`'s run loop, which hands the guest's calls to it (output to its `output`, the rest to its `respond`), with `hypercall` and `release`; the lifecycle (`save`, `snapshot`, the `State` a branch or snapshot copies, `State::resume`); memory (guest RAM and the image, `Mmap` and `Image`, and the KVM VM's slots, `kvm_vm`); x86 and KVM (the CPUID, `PINNED`; the vCPU, its boot page tables and 64-bit mode, `create_vcpu`, and its state for a branch; `msr_filter`); last, the host's debug hooks, which return on a probe or a signal for the host to look (`signal_mask`, `probe`, `regs`) |
 | `kernook-cli/src/respond.rs` | `Live`, a live host: a `Source`'s output and stdin (`output`, `stdin`, `stdin_fd`, `now`), the VM's sockets, and the give-back policy, responding to a read of stdin itself and the rest by `Net` (a WAIT cut short by the policy); and `Net`: the guest's dialed channels as host sockets, each call on one passed to its socket, and WAIT's poll of them, of their edges, and of stdin's fd, polled again for the time left after a signal (a branch's copy starts with none) |
-| `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule), the request and response heads (`Request`, `Response` and its one constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the MSRs the kernel sets and `GUEST_MSRS`, all the guest may touch; the release programs see) |
+| `kernook-abi` | what both sides share, in five sections, in this order: the calls (the port; the op numbers and `OP_NAMES`, made together from one list by `operations!`; WAIT's constants, `MAX_SEND` and `MAX_RECV`, the fixed channels and `WAIT_ROOM`; the call area, `Shared`; `Channel`, `Protocol`, `Stream`, `How`; and `Hypercall`, with `encode`, `decode`, and `brings_input`, the time rule), the request and response heads (`Request`, `Response` and the live host's constructor `Response::to`, `read_head`, `write_head`), internet addresses as sockaddrs (`inet_addr`, `sockaddr`), the memory layout (the first 2 MiB's table, `FRAME_LISTS` and its parts, the page tables' entry bits), and the boot block with the state the kernel starts in (the CPU state both set up: segment selectors, XCR0, the MSRs the kernel sets and `GUEST_MSRS`, all the guest may touch; the release programs see) |
 
 ## The boundary
 
@@ -92,7 +92,8 @@ responds to, the request's op and channel, so a
 journal of responses reads without a replay; a result, a count or -errno;
 and the host's time, on responses that bring something from outside: a
 read of stdin's, a RECV's, or an ACCEPT's that isn't -errno, and a WAIT's;
-0 on the rest, which `Response::to`, the only constructor, keeps so).
+0 on the rest, which `Response::to`, the live host's constructor, keeps so;
+a replay writes the journal's recorded ones back as they were).
 A request is a `Hypercall`, an enum with a variant per operation: the
 kernel writes one only by `encode`, and the VMM reads one only by
 `decode`. Only WAIT waits, for time to pass or

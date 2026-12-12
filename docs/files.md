@@ -439,8 +439,8 @@ when a name is created, linked, renamed, or unlinked. Without it, `git
 status` missed a same-size edit (its index trusts the times) and `make`
 rebuilt nothing; nanoseconds because virtual time moves slowly (a
 session can sit within one second), and build tools compare to the
-nanosecond. A file's blocks are counted as a disk allocates them, in 4
-KiB (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
+nanosecond. A file's blocks are counted from its size, in 4 KiB as a disk
+allocates them, holes too (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form. `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself,
@@ -501,9 +501,9 @@ path so, and `find /proc` (busybox's) doesn't descend into its own fd
 of a directory there without end. `/proc/self/fd`, read as a directory,
 lists the fds open as it is read, each such a link (`pseudo::fd_link`;
 Chromium's crash reporter lists it, and logged an error).
-`/proc/self/task` is a directory with a link count, 2 and one per thread of the process (`file.rs`'s `stat`), as
+`/proc/self/task` is a directory with a link count, 2 and one per thread of the process (`file::stat_of`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
-lists no entries, but a live thread's `TID` is there, an empty directory
+lists nothing (its `getdents64` is `ENOTDIR`), but a live thread's `TID` is there, an empty directory
 (`pseudo::proc_child`; Chrome's sandbox waits for a stopped thread's to
 go). Each process has a directory, `/proc/<pid>`, made as it is looked up
 (a miss in /proc with the number of a process, running or exited but
@@ -511,7 +511,8 @@ not yet reaped) or listed (/proc's listing adds each such process's),
 and in it, made as each is looked up, what procps's `ps`, `pgrep`, and
 `pkill` read (TUA-Bench's 034, 107, and 109 find Chrome and Thunderbird
 so): `exe`, a link to its program's file; `cmdline`, its arguments, each
-ended by a NUL (`pgrep -f`); `stat`, Linux's 52 fields with its pid,
+ended by a NUL (`pgrep -f`); `comm`, its name and a newline;
+`stat`, Linux's 52 fields with its pid,
 name, state, parent, its group as group and session, tpgid -1, priority
 20, and its count of threads, the rest 0; and `status`'s Name, State,
 Tgid, Pid, PPid, Uid, Gid, and Threads (`pseudo::pid_file`). So a fork

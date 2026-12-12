@@ -79,8 +79,8 @@ given: a class's pages, and a large block's, never go back (a known gap).
 Hot paths don't allocate: a syscall a program makes over and over (a
 read or write of a file, a pipe, or `/dev/null`, `newfstatat` and
 `statx`, a futex wait, `select`, a poll of a host socket, `mprotect`),
-and a page fault (but a shared file mapping's,
-which may add the file's page to its map), take their memory from what
+and a page fault (but a shared file mapping's, or a private one's read
+of a hole, which may add the file's page to its map), take their memory from what
 is already there: tables sized at start, fixed buffers or the stack, or
 what they borrow in place. A debug build counts the heap's allocations
 (`frame::HEAP_ALLOCS`), and the trace's line for each syscall says how many
