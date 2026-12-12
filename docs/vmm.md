@@ -282,7 +282,7 @@ found is kept in `picobox-vmm/fuzz/found`, which
 `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays in the unit
 tier. Kani proves what `decode` samples for every request up to 64
 bytes, and that a fixed channel takes only its calls
-(`picobox-abi/src/proofs.rs`; run by hand, not by the tests). A request only a taken-over kernel sends harms only its
+(`picobox-abi/src/proofs.rs`; `./test.sh kani`, outside `all`). A request only a taken-over kernel sends harms only its
 own guest: a DIAL of one kind on a channel of another is the host's connect again on whatever socket it is, or -EISCONN for one naming no peer. What its
 programs choose is checked as Linux would: a connect's or bind's
 sockaddr not an internet one fails with `EAFNOSUPPORT` in the kernel, as

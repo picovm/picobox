@@ -1,6 +1,5 @@
 # test.sh's unit tier on each push and pull request to main: formatting,
-# shellcheck, clippy, the unit tests (release and debug), and the
-# repository's checks (docs). The other tiers need
+# clippy, the unit tests (release and debug), and the repository's checks. The other tiers need
 # several GB of images and a host set up by setup.sh, so they run on one.
 name: ci
 on:
@@ -14,14 +13,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      # The host's settings setup.sh makes: /dev/kvm for group kvm, and
-      # ping sockets for any group (the guest's are the host's). The
-      # runner's user joins kvm only at its next login, so the tests run
-      # under `sg kvm` (a chmod of /dev/kvm is undone by udev's next event).
-      - name: KVM and ping sockets
-        run: ./setup.sh host
+      # setup.sh's host settings: the runner's user in group kvm, and ping
+      # sockets for kvm's group. The user joins kvm only at its next login,
+      # so the tests run under `sg kvm`.
+      - run: ./setup.sh host
       # rust-toolchain.toml's pinned nightly, with its target.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: astral-sh/setup-uv@v6 # test.sh's shellcheck runs under uvx
       - run: sg kvm -c './test.sh unit'

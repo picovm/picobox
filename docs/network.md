@@ -35,9 +35,9 @@ twin: dialed (a DIAL of the ICMP `DialKind`) at its first send, the host's own
 ping socket, its echoes and replies its datagrams, the host's kernel
 setting each echo's identifier and checksum. The host's
 `net.ipv4.ping_group_range` must take pbox's user, as for a `ping` run
-on the host (`setup.sh` widens it to every group, kept in /etc/sysctl.d:
-some hosts come with "1 0", no group); where it
-doesn't, that first send is `EACCES`, where Linux's `socket` would be. Another protocol,
+on the host: `setup.sh` admits the kvm group, which pbox's users are in;
+on a host whose range leaves pbox's user out, the first send is `EACCES`,
+where Linux's `socket` would be. Another protocol,
 and a raw socket, is `EAFNOSUPPORT`, logged as missing (so busybox's
 `ping`, which asks only for a raw one, fails).
 A reply's TTL, a control message (`IP_RECVTTL`) on the host, is not

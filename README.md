@@ -40,17 +40,15 @@ Citation: to appear.
 Picobox needs an x86-64 host running Linux 6.8 or newer, with KVM.
 `./setup.sh` prepares the host. It is written for Ubuntu and uses sudo:
 
-- It installs gcc, rustup and the pinned Rust toolchain, uv, and
-  Python 3.12 (for the Python binding's tests). `./setup.sh --kani` also
-  installs Kani, for the ABI's proofs, and `./setup.sh host` makes only
-  the `/dev/kvm` and sysctl settings below.
-- It gives `/dev/kvm` to the `kvm` group, with a udev rule, and adds you
-  to that group.
+- It installs gcc, rustup and the pinned Rust toolchain.
+  `./setup.sh --dev` also installs Kani and cargo-fuzz, for the proofs
+  and the fuzzer, and `./setup.sh host` makes only the settings below.
+- It adds you to the `kvm` group, which owns `/dev/kvm`.
 - It writes `/etc/sysctl.d/60-picobox.conf`, which sets
   `perf_event_paranoid` to 1, for counting the guest's instructions, and
-  opens `ping_group_range` to all groups, for the guest's ping sockets.
-- It links `./data` to `~/.local/share/picobox`, where images and live
-  environments' records are kept.
+  lets the kvm group open ping sockets, which a guest's ping uses.
+
+Images and live environments' records are kept in `~/.local/share/picobox`.
 
 ```sh
 ./setup.sh                                 # once (sudo)
@@ -97,7 +95,7 @@ env.stop()
 Build the module with `uv tool run maturin build --release -m picobox-py/Cargo.toml`
 and install the wheel it writes to target/wheels. The module uses
 CPython's stable ABI (abi3), so one wheel works with Python 3.9 or newer;
-its tests run under 3.12. [docs/running.md](docs/running.md#python-picobox-py)
+its tests need 3.12 or newer. [docs/running.md](docs/running.md#python-picobox-py)
 lists every call.
 
 ## What runs
@@ -110,7 +108,7 @@ the host. A VNC client reaches it through an ssh tunnel
 (`ssh -L 5900:<its address>:5900`), and a browser through noVNC in the
 image ([docs/running.md](docs/running.md#seeing-a-gui-program)). Each
 change is checked against a list of images and commands, compared with
-the output docker gives ([tests/commands](tests/commands/commands.json), [tests/apps](tests/apps/apps.json)).
+the output docker gives ([tests/images](tests/images/commands.json)).
 
 ## Limits
 
@@ -183,14 +181,12 @@ Line counts here are of code only, in `picobox-kernel/src` and
 ## Testing
 
 `./test.sh` runs the unit tier: the tests beside the code, and the
-repository's own checks. `./test.sh all` runs every tier but host
-(which checks the expected outputs against this host's), and
-`./test.sh <tier>` runs one; the script's header lists them. Every tier
-runs guests, the unit tier too, so each needs KVM. Images are pulled on
-first use into the tests' own store, `picobox-test-store` beside
-`~/.local/share/picobox`: several GB for the commands and apps tiers. The
-Python binding's tests use uv's Python 3.12, which `./setup.sh`
-installs.
+repository's own checks. `./test.sh all` runs every tier but the proofs
+and the syscall fuzzer, and `./test.sh <tier>` runs one; the script's
+header lists them. Every tier runs guests, the unit tier too, so each
+needs KVM. Images are pulled on first use into the tests' own store,
+`~/.local/share/picobox-test-store`: several GB for the commands and apps
+tiers. The Python binding's tests need Python 3.12 or newer.
 
 ## License
 

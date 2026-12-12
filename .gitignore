@@ -1,4 +1,3 @@
 target/
-/data
 .venv/
 __pycache__/
