@@ -93,10 +93,8 @@ pub fn umask(mask: u64) -> Result<u64> {
 }
 
 pub fn close_on_exec() {
-    for slot in fds() {
-        if slot.as_ref().is_some_and(|f| f.cloexec) {
-            *slot = None;
-        }
+    for slot in fds().iter_mut().filter(|s| s.as_ref().is_some_and(|f| f.cloexec)) {
+        *slot = None;
     }
 }
 

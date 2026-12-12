@@ -69,18 +69,6 @@ fn space() -> &'static mut Space {
 }
 
 impl Space {
-    fn new() -> Space {
-        let (start, end) = (STACK_TOP - STACK_SIZE, STACK_TOP);
-        let stack = Vma { start, end, prot: RW, file: None };
-        Space {
-            pml4: arch::new_page_table(),
-            exe: Vec::new(),
-            vmas: vec![stack],
-            brk_start: 0,
-            brk: 0,
-        }
-    }
-
     pub fn activate(&self) {
         arch::activate(self.pml4);
     }
@@ -115,7 +103,9 @@ pub fn fork() -> SpaceRef {
 /// A fresh space for exec. The old one is freed, unless another process
 /// still uses it (a vfork parent).
 pub fn new_space() {
-    let new = Space::new();
+    let stack = Vma { start: STACK_TOP - STACK_SIZE, end: STACK_TOP, prot: RW, file: None };
+    let pml4 = arch::new_page_table();
+    let new = Space { pml4, exe: Vec::new(), vmas: vec![stack], brk_start: 0, brk: 0 };
     new.activate();
     *crate::proc::space_slot() = Some(Rc::new(Global::new(new)));
 }
@@ -148,19 +138,16 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
     // does, so the list (walked by find_gap on every mmap) doesn't grow with
     // each malloc'd block. Not the stack, just above the mmap area: glibc
     // looks for it in /proc/self/maps.
-    if file.is_none() {
-        let alike = |v: &Vma| v.file.is_none() && v.prot == prot && v.end != STACK_TOP;
-        let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
-        let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
-        match (below, above) {
-            (true, true) => vmas[i - 1].end = vmas.remove(i).end,
-            (true, false) => vmas[i - 1].end = end,
-            (false, true) => vmas[i].start = start,
-            (false, false) => vmas.insert(i, Vma { start, end, prot, file }),
-        }
-        return;
+    let anonymous = file.is_none();
+    let alike = |v: &Vma| anonymous && v.file.is_none() && v.prot == prot && v.end != STACK_TOP;
+    let below = i > 0 && vmas[i - 1].end == start && alike(&vmas[i - 1]);
+    let above = vmas.get(i).is_some_and(|v| v.start == end && alike(v));
+    match (below, above) {
+        (true, true) => vmas[i - 1].end = vmas.remove(i).end,
+        (true, false) => vmas[i - 1].end = end,
+        (false, true) => vmas[i].start = start,
+        (false, false) => vmas.insert(i, Vma { start, end, prot, file }),
     }
-    vmas.insert(i, Vma { start, end, prot, file });
 }
 
 /// Make `addr` a VMA boundary.
@@ -332,10 +319,7 @@ pub fn maps() -> Vec<u8> {
 /// Which pages of [addr, addr + len) are in memory, a byte each in `vec`;
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
-    if !addr.is_multiple_of(PAGE) {
-        return Err(EINVAL);
-    }
-    let end = addr.checked_add(len.next_multiple_of(PAGE)).ok_or(ENOMEM)?;
+    let end = page_end(addr, len)?;
     let space = space();
     let pages = || (addr..end).step_by(PAGE as usize);
     let mapped = |p: u64| space.vmas.iter().any(|v| v.start <= p && p < v.end);
@@ -350,11 +334,16 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
 }
 
 pub fn munmap(addr: u64, len: u64) -> Result<u64> {
+    unmap(addr, page_end(addr, len)?);
+    Ok(0)
+}
+
+/// The end of [addr, addr + len) in whole pages; `addr` must start one.
+fn page_end(addr: u64, len: u64) -> Result<u64> {
     if !addr.is_multiple_of(PAGE) {
         return Err(EINVAL);
     }
-    unmap(addr, addr.saturating_add(len.next_multiple_of(PAGE)));
-    Ok(0)
+    Ok(addr.saturating_add(len.next_multiple_of(PAGE)))
 }
 
 /// Shrink a mapping, grow it in place, or move it elsewhere if allowed;
@@ -396,10 +385,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
 }
 
 pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
-    if !addr.is_multiple_of(PAGE) {
-        return Err(EINVAL);
-    }
-    let end = addr.saturating_add(len.next_multiple_of(PAGE));
+    let end = page_end(addr, len)?;
     split(addr);
     split(end);
     let space = space();

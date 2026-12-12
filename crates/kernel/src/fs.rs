@@ -478,16 +478,14 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
 /// there, under itself (EINVAL, as on Linux; the tree would get a cycle).
 fn under(dir: &NodeRef, node: &NodeRef) -> bool {
     let mut d = dir.clone();
-    loop {
-        if Rc::ptr_eq(&d, node) {
-            return true;
-        }
+    while !Rc::ptr_eq(&d, node) {
         let p = parent(&d);
         if Rc::ptr_eq(&p, &d) {
             return false; // the root
         }
         d = p;
     }
+    true
 }
 
 pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {

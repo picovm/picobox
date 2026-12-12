@@ -273,9 +273,7 @@ fn parse(node: NodeRef) -> Option<Elf> {
     let interp = phdrs.iter().find(|ph| ph.p_type == PT_INTERP).map(|ph| {
         let mut path = vec![0; ph.p_filesz as usize];
         data.read(ph.p_offset, &mut path);
-        if path.last() == Some(&0) {
-            path.pop();
-        }
+        path.pop_if(|b| *b == 0);
         path
     });
     Some(Elf { node: node.clone(), header: h, phdrs, interp })

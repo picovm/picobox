@@ -45,12 +45,6 @@ pub(super) struct Action {
     mask: u64,
 }
 
-impl Action {
-    fn words(&self) -> [u64; 4] {
-        [self.handler, self.flags, self.restorer, self.mask]
-    }
-}
-
 /// Every signal's action (Default isn't derived for arrays over 32, hence
 /// the impl).
 #[derive(Clone, Copy)]
@@ -106,7 +100,9 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     }
     let mut actions = cur().actions.borrow_mut();
     let action = actions.get_mut(sig);
-    crate::user::write_u64s(old, &action.words());
+    if old != 0 {
+        crate::user::write_struct(old, action)?;
+    }
     if let Some(new) = new {
         *action = new;
     }

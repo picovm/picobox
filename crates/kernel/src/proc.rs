@@ -127,18 +127,6 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(
-        tid: u32,
-        pid: u32,
-        ppid: u32,
-        files: fd::FilesRef,
-        frame: TrapFrame,
-        fpu: FpuState,
-    ) -> Self {
-        let files = Some(files);
-        Thread { tid, pid, ppid, files, frame, fpu, ..Default::default() }
-    }
-
     fn runnable(&self, events: u64) -> bool {
         !self.exited
             && self.vfork_child.is_none()
@@ -161,8 +149,7 @@ static THREADS: Global<Threads> =
 /// The first process, pid 1, is the one running at boot.
 /// Its space comes with the program it execs.
 pub fn init(files: fd::FilesRef) {
-    let mut first = Thread::new(1, 1, 0, files, TrapFrame::default(), FpuState::default());
-    first.pgid = 1;
+    let first = Thread { tid: 1, pid: 1, pgid: 1, files: Some(files), ..Default::default() };
     THREADS.get().all.push(first);
 }
 
@@ -244,9 +231,8 @@ pub fn getpgid(pid: u64) -> Result<u64> {
 /// setsid: a new session, and group, led by this process (one session is
 /// kept, so only the group changes).
 pub fn setsid() -> Result<u64> {
-    let pid = cur().pid;
     setpgid(0, 0)?;
-    Ok(pid as u64)
+    getpid()
 }
 
 pub fn getppid() -> Result<u64> {
@@ -464,9 +450,9 @@ pub fn clone(
     if has(CLONE_SETTLS) {
         fpu.fs_base = tls;
     }
-    let files = if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() };
+    let files = Some(if has(CLONE_FILES) { me.files.clone().unwrap() } else { fd::fork() });
     let (pid, ppid) = if has(CLONE_THREAD) { (me.pid, me.ppid) } else { (tid, me.pid) };
-    let mut t = Thread::new(tid, pid, ppid, files, child, fpu);
+    let mut t = Thread { tid, pid, ppid, files, frame: child, fpu, ..Default::default() };
     t.pgid = me.pgid;
     t.mm = Some(if has(CLONE_VM) { me.mm.clone().unwrap() } else { mm::fork() });
     t.clear_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
@@ -491,10 +477,8 @@ pub fn clone(
 /// The vfork parent of the current process may go on.
 fn release_vfork_parent() {
     let pid = cur().pid; // its last thread may not be its first
-    for t in &mut THREADS.get().all {
-        if t.vfork_child == Some(pid) {
-            t.vfork_child = None;
-        }
+    for t in THREADS.get().all.iter_mut().filter(|t| t.vfork_child == Some(pid)) {
+        t.vfork_child = None;
     }
 }
 
