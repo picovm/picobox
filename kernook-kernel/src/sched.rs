@@ -17,7 +17,7 @@
 use crate::arch::Regs;
 use crate::process::{State, TASKS, Thread, current, process, processes};
 use crate::time::{self, SEC};
-use crate::{BLOCK, Global, Result, hypercall, mm, net, paging, signal, user};
+use crate::{BLOCK, GOLDEN, Global, Result, hypercall, mm, net, paging, signal, user};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use linux_raw_sys::errno::*;
@@ -277,7 +277,7 @@ fn bucket(key: Key) -> usize {
         Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
     };
     // Its hash: a multiplicative hash's top bits, as many as BUCKETS needs.
-    (n.wrapping_mul(crate::pseudo::GOLDEN) >> (64 - BUCKETS.ilog2())) as usize
+    (n.wrapping_mul(GOLDEN) >> (64 - BUCKETS.ilog2())) as usize
 }
 
 /// How many lists the waiters are in (`Sched.waiters`), a power of two:

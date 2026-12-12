@@ -7,7 +7,7 @@
 //!
 //! Sections, in order: clocks; timeouts and deadlines.
 
-use crate::{Global, Result, user};
+use crate::{GOLDEN, Global, Result, user, xorshift};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -30,10 +30,10 @@ struct Clock {
     /// from the future. Only those responses bring real time in, and they
     /// are journaled: runs stay reproducible.
     boot_time: u64 = 0,
-    /// rdtsc's noise's state (`pseudo::xorshift`'s), apart from the
+    /// rdtsc's noise's state (`xorshift`'s), apart from the
     /// random generator's, so that how often a program reads rdtsc doesn't
     /// change what getrandom gives.
-    noise: u64 = crate::pseudo::GOLDEN,
+    noise: u64 = GOLDEN,
 }
 
 static CLOCK: Global<Clock> = Global::new(Clock { .. });
@@ -97,7 +97,7 @@ pub fn read_clock() -> u64 {
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    read_clock() + crate::pseudo::xorshift(&mut CLOCK.get().noise) % 1000
+    read_clock() + xorshift(&mut CLOCK.get().noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).

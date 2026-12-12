@@ -6,7 +6,7 @@
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
-use crate::{Global, Late, Result, fd, frame, mm, process, time, user};
+use crate::{GOLDEN, Global, Late, Result, fd, frame, mm, process, time, user, xorshift};
 use alloc::vec::Vec;
 use core::mem::offset_of;
 use core::ops::Range;
@@ -69,18 +69,6 @@ pub fn random(out: &mut [u8]) {
 fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
     out.chunks_mut(frame::PAGE as usize).take_while(|_| !user::absorbed())
 }
-
-/// xorshift64's next state: cheap, and looks random.
-pub fn xorshift(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
-
-/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
-/// (Fibonacci hashing).
-pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 // ## /proc
 //

@@ -7,8 +7,8 @@
 //!
 //! Sections, in order:
 //! - The log macros, `log!` and `missing!`.
-//! - What the files share: `phys`, `Global`, `Late`, `copy_front`, `Result`,
-//!   `BLOCK`, `would_block`.
+//! - What the files share: `phys`, `Global`, `Late`, `copy_front`,
+//!   `xorshift`, `GOLDEN`, `Result`, `BLOCK`, `would_block`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
 
 #![no_std]
@@ -143,6 +143,18 @@ pub fn copy_front(buf: &VecDeque<u8>, out: &mut [u8]) {
     let rest = out.len() - k;
     out[k..].copy_from_slice(&back[..rest]);
 }
+
+/// xorshift64's next state: cheap, and looks random.
+pub fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// 2^64 / φ: a multiply by it spreads nearby numbers over every bit
+/// (Fibonacci hashing).
+pub const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// A syscall's result: a value or an errno.
 pub type Result<T> = core::result::Result<T, u32>;
