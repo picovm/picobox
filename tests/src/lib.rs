@@ -144,8 +144,9 @@ pub fn vm_log(
     let header = Header { image: String::new(), run, log: Default::default() };
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
-    let (first, journal) = record(image, &header, Captured { input, ..Captured::default() });
-    let again = replay(image, &journal);
+    let host = Captured { input, ..Captured::default() };
+    let (first, journal) = record(image, &header, host, host::Log::On);
+    let again = replay(image, &journal, host::Log::On);
     assert_eq!(first, again, "{cmd:?}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
@@ -177,14 +178,16 @@ pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
 }
 
 /// Run `run` on `image`, served by `host`, a `Captured` or a journal
-/// wrapping one, which `finish` unwraps: the outcome, and the kernel's log.
+/// wrapping one, which `finish` unwraps: the outcome, and the kernel's log
+/// (at the level `log`).
 pub fn run_on<H: Host>(
     image: &[Mmap],
     run: &Run,
+    log: host::Log,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
-    let mut vm = host::boot(image, run, host::Log::On).unwrap();
+    let mut vm = host::boot(image, run, log).unwrap();
     let exit = exited(vm.run(&mut host).unwrap());
     outcome(finish(host, &exit).unwrap(), exit)
 }
@@ -203,17 +206,22 @@ fn outcome(host: Captured, exit: Exit) -> (Outcome, String) {
 
 /// Run `header`'s run on `image`, served by `host` and recorded: the
 /// outcome and the kernel's log, and the journal.
-pub fn record(image: &[Mmap], header: &Header, host: Captured) -> ((Outcome, String), Vec<u8>) {
+pub fn record(
+    image: &[Mmap],
+    header: &Header,
+    host: Captured,
+    log: host::Log,
+) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let record = Record::new(host, &mut journal, header).unwrap();
-    (run_on(image, &header.run, record, |record, _| record.finish()), journal)
+    (run_on(image, &header.run, log, record, |record, _| record.finish()), journal)
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
-pub fn replay(image: &[Mmap], journal: &[u8]) -> (Outcome, String) {
+pub fn replay(image: &[Mmap], journal: &[u8], log: host::Log) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
-    let mut vm = host::start(image, &header, host::Log::On).unwrap();
+    let mut vm = host::start(image, &header, log).unwrap();
     let exit = exited(vm.run(&mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }

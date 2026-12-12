@@ -3,7 +3,7 @@
 //! program gets again reads as zero, whatever the host did with it.
 
 use host::{Exit, Ran, Run, Vm};
-use kernook_tests::{Captured, boot, image, reference, test_run, vm};
+use kernook_tests::{Captured, boot, image, record, reference, replay, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -580,4 +580,25 @@ pub fn smaps(vm: &Vm) -> String {
         }
     }
     out
+}
+
+/// The kernel's log takes nothing from the run: a journal recorded with no
+/// log replays the same at every level. Fifteen hundred distinct paths
+/// missing under /proc (each a `missing` line, once) and then a file
+/// written until the 64 MiB are full: the pages it got (`dd`'s count) are
+/// what the heap left, and were fewer by 36 when the log kept each line in
+/// a set on the heap.
+#[test]
+fn the_log_is_no_part_of_a_run() {
+    let script = "i=0; while [ $i -lt 1500 ]; do cat /proc/nothing$i 2>/dev/null; i=$((i+1)); done
+dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
+    let busybox = image(&reference("busybox"));
+    let run = Run { memory: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
+    let header = host::journal::Header { image: String::new(), run, log: host::Log::Off };
+    let (first, journal) = record(busybox, &header, Captured::default(), host::Log::Off);
+    assert!(first.0.output.contains("records out"), "{}", first.0.output);
+    for log in [host::Log::Off, host::Log::On, host::Log::Trace] {
+        let again = replay(busybox, &journal, log).0;
+        assert_eq!(first.0, again, "replayed with the log at {log:?}");
+    }
 }

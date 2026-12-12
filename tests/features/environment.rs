@@ -345,7 +345,9 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output and the server's markers.
 fn replay(file: &str) -> String {
-    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap()).0.output
+    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap(), host::Log::On)
+        .0
+        .output
 }
 
 /// A writer for both of a command's streams, into one buffer.

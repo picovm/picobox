@@ -3,8 +3,7 @@
 //! kernel's own log and panics. The network's calls are net.rs's.
 
 use crate::{Global, Result, frame, log, net, phys, time};
-use alloc::collections::{BTreeSet, VecDeque};
-use alloc::string::String;
+use alloc::collections::VecDeque;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
@@ -23,8 +22,23 @@ static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 /// What the kernel logs (the boot block's `log`; main.rs's `trace` for
 /// `Log::Trace`'s lines).
 pub static LOG_LEVEL: Global<kernook_abi::Log> = Global::new(kernook_abi::Log::Off);
-/// What `missing` has logged.
-static SEEN: Global<BTreeSet<String>> = Global::new(BTreeSet::new());
+/// The hashes of what `missing` has logged: a table, not a set of strings,
+/// so the log takes nothing from the heap and a run is the same at any log
+/// level. Two lines with one hash, or a full table, mean a line that is not
+/// logged; nothing else depends on it.
+static SEEN: Global<[u64; 256]> = Global::new([0; 256]);
+
+/// FNV-1a of what is written.
+struct Hash(u64);
+
+impl Write for Hash {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for b in s.bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+        Ok(())
+    }
+}
 
 /// The program's end, `code` its exit status: like Linux, only the low 8
 /// bits count.
@@ -159,8 +173,30 @@ pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    if *LOG_LEVEL.get() != kernook_abi::Log::Off && SEEN.get().insert(alloc::format!("{what}")) {
+    if *LOG_LEVEL.get() == kernook_abi::Log::Off {
+        return;
+    }
+    let mut hash = Hash(0xcbf2_9ce4_8422_2325);
+    let _ = hash.write_fmt(what);
+    let hash = hash.0 | 1; // an empty slot is 0
+    let Some(slot) = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash) else { return };
+    if core::mem::replace(slot, hash) != hash {
         log!("missing {what}");
+    }
+}
+
+/// A trace line, in a buffer on the stack, cut if longer.
+pub struct Line {
+    pub buf: [u8; 160],
+    pub len: usize,
+}
+
+impl Write for Line {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let n = s.len().min(self.buf.len() - self.len);
+        self.buf[self.len..][..n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
     }
 }
 

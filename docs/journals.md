@@ -67,13 +67,11 @@ asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
 A replay's kernel logs as the run's did, or as `--log` asks if that is
-more (`host::start`), and shows the log only if asked: the kernel's log
-takes its heap (each missing path kept, to log it once), so a run that
-ran out of memory, replayed with less logging, ran out elsewhere and
-diverged (filter-js-from-html's journal, recorded with `--log` as
-Harbor's runs are, replayed without it). A replay asking more than the
-run logged (`--log=trace` of an unlogged run) can still diverge so where
-the run ran out of memory.
+more (`host::start`), and shows the log only if asked. The log takes no
+heap (`kernel.md`), so a run is the same at any level: a journal recorded
+without the log replays exactly with `--log` and `--log=trace`
+(`the_log_is_no_part_of_a_run`). The header's level is left over, and goes
+with the header's rewrite.
 
 A journal starts at boot. An environment branched from a checkpoint
 (`running.md`) isn't recorded (2026-11-12): its journal would

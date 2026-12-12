@@ -104,7 +104,7 @@ as the run goes:
 | Sockets inside the guest | `socket.rs` | bound ports, the next ephemeral port, Unix sockets by inode | boot; a port or path is free once its socket is gone |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |
-| The VMM's side | `vmm.rs` | stdin read ahead, the log level, what `missing` has logged | boot |
+| The VMM's side | `vmm.rs` | stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs`, `main.rs` | for the trace line and the tests: allocations, frames taken, allocations traced | boot |
 
@@ -180,8 +180,10 @@ retry a line of its own, but for a futex wait a wake ends, which has
 none; execve's and rt_sigreturn's show the registers they loaded), and in a
 debug build the frames taken so far (`frames`) and the heap allocations
 since the previous line, the page faults' between them included
-(`allocs 0`: `memory.md`), in one SEND. The log isn't journaled, so a
-journal recorded without the trace replays with it.
+(`allocs 0`: `memory.md`), in one SEND, from a buffer on the stack. The log takes nothing from
+the heap (`missing` keeps 256 hashes, not strings), so it is no part
+of a run: a journal recorded without it replays the same with it, at any
+level (`memory.rs`'s `the_log_is_no_part_of_a_run`).
 
 Numbers, errno values, and structs come from `linux-raw-sys`. A syscall
 reads and writes the program's memory only through `mm.rs`'s helpers

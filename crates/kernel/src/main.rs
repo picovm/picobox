@@ -46,6 +46,7 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
+use core::fmt::Write as _;
 use kernook_abi::*;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
@@ -172,19 +173,19 @@ extern "C" fn handle_syscall(regs: &mut Regs) {
 fn trace(regs: &Regs, ret: Result<u64>) {
     let allocs = *frame::HEAP_ALLOCS.get() - *HEAP_ALLOCS_TRACED.get();
     let (nr, [a0, a1, a2, ..]) = (regs.rax, regs.args());
-    let ret = match ret {
-        Ok(v) => alloc::format!("{v:#x}"),
-        Err(BLOCK) => "wait".into(),
-        Err(e) => alloc::format!("-{e}"),
-    };
     let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
-    let mut line = alloc::format!("{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = {ret}");
+    let mut line = vmm::Line { buf: [0; 160], len: 0 }; // not the heap: the log must not change the run
+    let _ = write!(line, "{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = ");
+    let _ = match ret {
+        Ok(v) => write!(line, "{v:#x}"),
+        Err(BLOCK) => write!(line, "wait"),
+        Err(e) => write!(line, "-{e}"),
+    };
     if cfg!(debug_assertions) {
-        let taken = *frame::FRAMES_TAKEN.get();
-        line += &alloc::format!(" frames {taken} allocs {allocs}");
+        let _ = write!(line, " frames {} allocs {allocs}", *frame::FRAMES_TAKEN.get());
     }
-    line.push('\n');
-    vmm::out(kernook_abi::LOG, line.as_bytes()); // one call, where log! makes several
+    let _ = writeln!(line);
+    vmm::out(kernook_abi::LOG, &line.buf[..line.len]); // one call, where log! makes several
     *HEAP_ALLOCS_TRACED.get() = *frame::HEAP_ALLOCS.get(); // the trace's own not counted
 }
 

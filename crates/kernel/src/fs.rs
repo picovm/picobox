@@ -962,7 +962,7 @@ pub fn walk_at<T>(
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(walked, Err(ENOENT)) && logged() {
-        crate::missing!("{}", alloc::string::String::from_utf8_lossy(path));
+        crate::missing!("{}", path.escape_ascii());
     }
     walked
 }
