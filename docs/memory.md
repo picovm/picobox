@@ -26,7 +26,8 @@ which Linux places so, and the tail past the image unmapped after
 VM's RAM, in a test process), and smaps counted that as this VM's. The
 head below `small_pages_end` is marked `MADV_NOHUGEPAGE` for the same
 reason: the next VM's memory, placed just below and one writable mapping
-until its image goes in, merged with it otherwise.
+until its image goes in, merged with it otherwise. On a host whose THP
+mode is "always", it also keeps the head off huge pages, as intended.
 
 The first 2 MiB hold the boot page tables, the kernel and its stack, the
 boot block, and `HYPERCALL_BUF_ADDR`. The kernel gets 512 KiB, which the host checks
