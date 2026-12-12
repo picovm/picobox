@@ -11,7 +11,7 @@ one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 `--no-publish`, none.
 
-## How it works (`socket.rs`, `inet.rs`, `netlink.rs`; the VMM's `picobox-vmm/src/live.rs`)
+## How it works (`socket.rs`, `inet.rs`, `netdev.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
 A socket is in one of six states (`socket.rs`'s `State`), and each socket
 call matches on it:
@@ -421,7 +421,7 @@ over could ask for one, which the VMM would dial (another environment's
 listener at its address too). A host that must hide more firewalls it, as for
 containers.
 
-Netlink is route sockets alone (`socket.rs`'s socket, `netlink.rs`'s answers, `route`), enough for
+Netlink is route sockets alone (`socket.rs`'s socket, `netdev.rs`'s answers, `route`), enough for
 `getifaddrs`, `if_nameindex`, and iproute2's and busybox's `ip`: an `AF_NETLINK` socket of
 `NETLINK_ROUTE`, raw or datagram, answers each request sent in a packet
 pipe of its own, a message per send. The answers are canned: an
@@ -460,7 +460,7 @@ it: `dev`, the two devices with netlink's counters, and `route`,
 Docker's routes (its gateway 172.17.0.1; each line's padding to 127
 characters left out), which `route -n` and `netstat` read.
 
-A socket's ioctls of devices (`socket.rs`'s `device_ioctl`) answer for
+A socket's ioctls of devices (`netdev.rs`'s `device_ioctl`) answer for
 the same two, those the JDK's `NetworkInterface` asks (Gradle's, in
 `programs.md`): `SIOCGIFCONF` lists lo's and eth0's names and IPv4
 addresses, a struct ifreq each, as many as fit whole in the buffer

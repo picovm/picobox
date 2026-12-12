@@ -41,7 +41,7 @@ mod fs;
 mod heap;
 mod inet;
 mod mm;
-mod netlink;
+mod netdev;
 mod paging;
 mod pipe;
 mod poll;
