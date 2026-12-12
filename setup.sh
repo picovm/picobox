@@ -25,3 +25,5 @@ aarch64) rustup target add aarch64-unknown-none-softfloat aarch64-unknown-none ;
 esac
 
 [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm  # until the next reboot
+# Let us count the guest's instructions with perf (the benchmark does).
+[ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1

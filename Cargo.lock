@@ -291,6 +291,14 @@ name = "worldline-abi"
 version = "0.1.0"
 
 [[package]]
+name = "worldline-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "worldline-guest-tests"
 version = "0.1.0"
 dependencies = [

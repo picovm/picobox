@@ -112,6 +112,7 @@ handled in the guest cost about 33 ns and a VM exit about 31 µs.
 ./setup.sh                 # gcc, skopeo, podman, rustup, the pinned toolchain and targets
 ./test.sh                  # everything that must pass before a push
 ./wl.sh run <image> [cmd]  # build wl if needed and run the image in a fresh VM
+cargo run --release -p worldline-bench [-- <commit>]  # times and guest instructions, vs. podman (and a commit)
 ```
 
 For example (images are pulled into `data/` on first use; `wl run` takes
