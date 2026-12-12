@@ -159,7 +159,7 @@ fn unmap(start: u64, end: u64) {
     let space = space();
     let gone = overlapping(&space.vmas, start, end);
     for v in space.vmas.drain(gone) {
-        paging::unmap(space.pml4, v.start, v.end, &mut frame::release);
+        paging::unmap(space.pml4, v.start, v.end, &mut |_, frame| frame::release(frame));
     }
 }
 
@@ -332,7 +332,8 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     }
     let space = space();
     for v in space.vmas[overlapping(&space.vmas, addr, end)].iter().filter(|v| !v.shared()) {
-        paging::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
+        let (start, end) = (v.start.max(addr), v.end.min(end));
+        paging::unmap(space.pml4, start, end, &mut |_, frame| frame::release(frame));
     }
     Ok(0)
 }
@@ -417,11 +418,10 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     split(old, old_end);
     let i = space.vmas.partition_point(|v| v.start < old);
     let mut v = space.vmas.remove(i);
-    let pages = paging::pages(space.pml4, old, old_end);
-    paging::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
-    for (addr, frame) in pages {
+    // The frames move, not free.
+    paging::unmap(space.pml4, old, old_end, &mut |addr, frame| {
         paging::map(space.pml4, new + (addr - old), frame, page_prot(&v, frame));
-    }
+    });
     (v.start, v.end) = (new, new + new_len);
     insert(v.start, v.end, v.prot, v.file);
     Ok(new)
@@ -434,9 +434,7 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     let range = overlapping(&space.vmas, addr, end);
     for v in &mut space.vmas[range] {
         v.prot = prot as u32;
-        for (addr, frame) in paging::pages(space.pml4, v.start, v.end) {
-            paging::protect(space.pml4, addr, page_prot(v, frame));
-        }
+        paging::protect_range(space.pml4, v.start, v.end, &|frame| page_prot(v, frame));
     }
     Ok(0)
 }

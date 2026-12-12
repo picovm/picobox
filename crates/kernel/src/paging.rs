@@ -1,7 +1,6 @@
 //! Page tables: four levels of 4 KiB pages for the program; the kernel's
 //! half (1 GiB pages) comes from the boot page tables.
 
-use alloc::vec::Vec;
 use core::arch::asm;
 use kernook_abi::{GLOBAL, PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 use linux_raw_sys::general::*;
@@ -157,20 +156,23 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
     });
 }
 
-/// The address and frame of each page mapped in [start, end).
-pub fn pages(pml4: u64, start: u64, end: u64) -> Vec<(u64, u64)> {
-    let mut pages = Vec::new();
-    walk(pml4, TOP, 0, start, end, &mut |addr, e| pages.push((addr, *e & ADDR_MASK)));
-    pages
+/// Give each page mapped in [start, end) of the active space the
+/// protection `prot` says for its frame.
+pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
+    walk(pml4, TOP, 0, start, end, &mut |addr, e| {
+        *e = *e & ADDR_MASK | flags(prot(*e & ADDR_MASK));
+        unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    });
 }
 
-/// Unmap the pages in [start, end) of the active space, handing each frame
-/// to `free`.
-pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
+/// Unmap the pages in [start, end) of the active space, handing each
+/// page's address and frame to `free`.
+pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64, u64)) {
     let mut unmapped = 0;
     walk(pml4, TOP, 0, start, end, &mut |addr, e| {
-        free(*e & ADDR_MASK);
+        let frame = *e & ADDR_MASK;
         *e = 0;
+        free(addr, frame);
         unmapped += 1;
         if unmapped <= FLUSH_ALL_PAST {
             unsafe { asm!("invlpg [{}]", in(reg) addr) };
