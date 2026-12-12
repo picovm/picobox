@@ -26,7 +26,7 @@ mod net;
 /// it: SWE-bench Multilingual's tokio builds and tests in 1 GiB, ruff in 2.
 pub const RAM_SIZE: u64 = 2 << 30;
 
-pub use net::{Net, Reach, socket_addr};
+pub use net::{Net, socket_addr};
 
 /// The host's time, in ns since 1970: what the network's answers carry,
 /// and what a live environment's or a run's clock catches up to when input
@@ -72,7 +72,7 @@ pub trait Host {
     fn now(&mut self) -> io::Result<u64> {
         Ok(0)
     }
-    /// A network request (`Net` serves them, or refuses: no network): the
+    /// A network request (`Net` serves them): the
     /// answer goes in `answer`; returns its length.
     fn net(&mut self, request: &[u8], answer: &mut [u8]) -> io::Result<usize>;
 }

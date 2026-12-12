@@ -10,10 +10,9 @@ Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets,
 so the host's TCP/IP does the protocol, and there is no network stack in
 the guest and no network card. `wl` gives every run the network, as
-Docker gives a container by default; with `--network none` it gets none
-(the VMM opens no socket; loopback in the guest still works: an RL
-episode that must repeat exactly runs this way). Each guest socket has a
-host socket. The VMM's connect blocks (the whole VM waits), and its
+Docker gives a container by default, and no option takes it away (an
+RL episode that must repeat exactly replays its journal, or uses no
+network). Each guest socket has a host socket. The VMM's connect blocks (the whole VM waits), and its
 sends and receives don't.
 
 A stream's receive takes all there is up to its buffer, in as many VMM
@@ -81,17 +80,13 @@ to the X server's path (Xvfb binds both); both are logged as missing.
 Datagrams, and the abstract name Linux binds an unbound socket to at
 `listen`, aren't there either.
 
-The VMM's sockets are the host's, so a loopback or unspecified address
-the guest's own listeners don't take would be the host's: it answers
-`ECONNREFUSED`, as a container's own localhost does with nothing
-listening (an IPv4-mapped IPv6 address counts as IPv4; every connect and
-every send naming an address is checked). The rest of the network is
-open, as docker's is: private and link-local networks, and cloud
-metadata at 169.254.169.254, as in a container (a host running
-untrusted code firewalls it). It used to refuse those too, which failed
-requests' timeout tests (they connect to 10.255.255.1, which drops it,
-and expect the timeout). (`Reach::AlsoHost` lets a test's guest reach a
-server on the host's loopback.)
+The VMM's sockets are the host's, and nothing limits where they go: the
+host's own addresses (a loopback port no listener in the guest takes is
+the host's), private and link-local networks, and cloud metadata at
+169.254.169.254. A host running untrusted code firewalls what it must,
+as for containers. It used to refuse those, which failed requests'
+timeout tests (they connect to 10.255.255.1, which drops it, and expect
+the timeout).
 
 There is no netlink: an `AF_NETLINK` socket is `EAFNOSUPPORT`, logged as
 missing, so `getifaddrs` and `if_nameindex` fail, and glibc's

@@ -78,9 +78,9 @@ wl replay j.wl                                               # 42 again, without
 
 ### The network
 
-As in a container, a program has the network: its sockets are host
-sockets that reach the internet, but not the host's own or private
-addresses, and its localhost is its own. A recorded run replays offline.
+A program has the network: its sockets are host sockets, reaching
+wherever the host's do (its localhost is its own, until no listener of
+its own takes a port). A recorded run replays offline.
 
 ```sh
 url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
@@ -233,7 +233,7 @@ host faulting pages in.
 
 Options of `wl run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
-of it, a process is killed, 137), `--network none`, `--entrypoint <cmd>`, `--record <file>`, `--rm`
+of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `wl run --log` (and `wl replay --log`) shows the kernel's log, among it

@@ -219,10 +219,9 @@ one run: journaled, replayable, and forkable like any other.
 The guest has no network stack and no network card: its socket calls go
 to the VMM, which makes them on host sockets, so the host's TCP/IP does
 the protocol (as gVisor's host network and libkrun's TSI do). Loopback
-stays in the guest, as a container's localhost does, so the host's own
-addresses are refused; the rest of the network is open, as docker's is
-(cloud metadata too, as there: a host that runs untrusted code firewalls
-it, for containers as for `wl`).
+stays in the guest, as a container's localhost does; the rest goes
+wherever the host's sockets go, the host's own addresses too (a host
+that runs untrusted code firewalls what it must).
 
 ## The parts
 

@@ -21,17 +21,6 @@ fn pinned(name: &str) -> String {
     spec[name]["image"].as_str().unwrap().into()
 }
 
-/// The network by default, as docker's; `--network none`, none (a DNS
-/// lookup fails).
-#[test]
-fn network_none() {
-    let lookup = "nslookup one.one.one.one >/dev/null 2>&1; echo $?";
-    let image = pinned("busybox");
-    assert_eq!(wl(&["run", &image, "sh", "-c", lookup]), "0\n");
-    let offline = wl(&["run", "--network", "none", &image, "sh", "-c", lookup]);
-    assert_ne!(offline, "0\n");
-}
-
 /// The kernel's log comes only with `--log`: without it, a program's
 /// stderr is its own and nothing missing is reported.
 #[test]
@@ -88,7 +77,7 @@ fn stop_a_busy_environment() {
 #[test]
 fn commands_bring_the_time() {
     let id = format!("clock-{}", std::process::id());
-    wl(&["run", "-d", "--network", "none", "--name", &id, &pinned("busybox")]);
+    wl(&["run", "-d", "--name", &id, &pinned("busybox")]);
     let date: u64 = wl(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
     wl(&["stop", &id]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -121,7 +110,7 @@ fn output_ends_with_wl() {
 /// environment lives on.
 #[test]
 fn a_stuck_command_is_killed() {
-    let id = wl(&["run", "-d", "--network", "none", &pinned("python")]).trim().to_owned();
+    let id = wl(&["run", "-d", &pinned("python")]).trim().to_owned();
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
     let status = wl_command().args(["exec", &id, "python3", "-c", stuck]).status().unwrap();
     let after = wl(&["exec", &id, "echo", "alive"]);
@@ -207,7 +196,7 @@ copy.stop(); env.stop()
 fn rust_client() {
     use host::env::Env;
     let bin = std::path::Path::new(env!("CARGO_BIN_EXE_wl"));
-    let env = Env::start(bin, &["--network", "none", &pinned("busybox")]).unwrap();
+    let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
         let code = env.exec("", &["sh".into(), "-c".into(), cmd.into()], &mut out).unwrap();

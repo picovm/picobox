@@ -2,8 +2,8 @@
 //! sockets here, which we use on its behalf (requests: see worldline-abi).
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
 //! as programs see it. The kernel is ours and makes its requests right;
-//! what its programs choose (a socket's family, an address) is checked,
-//! and the host's own addresses are refused (`Net::refuse`).
+//! what its programs choose (a socket's family, an address) is checked;
+//! where they go is the host network's to say, as for a container.
 
 use std::io;
 use std::mem::offset_of;
@@ -15,25 +15,11 @@ use worldline_abi::{
     NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, write_head,
 };
 
-/// A guest's host sockets, by the number the guest knows them by, and
-/// where it may connect and send. `Net::default()` is no network.
+/// A guest's host sockets, by the number the guest knows them by. They
+/// reach wherever the host's do.
 #[derive(Default)]
 pub struct Net {
-    reach: Reach,
     sockets: Vec<Socket>,
-}
-
-/// Where the guest may connect and send.
-#[derive(Default, PartialEq)]
-pub enum Reach {
-    /// No network: the guest may not open a socket, whatever its kernel
-    /// thinks.
-    #[default]
-    Nothing,
-    /// Every address but the host's own (`Net::refuse`), as `docker run`.
-    Internet,
-    /// The host's own addresses too (tests' servers on its loopback).
-    AlsoHost,
 }
 
 enum Socket {
@@ -82,22 +68,6 @@ pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
 }
 
 impl Net {
-    pub fn new(reach: Reach) -> Self {
-        Net { reach, sockets: Vec::new() }
-    }
-
-    /// Why the guest may not reach `addr`, if it may not: the VMM's
-    /// sockets are the host's, so the guest's loopback (one its own
-    /// listeners don't take) would be the host's, which answers as if
-    /// nothing listened there, as a container's own localhost would. The
-    /// rest of the network is open, as docker's is.
-    fn refuse(&self, addr: SocketAddr) -> Option<i64> {
-        // An IPv4-mapped IPv6 address is the IPv4 one.
-        let ip = addr.ip().to_canonical();
-        let own = ip.is_loopback() || ip.is_unspecified();
-        (own && self.reach != Reach::AlsoHost).then_some(-libc::ECONNREFUSED as i64)
-    }
-
     /// In a forked copy of the VM: the parent's connections stay the
     /// parent's, so here they are reset.
     pub fn reset(&mut self) {
@@ -132,8 +102,7 @@ impl Net {
     /// VMM is the boundary: whatever the kernel asks, no other kind).
     fn socket(&mut self, ty: u32, family: u32) -> i64 {
         let (ty, family) = (ty as i32, family as i32);
-        let ok = self.reach != Reach::Nothing
-            && matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
+        let ok = matches!(ty, libc::SOCK_STREAM | libc::SOCK_DGRAM)
             && matches!(family, libc::AF_INET | libc::AF_INET6);
         if !ok {
             return -libc::EAFNOSUPPORT as i64;
@@ -151,7 +120,6 @@ impl Net {
     fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
             NET_CONNECT => match sockaddr(data) {
-                Some((_, addr)) if let Some(e) = self.refuse(addr) => (e, 0),
                 Some((sa, _)) => {
                     let len = sa.len() as libc::socklen_t;
                     (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
@@ -163,7 +131,6 @@ impl Net {
                 let (addr, bytes) = data[4..].split_at(addr_len as usize);
                 let (to, to_len) = match (addr.len(), sockaddr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
-                    (_, Some((_, a))) if let Some(e) = self.refuse(a) => return (e, 0),
                     (_, Some((sa, _))) => (sa.as_ptr(), sa.len() as libc::socklen_t),
                     (_, None) => return (-libc::EAFNOSUPPORT as i64, 0),
                 };
@@ -254,37 +221,11 @@ mod tests {
         (read_head::<Answer>(&answer).result, answer)
     }
 
-    /// Only the host's own addresses are refused, as a container's own
-    /// localhost isn't the host's: private and link-local networks are
-    /// open, as docker's are (requests' timeout tests time out on one).
-    #[test]
-    fn only_the_host_refuses() {
-        let net = Net::new(Reach::Internet);
-        let refused = |a: &str| net.refuse(a.parse().unwrap());
-        let host = Some(-libc::ECONNREFUSED as i64);
-        assert_eq!(refused("127.0.0.1:80"), host);
-        assert_eq!(refused("[::ffff:127.0.0.1]:80"), host);
-        assert_eq!(refused("0.0.0.0:80"), host);
-        for open in ["10.255.255.1:80", "192.168.0.1:80", "169.254.169.254:80", "1.1.1.1:53"] {
-            assert_eq!(refused(open), None, "{open}");
-        }
-        assert_eq!(Net::new(Reach::AlsoHost).refuse("127.0.0.1:80".parse().unwrap()), None);
-    }
-
-    /// Without the network, the VMM opens no socket, whatever the guest's
-    /// kernel asks: the VMM is the boundary, not the kernel.
-    #[test]
-    fn no_network_without_net() {
-        let socket = [NET_SOCKET, libc::SOCK_STREAM as u32, libc::AF_INET as u32];
-        assert_eq!(call(&mut Net::default(), &socket).0, -libc::EAFNOSUPPORT as i64);
-        assert!(call(&mut Net::new(Reach::Internet), &socket).0 >= 0);
-    }
-
     /// In a forked copy, the parent's sockets answer as reset, and a wait
     /// for them returns at once, so the program finds out.
     #[test]
     fn reset() {
-        let mut net = Net::new(Reach::Internet);
+        let mut net = Net::default();
         let ty = [libc::SOCK_DGRAM as u32, libc::AF_INET as u32];
         let sock = call(&mut net, &[NET_SOCKET, ty[0], ty[1]]).0 as u32;
         net.reset();
