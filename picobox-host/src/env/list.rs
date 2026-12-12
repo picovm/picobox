@@ -44,6 +44,9 @@ pub struct Status {
     /// Where its servers are on the host (`start.rs`'s `address`), if
     /// anywhere.
     pub addr: Option<Ipv4Addr>,
+    /// A copy's listeners that aren't the host's (`server.rs`'s
+    /// `listen_again`), why each isn't: the guest's alone.
+    pub unreachable: Vec<String>,
     /// Its server's resident memory (VmRSS) as it is listed, in bytes (not
     /// in the record): the guest RAM it has touched, what it shares with
     /// its copies counted in each.
@@ -58,6 +61,7 @@ impl Status {
         json!({
             "name": self.name, "image": self.image, "pid": self.pid, "pid_start": self.pid_start,
             "started": self.started, "parent": parent, "addr": self.addr.map(|a| a.to_string()),
+            "unreachable": self.unreachable,
         })
     }
 
@@ -79,6 +83,7 @@ fn publish(
     image: &str,
     parent: Option<(String, u64)>,
     addr: Option<Ipv4Addr>,
+    unreachable: &[String],
 ) -> io::Result<()> {
     let pid = process::id();
     let status = Status {
@@ -89,6 +94,7 @@ fn publish(
         started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
         parent,
         addr,
+        unreachable: unreachable.to_vec(),
         memory: 0, // not in the record
     };
     let aside = socket.with_extension(format!("{pid}.json.new"));
@@ -105,8 +111,9 @@ pub(super) fn published(
     image: &str,
     parent: Option<(String, u64)>,
     addr: Option<Ipv4Addr>,
+    unreachable: &[String],
 ) -> io::Result<UnixListener> {
-    publish(path, image, parent, addr)?;
+    publish(path, image, parent, addr, unreachable)?;
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
@@ -166,6 +173,8 @@ pub(crate) fn listed(path: &Path) -> Option<Status> {
         started: json["started"].as_u64()?,
         parent,
         addr: json["addr"].as_str().and_then(|addr| addr.parse().ok()),
+        // None in a record an earlier build wrote, its server still live.
+        unreachable: serde_json::from_value(json["unreachable"].clone()).unwrap_or_default(),
         memory,
     })
 }
@@ -211,7 +220,8 @@ mod tests {
         fs::create_dir_all(run.join("run")).unwrap();
         let socket = run.join("run/env.sock");
         let addr = Some(Ipv4Addr::new(127, 0, 81, 9));
-        publish(&socket, "busybox", Some(("parent".into(), 7)), addr).unwrap();
+        let unreachable = ["port 80 isn't reachable in the copy: taken".to_owned()];
+        publish(&socket, "busybox", Some(("parent".into(), 7)), addr, &unreachable).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(
@@ -219,6 +229,7 @@ mod tests {
             ("env", "busybox", process::id())
         );
         assert_eq!((ours.parent, ours.addr), (Some(("parent".into(), 7)), addr));
+        assert_eq!(ours.unreachable, unreachable);
         assert!(ours.memory > 0);
         let mut json: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
         json["pid_start"] = (ours.pid_start + 1).into();

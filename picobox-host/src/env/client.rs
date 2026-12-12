@@ -1,7 +1,7 @@
 //! The client: requests on an environment's or a snapshot's API
 //! socket.
 
-use super::list::unpublish;
+use super::list::{Status, listed, unpublish};
 use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
@@ -39,6 +39,11 @@ impl Env {
 
     pub fn name(&self) -> &str {
         name_of(&self.socket)
+    }
+
+    /// Its record (`pbox ps`'s), if its server is there.
+    pub fn status(&self) -> Option<Status> {
+        listed(&self.socket.with_extension("json"))
     }
 
     /// Run `argv` in directory `cwd`, as `user` (docker's `--user`; each
@@ -189,16 +194,13 @@ fn branch(socket: &Path) -> io::Result<Env> {
 
 /// `ask`'s answer from the server at `socket` (a branch or a snapshot),
 /// the name of a copy, whose socket is `<name>.sock` or `<name>.snap` (none: the
-/// copy failed; a NUL, in no name, then why).
+/// copy failed).
 fn copy_of(socket: &Path, ask: Ask) -> io::Result<PathBuf> {
     let (kind, what) = if ask == Ask::Branch { ("sock", "branch") } else { ("snap", "snapshot") };
     let mut name = String::new();
     self::ask(socket, ask)?.read_to_string(&mut name)?;
     if name.is_empty() {
         return Err(io::Error::other(format!("the {what} failed")));
-    }
-    if let Some(why) = name.strip_prefix('\0') {
-        return Err(io::Error::other(format!("the {what} failed: {why}")));
     }
     Ok(socket.with_file_name(format!("{name}.{kind}")))
 }
@@ -341,30 +343,4 @@ fn kill(pidfd: &OwnedFd) {
     let fd = pidfd.as_raw_fd();
     // SAFETY: no memory involved (no siginfo).
     unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, no_info, 0) };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::net::UnixListener;
-
-    /// A copy that failed with a reason (a NUL, then why: `copy`'s) fails
-    /// the branch with it.
-    #[test]
-    fn a_failed_copy_says_why() {
-        let dir = std::env::temp_dir().join(format!("pbox-copy-of-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("env.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let copy = std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            read_message(&mut client).unwrap(); // the ask, as the server reads it
-            client.write_all(b"\0port 80 at 127.0.81.1: taken").unwrap();
-        });
-        let err = copy_of(&socket, Ask::Branch).unwrap_err();
-        assert_eq!(err.to_string(), "the branch failed: port 80 at 127.0.81.1: taken");
-        copy.join().unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-    }
 }

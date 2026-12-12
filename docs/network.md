@@ -281,8 +281,12 @@ listeners (`Net::listeners`, a channel and port each) are kept
 resumes, takes a free address and listens on each again, on its
 channel at its port (`env/server.rs`'s `listen_again`), so the guest
 sees no change and no POLLNVAL, and its server answers there as the
-original's answers at its own. A port it can't take there fails the
-branch, naming the port. The tests' VMs listen at
+original's answers at its own. A port it can't take there (a host
+server on 0.0.0.0 at that port, started since), or each with no address
+free, is the copy's alone, as a lost listener's (below): the branch goes
+on (a tree search's hundreds of branches don't die over one port), and
+says so, "port P isn't reachable in the copy: <error>", in the copy's
+record (`unreachable`) and on `pbox branch`'s stderr. The tests' VMs listen at
 `LISTEN_AT`, 127.0.9.9. A port the host can't take there
 (`EADDRINUSE`) leaves the listener the guest's alone, logged as
 missing. A VM holds at most 64 host listeners

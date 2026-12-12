@@ -445,22 +445,19 @@ fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))>
 /// A forked child's copy: `snapshot` a VM again, serving a new socket,
 /// `<name>.sock`, until it is stopped. Its original's listeners, if the
 /// host's, are the host's again before it resumes, at an address of its
-/// own; a port the host can't take there fails it, `client` told why.
+/// own (`listen_again`).
 fn copy(
     snapshot: picobox_vmm::Frozen,
     mut host: Served,
     from: Option<String>,
-    mut client: UnixStream,
+    client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "sock")?;
-    if let Err(why) = listen_again(&mut host.host().net) {
-        let _ = client.write_all(format!("\0{why}").as_bytes()); // `copy_of`'s failure
-        return Err(why.into());
-    }
+    let unreachable = listen_again(&mut host.host().net);
     let vm = snapshot.resume()?;
     // Its own, not interleaved with the original's.
     let console = path.with_extension("console");
-    let journal = own(&mut host, from, path, client, parent)?;
+    let journal = own(&mut host, from, path, client, parent, &unreachable)?;
     let server = &mut host.host().source;
     if server.console.is_some() {
         server.console = Some(File::create(console)?);
@@ -470,19 +467,29 @@ fn copy(
 
 /// A copy's listeners (`ListenAt::Copied`), if any, the host's again at
 /// an address of its own: each of its original's, on its channel at its
-/// port, so the guest sees no change. Err names a port the host couldn't
-/// take there.
-fn listen_again(net: &mut Net) -> io::Result<()> {
-    let ListenAt::Copied(listeners) = mem::take(&mut net.listen_at) else { return Ok(()) };
-    let (address, held) = free_address()?;
+/// port, so the guest sees no change. One the host can't take there (or
+/// each, with no address free) is the guest's alone, as a lost listener
+/// is (`network.md`), so a branch never fails for a port: returned, why
+/// each is (`Status::unreachable`).
+fn listen_again(net: &mut Net) -> Vec<String> {
+    let ListenAt::Copied(listeners) = mem::take(&mut net.listen_at) else { return Vec::new() };
+    let unreachable =
+        |port: u16, why: String| format!("port {port} isn't reachable in the copy: {why}");
+    let (address, held) = match free_address() {
+        Ok((address, held)) => (address, held),
+        Err(e) => {
+            return listeners.iter().map(|&(_, port)| unreachable(port, e.to_string())).collect();
+        }
+    };
     net.listen_at = ListenAt::At(address, held);
+    let mut lost = Vec::new();
     for (channel, port) in listeners {
         if let Err(e) = net.listen(channel, port) {
             let why = io::Error::from_raw_os_error(-e as i32);
-            return Err(io::Error::other(format!("port {port} at {address}: {why}")));
+            lost.push(unreachable(port, format!("{address}: {why}")));
         }
     }
-    Ok(())
+    lost
 }
 
 /// In a new copy or snapshot (after `disown`): serve at `path`, a new
@@ -490,7 +497,7 @@ fn listen_again(net: &mut Net) -> io::Result<()> {
 /// `<journal>.<name>` (returned), a branch of `from`'s journal as far as
 /// `host` had recorded it, nothing of it copied; then answer `client`
 /// with the name, `path`'s stem. Its record (`publish`) names `parent`,
-/// the source and its index.
+/// the source and its index, and its listeners `unreachable` on the host.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
 fn own(
@@ -499,11 +506,12 @@ fn own(
     path: PathBuf,
     mut client: UnixStream,
     parent: (String, u64),
+    unreachable: &[String],
 ) -> io::Result<Option<String>> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     let addr = address(&host.host().net.listen_at);
     let server = &mut host.host().source;
-    server.listener = published(&path, &server.image, Some(parent), addr)?;
+    server.listener = published(&path, &server.image, Some(parent), addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
@@ -527,7 +535,7 @@ fn keep(
     client: UnixStream,
 ) -> Result<(), Box<dyn Error>> {
     let (path, parent) = disown(&mut host, "snap")?;
-    own(&mut host, None, path, client, parent)?;
+    own(&mut host, None, path, client, parent, &[])?;
     hold(snapshot, host, from)
 }
 
@@ -618,7 +626,8 @@ mod tests {
 
     /// A copy listens again on its original's listeners' channels, at their
     /// ports, at a free address of its own; a port the host can't take
-    /// there (one listened on at every address) fails, named.
+    /// there (one listened on at every address) is the guest's alone, why
+    /// returned.
     #[test]
     fn a_copy_listens_again_at_its_own_address() {
         let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -626,15 +635,18 @@ mod tests {
         drop(free);
         let mut net = Net::default();
         net.listen_at = ListenAt::Copied(vec![(5, port)]);
-        listen_again(&mut net).unwrap();
+        assert!(listen_again(&mut net).is_empty());
         assert_eq!(net.listeners(), [(5, port)]);
-        let address = address(&net.listen_at).expect("an address");
-        TcpStream::connect((address, port)).expect("listening there");
+        let at = address(&net.listen_at).expect("an address");
+        TcpStream::connect((at, port)).expect("listening there");
         let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let port = taken.local_addr().unwrap().port();
         let mut net = Net::default();
         net.listen_at = ListenAt::Copied(vec![(5, port)]);
-        let why = listen_again(&mut net).unwrap_err().to_string();
-        assert!(why.contains(&format!("port {port} at 127.")), "{why}");
+        let why = listen_again(&mut net);
+        let said = format!("port {port} isn't reachable in the copy: 127.");
+        assert!(why.len() == 1 && why[0].starts_with(&said), "{why:?}");
+        assert!(net.listeners().is_empty(), "the guest's alone");
+        assert!(address(&net.listen_at).is_some(), "its address kept");
     }
 }

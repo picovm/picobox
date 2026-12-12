@@ -404,13 +404,16 @@ request asks for: written once by the server, before it binds the
 socket (aside, then hard-linked into place, so no reader sees part of
 one, and a name taken fails the link as the socket's does), and
 removed with the socket when the server ends (`publish`, `unpublish`):
-`{"name", "image", "pid", "pid_start", "started", "parent", "addr"}`, the image's
+`{"name", "image", "pid", "pid_start", "started", "parent", "addr", "unreachable"}`, the image's
 reference as `pbox run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
 seconds since 1970, and a copy's (a branch's or a snapshot's)
 `parent`, `{"name", "index"}`, its source and the index it was
 copied at, or null, and `addr`, where its servers are on the host
-(Seeing a GUI program, below), or null (`--no-addr`, a snapshot). A branch of a snapshot names the snapshot; an
+(Seeing a GUI program, below), or null (`--no-addr`, a snapshot), and
+`unreachable`, a branch's listeners the host couldn't take at its
+address, a line each saying why (`network.md`; `pbox branch` prints
+them on stderr), empty for any other. A branch of a snapshot names the snapshot; an
 environment replayed `--at` or restored has no parent and names
 its image `sha256:<digest>`, all the journal or checkpoint holds. If a
 start fails, the process that wrote the record removes it and the
