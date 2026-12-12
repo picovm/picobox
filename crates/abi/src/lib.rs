@@ -172,8 +172,10 @@ pub struct Boot {
     pub seed: u32,
     pub argc: u32,
     pub envc: u32,
-    /// What the kernel sends on channel LOG.
-    pub log: Log,
+    /// Whether the kernel sends its log on channel LOG (`nook run --log`):
+    /// only someone reading it asks, so a run nobody watches spends nothing
+    /// on it.
+    pub log: bool,
     /// RAM, in bytes.
     pub ram: u64,
 }
@@ -192,18 +194,6 @@ pub fn boot_block(head: Boot, strings: impl IntoIterator<Item = impl AsRef<[u8]>
 /// last, the rest of `block`'s bytes as more).
 pub fn read_boot(block: &[u8]) -> (Boot, impl Iterator<Item = &[u8]>) {
     (read_head(block), block[size_of::<Boot>()..].split(|&b| b == 0))
-}
-
-/// What the kernel logs: nothing, its messages, or those and a line per
-/// syscall (`nook run --log`, `--log=trace`). Only someone reading it
-/// asks, so a run nobody watches spends nothing on it.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Log {
-    #[default]
-    Off,
-    On,
-    Trace,
 }
 
 // ## The calls
@@ -337,13 +327,12 @@ mod tests {
     /// empty one too, then the empty rest.
     #[test]
     fn boot_block_round_trips() {
-        let head =
-            Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: Log::Trace, ram: 4 };
+        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: true, ram: 4 };
         let block = boot_block(head, ["sh", "", "A=b", "/"]);
         let (boot, strings) = read_boot(&block);
         let fields =
             (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc, boot.log, boot.ram);
-        assert_eq!(fields, (1, 2, 3, 2, 1, Log::Trace, 4));
+        assert_eq!(fields, (1, 2, 3, 2, 1, true, 4));
         let strings: Vec<&[u8]> = strings.collect();
         assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
     }

@@ -19,7 +19,6 @@ use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::mem::ManuallyDrop;
 use core::ops::{Bound, Range};
-use kernook_abi::*;
 use kernook_image::meta::{Dinode, Meta, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -957,7 +956,7 @@ pub fn walk_at<T>(
     let walked = walk(Found::Inode(start), path, follow, &mut 0, last);
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
-    if *crate::vmm::LOG_LEVEL.get() != Log::Off && matches!(walked, Err(ENOENT)) && logged() {
+    if *crate::vmm::LOGGING.get() && matches!(walked, Err(ENOENT)) && logged() {
         crate::missing!("{}", path.escape_ascii());
     }
     walked

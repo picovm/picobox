@@ -44,7 +44,6 @@ mod vmm;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
-use core::fmt::Write as _;
 use kernook_abi::*;
 
 /// Kernel state: the statics, and what is shared behind an `Rc`: a process
@@ -88,7 +87,7 @@ pub type Result<T> = core::result::Result<T, u32>;
 macro_rules! log {
     ($($arg:tt)*) => {{
         use core::fmt::Write as _;
-        if *$crate::vmm::LOG_LEVEL.get() != kernook_abi::Log::Off {
+        if *$crate::vmm::LOGGING.get() {
             let _ = writeln!($crate::vmm::LogWriter, $($arg)*);
         }
     }};
@@ -117,7 +116,7 @@ extern "C" fn kmain() -> ! {
     // The boot block, as the VMM wrote it, up to the hypercall's buffer.
     let block = unsafe { core::slice::from_raw_parts(phys(BOOT), (HYPERCALL_BUF - BOOT) as usize) };
     let (boot, strings) = read_boot(block);
-    *vmm::LOG_LEVEL.get() = boot.log;
+    *vmm::LOGGING.get() = boot.log;
     time::init(boot.boot_time_ns, boot.seed);
     let meta = unsafe { kernook_image::meta::Meta::at(phys(boot.ram + boot.meta)) };
     fs::init(meta, frame::init(boot.ram, boot.meta + meta.span() as u64, meta.inodes.len()));
@@ -146,44 +145,8 @@ extern "C" fn kmain() -> ! {
 /// anything else runs, and the syscall fails, EFAULT.
 extern "C" fn handle_syscall(regs: &mut Regs) {
     let ret = mm::absorbing(regs.rax, || syscall(regs));
-    if *vmm::LOG_LEVEL.get() == kernook_abi::Log::Trace {
-        trace(regs, ret);
-    }
     sched::syscall_done(regs, ret);
 }
-
-/// A syscall's line in the log, with `--log=trace`: virtual time (ns), the
-/// thread, the number, the first three arguments, and the result (an errno
-/// negative; "wait" if it must wait, as each retry is a line of its own,
-/// but for a futex wait a wake ends, which has none),
-/// and in debug builds the heap allocations since the previous line (the
-/// syscall's, and those of the page faults before it) and the frames taken
-/// so far (`frame::FRAMES_TAKEN`). Read from `regs`
-/// after the syscall, not saved before it (with the trace off, fork's
-/// guest instructions +2.7% saved, +2.4% this way): so execve's and
-/// rt_sigreturn's line shows the registers they loaded.
-#[cold]
-fn trace(regs: &Regs, ret: Result<u64>) {
-    let allocs = *frame::HEAP_ALLOCS.get() - *HEAP_ALLOCS_TRACED.get();
-    let (nr, [a0, a1, a2, ..]) = (regs.rax, regs.args());
-    let (now, tid) = (time::monotonic(), proc::gettid().unwrap());
-    let mut line = vmm::Line { buf: [0; 160], len: 0 }; // not the heap: the log must not change the run
-    let _ = write!(line, "{now} {tid} {nr} {a0:#x} {a1:#x} {a2:#x} = ");
-    let _ = match ret {
-        Ok(v) => write!(line, "{v:#x}"),
-        Err(BLOCK) => write!(line, "wait"),
-        Err(e) => write!(line, "-{e}"),
-    };
-    if cfg!(debug_assertions) {
-        let _ = write!(line, " frames {} allocs {allocs}", *frame::FRAMES_TAKEN.get());
-    }
-    let _ = writeln!(line);
-    vmm::out(kernook_abi::LOG, &line.buf[..line.len]); // one call, where log! makes several
-    *HEAP_ALLOCS_TRACED.get() = *frame::HEAP_ALLOCS.get(); // the trace's own not counted
-}
-
-/// `frame::HEAP_ALLOCS` at the end of the last traced syscall's line.
-static HEAP_ALLOCS_TRACED: Global<u64> = Global::new(0);
 
 /// The syscall `regs` asks for, by its number in rax.
 fn syscall(regs: &mut Regs) -> Result<u64> {

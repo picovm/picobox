@@ -108,7 +108,7 @@ impl Source for Captured {
 /// A fresh VM to run `cmd` on `image`, as a test does: the earliest wall
 /// clock, the usual RAM, and the kernel's log (tests read it).
 pub fn boot(image: &[Mmap], cmd: &[&str], env: &[&str], cwd: &str) -> Vm {
-    host::boot(image, &test_run(cmd, env, cwd), host::Log::On).unwrap()
+    host::boot(image, &test_run(cmd, env, cwd), true).unwrap()
 }
 
 /// A run of `cmd` as a test makes one: the earliest wall clock and the
@@ -147,8 +147,8 @@ pub fn vm_log(
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
-    let (first, journal) = record(image, &header, host, host::Log::On);
-    let again = replay(image, &journal, host::Log::On);
+    let (first, journal) = record(image, &header, host, true);
+    let again = replay(image, &journal, true);
     assert_eq!(first, again, "{cmd:?}: a run in the VM and its replay differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
@@ -156,13 +156,15 @@ pub fn vm_log(
     first
 }
 
-/// Run `cmd` on `image` once, with `--log=trace`'s line per syscall in the
-/// log: the outcome, and the log.
+/// Run `cmd` on `image` once, with the host's trace (`host::trace`): a line per
+/// syscall after the kernel's log: the outcome, and the log.
 pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
     let mut host = Live::new(Captured::default());
-    let mut vm = host::boot(image, &test_run(cmd, &[], "/"), host::Log::Trace).unwrap();
-    let exit = exited(vm.run(&mut host).unwrap());
-    outcome(host.source, exit)
+    let mut vm = host::boot(image, &test_run(cmd, &[], "/"), true).unwrap();
+    let mut trace = Vec::new();
+    let exit = exited(host::trace::run(&mut vm, &mut host, &mut trace).unwrap());
+    let (outcome, log) = outcome(host.source, exit);
+    (outcome, log + &String::from_utf8_lossy(&trace))
 }
 
 /// Run `cmd` on `image` once, as `vm_trace` does: the outcome, and its guest
@@ -171,7 +173,7 @@ pub fn vm_trace(image: &[Mmap], cmd: &[&str]) -> (Outcome, String) {
 pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     let mut host = Live::new(Captured::default());
-    let mut vm = host::boot(image, &test_run(cmd, &env, "/"), host::Log::On).unwrap();
+    let mut vm = host::boot(image, &test_run(cmd, &env, "/"), true).unwrap();
     let mut counter = host::profile::counter(0).expect("perf's counter (./setup.sh allows it)");
     let exit = exited(vm.run(&mut host).unwrap());
     let mut count = [0; 8];
@@ -185,7 +187,7 @@ pub fn vm_instructions(image: &[Mmap], cmd: &[&str]) -> (Outcome, u64) {
 pub fn run_on<H: Host>(
     image: &[Mmap],
     run: &Run,
-    log: host::Log,
+    log: bool,
     mut host: H,
     finish: impl FnOnce(H, &Exit) -> io::Result<Captured>,
 ) -> (Outcome, String) {
@@ -212,7 +214,7 @@ pub fn record(
     image: &[Mmap],
     header: &Header,
     host: Captured,
-    log: host::Log,
+    log: bool,
 ) -> ((Outcome, String), Vec<u8>) {
     let mut journal = Vec::new();
     let record = Record::new(Live::new(host), &mut journal, header).unwrap();
@@ -221,7 +223,7 @@ pub fn record(
 }
 
 /// Replay `journal` on `image`: the outcome, and the kernel's log.
-pub fn replay(image: &[Mmap], journal: &[u8], log: host::Log) -> (Outcome, String) {
+pub fn replay(image: &[Mmap], journal: &[u8], log: bool) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
     let mut vm = host::boot(image, &header.run, log).unwrap();

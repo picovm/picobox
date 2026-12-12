@@ -17,7 +17,6 @@ use std::{ptr, slice};
 mod arch;
 
 pub use arch::State;
-pub use kernook_abi::Log;
 pub use kvm_bindings::kvm_regs;
 
 /// What a VM runs: a command, as `docker run` gives it.
@@ -44,7 +43,7 @@ impl Run {
 
     /// The boot block that starts this run, on an image whose metadata is
     /// at `meta` (past its layers), the kernel logging as `log` says.
-    pub fn boot_block(&self, meta: u64, log: Log) -> Vec<u8> {
+    pub fn boot_block(&self, meta: u64, log: bool) -> Vec<u8> {
         let head = Boot {
             meta,
             boot_time_ns: self.time,
@@ -228,7 +227,12 @@ impl Vm {
     /// `run` on the file system of `image` (kernook-image format: its
     /// layers, oldest first, then its metadata), and send its log
     /// (`Host::out` on LOG) as `log` says.
-    pub fn new(kernel: &[u8], image: &[Mmap], run: &Run, log: Log) -> Result<Self, Box<dyn Error>> {
+    pub fn new(
+        kernel: &[u8],
+        image: &[Mmap],
+        run: &Run,
+        log: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let ram = run.ram();
         let image_len: u64 = image.iter().map(|f| f.len as u64).sum();
         if ram < 64 << 20 || ram + image_len > MEMORY_MAX {

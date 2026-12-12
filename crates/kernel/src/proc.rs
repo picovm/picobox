@@ -122,15 +122,16 @@ impl Thread {
 }
 
 /// Every thread and process (the scheduler's own state is sched.rs's).
+#[repr(C)] // `current` first: the host's trace reads it (host/src/trace.rs)
 pub(crate) struct Tasks {
+    /// The running thread's slot in `threads`.
+    pub(crate) current: usize,
     /// Every thread in a slot it keeps for life, so `current` stays valid;
     /// an exited thread's slot is free for a new one once out of the run
     /// queue (`Thread.queued`).
     pub(crate) threads: Vec<Thread>,
     /// Every process, live or a zombie, in the order they were made.
     processes: Vec<ProcessRef>,
-    /// The running thread's slot in `threads`.
-    pub(crate) current: usize,
     next_tid: u32,
 }
 

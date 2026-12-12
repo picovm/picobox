@@ -324,7 +324,7 @@ impl Served {
                 let host = Record::new(env, journal, &header).unwrap();
                 let vm = match snapshot {
                     Some(snapshot) => snapshot.resume().unwrap(),
-                    None => host::boot(image(&header.image), &header.run, host::Log::On).unwrap(),
+                    None => host::boot(image(&header.image), &header.run, true).unwrap(),
                 };
                 host::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
@@ -344,9 +344,7 @@ impl Served {
 /// What a replay of the journal `file` (of busybox, as `Served::start`'s)
 /// prints: the commands' output and the server's markers.
 fn replay(file: &str) -> String {
-    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap(), host::Log::On)
-        .0
-        .output
+    kernook_tests::replay(image(&reference("busybox")), &fs::read(file).unwrap(), true).0.output
 }
 
 /// A writer for both of a command's streams, into one buffer.

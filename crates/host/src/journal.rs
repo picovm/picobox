@@ -33,7 +33,7 @@ pub struct Header {
 /// run's: the metadata's place (the image names it) and the log level (a
 /// replay logs as it asks), each 0.
 pub fn header_record(header: &Header) -> Vec<u8> {
-    framed(&[header.image.as_bytes(), &[0], &header.run.boot_block(0, Log::Off)].concat())
+    framed(&[header.image.as_bytes(), &[0], &header.run.boot_block(0, false)].concat())
 }
 
 /// `bytes` framed as a journal's records and a checkpoint's parts are:

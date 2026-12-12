@@ -171,6 +171,37 @@ fn marked(name: &str) -> Option<Vec<String>> {
     Some(lines[marks[0]..=marks[1]].iter().map(|l| l.to_string()).collect())
 }
 
+/// Tracing from outside changes nothing the guest sees: signals.rs (its trap
+/// flag's #DB among them, which the VMM gives back to the guest while the
+/// probes are armed) is recorded once plain and once traced, and the two
+/// journals are the same bytes, the outputs too; the trace has a line for
+/// each of its syscalls.
+#[test]
+fn a_trace_changes_nothing() {
+    let image = image(&program("signals"));
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let record = |traced: bool| {
+        let mut journal = Vec::new();
+        let mut record =
+            Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+        let mut vm = host::boot(&image, &header.run, false).unwrap();
+        let mut trace = Vec::new();
+        let ran = if traced {
+            host::trace::run(&mut vm, &mut record, &mut trace)
+        } else {
+            vm.run(&mut record)
+        };
+        let host::Ran::Exited(exit) = ran.unwrap() else { panic!("paused") };
+        let output = record.finish().unwrap().source.output;
+        (journal, output, exit, String::from_utf8(trace).unwrap())
+    };
+    let (plain, traced) = (record(false), record(true));
+    assert_eq!((&plain.0, &plain.1, &plain.2), (&traced.0, &traced.1, &traced.2));
+    let lines: Vec<&str> = traced.3.lines().collect();
+    assert!(lines.len() > 100, "{}", traced.3);
+    assert!(lines.iter().all(|l| l.contains(" = ")), "{}", traced.3);
+}
+
 /// The hot syscalls and page faults allocate nothing in the kernel, once
 /// warm: hot.rs's, between its two getppid calls, each syscall's line in
 /// the trace with its debug build's count, the page faults before it
@@ -193,10 +224,10 @@ fn a_timed_out_wait_ends_once() {
     let Some(lines) = marked("timedout") else { return };
     // A line: time, tid, number, three arguments, "=", the result.
     let fields = lines.iter().map(|l| l.split(' ').collect::<Vec<_>>());
-    let others = fields.filter(|f| f[1] != "1");
+    let others = fields.filter(|f| f[1] != "0");
     let tries: Vec<String> = others.map(|f| format!("{} {} {}", f[1], f[2], f[7])).collect();
     // tid, then ppoll (271) or futex (202), and its result.
-    let expected = ["2 271 0x0", "2 202 wait", "3 202 -110", "3 202 wait"];
+    let expected = ["1 271 0x0", "1 202 wait", "2 202 -110", "2 202 wait"];
     assert_eq!(tries, expected, "{lines:#?}");
 }
 
@@ -223,7 +254,7 @@ fn an_alarm_fires_when_due() {
 fn a_change_wakes_its_waiters() {
     let Some(lines) = marked("wakes") else { return };
     let tries = |nr: &str| {
-        let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("1"));
+        let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("0"));
         others.filter(|l| l.split(' ').nth(2) == Some(nr)).count()
     };
     assert_eq!((tries("0"), tries("35")), (2, 2), "{lines:#?}"); // read, nanosleep
@@ -236,7 +267,7 @@ fn a_change_wakes_its_waiters() {
 #[test]
 fn a_try_over_forgets_its_waits() {
     let Some(lines) = marked("staleawait") else { return };
-    let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("1"));
+    let others = lines.iter().filter(|l| l.split(' ').nth(1) != Some("0"));
     let waits = others.filter(|l| matches!(l.split(' ').nth(2), Some("232" | "7"))).count();
     // A's removal, C's write; the first poll; the second, F's
     assert_eq!(waits, 5, "{lines:#?}");
@@ -459,8 +490,8 @@ fn manychannels() {
         let finish = |record: Record<Live<NothingYet>, _>, _: &Exit| {
             record.finish().map(|h| h.source.captured)
         };
-        let first = run_on(&image, &header.run, host::Log::On, record.unwrap(), finish);
-        assert_eq!(first, replay(&image, &journal, host::Log::On), "a run and its replay differ");
+        let first = run_on(&image, &header.run, true, record.unwrap(), finish);
+        assert_eq!(first, replay(&image, &journal, true), "a run and its replay differ");
         first
     };
     assert_eq!(log.matches("missing more than 8189 host channels at once").count(), 1, "{log}");

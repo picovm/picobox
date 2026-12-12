@@ -19,9 +19,8 @@ use linux_raw_sys::general::POLLIN;
 /// byte of a live environment's command.
 static AHEAD: Global<VecDeque<u8>> = Global::new(VecDeque::new());
 
-/// What the kernel logs (the boot block's `log`; main.rs's `trace` for
-/// `Log::Trace`'s lines).
-pub static LOG_LEVEL: Global<kernook_abi::Log> = Global::new(kernook_abi::Log::Off);
+/// Whether the kernel logs (the boot block's `log`).
+pub static LOGGING: Global<bool> = Global::new(false);
 /// The hashes of what `missing` has logged: a table, not a set of strings,
 /// so the log takes nothing from the heap and a run is the same at any log
 /// level. Two lines with one hash, or a full table, mean a line that is not
@@ -177,7 +176,7 @@ pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
 /// /proc or /sys, a flag; see kernel.md), logged the first time only: a
 /// run's log says what to add next.
 pub fn missing(what: fmt::Arguments) {
-    if *LOG_LEVEL.get() == kernook_abi::Log::Off {
+    if !*LOGGING.get() {
         return;
     }
     let mut hash = Hash(0xcbf2_9ce4_8422_2325);
@@ -186,21 +185,6 @@ pub fn missing(what: fmt::Arguments) {
     let Some(slot) = SEEN.get().iter_mut().find(|s| **s == 0 || **s == hash) else { return };
     if core::mem::replace(slot, hash) != hash {
         log!("missing {what}");
-    }
-}
-
-/// A trace line, in a buffer on the stack, cut if longer.
-pub struct Line {
-    pub buf: [u8; 160],
-    pub len: usize,
-}
-
-impl Write for Line {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let n = s.len().min(self.buf.len() - self.len);
-        self.buf[self.len..][..n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
-        Ok(())
     }
 }
 

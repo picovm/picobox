@@ -352,13 +352,8 @@ fn a_seed_per_run() {
         let path = format!("PATH={}", host::store::DEFAULT_PATH);
         let run = host::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
         let header = host::journal::Header { image: String::new(), run };
-        let (first, journal) =
-            kernook_tests::record(busybox(), &header, Default::default(), host::Log::On);
-        assert_eq!(
-            kernook_tests::replay(busybox(), &journal, host::Log::On),
-            first,
-            "a replay differs"
-        );
+        let (first, journal) = kernook_tests::record(busybox(), &header, Default::default(), true);
+        assert_eq!(kernook_tests::replay(busybox(), &journal, true), first, "a replay differs");
         first.0.output
     };
     assert_eq!(urandom(0), " 6e 68 36 ca bf c2 1f 35\n");

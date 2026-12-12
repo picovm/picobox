@@ -92,7 +92,7 @@ pub fn steps(mut bytes: &[u8]) {
         }
         // A stop comes after an answer: the VM goes on as from any.
         match guest.hypercall(&mut host, &port) {
-            Ok(None | Some(Ran::Paused)) => {}
+            Ok(None | Some(Ran::Paused | Ran::Probe(_))) => {}
             Ok(Some(Ran::Exited(_))) | Err(_) => return,
         }
         let Answer { result, .. } = read_head(&guest.memory[HYPERCALL_BUF as usize..]);

@@ -421,7 +421,7 @@ fn more_than_a_gib_is_there() {
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
     let run = Run { memory: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = host::boot(busybox, &run, host::Log::On).unwrap();
+    let mut vm = host::boot(busybox, &run, true).unwrap();
     let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
 ";
     let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
@@ -582,7 +582,7 @@ fn a_write_to_the_image_ends_the_run() {
     code.extend((kernook_abi::DIRECT_MAP + memory).to_le_bytes());
     code.extend([0xc6, 0x00, 0x01, 0xf4]); // mov byte [rax], 1; hlt
     let run = Run { memory, ..test_run(&[], &[], "/") };
-    let mut vm = Vm::new(&code, image(&reference("busybox")), &run, host::Log::Off).unwrap();
+    let mut vm = Vm::new(&code, image(&reference("busybox")), &run, false).unwrap();
     let exit =
         vm.run(&mut host::Live::new(Captured::default())).map(|_| ()).unwrap_err().to_string();
     assert!(exit.starts_with("unexpected VM exit: MmioWrite"), "{exit}");
@@ -711,9 +711,9 @@ dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { memory: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
     let header = host::journal::Header { image: String::new(), run };
-    let (first, journal) = record(busybox, &header, Captured::default(), host::Log::Off);
+    let (first, journal) = record(busybox, &header, Captured::default(), false);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
-    for log in [host::Log::Off, host::Log::On, host::Log::Trace] {
+    for log in [false, true] {
         let again = replay(busybox, &journal, log).0;
         assert_eq!(first.0, again, "replayed with the log at {log:?}");
     }

@@ -140,7 +140,7 @@ for _ in range(3):
     let python = reference("python");
     let cmd = ["python3", "-c", &script].map(String::from).to_vec();
     let run = config(&python).run(cmd);
-    let mut vm = host::boot(image(&python), &run, host::Log::On).unwrap();
+    let mut vm = host::boot(image(&python), &run, true).unwrap();
     let mut host = Captured::lines(&[]);
     assert_eq!(vm.run(&mut host).unwrap(), Ran::Paused);
     let (mut conn, _) = echo.accept().unwrap();

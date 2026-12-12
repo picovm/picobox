@@ -11,10 +11,11 @@ mod import;
 pub mod journal;
 pub mod profile;
 pub mod store;
+pub mod trace;
 
 pub use answer::{Live, Net, Source};
 use kernook_abi::*;
-pub use kernook_vmm::{Exit, Host, Log, Mmap, Ran, Reply, Run, Snapshot, Vm};
+pub use kernook_vmm::{Exit, Host, Mmap, Ran, Reply, Run, Snapshot, Vm};
 use std::error::Error;
 
 /// The guest kernel, built for its own target and copied flat by build.rs:
@@ -33,6 +34,6 @@ pub const RAM_SIZE: u64 = 2 << 30;
 /// A fresh VM, with our kernel, to do `run` on an image's files `layers`
 /// (its layers, oldest first, then its metadata); the kernel sends its log as
 /// `log` says.
-pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> {
+pub fn boot(layers: &[Mmap], run: &Run, log: bool) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
 }

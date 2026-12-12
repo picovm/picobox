@@ -113,8 +113,7 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     let run = kernook_tests::config(&reference).run(vec!["python3".into(), "-c".into(), script]);
     let mut waits = 0;
     let counting = Waits(host::Live::new(Captured::default()), &mut waits);
-    let (got, log) =
-        run_on(image(&reference), &run, host::Log::On, counting, |host, _| Ok(host.0.source));
+    let (got, log) = run_on(image(&reference), &run, true, counting, |host, _| Ok(host.0.source));
     let want = "0 0 16\nTrue\nTrue\nTrue\n";
     assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
     drop(talking.join().unwrap());
@@ -672,7 +671,7 @@ fn record_all<const N: usize>(
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
                     let header = Header { image: reference, run };
                     let ((got, log), journal) =
-                        record(image(&header.image), &header, Captured::default(), host::Log::On);
+                        record(image(&header.image), &header, Captured::default(), true);
                     assert_eq!(got, want, "{log}");
                     (header.image, journal, want)
                 })
@@ -687,7 +686,7 @@ fn replay_all(journals: &[(String, Vec<u8>, Outcome)]) {
     thread::scope(|s| {
         for (reference, journal, want) in journals {
             s.spawn(move || {
-                let (got, log) = replay(image(reference), journal, host::Log::On);
+                let (got, log) = replay(image(reference), journal, true);
                 assert_eq!(&got, want, "{log}");
             });
         }
