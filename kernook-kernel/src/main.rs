@@ -4,6 +4,12 @@
 //! entry, traps, entering user mode; the VMM enters `_start` there), and
 //! paging.rs. The VMM's boot information (see kernook-abi) gives the
 //! command and its environment.
+//!
+//! Sections, in order:
+//! - What the files share: `Global`, `Result`, `BLOCK`, `copy_front`, the
+//!   log macros.
+//! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
+//! - The system: `uname` and `sysinfo`'s answers.
 
 #![no_std]
 #![no_main]
@@ -40,6 +46,8 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use arch::Regs;
 use kernook_abi::*;
+
+// ## What the files share
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
@@ -119,6 +127,8 @@ macro_rules! unsupported {
     }};
 }
 
+// ## Boot and the syscalls
+
 extern "C" fn kmain() -> ! {
     arch::init();
     // The boot block, as the VMM wrote it, up to the hypercall's buffer.
@@ -184,7 +194,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_mincore => mm::mincore(a0, a1, a2),
         __NR_msync => Ok(0), // nothing to persist
 
-        // Processes: proc.rs, exec.rs, arch.rs, sched.rs, signal.rs
+        // Processes: process.rs, exec.rs, arch.rs, sched.rs, signal.rs
         __NR_clone => process::clone(regs, a0 & process::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
         __NR_clone3 => process::clone3(regs, a0, a1),
         __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
@@ -394,7 +404,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
     }
 }
 
-// The system.
+// ## The system
 
 /// The system, as programs ask about it.
 fn uname(buf: u64) -> Result<u64> {
