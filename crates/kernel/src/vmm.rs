@@ -142,9 +142,9 @@ pub fn out(channel: u32, bytes: &[u8]) -> usize {
     bytes.len()
 }
 
-/// Give the host back free frames (their addresses, as u64s).
-pub fn give_back(frames: &[u8]) {
-    for chunk in frames.chunks(MAX_SEND / 8 * 8) {
+/// Give the host back free 2 MiB pages (their addresses, as u64s).
+pub fn give_back(pages: &[u8]) {
+    for chunk in pages.chunks(MAX_SEND / 8 * 8) {
         let _ = call(RELEASE, 0, 0, 0, &[chunk]);
     }
 }

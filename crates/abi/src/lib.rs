@@ -81,9 +81,9 @@
 //!                   SHUT_RDWR, or HANGUP_CLOSE, after which the channel
 //!                   is gone; data: -
 //!          response result: 0 or -errno; data: -
-//! RELEASE  request  data: free frames' addresses (u64s), which the host
-//!                   may take back (they read as their old data or zero
-//!                   after)
+//! RELEASE  request  data: the addresses (u64s) of free whole 2 MiB pages
+//!                   (`HUGE_PAGE_SIZE`), which the host may take back
+//!                   (they read as their old data or zero after)
 //!          response result: the bytes taken; data: -
 //! EXIT     request  flags: the program's exit code, or EXIT_PANIC if
 //!                   the kernel panicked (after logging why); data: -
@@ -116,8 +116,9 @@ pub const UTS_RELEASE: &str = "6.8.0";
 pub const UTS_VERSION: &str = "#1 SMP";
 
 pub const PAGE_SIZE: u64 = 4096;
-/// The host's large pages, which back RAM above `small_pages_end`.
-const HUGE_PAGE_SIZE: u64 = 2 << 20;
+/// The host's large pages, which back RAM above `small_pages_end`, and
+/// what RELEASE gives back.
+pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 /// Where the kernel's frame counts start, then its free list, its table
 /// of the image's inodes, and its heap's frames, after the kernel and the
 /// boot block.

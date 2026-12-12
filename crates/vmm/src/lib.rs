@@ -309,13 +309,13 @@ pub fn hypercall(
     let len = request_len(port)?;
     let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
     let request = &buf[..len];
-    // Output, and frames given back: all taken, nothing from outside.
+    // Output, and pages given back: all taken, nothing from outside.
     let taken = match parse(request)? {
         Call::Output { channel, bytes } => host.output(channel, bytes).map(|_| bytes.len())?,
-        Call::Release(frames) => {
-            let frames = frames.to_vec(); // they are in guest RAM
-            release(&frames, memory, ram);
-            frames.len()
+        Call::Release(pages) => {
+            let pages = pages.to_vec(); // they are in guest RAM
+            release(&pages, memory, ram);
+            pages.len()
         }
         Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
         _ => {
@@ -427,27 +427,29 @@ impl State {
     }
 }
 
-/// Give the host back the guest's free `frames`, lazily: the host takes
+/// Give the host back the guest's free 2 MiB pages, lazily: the host takes
 /// them when it is short of memory, and until then the guest's next use
-/// costs no fault-in. So the guest zeroes a frame it reuses.
-fn release(frames: &[u8], memory: &Mmap, ram: u64) {
-    for run in runs(frames, ram) {
+/// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
+/// only: giving back part of one splits it into 4 KiB pages, which the next
+/// use pays for in EPT faults.
+fn release(pages: &[u8], memory: &Mmap, ram: u64) {
+    for run in runs(pages, ram) {
         let addr = unsafe { memory.ptr.add(run.start as usize) };
         unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
     }
 }
 
-/// The guest's `frames` (from the guest: only page-aligned ones in its RAM
+/// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
 /// count, each on its own; it frees none of the image's, never written) in
 /// runs of adjacent ones.
-fn runs(frames: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
-    let mut frames: Vec<u64> = frames.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
-    // Each frame on its own, before runs: a run's end, summed, could wrap
+fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
+    let mut pages: Vec<u64> = pages.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
+    // Each page on its own, before runs: a run's end, summed, could wrap
     // past 2^64 and pass the bound.
-    frames.retain(|&frame| frame % PAGE_SIZE == 0 && frame < ram);
-    frames.sort_unstable();
-    let runs = frames.chunk_by(|a, b| b - a == PAGE_SIZE);
-    runs.map(|run| run[0]..run[run.len() - 1] + PAGE_SIZE).collect()
+    pages.retain(|&page| page % HUGE_PAGE_SIZE == 0 && page < ram && ram - page >= HUGE_PAGE_SIZE);
+    pages.sort_unstable();
+    let runs = pages.chunk_by(|a, b| b - a == HUGE_PAGE_SIZE);
+    runs.map(|run| run[0]..run[run.len() - 1] + HUGE_PAGE_SIZE).collect()
 }
 
 /// A KVM VM with `memory`: its first `ram` bytes, RAM, one memory slot,
@@ -491,24 +493,26 @@ mod tests {
         }
     }
 
-    /// Every run of 1 to 4 frames, from 4 pages below 2^64 to past the end
-    /// of 4 pages of guest RAM: its frames in RAM, and nothing else, even
-    /// where the run's end wraps past 2^64 to 0 (which would free the VMM's
-    /// memory below the guest's). (The fuzzer can't see what `release`
-    /// gives back: MADV_FREE is lazy.)
+    /// Every run of 1 to 4 2 MiB pages, from 4 pages below 2^64 to past
+    /// the end of 4 pages of guest RAM: its pages in RAM, and nothing else,
+    /// even where the run's end wraps past 2^64 to 0 (which would free the
+    /// VMM's memory below the guest's). (The fuzzer can't see what
+    /// `release` gives back: MADV_FREE is lazy.)
     #[test]
     fn release_only_guest_memory() {
         const PAGES: i64 = 4;
-        let page = PAGE_SIZE as i64;
+        let page = HUGE_PAGE_SIZE as i64;
         for start in -PAGES..2 * PAGES {
             for n in 1..=4 {
-                let frames: Vec<u8> =
+                let pages: Vec<u8> =
                     (start..start + n).flat_map(|p| (p * page).to_le_bytes()).collect();
                 let (from, to) = (start.max(0), (start + n).min(PAGES));
                 let expected = (from < to).then_some((from * page) as u64..(to * page) as u64);
-                let runs = runs(&frames, (PAGES * page) as u64);
+                let runs = runs(&pages, (PAGES * page) as u64);
                 assert_eq!(runs, Vec::from_iter(expected), "{start} {n}");
             }
         }
+        // A page past a RAM that ends within it is not RAM's.
+        assert_eq!(runs(&(3 * page).to_le_bytes(), (3 * page + 4096) as u64), vec![]);
     }
 }

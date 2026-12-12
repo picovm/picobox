@@ -450,8 +450,8 @@ impl host::Host for Idle {
 /// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited and the shell has
-/// waited idle a while, their pages go back to the host, but the 32 MiB
-/// RAM keeps for the next step (`frame::give_back`).
+/// waited idle a while, their pages go back to the host, but those in
+/// 2 MiB pages still partly in use (`frame::give_back`).
 #[test]
 fn files_are_in_ram() {
     let busybox = image(&reference("busybox"));
@@ -479,6 +479,28 @@ fn files_are_in_ram() {
     assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n");
     let held = resident(&vm) >> 20;
     assert!(held < 64, "the host holds {held} MiB");
+}
+
+/// Memory given back stays in the host's 2 MiB pages, which the next step
+/// finds whole (an EPT fault each, not 512): a program of 150 MiB
+/// ends, the shell waits idle, and the host holds its pages lazily freed
+/// and still huge. Given back 4 KiB at a time, a frame among page tables
+/// or the shell's pages, they were split: AnonHugePages fell to a few MiB.
+#[test]
+fn given_back_pages_stay_whole() {
+    let busybox = image(&reference("busybox"));
+    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
+    let mut vm = host::boot(busybox, &run, true).unwrap();
+    let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
+    let mut host = Idle(Captured::lines(&[program, "echo $?\n"]), false);
+    while !host.0.source.input.is_empty() {
+        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
+    }
+    assert_eq!(String::from_utf8_lossy(&host.0.source.output), "0\n0\n");
+    let smaps = smaps(&vm);
+    let (lazy, huge) = (kb(&smaps, "LazyFree") >> 10, kb(&smaps, "AnonHugePages") >> 10);
+    assert!(lazy >= 128, "{lazy} MiB given back");
+    assert!(huge >= lazy, "{huge} MiB in 2 MiB pages, {lazy} given back:\n{smaps}");
 }
 
 /// A file from the image is never written where the image is (files.md's

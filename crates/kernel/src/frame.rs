@@ -291,10 +291,8 @@ pub fn put(frame: u64) {
     }
 }
 
-/// Free frames kept back from the host (32 MiB), the last freed, which are
-/// reused first: a typical next step runs in them, without the host
-/// faulting pages in again (giving all back cost a Python step 9%, and a
-/// step writing and deleting a 32 MiB file 2x).
+/// Free frames (32 MiB) a give-back waits for past those the last one
+/// counted: a step that frees less doesn't wake an idle VM for it.
 const KEEP: usize = 8192;
 
 /// Whether frames freed since the last time, past `KEEP`, wait to go back.
@@ -303,15 +301,48 @@ pub fn to_give_back() -> bool {
     pool.free.len().saturating_sub(KEEP) > pool.released
 }
 
-/// Give the host back the frames freed since the last time, but `KEEP`
-/// (`to_give_back`).
+/// The host's 2 MiB pages, what give-back gives back whole.
+const HUGE: u64 = HUGE_PAGE_SIZE;
+const HUGE_FRAMES: u16 = (HUGE / PAGE) as u16;
+
+/// Give the host back each 2 MiB page whose frames are all free: giving
+/// back part of one splits the host's page, and the next step pays an EPT
+/// fault for each 4 KiB of it (a 300 MiB toucher's 70,000); a page
+/// given back whole costs it one. Again each time, those given back before
+/// too: the host may hold them again since (a frame reused, then freed).
+/// The free list stays as it was, and nothing comes from the heap: which
+/// frames the heap gets moves its blocks' addresses, which the kernel
+/// shows (wake bits, a pipe's inode number), so a run's journal would
+/// differ.
 pub fn give_back() {
     let pool = FREE.get();
-    let to = pool.free.len().saturating_sub(KEEP);
-    // The addresses as they are in memory (little-endian u64s), not a
-    // copy: after a process of GBs ends, that would be MBs of heap.
-    let frames = &pool.free[pool.released..to];
-    let bytes = unsafe { slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
+    let pages = ram().div_ceil(HUGE) as usize;
+    // Each page's free frames, counted in the list's room past its end:
+    // never all free frames, the kernel's own and the image's are in it.
+    let room = pool.free.spare_capacity_mut();
+    assert!(room.len() * size_of::<u64>() >= pages * size_of::<u16>());
+    let free = unsafe { slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u16>(), pages) };
+    free.fill(0);
+    for &frame in &pool.free {
+        free[(frame / HUGE) as usize] += 1;
+    }
+    // Sent a batch at a time, from the stack.
+    let mut batch = [0u64; 64];
+    let mut n = 0;
+    for (page, _) in free.iter().enumerate().filter(|(_, count)| **count == HUGE_FRAMES) {
+        batch[n] = page as u64 * HUGE;
+        n += 1;
+        if n == batch.len() {
+            send(&batch);
+            n = 0;
+        }
+    }
+    send(&batch[..n]);
+    pool.released = pool.free.len().saturating_sub(KEEP);
+}
+
+/// RELEASE `pages` (2 MiB pages' addresses).
+fn send(pages: &[u64]) {
+    let bytes = unsafe { slice::from_raw_parts(pages.as_ptr().cast::<u8>(), size_of_val(pages)) };
     crate::vmm::give_back(bytes);
-    pool.released = to;
 }
