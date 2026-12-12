@@ -147,10 +147,11 @@ Linux's behavior rather than for safety: a touch of a guard page
 kernel faults, and the program gets `SIGSEGV` as on Linux, where in ring
 0 it would corrupt the kernel; and a fault switches to the kernel's
 stack, sparing the 128 bytes below the program's stack pointer that
-x86-64 code may use. Ring 0 could keep the first with not-present pages
-and the second with a stack per exception (IST), but not the third
-without protection keys this hardware lacks, for some 15 lines and a few
-cycles a syscall.
+x86-64 code may use. In ring 0 a guard page would still fault, its
+entry being not present, and a stack per exception (IST) could spare
+the red zone, for some 15 lines and a few cycles a syscall; but a wild
+write into the kernel would need protection keys, which this hardware
+lacks.
 
 Owning the kernel is what makes the rest simple: the scheduler,
 the clock, the random source, the file system, and the address-space
