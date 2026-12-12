@@ -3,6 +3,10 @@ name = "worldline-kernel"
 version.workspace = true
 edition.workspace = true
 
+# Its build settings live where Cargo takes them: its profile (opt-level 1
+# in dev builds) in the workspace's Cargo.toml, its target's rustflags in
+# .cargo/config.toml, and its link layout in build.rs.
+
 [dependencies]
 linked_list_allocator = { version = "0.10.6", default-features = false }
 worldline-image.workspace = true
