@@ -252,13 +252,16 @@ fault-around's beside it):
   read-only, as a private mapping's read does (a write then copies the
   file, and maps the copy's page);
 - a private file mapping's, read: the file's page, mapped read-only (a
-  write copies it);
+  write copies it), made then (zeroed) if the file has none below its
+  end, so the file's later writes show there, as on Linux (Wine 11's
+  clients map the server's session memory privately, read-only, and read
+  pages it writes later; `sharedmap.rs`);
 - either, on a read: with it, those of the aligned 32 KiB around it that
   the file has and that aren't mapped yet, read-only (a write to one
   copies it, or in a shared mapping makes it writable) (`FAULT_AROUND`,
   as Linux's fault-around: a file is read near where it was last read);
-- any other file page: a copy of the data (zeros past the end of the
-  file).
+- any other file page (a write's, or one past the end): a copy of the
+  data (zeros past the end of the file).
 
 A private mapping of a file unchanged when it was mapped keeps the
 file's first page in the image and its count there (a private `Map`'s
