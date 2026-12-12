@@ -18,6 +18,7 @@ mod arch;
 
 pub use arch::State;
 pub use kernook_abi::Log;
+pub use kvm_bindings::kvm_regs;
 
 /// What a VM runs: a command, as `docker run` gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +83,11 @@ pub enum Reply {
     Stop(usize),
 }
 
+/// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
+const RFLAGS_RF: u64 = 1 << 16;
+/// The debug exception's vector.
+const DEBUG_VECTOR: u8 = 1;
+
 /// How a run stopped: the guest ended, or the host stopped it after an
 /// answer (`run` goes on from there, and `save` reads it for a branch or
 /// snapshot).
@@ -89,6 +95,9 @@ pub enum Reply {
 pub enum Ran {
     Exited(Exit),
     Paused,
+    /// The guest is about to run the instruction at this address, one of
+    /// `Vm::probe`'s; `run` goes on from there.
+    Probe(u64),
 }
 
 /// How the guest ended.
@@ -292,8 +301,34 @@ impl Vm {
         Ok(())
     }
 
-    /// Run until the program exits, the kernel panics, or `host` stops
-    /// the VM, asking `host` for what the guest needs.
+    /// Stop `run` (`Ran::Probe`) before the guest runs any instruction at
+    /// `addrs` (up to four: the CPU's breakpoint registers), with no change
+    /// to what the guest does: a probe's exit runs no guest instruction.
+    pub fn probe(&mut self, addrs: &[u64]) -> io::Result<()> {
+        let mut debug = kvm_guest_debug {
+            control: KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_HW_BP,
+            ..Default::default()
+        };
+        for (i, addr) in addrs.iter().enumerate() {
+            debug.arch.debugreg[i] = *addr;
+            debug.arch.debugreg[7] |= 1 << (2 * i); // enabled, to run (RW and LEN 0)
+        }
+        Ok(self.vcpu.set_guest_debug(&debug)?)
+    }
+
+    /// The guest's registers, at a `Ran::Probe`.
+    pub fn regs(&self) -> io::Result<kvm_regs> {
+        Ok(self.vcpu.get_regs()?)
+    }
+
+    /// `len` bytes of guest memory at `addr`, a kernel address (the
+    /// kernel's image and stack).
+    pub fn kernel_memory(&self, addr: u64, len: usize) -> &[u8] {
+        &self.guest.memory[(addr - KERNEL_VIRT) as usize..][..len]
+    }
+
+    /// Run until the program exits, the kernel panics, `host` stops the VM,
+    /// or a probe is hit, asking `host` for what the guest needs.
     pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
         loop {
             let exit = match self.vcpu.run() {
@@ -308,6 +343,22 @@ impl Vm {
                     if let Some(exit) = self.guest.hypercall(host, port)? {
                         return Ok(exit);
                     }
+                }
+                VcpuExit::Debug(debug) if debug.dr6 & 0xf != 0 => {
+                    // A probe's: its instruction runs on resuming (RF).
+                    let mut regs = self.vcpu.get_regs()?;
+                    regs.rflags |= RFLAGS_RF;
+                    self.vcpu.set_regs(&regs)?;
+                    return Ok(Ran::Probe(debug.pc));
+                }
+                VcpuExit::Debug(_) => {
+                    // With probes armed KVM sends every #DB here, a program's
+                    // trap flag's too: it is the guest's, so back to it.
+                    let mut events = self.vcpu.get_vcpu_events()?;
+                    events.exception.injected = 1;
+                    events.exception.nr = DEBUG_VECTOR;
+                    events.exception.has_error_code = 0;
+                    self.vcpu.set_vcpu_events(&events)?;
                 }
                 exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
             }
