@@ -113,16 +113,15 @@ fn output_ends_with_wl() {
 }
 
 /// A command stuck for good (a thread waiting on a lock it holds, nothing
-/// else to run) is killed, as a harness's timeout would kill it, and the
-/// environment lives on.
+/// else to run) ends the environment, as killed (the client sees it gone:
+/// exit code 1): environments are short-lived.
 #[test]
-fn a_stuck_command_is_killed() {
+fn a_stuck_command_ends_the_environment() {
     let id = wl(&["run", "-d", &pinned("python")]).trim().to_owned();
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
-    let status = wl_command().args(["exec", &id, "python3", "-c", stuck]).status().unwrap();
-    let after = wl(&["exec", &id, "echo", "alive"]);
-    wl(&["stop", &id]);
-    assert_eq!((status.code(), after.as_str()), (Some(137), "alive\n"));
+    let status = wl_command().args(["exec", &id, "python3", "-c", stuck]).output().unwrap();
+    let after = wl_command().args(["exec", &id, "echo", "alive"]).output().unwrap();
+    assert_eq!((status.status.success(), after.status.success()), (false, false));
 }
 
 /// Out of memory (`-m 128m`), the run ends, killed (137), whether a

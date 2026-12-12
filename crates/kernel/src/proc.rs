@@ -395,8 +395,9 @@ fn next_runnable(events: u64) -> Option<usize> {
 /// earliest timeout (time passes as long as that took), or else jump to
 /// that timeout, and return the thread whose wait it ended; or None, to
 /// look again. A yielding thread only looks at the sockets (it may be
-/// waiting on none) and goes on. With no timeout, the stuck processes are
-/// killed.
+/// waiting on none) and goes on. With no timeout, every thread is blocked
+/// for good (nothing will wake them): the run ends, as killed, as a
+/// harness's timeout would end it (environments are short-lived).
 fn idle(yielded: bool) -> Option<usize> {
     let tasks = TASKS.get();
     let threads = tasks.threads.iter().enumerate();
@@ -427,24 +428,8 @@ fn idle(yielded: bool) -> Option<usize> {
     if yielded {
         return Some(tasks.current);
     }
-    kill_stuck();
-    None
-}
-
-/// Every thread is blocked for good: nothing (no timeout, socket, or stdin)
-/// will wake them. Their processes are killed, as a harness's timeout would
-/// kill them, so a live environment's shell (pid 1) reports the command's
-/// end and lives on; with pid 1 the one stuck, the run ends, as killed.
-fn kill_stuck() {
-    let stuck = processes().filter(|p| p.exit.is_none() && p.pid != 1);
-    let stuck: Vec<u32> = stuck.map(|p| p.pid).collect();
-    if stuck.is_empty() {
-        crate::log!("every thread is blocked for good: the run ends, killed");
-        host::exit(128 + SIGKILL as u64);
-    }
-    for pid in stuck {
-        let _ = signal::kill(pid as u64, SIGKILL as u64);
-    }
+    crate::log!("every thread is blocked for good: the run ends, killed");
+    host::exit(128 + SIGKILL as u64)
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

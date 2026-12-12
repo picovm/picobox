@@ -89,12 +89,9 @@ fn undefined_instruction_panics_kernel() {
 /// kernel: the children first (one whose first thread has exited too),
 /// then pid 1 (exit 137, as killed).
 #[test]
-fn stuck_processes_are_killed() {
+fn every_thread_stuck_ends_the_run() {
     let out = run_in_vm(program!("stuck"));
-    assert_eq!(
-        (out.output.as_str(), out.exit),
-        ("the stuck child was killed: true\nwith its first thread gone: true\n", Exit::Code(137))
-    );
+    assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
 }
 
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
