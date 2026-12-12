@@ -209,9 +209,15 @@ if the guest is in user mode then, a journal holding the raised one
 until then. A kick in the kernel looks at nothing: it may come as the
 kernel takes the preemption, before its yield moves the clock (a host
 slow to run the vCPU's thread), and would read a yield as none. A
-replay lands there again, as rr does: before the guest runs on past the response before it, the counter is armed to overflow
-200 branches short of the count (the overflow is seen up to 78
-branches late on Ice Lake), then a breakpoint at the stop's rip is hit
+replay lands there again, as rr does: before the guest runs on past
+the response before it, the counter is armed to overflow halfway to
+200 branches short of the count, and again at each overflow until
+there, all the way once within 100 of it (an overflow is seen up to 78
+branches late on Ice Lake). An overflow's interrupt is lost now and
+then, about 1 in 18,000 seen at nice 19 under load, the next coming a
+period on: armed halfway, one lost still lands short, for about
+log2(distance / 200) overflows a stop; two in a row pass it, and the
+replay says so. Then a breakpoint at the stop's rip is hit
 until count and registers are the stop's; at its count and rip with
 rcx above the stop's, a `rep` string instruction the run stopped
 partway (no iteration is a conditional branch), the guest is stepped
