@@ -88,7 +88,7 @@ and numpy 1.16's OpenBLAS asks `sched_getaffinity` for its mask into
 NULL. Any other syscall returns
 `ENOSYS` (programs often
 try one and fall back: solved tasks survived `pidfd_open`'s and
-`io_uring_setup`'s).
+`io_uring_setup`'s, the measurements).
 
 What a program asks for that isn't there fails as Linux would fail it
 (`ENOSYS`, `EINVAL`), or, where the program may well work without it, is
