@@ -75,10 +75,12 @@ pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
         return Err(missing!(EINVAL, "close_range's flags"));
     }
-    let fds = fds();
-    let end = (last.saturating_add(1) as usize).min(fds.len());
-    // Each drops only once out of its slot, as in `install_at`.
-    fds.iter_mut().take(end).skip(first as usize).for_each(|slot| drop(slot.take()));
+    let end = (last.saturating_add(1) as usize).min(fds().len());
+    // Each drops only once out of its slot, as in `install_at`, the table
+    // taken afresh for each: the drop may walk /proc/self/fd, taking it.
+    for fd in first as usize..end {
+        drop(fds()[fd].take());
+    }
     Ok(0)
 }
 
@@ -152,9 +154,10 @@ pub fn open_fds() -> impl Iterator<Item = (usize, &'static OpenFileRef)> {
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 
+/// Close the close-on-exec fds, each taken afresh, as in `close_range`.
 pub fn close_on_exec() {
-    for slot in fds().iter_mut().filter(|s| s.as_ref().is_some_and(|f| f.cloexec)) {
-        drop(slot.take());
+    for fd in 0..fds().len() {
+        drop(fds()[fd].take_if(|f| f.cloexec));
     }
 }
 

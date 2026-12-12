@@ -200,9 +200,11 @@ compiler update or an inlining change could end, not a guarantee.
   thread and process and writing through both. Fixed: `end_process`
   closes its fds first, while it is still live, and takes the process
   again after; `begin_new_exec` closes them before taking either. (An
-  fd closed from the table itself, by `close`, `close_range`, or
-  `install_at`, lives in the table's heap buffer, outside the process,
-  and no reference into the process is used after: no break.)
+  fd closed from the table itself, by `close`, `close_range`,
+  `close_on_exec`, or `install_at`, lives in the table's heap buffer,
+  outside the process, is out of its slot before it drops, and no
+  reference into the process or the table is used after: each fd's
+  close takes the table afresh, so no break.)
 - `paging::move_pages` (mremap) holds `unmap`'s walk's `&mut` to a leaf
   table while `entry_cursor` writes through another to the same table
   when the source and destination share it; the entries written are
