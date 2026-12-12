@@ -1,7 +1,44 @@
 //! `nook` as a command.
 
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+
+/// A child the test owns, killed and waited on when dropped, so a test
+/// that fails leaves none running.
+struct Owned(Option<Child>);
+
+impl Owned {
+    fn new(child: Child) -> Self {
+        Owned(Some(child))
+    }
+
+    fn wait_with_output(mut self) -> io::Result<Output> {
+        self.0.take().unwrap().wait_with_output()
+    }
+}
+
+impl std::ops::Deref for Owned {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for Owned {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // None once waited on; the kill of one that ended fails, ignored.
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 /// `nook`, run from the repository.
 fn nook_command() -> Command {
@@ -63,7 +100,7 @@ fn a_trace_line_joins_its_journal() {
         let args = ["run", "-i", flag, "--record", journal, &image, "cat"];
         let mut command = nook_command();
         command.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap();
+        let mut child = command.spawn().map(Owned::new).unwrap();
         child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
         String::from_utf8(child.wait_with_output().unwrap().stderr).unwrap()
     };
@@ -284,6 +321,7 @@ for line in sys.stdin:
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     let lines: String = (0..1000).map(|i| format!("{i}\n")).collect();
     let _ = run.stdin.take().unwrap().write_all(lines.as_bytes()); // it may end first
@@ -301,13 +339,13 @@ for line in sys.stdin:
 fn stop_a_busy_environment() {
     let name = format!("busy-{}", std::process::id());
     let id = nook(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
-    let mut endless = nook_command()
+    let endless = nook_command()
         .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
         .spawn()
+        .map(Owned::new)
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
-    endless.kill().unwrap(); // the harness's timeout
-    endless.wait().unwrap();
+    drop(endless); // killed, as by the harness's timeout
     // A stop that hangs ends in test.sh's timeout.
     nook_command().args(["stop", &id]).status().unwrap();
     let socket = cli::store::data_dir().join(format!("run/{id}.sock"));
@@ -341,6 +379,7 @@ fn a_stopped_run_goes_on() {
         .args(["run", &pinned("busybox"), "sh", "-c", LOOP.0])
         .stdout(Stdio::piped())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     stop_and_go(run.id());
     let out = run.wait_with_output().unwrap();
@@ -358,7 +397,7 @@ fn a_stopped_environment_goes_on() {
     let pid: u32 = String::from_utf8_lossy(&found.stdout).trim().parse().unwrap();
     let exec =
         nook_command().args(["exec", &id, "sh", "-c", LOOP.0]).stdout(Stdio::piped()).spawn();
-    let exec = exec.unwrap();
+    let exec = exec.map(Owned::new).unwrap();
     stop_and_go(pid);
     let out = exec.wait_with_output().unwrap();
     nook(&["stop", &id]);
@@ -400,7 +439,7 @@ fn a_failed_stop_fails() {
     let read = format!("{fifo}.read");
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
-    let mut reader = Command::new("cat").arg(&fifo).stdout(out).spawn().unwrap();
+    let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
     let id = nook(&["run", "-d", "--record", &fifo, &pinned("busybox")]).trim().to_owned();
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // The reader stopped (before the filling, or its read would take some)
@@ -413,8 +452,7 @@ fn a_failed_stop_fails() {
     fill_but_a_wait(&filler);
     let stop = std::thread::spawn(move || nook_command().args(["stop", &id]).output().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(500));
-    reader.kill().unwrap();
-    reader.wait().unwrap();
+    drop(reader); // killed
     let stop = stop.join().unwrap();
     let why = String::from_utf8_lossy(&stop.stderr);
     assert!(!stop.status.success() && why.contains("cut short"), "{}: {why}", stop.status);
@@ -672,6 +710,7 @@ fn exec_options() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     cat.stdin.take().unwrap().write_all(b"in\n").unwrap();
     let cat = cat.wait_with_output().unwrap();
@@ -726,7 +765,8 @@ fn a_command_near_the_boot_limit() {
     let cmd = [&pinned("busybox"), "sh", "-c", script, "sh"];
     let mut run = nook_command();
     run.args(["run", "-i", "--log", "--record", journal]).args(cmd).args(&args);
-    let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child =
+        run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(b"in\n").unwrap();
     let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
     let each: String = "abcd".chars().map(|c| format!("122880 {c}\n")).collect();
@@ -750,6 +790,7 @@ fn out_of_memory() {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
+            .map(Owned::new)
             .unwrap();
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -1163,6 +1204,7 @@ fn stdin_read_ahead() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     // Written meanwhile: the output, as long, fills its pipe first.
     let mut stdin = child.stdin.take().unwrap();
@@ -1204,6 +1246,7 @@ fn one_record_per_input() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     child.stdin.take().unwrap().write_all(b"x\n").unwrap();
     let out = child.wait_with_output().unwrap();
@@ -1223,6 +1266,7 @@ fn no_stdin_ends_at_once() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
+        .map(Owned::new)
         .unwrap();
     let mut open = child.stdin.take().unwrap();
     // Broken if `nook` has already ended (a loaded host kept us from
@@ -1330,7 +1374,7 @@ fn load(home: &std::path::Path, reference: &str, save: &[u8]) -> std::process::O
     let mut load = nook_command();
     load.env("HOME", home).args(["load", reference]);
     load.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = load.spawn().unwrap();
+    let mut child = load.spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(save).unwrap();
     child.wait_with_output().unwrap()
 }
