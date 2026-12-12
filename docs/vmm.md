@@ -155,32 +155,30 @@ the guest gets it, as it would have: slower, and the same every run.
 
 ## Memory map and boot
 
-Guest physical memory (`crates/abi`) is RAM at 0 and
-the disk at 384 GiB, out of RAM's way. RAM is 2 GiB, of which the host
-allocates only what is touched. Files
-aren't in RAM, so ruff's build, which outgrew 4 GiB, fits in 2 (not 1). The kernel's frame lists
-take room for all of RAM, but the host backs only what they fill. Most
-of RAM is in 2 MiB host pages (`memory.md` says where, and why). The
-disk (`Mmap::disk`) is 128 GiB of host address space reserved for
-nothing, the image's layers' files mapped private, one after another,
-over its start: its pages load on
-first touch, VMs share those they only read in the host's page cache,
-and the host copies one a VM writes, for it alone; a branch copies the
-disk as it does RAM; files' new pages are in 2 MiB host pages
-(`memory.md`). RAM and the disk are a KVM memory slot each, mapped
-whole at boot, which `Snapshot::resume` registers again.
+Guest physical memory (`crates/abi`) is RAM at 0, then the image, right
+after it: one host mapping (`Mmap::memory`), anonymous and
+`MAP_NORESERVE`, with the image's layers' files and its index mapped
+private over the range past RAM, one after another. The host allocates
+only what is touched: the image's pages load on first touch, VMs share
+those they only read in the host's page cache, and the host copies one a
+VM writes, for it alone; a branch copies all of it as it does RAM. RAM
+is 2 GiB (`-m`), and files' new pages are RAM's, so `-m` bounds programs
+and files together, as Docker's memory cgroup counts tmpfs and the page
+cache. The kernel's frame lists take room for RAM and the image, but the
+host backs only what they fill. Most of RAM is in 2 MiB host pages
+(`memory.md` says where, and why). RAM and the image are one KVM memory
+slot, registered at boot and again by `Snapshot::resume`.
 
-The host needs a kernel where a memory slot's cost doesn't grow with its
-size: Linux 7.0, where a slot takes about 45 µs whatever its size, and
-KVM's bookkeeping for it is 4 bytes a 2 MiB page (0.25 MB a VM for the
-disk). Not
-Ubuntu 24.04's stock 6.8: built with KVMGT (Intel GPU virtualization),
-it keeps two bytes for each page of every slot, used or not, so the
-disk alone would cost 20 ms a start and 70 MB a VM.
+A slot's cost grows with its size on Ubuntu 24.04's stock 6.8, built
+with KVMGT (Intel GPU virtualization), which keeps two bytes for each
+page of every slot: about 0.19 ms a GiB a start. Sized to RAM and the
+image (2 GiB and busybox's), a start here took 6.7 ms (median of 41,
+pinned, under the timing lock, load 17-20 of 32) where the 128 GiB disk's
+slot made it 36.1. On Linux 7.0 a slot takes about 45 µs whatever its size.
 
 The VMM (`arch.rs`) writes boot page tables at `PAGE_TABLES` that map
 the kernel's 1 GiB at `KERNEL_VIRT` (the top 2 GiB of the address space)
-and the first 512 GiB of physical memory (RAM and the disk) at
+and the first 512 GiB of physical memory (RAM and the image) at
 `DIRECT_MAP`, in 1 GiB pages, global (`CR4.PGE`), so the TLB keeps them
 when the kernel switches between processes' page tables (what that saves:
 the measurements), and

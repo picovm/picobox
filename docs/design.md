@@ -214,16 +214,19 @@ are page-aligned, and the host merges them once, when the image is
 imported, into the image's index (the newest layer's name wins, a
 whiteout hides lower ones: decided 2026-11-06, over the kernel
 merging each directory as it read it). Each VM maps the layers and the
-index privately, one after another, as the start of its disk: the kernel
+index privately, one after another, right after its RAM: the kernel
 reads the index alone for names and metadata, maps the files' pages,
 in their layers, straight into programs (shared libraries, Python's
 standard library), and writes files in place, and the host copies a page
 only when it is written, for that VM alone: copy-up per page, done by
 the host. So starting costs nothing per file, images share the layers
 they have in common, on disk and in the host's page cache, and the file
-system the guest sees is the image plus its own writes, on its disk,
-which branches with it. Files' pages aren't in RAM, so `-m` limits
-programs, as docker's does.
+system the guest sees is the image plus its own writes, in its memory,
+which branches with it. The image's pages are frames like RAM's, in one
+pool, and files' new pages are RAM's, so `-m` bounds programs and files
+together, as Docker's memory cgroup counts tmpfs and the page cache (the
+user's call, 2026-11-06, over a disk of its own: a slot sized to RAM and
+the image starts in 6.7 ms on 6.8, against 36 with the 128 GiB disk).
 
 ### Docker's interface, kept outside the kernel
 
@@ -287,8 +290,8 @@ with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
 of which the guest sees a fixed model (agents' images are amd64 first,
 SWE-bench's amd64 only; the
 arm64 port the prototype began on is in git history). The host runs Linux
-7.0, where a KVM memory slot's cost doesn't grow with its size (not Ubuntu
-24.04's stock 6.8: `vmm.md`). The syscalls are the ones real images have needed: `nook
+6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
+6.8, so with RAM and the image: `vmm.md`). The syscalls are the ones real images have needed: `nook
 run --log` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against docker say
 which come next.

@@ -1,8 +1,8 @@
 # Memory
 
-Guest RAM is one pool the kernel splits between its heap and programs'
-page frames; files' pages are on the disk, a second region that starts
-as the image (but shared anonymous memory's, a file in RAM). Each
+Guest physical memory is one pool of frames, RAM and then the image,
+which the kernel splits between its heap, programs, and files: the
+image's files start in their own frames, files' new pages are RAM's. Each
 process gets an address space whose pages arrive on first touch:
 zeroed, copied, or, for a file's pages, mapped in place. `fork` shares
 everything copy-on-write. Allocation is in a fixed order, so the same
@@ -27,8 +27,7 @@ room for all of RAM, then the kernel heap's frames, growing up; page frames for 
 handed out from the top of RAM down (RAM's size comes in the boot block:
 2 GiB, or `nook run -m`). The kernel heap (`linked_list_allocator`, which
 carves allocations from the bottom; a buddy allocator writes into every
-half it splits) holds the file tree (but not files' data, which is on
-the disk). Allocations of up to 4 KiB come
+half it splits) holds the file tree (but not files' data, which is in frames). Allocations of up to 4 KiB come
 from a free list for their size class (powers of two from 16 bytes),
 each refilled a page at a time from the heap and never given back to it:
 first fit scans the heap's free list, so its cost grew with how
@@ -57,34 +56,28 @@ the same run gets the same addresses. They carry a reference count, since
 fork shares them: 32 bits, as one page mapped 65,536 times wrapped a
 16-bit one, which then freed it while mapped.
 
-## The disk
+## The image's frames
 
-Files' pages are not in RAM (but shared anonymous memory's: below): `-m`
-limits programs, as docker's does, and a task can write more than RAM
-holds. The disk (`DISK` in `crates/abi`, up to 128 GiB) is the image's
-layers, then its index, one after another, then room for files' new
-pages, and it is the VM's own: the VMM maps each of the image's files
-private, so a page the guest only
-reads stays shared with other VMs in the host's page cache (any image
-with that layer), and one it writes is copied by the host, for this VM
-(and its branches) alone. Conversion gives every file pages of its own,
-so a file from the image is written in place, in its pages (`fs::Data`); a file's pages past those, or a new file's, are
-frames the kernel hands out from the image's end up
-(`frame::alloc_disk`), counted (a file's frame counts one more, the
-file's own), freed when the file goes, and given back to the host as
-RAM's are. The image's pages are never counted or freed: a deleted
-file's stay, and so does the host's copy of any written. Past the image,
-from the next 2 MiB boundary, the host backs the disk with 2 MiB pages
-(`MADV_HUGEPAGE`), so a write of many pages faults once for each 512 (a
-512 MB file 602 to 241 ms, a copy of Python's standard library 77 to 54
-ms); a small file a step writes lands below that boundary, in 4 KiB
-pages (an idle Python environment holds the same 14.5 MB). A full disk
-is `ENOSPC` to the write.
-
-The VMM maps the whole disk at boot, as one KVM memory slot, and the
-kernel may use all of it from the start: on the hosts we support a
-slot's cost doesn't grow with its size (`vmm.md`), and the host backs
-only the pages the guest touches.
+The image sits in physical memory right after RAM (`vmm.md`): its
+layers, then its index, one after another, the VM's own copy (the VMM
+maps each file private, so a page the guest only reads stays shared
+with other VMs in the host's page cache, and one it writes is copied by
+the host, for this VM and its branches alone). Its pages are frames
+like RAM's, in the same counts and free list: conversion gives every
+file pages of its own, so a file from the image is written in place, in
+its pages (`fs::Data`), counted one each, the file's own, from when its
+node is made (`frame::claim`), and freed when the file is deleted or cut
+short. A file's pages past those, or a new file's, are RAM's
+(`frame::alloc_file`), so `-m` bounds programs and files together, as
+Docker's memory cgroup counts tmpfs and the page cache; when RAM is all
+used, a write is `ENOSPC` and the run goes on (the writer's exit frees
+enough for the next step to delete files), where a program's page ends
+the run. A freed image frame is reused as any freed frame, zeroed (the
+host copies it then); given back, the host drops its copy
+(`MADV_DONTNEED`: `MADV_FREE` takes only anonymous memory) and it reads
+as the image again. An image file with hard links keeps its node for
+the run (`LINKED`), so its pages are never claimed twice, and never
+freed.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the
@@ -101,9 +94,9 @@ of memory, and until then a step reusing them costs no fault-in (a
 repeated 256 MiB step: 270 ms, against 350 with `MADV_DONTNEED`). They
 may read as the old data or as zero, so the kernel zeroes every frame it
 reuses, which keeps runs the same either way. The 32 MiB freed last stay,
-RAM's and the disk's each, since they are reused first: giving all back
+since they are reused first: giving all back
 cost the next Python step 9%, and a step writing and deleting a 32 MiB
-file 33 ms against 15. So an environment holds what it uses plus 64
+file 33 ms against 15. So an environment holds what it uses plus 32
 MiB, not the most it ever used (the tests' `resident` counts what the host can't take back:
 resident less `LazyFree`). Asking for memory needs no request: the host gives a
 page the first time the guest touches it.
@@ -113,16 +106,15 @@ page the first time the guest touches it.
 A process's address space (`Space`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and optionally a file and offset
 (for `mmap` of a file). A range's VMAs are found by binary search
-(`overlapping`), and an unmap drains them from the list in place. Mappings of a file map its pages on the disk, as
+(`overlapping`), and an unmap drains them from the list in place. Mappings of a file map its pages, as
 Linux's page cache does: a `MAP_SHARED` mapping maps them writable, in
 any process and across `fork`, so the mappings, `read`, and `write` see
 each other at once (mvnd's client and its daemon meet in a shared file;
 Go's linker writes its output so). Shared anonymous memory is such a
 file too, one no directory holds (as Linux's shmem; `/dev/zero
 (deleted)` in `/proc/self/maps`), so a process and its forks share it
-(Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's,
-not the disk's (`Data::in_ram`), so `-m` counts them, as Linux's memory
-cgroup counts shmem. Pages are allocated on first touch, in
+(Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's, as every file's new
+pages are. Pages are allocated on first touch, in
 the page fault handler:
 
 - anonymous: a zeroed frame;
