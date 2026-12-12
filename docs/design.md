@@ -49,13 +49,17 @@ the kernel emulates it from virtual time.
 
 ## Physical memory (`frame.rs`)
 
-RAM below 16 MiB holds the boot page tables, the kernel and its stack, the
-boot block, and `OUT_BUF`; then a 64 MiB kernel heap
-(`buddy_system_allocator`), which holds the file tree and written file
-data; the rest is page frames. Frames come off a LIFO free list, so the
-same run gets the same addresses, and carry a reference count, since fork
-shares them. The image's pages are mapped in place and never counted.
-Running out of frames panics.
+The host backs guest RAM with 2 MiB pages and zeroes each the first time
+it is touched, so the layout keeps a run's memory together. The first
+2 MiB hold the boot page tables, the kernel and its stack, the boot block,
+and `OUT_BUF`; then comes a 64 MiB kernel heap (`linked_list_allocator`,
+which carves allocations from the bottom; a buddy allocator writes into
+every half it splits), which holds the file tree and written file data;
+the rest is page frames. Frames are handed out from the bottom up (never
+used ones need no zeroing) and freed ones again first, so the same run
+gets the same addresses; they carry a reference count, since fork shares
+them. The image's pages are mapped in place and never counted. Running
+out of frames panics. `busybox true` touches 3 of the host's 2 MiB pages.
 
 ## Virtual memory (`mm.rs`, `arch/x86_64/paging.rs`)
 
@@ -182,7 +186,10 @@ clock is the counter; every other clock counts from boot. `getrandom` and
 
 ## Images (`crates/image`, `crates/wl/src/{store,import}.rs`)
 
-`wl run` starts an image as `docker run` would: its config (read from
+Destroying a VM takes about 10 ms (KVM waits for RCU grace periods), so
+`wl run` exits first: a child inherits the VM and tears it down once `wl`
+is gone (`busybox echo` takes 5 ms end to end). `wl run` starts an image as
+`docker run` would: its config (read from
 `data/oci` by `store::config`; the kernel never sees it) gives the
 entrypoint and command, which `--entrypoint` and the command line
 override, the environment (with Docker's default `PATH` and `HOME` when

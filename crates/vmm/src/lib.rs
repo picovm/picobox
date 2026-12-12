@@ -129,6 +129,9 @@ impl<'a> Vm<'a> {
             boot.extend(s.as_bytes());
             boot.push(0);
         }
+        if boot.len() > (OUT_BUF - BOOT) as usize {
+            return Err("the command and its environment are too long".into());
+        }
         mem[BOOT as usize..][..boot.len()].copy_from_slice(&boot);
 
         let kvm = Kvm::new()?;

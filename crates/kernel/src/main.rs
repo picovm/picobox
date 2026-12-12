@@ -65,9 +65,11 @@ impl<T> Global<T> {
 /// A syscall's result: a value or an errno.
 pub type Result<T> = core::result::Result<T, u32>;
 
-/// One CPU and no preemption, so the lock is never contended.
+/// One CPU and no preemption, so the lock is never contended. It carves
+/// allocations from the bottom of the heap, which touches few of the
+/// host's 2 MiB pages (a buddy allocator writes into each half it splits).
 #[global_allocator]
-static HEAP: buddy_system_allocator::LockedHeap<32> = buddy_system_allocator::LockedHeap::empty();
+static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
 
 /// Kernel messages, which are not program output.
 #[macro_export]
@@ -83,7 +85,7 @@ extern "C" fn kmain() -> ! {
     arch::init();
     unsafe {
         HEAP.lock()
-            .init(phys(frame::HEAP_START) as usize, frame::HEAP_SIZE as usize)
+            .init(phys(frame::HEAP_START), frame::HEAP_SIZE as usize)
     };
     frame::init();
     mm::init();

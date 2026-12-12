@@ -6,36 +6,47 @@
 //! FRAMES ..         page frames for programs and page tables
 //! ```
 //!
-//! Frames are handed out LIFO, so addresses are the same every run, and
-//! counted: fork shares them until one side writes. The image's pages
-//! (above RAM) are mapped in place, never counted or freed.
+//! The host backs RAM with 2 MiB pages and zeroes each on first touch, so
+//! frames are handed out from the bottom up, and freed ones again first
+//! (LIFO): a run touches few host pages, and addresses are the same every
+//! run. Frames are counted: fork shares them until one side writes. The
+//! image's pages (above RAM) are mapped in place, never counted or freed.
 
 use crate::{Global, phys};
 use alloc::vec;
 use alloc::vec::Vec;
 
 pub const PAGE: u64 = 4096;
-pub const HEAP_START: u64 = 16 << 20;
+pub const HEAP_START: u64 = 2 << 20;
 pub const HEAP_SIZE: u64 = 64 << 20;
 const FRAMES: u64 = HEAP_START + HEAP_SIZE;
 const RAM_PAGES: usize = (worldline_abi::RAM_SIZE / PAGE) as usize;
 
+/// Frames from here up have never been handed out.
+static NEXT: Global<u64> = Global::new(FRAMES);
 static FREE: Global<Vec<u64>> = Global::new(Vec::new());
 /// How many mappings share each frame of RAM.
 static REFS: Global<Vec<u16>> = Global::new(Vec::new());
 
 pub fn init() {
-    *FREE.get() = (FRAMES / PAGE..RAM_PAGES as u64)
-        .rev()
-        .map(|n| n * PAGE)
-        .collect();
     *REFS.get() = vec![0; RAM_PAGES];
 }
 
 /// A zeroed frame. Running out panics (there is no OOM killer).
 pub fn alloc() -> u64 {
-    let frame = FREE.get().pop().expect("out of memory");
-    unsafe { phys(frame).write_bytes(0, PAGE as usize) };
+    let frame = match FREE.get().pop() {
+        Some(frame) => {
+            unsafe { phys(frame).write_bytes(0, PAGE as usize) };
+            frame
+        }
+        // Never used, so still zero, as the host gave it.
+        None => {
+            let next = NEXT.get();
+            assert!(*next < worldline_abi::RAM_SIZE, "out of memory");
+            *next += PAGE;
+            *next - PAGE
+        }
+    };
     REFS.get()[(frame / PAGE) as usize] = 1;
     frame
 }
