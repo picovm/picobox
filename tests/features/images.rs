@@ -351,7 +351,7 @@ fn a_seed_per_run() {
         let cmd = ["sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
         let path = format!("PATH={}", host::store::DEFAULT_PATH);
         let run = host::Run { seed, ..kernook_tests::test_run(&cmd, &[&path], "/") };
-        let header = host::journal::Header { image: String::new(), run, log: Default::default() };
+        let header = host::journal::Header { image: String::new(), run };
         let (first, journal) =
             kernook_tests::record(busybox(), &header, Default::default(), host::Log::On);
         assert_eq!(

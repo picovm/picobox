@@ -10,9 +10,8 @@ A journal is the abi's messages to the guest, in order, and nothing from
 it. `nook run --record FILE` writes one (`journal.rs`, whose module
 comment has the bytes): a header of what ran (`H`, then the image's
 manifest digest, the command and environment as resolved from its
-config, the directory, the wall clock at boot, the random seed (`time.md`),
-RAM's size, and what the
-kernel logged); then each answer from outside, as written into the
+config, the directory, the wall clock at boot, the random seed
+(`time.md`), and RAM's size); then each answer from outside, as written into the
 hypercall buffer, a length and the bytes (one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's receive's, a connect's, send's,
 receive's, wait's, or hangup's result and bytes, and the host's time, 0
@@ -67,12 +66,10 @@ ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
 
-A replay's kernel logs as the run's did, or as `--log` asks if that is
-more (`host::start`), and shows the log only if asked. The log takes no
-heap (`kernel.md`), so a run is the same at any level: a journal recorded
-without the log replays exactly with `--log` and `--log=trace`
-(`the_log_is_no_part_of_a_run`). The header's level is left over, and goes
-with the header's rewrite.
+A replay's kernel logs as `--log` asks, whatever the run's did: the log
+takes no heap (`kernel.md`), so a run is the same at any level, and the
+header doesn't record it. A journal recorded without the log replays
+exactly with `--log` and `--log=trace` (`the_log_is_no_part_of_a_run`).
 
 A journal starts at boot. An environment branched from a checkpoint
 (`running.md`) isn't recorded (2026-11-12): its journal would

@@ -450,11 +450,7 @@ impl Host for NothingYet {
 fn manychannels() {
     let (out, log) = {
         let _alone = FDS.write().unwrap_or_else(PoisonError::into_inner);
-        let header = Header {
-            image: String::new(),
-            run: test_run(&["/prog"], &[], "/"),
-            log: Default::default(),
-        };
+        let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
         let image = image(&program("manychannels"));
         let (input, _writer) = io::pipe().unwrap();
         let host = NothingYet { captured: Captured::default(), input, _writer };

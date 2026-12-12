@@ -34,11 +34,3 @@ pub const RAM_SIZE: u64 = 2 << 30;
 pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
 }
-
-/// A VM where a run of `header` starts, on its image's files `layers`:
-/// booted, its kernel logging as the run did or as `log` asks, whichever
-/// logs more (without the run's level, a replay's kernel heap differs, and
-/// a run that ran out of memory ends elsewhere).
-pub fn start(layers: &[Mmap], header: &journal::Header, log: Log) -> Result<Vm, Box<dyn Error>> {
-    boot(layers, &header.run, header.log.max(log))
-}

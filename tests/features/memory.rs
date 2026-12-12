@@ -709,7 +709,7 @@ fn the_log_is_no_part_of_a_run() {
 dd if=/dev/zero of=/f bs=4k count=100000 2>&1";
     let busybox = image(&reference("busybox"));
     let run = Run { memory: 64 << 20, ..test_run(&["sh", "-c", script], &["PATH=/bin"], "/") };
-    let header = host::journal::Header { image: String::new(), run, log: host::Log::Off };
+    let header = host::journal::Header { image: String::new(), run };
     let (first, journal) = record(busybox, &header, Captured::default(), host::Log::Off);
     assert!(first.0.output.contains("records out"), "{}", first.0.output);
     for log in [host::Log::Off, host::Log::On, host::Log::Trace] {

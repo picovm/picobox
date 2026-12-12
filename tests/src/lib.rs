@@ -142,7 +142,7 @@ pub fn vm_log(
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
     let run = test_run(cmd, env, cwd);
-    let header = Header { image: String::new(), run, log: Default::default() };
+    let header = Header { image: String::new(), run };
     // Stdin all at once, or none.
     let input = stdin.map(|s| Some(s.to_vec())).into_iter().collect();
     let host = Captured { input, ..Captured::default() };
@@ -222,7 +222,7 @@ pub fn record(
 pub fn replay(image: &[Mmap], journal: &[u8], log: host::Log) -> (Outcome, String) {
     let (header, records) = journal::parse(journal).unwrap();
     let mut replay = Replay::new(Captured::default(), records);
-    let mut vm = host::start(image, &header, log).unwrap();
+    let mut vm = host::boot(image, &header.run, log).unwrap();
     let exit = exited(vm.run(&mut replay).unwrap());
     outcome(replay.finish().unwrap(), exit)
 }

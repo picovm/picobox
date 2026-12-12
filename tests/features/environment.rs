@@ -295,7 +295,6 @@ impl Served {
                 cmd: host::env::command(NONCE, &["true".into()]),
                 ..test_run(&[], &[&format!("PATH={DEFAULT_PATH}")], "/")
             },
-            log: Default::default(),
         };
         Served { _one: Some(one), ..Served::serve(&dir, "env", header, None) }
     }

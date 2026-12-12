@@ -11,7 +11,7 @@
 //! Neither output, requests, nor the exit are kept: a replay's exit is
 //! its own result.
 
-use kernook_vmm::{Host, Log, Net, Reply, Run};
+use kernook_vmm::{Host, Net, Reply, Run};
 use std::error::Error;
 use std::io::{self, Write};
 
@@ -22,11 +22,6 @@ pub struct Header {
     /// reference.
     pub image: String,
     pub run: Run,
-    /// What the kernel logged as it ran (`nook run --log`): its log uses
-    /// the kernel's heap, so the run is that run only with it, and a
-    /// replay boots with it too, whether it shows the log or not
-    /// (`host::start`).
-    pub log: Log,
 }
 
 /// `header` as a journal's first record.
@@ -44,7 +39,6 @@ pub fn header_record(header: &Header) -> Vec<u8> {
             &run.time.to_le_bytes(),
             &run.seed.to_le_bytes(),
             &run.memory.to_le_bytes(),
-            &[header.log as u8],
         ],
     )
 }
@@ -138,8 +132,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         seed: u32::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
-    let log = [Log::Off, Log::On, Log::Trace][field()?[0] as usize];
-    Ok((Header { image, run, log }, records))
+    Ok((Header { image, run }, records))
 }
 
 /// How many whole answers a journal's answers (after its header) hold: a
@@ -291,7 +284,7 @@ mod tests {
             seed: 3,
             memory: 1 << 30,
         };
-        Header { image: "ab".into(), run, log: Log::Trace }
+        Header { image: "ab".into(), run }
     }
 
     /// A run of `guest`.

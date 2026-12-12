@@ -136,13 +136,12 @@ fn a_seed_replays() {
     assert_eq!(nook(&["replay", journal]), seeded);
 }
 
-/// A journal recorded with `--log` replays without it: the kernel logs in
-/// the replay as it did in the run, unasked, since its log takes its heap
-/// (each missing path kept, to log it once) and so moves where a run runs
-/// out of memory; replayed without it, this one printed more lines before
-/// its end (120, not 103), and diverged (Harbor's runs are logged). The
-/// paths are long, so that few (500 a line, each a line of the log) take
-/// that much heap.
+/// A journal recorded with `--log` replays without it, the header holding
+/// no level: the log takes no heap, so it can't move where a run runs out
+/// of memory (when it kept each missing path, this one replayed without it
+/// printed more lines before its end, 120, not 103, and diverged). The
+/// paths are long, so that few (500 a line, each a line of the log) would
+/// take that much heap.
 #[test]
 fn a_logged_run_replays_unlogged() {
     let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/logged.nook");
