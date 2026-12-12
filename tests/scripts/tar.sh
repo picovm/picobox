@@ -1,3 +1,4 @@
+#!/bin/sh
 # Owners and modes go through tar and back; touch -d sets a time; a file
 # in a missing directory fails.
 set -e

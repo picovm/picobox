@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # A file's mode and owner set through its descriptor.
 import os
 

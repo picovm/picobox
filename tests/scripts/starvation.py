@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # A thread polling in a loop doesn't starve one waiting for a child.
 import os, select, subprocess, threading
 

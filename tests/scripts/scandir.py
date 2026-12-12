@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # Unlinking every entry while reading the directory misses none.
 import os
 

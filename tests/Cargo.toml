@@ -5,7 +5,7 @@ edition.workspace = true
 
 # The system's tests beyond the unit tests: our test programs (guest/) in
 # the VM and natively, commands from real images (containers.json, long
-# programs in containers/), live environments, forks,
+# programs in scripts/), live environments, forks,
 # memory, the image store, and the repository's own checks (docs.rs,
 # size.rs). The library is what they share, and what the benchmark harness takes its
 # images, podman's commands, and the repo's root from.
