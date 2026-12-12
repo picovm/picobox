@@ -22,26 +22,25 @@ use linux_raw_sys::general::*;
 
 // ## Setup
 
-/// A selector names a GDT entry: its index times 8, with the privilege it
-/// is used at (RPL, 0 the kernel, 3 a program) in its low two bits. So
-/// KERNEL_CS 0x10 is entry 2 and KERNEL_DS 0x18 entry 3 (kernook-abi);
-/// these are entries 4, 5, and 6 at RPL 3, and the TSS is entry 8 (it takes
-/// two). `sysret` doesn't read the GDT: it sets cs to STAR's user base + 16
-/// and ss to it + 8, so the user segments must sit in that order. The
-/// 32-bit code segment sysret would use for a 32-bit program is unused
-/// but holds its place. Programs see cs 0x33 and ss 0x2b, as on Linux, in
-/// their signal frames.
+/// A selector names a GDT entry (`GDT` maps them): its index times 8, with
+/// the privilege it is used at (RPL, 0 the kernel, 3 a program) in its low
+/// two bits. `sysret` doesn't read the GDT: from STAR's user base
+/// (`USER32_CS`, entry 4) it sets cs to the base plus 16 and ss to it plus
+/// 8, so the user segments must sit in that order. Programs see cs 0x33
+/// and ss 0x2b, as on Linux, in their signal frames.
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
 
 /// The GDT, the table segment selectors index. Linux's layout: entries 2,
-/// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit);
-/// 8-9 the TSS, filled in by `init`; entry 0 must be null. In each
-/// descriptor, base (0) and limit (0xfffff in 4 KiB units: all, split in
-/// two fields) are ignored in long mode. What matters is the byte at bit 40, access:
-/// 0x9a present, DPL 0, code, readable; 0x92 the same for data, writable;
-/// 0xfa and 0xf2 these at DPL 3. And the nibble at bit 52, flags: 0xa is
-/// G and L (64-bit code), 0xc is G and DB (32-bit data).
+/// 3, 5, 6 are kernel code, kernel data, user data, user code (64-bit); 4
+/// is the 32-bit code segment sysret would use for a 32-bit program,
+/// unused but holding its place; 8-9 the TSS, filled in by `init`; entry 0
+/// must be null. In each descriptor, base (0) and limit (0xfffff in 4 KiB
+/// units: all, split in two fields) are ignored in long mode. What matters
+/// is the byte at bit 40, access: 0x9a present, DPL 0, code, readable;
+/// 0x92 the same for data, writable; 0xfa and 0xf2 these at DPL 3. And the
+/// nibble at bit 52, flags: 0xa is G and L (64-bit code), 0xc is G and DB
+/// (32-bit data).
 static mut GDT: [u64; 10] = [
     0,
     0,
@@ -416,13 +415,12 @@ impl Regs {
     /// Back from a signal handler. Of rflags, only what a program may
     /// change comes back.
     pub fn set_sigcontext(&mut self, r: [u64; 18]) {
-        let rflags = (self.rflags & !FIX_EFLAGS) | (r[17] & FIX_EFLAGS);
         let s = self;
         [
             s.r8, s.r9, s.r10, s.r11, s.r12, s.r13, s.r14, s.r15, s.rdi, s.rsi, s.rbp, s.rbx,
             s.rdx, s.rax, s.rcx, s.rsp, s.rip,
         ] = r[..17].try_into().unwrap();
-        s.rflags = rflags;
+        s.rflags = (s.rflags & !FIX_EFLAGS) | (r[17] & FIX_EFLAGS);
         s.rip = canonical(s.rip);
     }
 
@@ -588,36 +586,37 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     // code runs then) or `user::on_its_own`, in the program's half, is
     // absorbed (`user::absorb`).
     let write = regs.error & PF_WRITE != 0;
-    let fault = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
-    if fault == Some(Ok(())) || fault.is_some() && crate::user::absorb(cr2) {
+    let paged = (regs.vector == PAGE_FAULT).then(|| crate::mm::page_fault(cr2, write));
+    let absorbed = matches!(paged, Some(Err(_))) && crate::user::absorb(cr2);
+    if paged == Some(Ok(())) || absorbed {
         return;
     }
-    // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
-    // time instead. glibc's ld.so uses rdtsc at startup.
-    if regs.vector == GENERAL_PROTECTION && regs.in_user_mode() {
-        // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
-        // (which also gives the CPU's number in ecx). Either answers in
-        // edx:eax, and the program goes on after it.
-        let code = crate::user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
-        let len = match code {
-            [0x0f, 0x31, _] => 2,
-            [0x0f, 0x01, 0xf9] => {
-                regs.rcx = 0; // TSC_AUX: CPU 0
-                3
-            }
-            _ => 0,
-        };
-        if len > 0 {
-            let ns = crate::sched::tsc();
-            (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
-            regs.rip += len;
-            return;
-        }
-    }
-    // Other faults in the program are signals: its handler runs (the JVM
-    // reads address 0 for its null checks), or the process ends.
     if regs.in_user_mode() {
-        let fault = match regs.vector {
+        // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
+        // time instead. glibc's ld.so uses rdtsc at startup.
+        if regs.vector == GENERAL_PROTECTION {
+            // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
+            // (which also gives the CPU's number in ecx). Either answers in
+            // edx:eax, and the program goes on after it.
+            let code = crate::user::read_if_mapped::<[u8; 3]>(regs.rip).unwrap_or_default();
+            let len = match code {
+                [0x0f, 0x31, _] => 2,
+                [0x0f, 0x01, 0xf9] => {
+                    regs.rcx = 0; // TSC_AUX: CPU 0
+                    3
+                }
+                _ => 0,
+            };
+            if len > 0 {
+                let ns = crate::sched::tsc();
+                (regs.rax, regs.rdx) = (ns & 0xffff_ffff, ns >> 32);
+                regs.rip += len;
+                return;
+            }
+        }
+        // Other faults in the program are signals: its handler runs (the JVM
+        // reads address 0 for its null checks), or the process ends.
+        let signal = match regs.vector {
             DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
             // Linux's code names the first unmasked flag; "unknown" is enough
             // for a program that unmasked one.
@@ -631,12 +630,12 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             }
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical
             GENERAL_PROTECTION => Some((SIGSEGV, SI_KERNEL, 0)),
-            PAGE_FAULT if fault == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
+            PAGE_FAULT if paged == Some(Err(SIGBUS)) => Some((SIGBUS, BUS_ADRERR, cr2)),
             PAGE_FAULT if regs.error & PF_PROT == 0 => Some((SIGSEGV, SEGV_MAPERR, cr2)),
             PAGE_FAULT => Some((SIGSEGV, SEGV_ACCERR, cr2)),
             _ => None,
         };
-        if let Some((sig, code, addr)) = fault {
+        if let Some((sig, code, addr)) = signal {
             return crate::signal::fault(sig, code, addr, regs);
         }
     }

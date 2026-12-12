@@ -21,15 +21,7 @@ use linux_raw_sys::system::{new_utsname, sysinfo};
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
         DEV_NULL => return 0,
-        // A page at a time, as `random`: a buffer running into a gap
-        // stops there, not after a length the program may make huge.
-        DEV_ZERO => {
-            for page in
-                out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !user::absorbed())
-            {
-                page.fill(0);
-            }
-        }
+        DEV_ZERO => pages(out).for_each(|page| page.fill(0)),
         DEV_RANDOM | DEV_URANDOM => random(out),
         _ => unreachable!("device {number:#x}"),
     }
@@ -57,15 +49,20 @@ pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
 }
 
 /// The same bytes every run of one seed (`seed`), for getrandom,
-/// /dev/urandom, and AT_RANDOM. A page at a time: a program's buffer that
-/// runs into a gap stops there, its fault absorbed, not after a length the
-/// program may make huge.
+/// /dev/urandom, and AT_RANDOM, a page at a time (`pages`).
 pub fn random(out: &mut [u8]) {
-    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !user::absorbed()) {
+    for page in pages(out) {
         for b in page {
             *b = xorshift(RANDOM.get()) as u8;
         }
     }
+}
+
+/// A program's buffer a page at a time, stopping at the first fault
+/// absorbed: one running into a gap stops there, not after a length the
+/// program may make huge.
+fn pages(out: &mut [u8]) -> impl Iterator<Item = &mut [u8]> {
+    out.chunks_mut(frame::PAGE as usize).take_while(|_| !user::absorbed())
 }
 
 /// xorshift64's next state: cheap, and looks random.
@@ -160,19 +157,20 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
 /// `name` in /proc/<pid>, /proc/self/fd, or /proc/self/task (`dir`); in
 /// fd, a `link` unless the walk follows it on.
 pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
-    let name = core::str::from_utf8(name).ok();
+    let text = core::str::from_utf8(name).ok();
     let Body::Proc(file) = dir.borrow().body else { unreachable!() };
     match file {
-        ProcFile::Pid(pid) => pid_file(pid, name.unwrap_or_default().as_bytes()),
+        ProcFile::Pid(pid) => pid_file(pid, name),
         ProcFile::Fd => {
-            let fd = name.and_then(|n| n.parse().ok());
+            let fd = text.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
             Ok(if link { fd_link(&file) } else { as_inode(&file) })
         }
         _ => {
-            let tid = name.and_then(|n| n.parse().ok());
-            let thread = process::threads_of(process::process().pid).find(|t| Some(t.tid) == tid);
-            thread.ok_or(ENOENT)?;
+            let tid = text.and_then(|n| n.parse().ok());
+            if !process::threads_of(process::process().pid).any(|t| Some(t.tid) == tid) {
+                return Err(ENOENT);
+            }
             Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }
