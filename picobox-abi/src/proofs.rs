@@ -144,27 +144,28 @@ fn decode_op_never_panics<const N: usize>(op: u32) {
     let _ = Hypercall::decode(any_request(&bytes));
 }
 
-/// A harness per op for requests up to $n bytes, and one for any op
-/// that is none of them.
+/// A harness per op for requests up to 64 bytes (every shorter length
+/// too), and one for any op that is none of them.
 macro_rules! per_op {
-    ($n:literal, $unwind:literal) => {
-        use super::*;
-        per_op!(@ $n, $unwind, dial = DIAL, listen = LISTEN, accept = ACCEPT,
-            recv = RECV, send = SEND, hangup = HANGUP, poll = POLL,
-            unknown = kani::any_where(|&op: &u32| op == 0 || op > POLL));
-    };
-    (@ $n:literal, $unwind:literal, $($name:ident = $op:expr),*) => {$(
+    ($($name:ident = $op:expr),*) => {$(
         #[kani::proof]
-        #[kani::unwind($unwind)]
+        #[kani::unwind(65)]
         #[kani::stub(alloc::fmt::format, no_message)]
         fn $name() {
-            decode_op_never_panics::<$n>($op);
+            decode_op_never_panics::<64>($op);
         }
     )*};
 }
-mod n32 {
-    per_op!(32, 33);
-}
-mod n64 {
-    per_op!(64, 65);
+mod decode_never_panics {
+    use super::*;
+    per_op!(
+        dial = DIAL,
+        listen = LISTEN,
+        accept = ACCEPT,
+        recv = RECV,
+        send = SEND,
+        hangup = HANGUP,
+        poll = POLL,
+        unknown = kani::any_where(|&op: &u32| op == 0 || op > POLL)
+    );
 }

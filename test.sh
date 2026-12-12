@@ -20,7 +20,8 @@ case $tier in
 all | lint | unit | syscalls | images | features) ;;
 kani)
 	cargo kani --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
-	exec cargo kani -p picobox-abi -Z stubbing
+	# Three at once: a harness peaks at about 6 GB.
+	exec cargo kani -p picobox-abi -Z stubbing -j 3 --output-format=terse
 	;;
 fuzz)
 	cargo fuzz --version >/dev/null 2>&1 || { echo "run ./setup.sh --dev" >&2 && exit 2; }
