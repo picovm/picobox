@@ -25,7 +25,9 @@ images/<hex>            our image of manifest <hex>; delete to rebuild
 run/<id>.sock           a live environment's (wl run -d)
 ```
 
-`store.rs` pulls and resolves references; flattening (`import.rs`)
+`store.rs` pulls and resolves references (one pull at a time, under a
+lock on the store: skopeo rewrites `index.json`, and pulls at once lost
+each other's images); flattening (`import.rs`)
 applies the layers in order, streaming, honoring whiteouts (which delete
 from lower layers only), into a `Builder` (`builder.rs`), which writes
 the format; the VMM never parses an image. The format (`crates/image/src/lib.rs`, the contract between

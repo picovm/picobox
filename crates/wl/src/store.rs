@@ -30,6 +30,12 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let oci = data.join("oci");
     fs::create_dir_all(&oci)?;
+    // One pull at a time: skopeo rewrites the layout's index.json, so
+    // pulls at once (every wl shares the store) lost each other's images.
+    let lock = File::create(oci.join(".lock"))?;
+    if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
     eprintln!("wl: pulling {reference}");
     let mut skopeo = Command::new("skopeo");
     skopeo.arg("copy");
