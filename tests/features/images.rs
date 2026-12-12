@@ -925,6 +925,34 @@ fn a_copy_from_stays_in_its_source() {
         fs::remove_dir_all(data.join("builds").join(built.trim().strip_prefix("sha256:").unwrap()));
 }
 
+/// A COPY through the image's symlinks writes where they lead, as
+/// docker's (Terminal-Bench 2's uv copied to `/bin/`, a link to `usr/bin`
+/// in ubuntu:24.04): into a directory link, relative or absolute, and to
+/// a file under one, `..` after one, a directory's contents into one;
+/// the links stay links.
+#[test]
+fn a_copy_through_a_symlink() {
+    let image = format!("localhost/pbox-test-copy-link:{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("pbox-build-copy-link-{}", std::process::id()));
+    remove(&dir);
+    let owned = Owned { envs: Vec::new(), image: image.clone(), dir: dir.clone() };
+    fs::create_dir_all(&dir).unwrap();
+    let pid = std::process::id(); // so no earlier build's COPY is a hit
+    fs::write(dir.join("f"), format!("f {pid}\n")).unwrap();
+    fs::create_dir_all(dir.join("d")).unwrap();
+    fs::write(dir.join("d/e"), "e\n").unwrap();
+    let dockerfile = format!(
+        "FROM {}\nRUN mkdir -p /real/sub && ln -s real /rel && ln -s /real/sub /abs\n\
+        COPY f /rel/\nCOPY f /abs/g\nCOPY f /abs/../h\nCOPY d /abs\n\
+        ENTRYPOINT [\"sh\", \"-c\", \"cat /real/f /real/sub/g /real/h /real/sub/e; [ -L /rel ] && [ -L /abs ] && echo links\"]\n",
+        reference("busybox")
+    );
+    fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+    pbox(&["build", "-t", &image, dir.to_str().unwrap()]);
+    assert_eq!(pbox(&["run", &image]), format!("f {pid}\nf {pid}\nf {pid}\ne\nlinks\n"));
+    drop(owned);
+}
+
 /// A RUN that fails ends the build, its record kept, the journal of the
 /// RUN's environment among it and named in the error: replayed, it runs the command that failed
 /// again, its output the same.

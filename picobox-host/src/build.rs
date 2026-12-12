@@ -17,8 +17,8 @@ use crate::journal::{self, Header};
 use crate::oci::{self, Manifest, join};
 use crate::store;
 use dockerfile::{Instruction, command, instructions, words};
-use picobox_image::meta::{Meta, ROOT};
-use picobox_image::{S_IFDIR, S_IFMT};
+use picobox_image::meta::{MAX_SYMLINKS, Meta, ROOT};
+use picobox_image::{S_IFDIR, S_IFLNK, S_IFMT};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::error::Error;
@@ -529,13 +529,71 @@ impl Building<'_> {
     /// Where COPY puts a source named `name` (a directory if `dir`) given
     /// `dest`: a directory's contents go into `dest`; a file goes to
     /// `dest`, or into it if it ends in `/` or `.`, or is a WORKDIR or a
-    /// directory of the image. A relative `dest` is from WORKDIR.
+    /// directory of the image. A relative `dest` is from WORKDIR; the
+    /// directory it goes into is found through the image's symlinks (`real`).
     fn target(&mut self, dest: &str, name: &str, dir: bool) -> Result<String, Box<dyn Error>> {
         let at = layer_path(&self.image.config["config"], dest);
         let slash = dest.ends_with('/') || dest == "." || dest.ends_with("/.");
         let named_dir = slash || self.workdirs.contains(&at);
         let into = !dir && (named_dir || self.is_dir(&at)?);
-        Ok(if into { join(&at, name) } else { at })
+        if into {
+            return Ok(join(&self.real(&at)?, name));
+        }
+        if dir {
+            return self.real(&at);
+        }
+        let (parent, file) = at.rsplit_once('/').unwrap_or(("", &at));
+        Ok(join(&self.real(parent)?, file))
+    }
+
+    /// Layer path `path` with each symlink on it in the image so far
+    /// followed (an absolute target from the root, a relative one from its
+    /// directory), as docker copies through one (`/bin/` where `/bin` links
+    /// to `usr/bin`: Terminal-Bench 2's uv); past the image's names, as
+    /// it is.
+    fn real(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
+        let (_, layers) = self.stored()?;
+        let meta = Meta::new(layers.last().unwrap());
+        // Names left to resolve, a stack: the first last.
+        let names = |path: &str| -> Vec<String> {
+            path.split('/')
+                .rev()
+                .filter(|n| !n.is_empty() && *n != ".")
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut todo = names(path);
+        let mut real: Vec<String> = Vec::new();
+        let mut links = 0;
+        while let Some(name) = todo.pop() {
+            if name == ".." {
+                real.pop();
+                continue;
+            }
+            let dir = if real.is_empty() {
+                Some(ROOT)
+            } else {
+                meta.walk(ROOT, real.join("/").as_bytes())
+            };
+            let dir = dir.filter(|&dir| meta.mode(dir) & S_IFMT == S_IFDIR);
+            let children =
+                dir.map(|dir| meta.children(&meta.dinodes[dir as usize])).unwrap_or_default();
+            let found = meta.search(children, name.as_bytes()).ok().map(|i| &children[i]);
+            let Some(link) = found.filter(|e| e.ty() == S_IFLNK) else {
+                real.push(name);
+                continue;
+            };
+            links += 1;
+            if links > MAX_SYMLINKS {
+                return Err(format!("/{path}: too many symlinks").into());
+            }
+            let target = String::from_utf8_lossy(meta.target(meta.inode(link))).into_owned();
+            if target.starts_with('/') {
+                real.clear();
+            }
+            todo.extend(names(&target));
+        }
+        Ok(real.join("/"))
     }
 
     /// COPY's `sources` from the context to `dest` (`oci::host_files`).
