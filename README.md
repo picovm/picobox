@@ -260,7 +260,7 @@ the related work.
 |---|---|---|
 | `crates/kernel` | the guest kernel (`no_std`): the Linux syscalls programs need | ~5,200 |
 | `crates/vmm` | the VMM, the whole boundary between guest and host; starts the kernel it is given | ~600 |
-| `crates/abi` | the memory map and the register's requests, shared by VMM and kernel | ~70 |
+| `crates/abi` | the memory map, the register's requests, and how an internet address reads, shared by VMM and kernel | ~90 |
 | `crates/image` | our image format, written on the host, mapped privately as each VM's disk | ~300 |
 | `crates/host` | the host's side but for the VMM: images, journals, live environments, and the `wl` command over them | ~1,800 |
 | `python/worldline.py` | live environments from Python, over their sockets (`docs/running.md`) | ~80 |

@@ -24,18 +24,17 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::mem::offset_of;
-use core::net::IpAddr;
+use core::net::SocketAddr;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
     AF_INET, AF_INET6, AF_UNIX, AF_UNSPEC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, SHUT_RD, SHUT_WR,
     SO_ERROR, SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM,
-    SOL_SOCKET, sockaddr_in, sockaddr_in6,
+    SOL_SOCKET,
 };
 use worldline_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
-    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD,
+    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr,
 };
 
 pub struct Socket {
@@ -138,26 +137,15 @@ fn install(socket: SocketRef, flags: u32) -> Result<u64> {
     fd::install_node(fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket)), O_RDWR, flags)
 }
 
-/// Where a sockaddr_in's or sockaddr_in6's port is (the same place in
-/// both), and its address.
-const PORT: usize = offset_of!(sockaddr_in, sin_port);
-const IPV4: usize = offset_of!(sockaddr_in, sin_addr);
-const IPV6: usize = offset_of!(sockaddr_in6, sin6_addr);
 /// An IPv4-mapped IPv6 address's first 12 bytes (::ffff:a.b.c.d).
 const V4_MAPPED: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
 
-/// A sockaddr's port, and whether it is the guest's own address: a
+/// What a sockaddr says, and whether it is the guest's own address: a
 /// loopback address, or any address.
-fn parse(addr: &[u8]) -> Result<(u16, bool)> {
-    let family = u16::from_le_bytes(*addr.first_chunk().ok_or(EINVAL)?);
-    let ip = match (family as u32, addr.len()) {
-        (AF_INET, 16..) => IpAddr::from(*addr[IPV4..].first_chunk::<4>().unwrap()),
-        (AF_INET6, 24..) => IpAddr::from(*addr[IPV6..].first_chunk::<16>().unwrap()),
-        _ => return Err(EAFNOSUPPORT),
-    }
-    .to_canonical();
-    let port = u16::from_be_bytes(*addr[PORT..].first_chunk().unwrap());
-    Ok((port, ip.is_loopback() || ip.is_unspecified()))
+fn parse(addr: &[u8]) -> Result<(SocketAddr, bool)> {
+    let addr = socket_addr(addr).ok_or(EAFNOSUPPORT)?;
+    let ip = addr.ip().to_canonical();
+    Ok((addr, ip.is_loopback() || ip.is_unspecified()))
 }
 
 /// Bind `socket` (whose fields are `s`) to `addr`, one of the guest's own;
@@ -176,7 +164,7 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
         s.local = Some([&addr[..2], unix_path(addr)?, b"\0"].concat());
         return Ok(());
     }
-    let (port, own) = parse(addr)?;
+    let (at, own) = parse(addr)?;
     if !own {
         return Err(EADDRNOTAVAIL);
     }
@@ -184,14 +172,14 @@ fn bind_to(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     // 0.0.0.0 and [::] to one port).
     let ports = PORTS.get();
     let taken = |p: u16| ports.get(&(s.family, p)).is_some_and(|s| s.strong_count() > 0);
-    let port = match port {
+    let port = match at.port() {
         0 => (32768..61000).find(|&p| !taken(p)).ok_or(EADDRINUSE)?,
         p if taken(p) => return Err(EADDRINUSE),
         p => p,
     };
     ports.insert((s.family, port), Rc::downgrade(socket));
     let mut local = addr.to_vec();
-    local[PORT..PORT + 2].copy_from_slice(&port.to_be_bytes());
+    local[SIN_PORT..SIN_PORT + 2].copy_from_slice(&port.to_be_bytes());
     s.local = Some(local);
     Ok(())
 }
@@ -296,26 +284,30 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         s.peer = Some(addr.to_vec());
         return Ok(0);
     }
-    let (port, own) = parse(addr)?;
+    let (at, own) = parse(addr)?;
     // An IPv4 address reaches an IPv4 listener, or else an IPv6 one, which
     // takes IPv4 connections too (as Linux's do unless IPv6 only).
     let ports = PORTS.get();
     let listener = [AF_INET, AF_INET6]
         .iter()
-        .filter(|&&f| f == AF_INET6 || addr.starts_with(&(AF_INET as u16).to_le_bytes()))
-        .find_map(|&f| ports.get(&(f, port)).and_then(Weak::upgrade))
+        .filter(|&&f| f == AF_INET6 || at.is_ipv4())
+        .find_map(|&f| ports.get(&(f, at.port())).and_then(Weak::upgrade))
         .filter(|l| own && !Rc::ptr_eq(l, &socket) && l.borrow().queue.is_some());
     match listener {
         Some(listener) => {
             if s.local.is_none() {
                 // At the address it connects to, as Linux picks the source.
                 let mut local = addr.to_vec();
-                local[PORT..PORT + 2].fill(0);
+                local[SIN_PORT..SIN_PORT + 2].fill(0);
                 bind_to(&socket, &mut s, &local)?;
             }
             // Bound to any address: it is from the one it reaches, as
             // Linux picks it (Redis lets only loopback peers in).
-            let ip = if s.family == AF_INET { IPV4..IPV4 + 4 } else { IPV6..IPV6 + 16 };
+            let ip = if s.family == AF_INET {
+                SIN_ADDR..SIN_ADDR + 4
+            } else {
+                SIN6_ADDR..SIN6_ADDR + 16
+            };
             if let Some(local) = &mut s.local
                 && local.get(ip.clone()).is_some_and(|b| b.iter().all(|&b| b == 0))
                 && addr.len() >= ip.end
@@ -569,10 +561,10 @@ pub fn getsockname(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
         // A dual-stack socket takes IPv4 peers as sockaddr_in or mapped.
         let v4 = |a: &[u8]| {
             a.get(..2) == Some(&(AF_INET as u16).to_le_bytes())
-                || a.get(IPV6..IPV6 + 12) == Some(&V4_MAPPED)
+                || a.get(SIN6_ADDR..SIN6_ADDR + 12) == Some(&V4_MAPPED)
         };
         if s.family == AF_INET6 && s.peer.as_deref().is_some_and(v4) {
-            local[IPV6..IPV6 + 12].copy_from_slice(&V4_MAPPED);
+            local[SIN6_ADDR..SIN6_ADDR + 12].copy_from_slice(&V4_MAPPED);
         }
         local
     });

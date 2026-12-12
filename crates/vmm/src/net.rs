@@ -6,13 +6,11 @@
 //! where they go is the host network's to say, as for a container.
 
 use std::io;
-use std::mem::offset_of;
-use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 use worldline_abi::{
     ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
-    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, write_head,
+    NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, socket_addr, write_head,
 };
 
 /// A guest's host sockets, by the number the guest knows them by. They
@@ -36,35 +34,6 @@ fn errno() -> i64 {
 /// A syscall's return value as an answer: >= 0, or -errno.
 fn check(ret: isize) -> i64 {
     if ret < 0 { errno() } else { ret as i64 }
-}
-
-/// An internet address (a whole sockaddr_in or sockaddr_in6) and what it
-/// says, or None.
-fn sockaddr(sa: &[u8]) -> Option<(&[u8], SocketAddr)> {
-    let addr = socket_addr(sa)?;
-    let len = match addr {
-        SocketAddr::V4(_) => size_of::<libc::sockaddr_in>(),
-        SocketAddr::V6(_) => size_of::<libc::sockaddr_in6>(),
-    };
-    Some((sa.get(..len)?, addr))
-}
-
-/// Where a sockaddr_in's or sockaddr_in6's port is (the same place in
-/// both), and its address.
-const PORT: usize = offset_of!(libc::sockaddr_in, sin_port);
-const IPV4: usize = offset_of!(libc::sockaddr_in, sin_addr);
-const IPV6: usize = offset_of!(libc::sockaddr_in6, sin6_addr);
-
-/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
-/// too short for its address).
-pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
-    let port = u16::from_be_bytes(*sa.get(PORT..)?.first_chunk()?);
-    let ip = match u16::from_le_bytes(*sa.first_chunk()?) as i32 {
-        libc::AF_INET => IpAddr::from(*sa.get(IPV4..)?.first_chunk::<4>()?),
-        libc::AF_INET6 => IpAddr::from(*sa.get(IPV6..)?.first_chunk::<16>()?),
-        _ => return None,
-    };
-    Some(SocketAddr::new(ip, port))
 }
 
 impl Net {
@@ -120,22 +89,23 @@ impl Net {
     /// socket's; sending and receiving don't.
     fn use_socket(&self, fd: i32, op: u32, data: &[u8], out: &mut [u8]) -> (i64, usize) {
         match op {
-            NET_CONNECT => match sockaddr(&data[4..]) {
-                Some((sa, _)) => {
-                    // A non-blocking socket's: in progress, until its wait.
-                    let wait = if read_head::<u32>(data) != 0 { libc::O_NONBLOCK } else { 0 };
-                    unsafe { libc::fcntl(fd, libc::F_SETFL, wait) };
-                    let len = sa.len() as libc::socklen_t;
-                    (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
+            NET_CONNECT => {
+                let sa = &data[4..];
+                if socket_addr(sa).is_none() {
+                    return (-libc::EAFNOSUPPORT as i64, 0);
                 }
-                None => (-libc::EAFNOSUPPORT as i64, 0),
-            },
+                // A non-blocking socket's: in progress, until its wait.
+                let wait = if read_head::<u32>(data) != 0 { libc::O_NONBLOCK } else { 0 };
+                unsafe { libc::fcntl(fd, libc::F_SETFL, wait) };
+                let len = sa.len() as libc::socklen_t;
+                (check(unsafe { libc::connect(fd, sa.as_ptr().cast(), len) } as isize), 0)
+            }
             NET_SEND => {
                 let addr_len: u32 = read_head(data);
                 let (addr, bytes) = data[4..].split_at(addr_len as usize);
-                let (to, to_len) = match (addr.len(), sockaddr(addr)) {
+                let (to, to_len) = match (addr.len(), socket_addr(addr)) {
                     (0, _) => (std::ptr::null(), 0),
-                    (_, Some((sa, _))) => (sa.as_ptr(), sa.len() as libc::socklen_t),
+                    (_, Some(_)) => (addr.as_ptr(), addr.len() as libc::socklen_t),
                     (_, None) => return (-libc::EAFNOSUPPORT as i64, 0),
                 };
                 let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;

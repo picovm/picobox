@@ -56,12 +56,15 @@
 //!               passed; data: each socket's events that came (u32s)
 //! ```
 //!
-//! Sockets are the VMM's host sockets.
+//! Sockets are the VMM's host sockets; addresses are Linux's sockaddr_in
+//! and sockaddr_in6, which `socket_addr` reads for both sides.
 //!
 //! Boot information: a `Boot`, then argc + envc + 1 NUL-terminated
 //! strings: the command, its environment, and its working directory.
 
 #![no_std]
+
+use core::net::{IpAddr, SocketAddr};
 
 pub const PAGE_SIZE: u64 = 4096;
 /// The host's large pages, which back RAM above `small_pages`.
@@ -166,6 +169,33 @@ pub const NET_ADDR_SIZE: usize = 28;
 /// NET_RECV's answer before its bytes: the sender's sockaddr's length (u32)
 /// and the sockaddr.
 pub const NET_RECV_HEAD: usize = 4 + NET_ADDR_SIZE;
+
+/// Linux's internet sockaddrs, as programs give them and the NET ops carry
+/// them: the family (u16), the port (big-endian) at the same place in
+/// both, and the address at its place in each.
+const AF_INET: u16 = 2;
+const AF_INET6: u16 = 10;
+pub const SIN_PORT: usize = 2;
+pub const SIN_ADDR: usize = 4;
+pub const SIN6_ADDR: usize = 8;
+/// Linux takes no shorter sockaddr_in (and a sockaddr_in6 through its
+/// address, without its scope id).
+const SOCKADDR_IN_SIZE: usize = 16;
+
+/// What a sockaddr_in or sockaddr_in6 says, or None (another family, or
+/// shorter than Linux takes): for the kernel's loopback, the VMM's host
+/// sockets, and the host's traces alike.
+pub fn socket_addr(sa: &[u8]) -> Option<SocketAddr> {
+    let port = u16::from_be_bytes(*sa.get(SIN_PORT..)?.first_chunk()?);
+    let ip = match u16::from_le_bytes(*sa.first_chunk()?) {
+        AF_INET if sa.len() >= SOCKADDR_IN_SIZE => {
+            IpAddr::from(*sa.get(SIN_ADDR..)?.first_chunk::<4>()?)
+        }
+        AF_INET6 => IpAddr::from(*sa.get(SIN6_ADDR..)?.first_chunk::<16>()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, port))
+}
 
 pub const DISK: u64 = 0x60_0000_0000;
 /// To the end of the 512 GiB the kernel's direct map covers.

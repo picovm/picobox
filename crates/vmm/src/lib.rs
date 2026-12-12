@@ -22,7 +22,7 @@ mod arch;
 mod net;
 
 pub use arch::State;
-pub use net::{Net, socket_addr};
+pub use net::Net;
 
 /// The host's time, in ns since 1970: what the network's answers carry,
 /// and what a live environment's or a run's clock catches up to when input
