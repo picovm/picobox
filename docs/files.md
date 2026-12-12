@@ -327,9 +327,13 @@ once some bytes moved is the next call's, as a `writev`'s. Within one
 file a copy ends at the input's end, and ranges that overlap so are
 `EINVAL`, as Linux's `copy_file_range` (its `sendfile` has no such
 check; here it shares it): else the copy would read what it wrote. A file's
-position moves by what was written,
-and a read takes no more than a pipe or socket out has room for (with
-none, it waits as a write would, for its reader). One into a pipe with
+position moves by what was written, and a pipe in, to a stream out
+(a file or `/dev/null` takes all), is peeked at (MSG_PEEK) and gives
+up only what was written, the rest left there, as
+Linux's (a terminal that takes half its room: `splicepart.rs`; a socket
+or terminal in is read, its bytes past a short write lost); a read takes
+no more than a pipe or socket out has room for (with none, it waits as
+a write would, for its reader). One into a pipe with
 no reader, or a stream shut for writing or whose peer closed, is
 `EPIPE` and SIGPIPE before the read, its input left as it was, as
 Linux's (before even an empty input is waited for). `readv`

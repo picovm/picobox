@@ -36,6 +36,7 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use linux_raw_sys::net::MSG_PEEK;
 use picobox_image::meta::{Perm, Stat};
 use picobox_image::{DEV_PTMX, DEV_TTY};
 
@@ -191,6 +192,16 @@ impl OpenFile {
             *pos = start + n as u64;
         }
         Ok(n as u64)
+    }
+
+    /// A pipe's read that leaves what it read there (MSG_PEEK), for splice,
+    /// which takes only what it wrote; None for any other file.
+    fn peek(&self, out: &mut [u8]) -> Option<Result<u64>> {
+        let Backing::Pipe(ends) = &self.backing else { return None };
+        if !self.readable() {
+            return Some(Err(EBADF));
+        }
+        Some(ends.recv(out, self.nonblock(), MSG_PEEK, false).map(|(n, _)| n as u64))
     }
 
     /// Write `bytes` at `at`, or at its position, moved on past them (a
@@ -516,8 +527,9 @@ const MAX_RW_COUNT: u64 = 0x7fff_f000;
 /// Copy between fds, as read + write, with no pipe needed at either end,
 /// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
 /// stands for that file's position and moves on. A file's position moves
-/// by what was written; a pipe's bytes are gone if a write to an out whose
-/// room has no limit still fails (a host socket's, a terminal's).
+/// by what was written, and a pipe gives up only what was written, the
+/// rest left there, as Linux's (`splicepart.rs`); a socket's or a
+/// terminal's bytes, read, are gone if the write takes less.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
     if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
@@ -561,16 +573,27 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         }
         limit = limit.min(len);
     }
+    // Only a stream out may take less than it is given (a file or
+    // /dev/null takes all), so only then is a pipe in peeked at first.
+    let may_cut = out.borrow().is_stream();
     let mut written = 0;
     while written < limit {
         let len = (limit - written).min(PAGE) as usize;
-        let read = input.borrow_mut().read_at(&mut buf[..len], Some(pos + written));
+        let peeked = if may_cut { input.borrow().peek(&mut buf[..len]) } else { None };
+        let peeks = peeked.is_some();
+        let read = match peeked {
+            Some(read) => read,
+            None => input.borrow_mut().read_at(&mut buf[..len], Some(pos + written)),
+        };
         let step = read.and_then(|n| out.borrow_mut().write_at(&buf[..n as usize], Some(end)));
         // An error once some bytes moved is the next call's, as a writev's.
         let (n, at) = match step {
             Err(_) if written > 0 => break,
             r => r?,
         };
+        if peeks {
+            input.borrow_mut().read_at(&mut buf[..n as usize], None)?; // what went, taken
+        }
         written += n;
         end = at + n; // past an O_APPEND write's end
         if n < len as u64 {
