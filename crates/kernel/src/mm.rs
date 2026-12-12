@@ -8,6 +8,7 @@
 use crate::frame::{self, PAGE};
 use crate::fs::{Data, Kind, NodeRef};
 use crate::{Global, Result, arch, phys};
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -33,8 +34,12 @@ struct Vma {
     shared: bool,
 }
 
-/// A process's address space.
+/// An address space, shared by a process's threads and by processes made
+/// with CLONE_VM (vfork, posix_spawn).
 pub struct Space {
+    id: u32,
+    /// The processes using it; the last one to exit or exec frees it.
+    users: u32,
     pml4: u64,
     /// Sorted, non-overlapping.
     vmas: Vec<Vma>,
@@ -42,8 +47,10 @@ pub struct Space {
     brk: u64,
 }
 
-/// The running process's address space; other processes keep theirs.
+/// The running thread's address space; the others wait in PARKED.
 static SPACE: Global<Space> = Global::new(Space::EMPTY);
+static PARKED: Global<BTreeMap<u32, Space>> = Global::new(BTreeMap::new());
+static NEXT_ID: Global<u32> = Global::new(1);
 
 pub fn init() {
     *SPACE.get() = Space::new();
@@ -51,8 +58,9 @@ pub fn init() {
 }
 
 impl Space {
-    /// Stands in for the running process's space in its process slot.
-    pub const EMPTY: Space = Space {
+    const EMPTY: Space = Space {
+        id: 0,
+        users: 0,
         pml4: 0,
         vmas: Vec::new(),
         brk_start: 0,
@@ -67,7 +75,10 @@ impl Space {
             file: None,
             shared: false,
         };
+        *NEXT_ID.get() += 1;
         Space {
+            id: *NEXT_ID.get(),
+            users: 1,
             pml4: arch::new_page_table(),
             vmas: vec![stack],
             brk_start: 0,
@@ -86,30 +97,41 @@ impl Space {
     }
 }
 
-/// Exchange the running process's space with `other`, switching page
-/// tables.
-pub fn swap(other: &mut Space) {
-    core::mem::swap(SPACE.get(), other);
-    if SPACE.get().pml4 != 0 {
-        arch::activate(SPACE.get().pml4);
+/// The running thread's space.
+pub fn id() -> u32 {
+    SPACE.get().id
+}
+
+/// Run in space `id`, parking the current one (if it is still in use).
+pub fn switch_to(id: u32) {
+    if SPACE.get().id == id {
+        return;
+    }
+    let old = core::mem::replace(SPACE.get(), PARKED.get().remove(&id).unwrap());
+    arch::activate(SPACE.get().pml4);
+    if old.users > 0 {
+        PARKED.get().insert(old.id, old);
     }
 }
 
-/// A copy of the running process's space, for fork: both share its pages,
-/// read-only, until one of them writes. The child's shared file mappings
-/// become private: only the parent writes them back.
-pub fn fork() -> Space {
+/// One more process uses the current space (CLONE_VM).
+pub fn share() -> u32 {
+    SPACE.get().users += 1;
+    id()
+}
+
+/// A copy of the current space, for fork: both share its pages, read-only,
+/// until one of them writes. The child's shared file mappings become
+/// private: only the parent writes them back.
+pub fn fork() -> u32 {
     let cur = SPACE.get();
-    let new = Space {
-        pml4: arch::new_page_table(),
-        vmas: (cur.vmas.iter())
-            .map(|v| Vma {
-                shared: false,
-                ..v.clone()
-            })
-            .collect(),
-        ..*cur
+    let mut new = Space::new();
+    (new.brk_start, new.brk) = (cur.brk_start, cur.brk);
+    let private = |v: &Vma| Vma {
+        shared: false,
+        ..v.clone()
     };
+    new.vmas = cur.vmas.iter().map(private).collect();
     for v in &cur.vmas {
         let read_only = v.prot & !PROT_WRITE;
         for (addr, frame) in arch::pages(cur.pml4, v.start, v.end) {
@@ -118,25 +140,38 @@ pub fn fork() -> Space {
             arch::protect(cur.pml4, addr, read_only);
         }
     }
-    new
+    let id = new.id;
+    PARKED.get().insert(id, new);
+    id
 }
 
-/// A fresh space for exec, freeing the old one.
+/// A fresh space for exec. The old one is freed, unless another process
+/// still uses it (a vfork parent).
 pub fn reset() {
-    let old = core::mem::replace(SPACE.get(), Space::new());
+    let mut old = core::mem::replace(SPACE.get(), Space::new());
     arch::activate(SPACE.get().pml4);
-    old.free();
+    old.users -= 1;
+    match old.users {
+        0 => old.free(),
+        _ => _ = PARKED.get().insert(old.id, old),
+    }
 }
 
-/// Free the running process's space, at exit, switching to the boot page
-/// tables (the kernel's half) until the next process runs.
+/// The running process exits: free its space, unless another process still
+/// uses it, switching to the boot page tables (the kernel's half) until the
+/// next process runs.
 pub fn exit() {
-    arch::activate(worldline_abi::PAGE_TABLES);
-    core::mem::replace(SPACE.get(), Space::EMPTY).free();
+    let space = SPACE.get();
+    space.users -= 1;
+    if space.users == 0 {
+        arch::activate(worldline_abi::PAGE_TABLES);
+        core::mem::replace(space, Space::EMPTY).free();
+    }
 }
 
-/// Write a u32 to another process's memory (clone's CLONE_CHILD_SETTID).
-pub fn poke(space: &Space, addr: u64, value: u32) {
+/// Write a u32 to a parked space (clone's CLONE_CHILD_SETTID).
+pub fn poke(id: u32, addr: u64, value: u32) {
+    let space = &PARKED.get()[&id];
     let page = addr & !(PAGE - 1);
     let v = space.vmas.iter().find(|v| v.start <= addr && addr < v.end);
     if let (Some(v), Some(frame)) = (v, arch::frame(space.pml4, page)) {

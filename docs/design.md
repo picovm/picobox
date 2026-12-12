@@ -62,7 +62,9 @@ the kernel emulates it from virtual time.
 The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The first
 2 MiB hold the boot page tables, the kernel and its stack, the boot block,
-and `IO_BUF`. The rest is one pool: the kernel heap
+and `IO_BUF`; the kernel gets 512 KiB, which the VMM checks at compile
+time (an unoptimized kernel would outgrow it, so debug builds compile it
+with `opt-level = 1`). The rest is one pool: the kernel heap
 (`linked_list_allocator`, which carves allocations from the bottom; a
 buddy allocator writes into every half it splits), holding the file tree
 and written file data, grows up from 2 MiB, 2 MiB at a time, and page
@@ -114,21 +116,28 @@ retries (a thread woken from a futex or a timeout returns the result it
 was given instead). So there are no kernel threads and one kernel stack
 serves all. Which blocked threads are worth retrying comes from an event
 count, bumped whenever a pipe is written or closed or a process exits.
-Waits with a timeout end when virtual time reaches it; when no thread can
+Waits with a timeout end when virtual time reaches it (a retried wait
+keeps its first deadline); when no thread can
 run, time jumps to the earliest timeout, and with none it is a deadlock
 and the kernel panics.
 
 A process is a group of threads (its pid is its first thread's tid)
-sharing an address space and fd table; the running process's live in `mm`
-and `file`, the others' in `proc`'s `groups`. The syscall entry saves all
+sharing an address space and fd table. An address space has an id and a
+count of the processes using it (more than one after a `CLONE_VM` clone,
+i.e. vfork); a thread names its space by id, and the last process to exit
+or exec frees it. The running thread's space and fd table live in `mm` and
+`file`; `mm` parks the other spaces, and `proc` the other processes' fd
+tables. The syscall entry saves all
 of a thread's registers (`TrapFrame`); with the FPU and SSE state and the
 TLS pointer (`Cpu`), that is all of its CPU state. After each syscall, if
 the current thread can't go on (blocked, exited, a vfork parent, or it
 yielded), the next one that can runs, in round-robin order; switching to
 another process swaps the address space and fd table too.
 
-`fork` and `vfork` create a process (a vfork parent waits until its child
-execs or exits); `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
+`fork` creates a process with a copy of the memory; `vfork` and
+`posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
+writes (glibc's report of a failed exec) reach the parent, which waits
+until the child execs or exits; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
 `futex` wait and wake work per process; a thread's exit zeroes and wakes
 its `CLONE_CHILD_CLEARTID` word (pthread_join), and the last thread's exit
 ends the process; `exit_group` ends them all. `execve` replaces the
@@ -149,7 +158,9 @@ whiteouts; a hard link is a second name for the same node, which counts
 its names, and the tree, being guest memory, will fork with the VM. Inode
 numbers are image entry indices (a hard link's are its first entry's),
 then a counter; directory order is by
-name. `/dev/null` is added at boot.
+name, and `getdents64` resumes after the last name it returned, so
+entries removed meanwhile (`rm -r` deleting as it reads) don't make it
+skip others. `/dev/null` is added at boot.
 
 Open files are shared by `dup` and `fork`, offset included, as in Linux;
 each fd also has a close-on-exec flag. fd 0 is `/dev/null`, or with

@@ -4,11 +4,13 @@
 //! when it next runs, so one kernel stack serves all.
 //!
 //! A process is a group of threads sharing an address space and files; its
-//! pid is its first thread's tid. The running process's address space and
-//! files live in mm and file; the others' wait in `groups`.
+//! pid is its first thread's tid. A CLONE_VM child (vfork) shares its
+//! parent's address space too, until it execs or exits. The running
+//! thread's address space and files live in mm and file; mm keeps the
+//! others, and the other processes' files wait in `files`.
 
 use crate::arch::{Cpu, TrapFrame};
-use crate::{BLOCK, Global, Result, exec, file, log, mm, sys, sys_exit};
+use crate::{BLOCK, Global, Result, exec, file, mm, sys, sys_exit};
 use crate::{user_bytes, user_bytes_mut, user_cstr};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -49,12 +51,14 @@ struct Thread {
     vfork_child: Option<u32>,
     /// Its program's file (/proc/self/exe).
     exe: Vec<u8>,
+    /// Its address space (see mm).
+    mm: u32,
     frame: TrapFrame,
     cpu: Cpu,
 }
 
 impl Thread {
-    fn new(tid: u32, pid: u32, ppid: u32, frame: TrapFrame, cpu: Cpu) -> Self {
+    fn new(tid: u32, pid: u32, ppid: u32, mm: u32, frame: TrapFrame, cpu: Cpu) -> Self {
         Thread {
             tid,
             pid,
@@ -70,6 +74,7 @@ impl Thread {
             sigaltstack: SS_NONE,
             vfork_child: None,
             exe: Vec::new(),
+            mm,
             frame,
             cpu,
         }
@@ -88,8 +93,8 @@ struct Procs {
     current: usize,
     next_tid: u32,
     events: u64,
-    /// The address spaces and files of the processes not running.
-    groups: BTreeMap<u32, (mm::Space, file::Files)>,
+    /// The files of the processes not running, by pid.
+    files: BTreeMap<u32, file::Files>,
 }
 
 static PROCS: Global<Procs> = Global::new(Procs {
@@ -97,12 +102,12 @@ static PROCS: Global<Procs> = Global::new(Procs {
     current: 0,
     next_tid: 2,
     events: 0,
-    groups: BTreeMap::new(),
+    files: BTreeMap::new(),
 });
 
 /// The first process, pid 1, is the one running at boot.
 pub fn init() {
-    let first = Thread::new(1, 1, 0, TrapFrame::default(), Cpu::default());
+    let first = Thread::new(1, 1, 0, mm::id(), TrapFrame::default(), Cpu::default());
     PROCS.get().list.push(first);
 }
 
@@ -131,7 +136,7 @@ pub fn exe() -> Vec<u8> {
 
 /// The program pid 1 runs, from boot.
 pub fn set_exe(exe: Vec<u8>) {
-    cur().exe = exe;
+    (cur().exe, cur().mm) = (exe, mm::id());
 }
 
 pub fn getppid() -> Result<u64> {
@@ -166,9 +171,17 @@ pub fn sched_yield() -> Result<u64> {
     Ok(0)
 }
 
-/// The current thread's next wait ends at `timeout`, if any.
+/// The current thread's wait ends at `timeout`, if any. A retried wait
+/// keeps the deadline it got first: recomputing a relative timeout on every
+/// retry would push it later each time.
 pub fn set_timeout(timeout: Option<u64>) {
-    cur().timeout = timeout;
+    let t = cur();
+    t.timeout = t.timeout.or(timeout);
+}
+
+/// The current thread's syscall is done: no wait to end.
+pub fn clear_timeout() {
+    cur().timeout = None;
 }
 
 /// The result for a syscall being retried after its thread was woken.
@@ -233,16 +246,14 @@ fn switch(frame: &mut TrapFrame, next: usize) {
         }
         if old_pid != new_pid {
             if procs.list.iter().any(|t| t.pid == old_pid && !t.exited) {
-                let mut group = (mm::Space::EMPTY, file::Files::EMPTY);
-                mm::swap(&mut group.0);
-                file::swap(&mut group.1);
-                procs.groups.insert(old_pid, group);
+                let mut files = file::Files::EMPTY;
+                file::swap(&mut files);
+                procs.files.insert(old_pid, files);
             }
-            let mut group = procs.groups.remove(&new_pid).unwrap();
-            mm::swap(&mut group.0);
-            file::swap(&mut group.1);
+            file::swap(&mut procs.files.remove(&new_pid).unwrap());
         }
         let t = &mut procs.list[next];
+        mm::switch_to(t.mm);
         t.cpu.restore();
         *frame = t.frame.clone();
     }
@@ -253,9 +264,9 @@ fn switch(frame: &mut TrapFrame, next: usize) {
     procs.current = procs.list.iter().position(|t| t.tid == tid).unwrap();
 }
 
-/// fork, vfork, and threads (clone with CLONE_VM and CLONE_THREAD). A new
-/// process gets a copy of the memory and shares the open files; a thread
-/// shares both.
+/// fork, vfork, and threads (clone with CLONE_THREAD). A new process gets
+/// a copy of the memory (or with CLONE_VM shares it) and of the fd table,
+/// sharing the open files; a thread shares both.
 pub fn clone(
     frame: &TrapFrame,
     flags: u64,
@@ -265,11 +276,7 @@ pub fn clone(
     tls: u64,
 ) -> Result<u64> {
     let flags = flags as u32;
-    let thread = flags & CLONE_THREAD != 0;
-    if flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0 && !thread {
-        log!("clone with CLONE_VM but not CLONE_THREAD is not supported");
-        return Err(ENOSYS);
-    }
+    let (thread, share_vm) = (flags & CLONE_THREAD != 0, flags & CLONE_VM != 0);
     let procs = PROCS.get();
     let tid = procs.next_tid;
     procs.next_tid += 1;
@@ -284,9 +291,14 @@ pub fn clone(
         cpu.set_tls(tls);
     }
     let me = cur();
+    let mm = match (share_vm, thread) {
+        (false, _) => mm::fork(),
+        (true, false) => mm::share(),
+        (true, true) => me.mm,
+    };
     let mut t = match thread {
-        true => Thread::new(tid, me.pid, me.ppid, child, cpu),
-        false => Thread::new(tid, tid, me.pid, child, cpu),
+        true => Thread::new(tid, me.pid, me.ppid, mm, child, cpu),
+        false => Thread::new(tid, tid, me.pid, mm, child, cpu),
     };
     if flags & CLONE_CHILD_CLEARTID != 0 {
         t.clear_tid = ctid;
@@ -295,19 +307,16 @@ pub fn clone(
     if flags & CLONE_PARENT_SETTID != 0 {
         user_bytes_mut(ptid, 4).copy_from_slice(&tid.to_le_bytes());
     }
-    if thread {
-        if flags & CLONE_CHILD_SETTID != 0 {
-            user_bytes_mut(ctid, 4).copy_from_slice(&tid.to_le_bytes());
+    if flags & CLONE_CHILD_SETTID != 0 {
+        match share_vm {
+            true => user_bytes_mut(ctid, 4).copy_from_slice(&tid.to_le_bytes()),
+            false => mm::poke(mm, ctid, tid),
         }
-    } else {
-        let space = mm::fork();
-        if flags & CLONE_CHILD_SETTID != 0 {
-            mm::poke(&space, ctid, tid);
-        }
-        procs.groups.insert(tid, (space, file::fork()));
+    }
+    if !thread {
+        procs.files.insert(tid, file::fork());
     }
     if flags & CLONE_VFORK != 0 {
-        // Memory is copied, not shared, but the parent still waits.
         me.vfork_child = Some(tid);
     }
     procs.list.push(t);
@@ -339,7 +348,7 @@ pub fn execve(frame: &mut TrapFrame, path: u64, argv: u64, envp: u64) -> Result<
     };
     let (argv, envp) = (strings(argv)?, strings(envp)?);
     let (entry, sp, exe) = exec::exec(user_cstr(path)?, argv, envp, false)?;
-    cur().exe = exe;
+    (cur().exe, cur().mm) = (exe, mm::id());
     // The process's other threads end (it keeps its pid).
     let (me, pid) = (cur().tid, cur().pid);
     for t in PROCS.get().list.iter_mut() {

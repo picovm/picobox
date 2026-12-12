@@ -1,5 +1,5 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered),
-//! an eventfd, and a socketpair.
+//! an eventfd, a socketpair, and a poll timeout.
 
 #![no_std]
 #![no_main]
@@ -86,5 +86,52 @@ fn main() -> u64 {
     println!("a empty: {}", -guest::read(a, &mut buf) == EAGAIN as i64);
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
+
+    // A timeout counts from the start of the wait, even while unrelated
+    // events wake it to check again: a child writes to a pipe and reads the
+    // clock (so virtual time passes) until the parent's poll ends.
+    syscall3(__NR_pipe2, fds.as_mut_ptr() as u64, O_NONBLOCK as u64, 0);
+    let (stop_r, stop_w) = (fds[0] as u64, fds[1] as u64);
+    let mut ts = [0u64; 2];
+    let mut now = || {
+        syscall3(
+            __NR_clock_gettime,
+            CLOCK_MONOTONIC as u64,
+            ts.as_mut_ptr() as u64,
+            0,
+        );
+        ts[0] * 1_000_000_000 + ts[1]
+    };
+    if sys(__NR_clone, SIGCHLD as u64, 0, 0, 0) == 0 {
+        guest::close(stop_w);
+        for _ in 0..1_000_000 {
+            if guest::read(stop_r, &mut buf) == 0 {
+                break; // the parent is done
+            }
+            guest::write(w, b"x");
+            now();
+            syscall3(__NR_sched_yield, 0, 0, 0);
+        }
+        guest::exit(0);
+    }
+    let start = now();
+    let mut pollfd = [0u8; 8]; // the eventfd, which stays empty
+    pollfd[..4].copy_from_slice(&(efd as i32).to_le_bytes());
+    pollfd[4..6].copy_from_slice(&(POLLIN as u16).to_le_bytes());
+    let timeout = [0u64, 10_000_000];
+    let n = sys(
+        __NR_ppoll,
+        pollfd.as_ptr() as u64,
+        1,
+        timeout.as_ptr() as u64,
+        0,
+    );
+    println!(
+        "timed out: {}, in time: {}",
+        n == 0,
+        now() - start < 500_000_000
+    );
+    guest::close(stop_w);
+    sys(__NR_wait4, u64::MAX, 0, 0, 0);
     0
 }
