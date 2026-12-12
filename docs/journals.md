@@ -11,7 +11,8 @@ comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
 whether it had stdin, the wall clock at boot, and RAM's size); then a
 record per read of stdin, with the host's time when it came, and per
-network answer; and at the end, the exit and a hash (FNV-1a) of all the
+network answer, and in a recorded live environment a mark where each
+wait for a command begins (below); and at the end, the exit and a hash (FNV-1a) of all the
 run sent out: its output, errors, and network requests. It wraps the
 `Host`, so it sees exactly what crosses the boundary, but for kernel
 messages (`LOG`), which it neither keeps nor hashes. Output is not kept:

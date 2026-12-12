@@ -70,7 +70,9 @@ methods, a read's time from `Host::now` (the host's clock unless the
 `Host` says otherwise: tests say none); a `NET_*` request goes whole to
 `Host::net` with the VM's `Net`, which serves it unless the `Host`
 answers it itself: a journal wrapping the `Host` records the answer, and
-a replay gives the recorded one, the `Net` never used. So only the
+a replay gives the recorded one, the `Net` never serving it (it only
+numbers the sockets a replay made, gone, `Net::answered`, so that a
+branch of a recording finds them reset). So only the
 journals know of journals, and no `Host` holds sockets. A
 `Host` can pause the VM at a read of stdin (`Exit::Paused`); `run`
 resumes it with the read. A branch or snapshot copies a paused VM:

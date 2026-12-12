@@ -122,7 +122,7 @@ as a template, never run again, costs nothing.
 ## Snapshot and restore (`Env::snapshot`, `Env::restore`)
 
 `snapshot` keeps an environment's state, between commands, to come back
-to: the undo assistants, RL, and tree search want. The environment pauses as for a
+to: what assistants (taking back a step), RL, and tree search want. The environment pauses as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the

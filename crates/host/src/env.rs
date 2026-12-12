@@ -22,7 +22,9 @@
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, `r` and an
-//! environment's id restore that one, and `s` ends it.
+//! environment's id restore that one, and `s` ends it. Recorded, the
+//! server also pauses at each wait for a command, and `serve` marks it in
+//! the journal (`Record::mark`), where a replay can stop.
 
 use crate::journal::Record;
 use kernook_vmm::{Exit, Host, Vm};
@@ -64,10 +66,12 @@ pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
 }
 
 /// The nonce of an environment's guest command (`command`'s): in its
-/// script where the template has `NONCE`, up to the space after it.
-pub fn nonce(cmd: &[String]) -> &str {
+/// script where the template has `NONCE`, up to the space after it; None
+/// if `cmd` is no environment's (a journal of `nook run` without `-d`).
+pub fn nonce(cmd: &[String]) -> Option<&str> {
     let at = SERVER.find("NONCE").unwrap();
-    cmd[2][at..].split(' ').next().unwrap()
+    let script = cmd.get(2).filter(|s| s.starts_with(&SERVER[..at]))?;
+    script[at..].split(' ').next()
 }
 
 /// `cmd` under `env` setting `vars` (`K=V`), as `nook exec -e` runs it.

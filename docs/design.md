@@ -168,7 +168,8 @@ read the clock appears to take no time.
 ### Journals hold inputs, and a hash
 
 A journal is the header (image digest, command, environment, directory,
-start time), each stdin read, each network answer, the exit, and one hash
+start time), each stdin read, each network answer, a mark at each wait
+for a command in a recorded environment, the exit, and one hash
 of everything the run sent out (output and network requests). Output is
 not stored: replay produces it again, and the hash proves it is the same.
 A run with no input journals in a few hundred bytes, however much it prints;

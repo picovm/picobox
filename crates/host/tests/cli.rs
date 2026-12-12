@@ -332,8 +332,9 @@ fn restore_journals() {
 /// A recorded environment branched at its k-th command (`nook branch
 /// <journal> --at <k>`): after the first of two, the branch has what that
 /// one left and goes on apart, and its journal replays the recording's
-/// first command and its own, and branches in turn; at 0, it is as it started; past the last
-/// command, there is no such step.
+/// first command and its own, and branches in turn; at 0, it is as it
+/// started; past the last command, or past any, there is no such step;
+/// and a run's journal, not an environment's, can't be branched.
 #[test]
 fn branch_a_recording() {
     let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
@@ -367,6 +368,14 @@ fn branch_a_recording() {
     assert!(!past.status.success());
     let why = String::from_utf8_lossy(&past.stderr);
     assert!(why.contains("no step 3"), "{why}");
+    let huge = nook_command().args(["branch", &journal, "--at", &usize::MAX.to_string()]).output();
+    assert!(String::from_utf8_lossy(&huge.unwrap().stderr).contains("no step"));
+    // A run's journal, not an environment's, has no steps.
+    let run = format!("{journal}.run");
+    nook(&["run", "--record", &run, &pinned("busybox"), "echo", "hi"]);
+    let not = nook_command().args(["branch", &run, "--at", "0"]).output().unwrap();
+    let why = String::from_utf8_lossy(&not.stderr);
+    assert!(why.contains("not a live environment's journal"), "{why}");
 }
 
 /// Stdin arrives whole and in order, and ends, whether a program takes
