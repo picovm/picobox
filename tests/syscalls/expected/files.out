@@ -45,6 +45,7 @@ NULL path: EFAULT true true
 closed: true true
 dup2 onto itself: true, cloexec 1; dup3: EINVAL true
 dup2 onto an upper half set: 50, onto itself true; dup3 onto itself EINVAL true
+close_range of upper halves set: true false
 splice of 0: 0; an offset on a pipe: ESPIPE true
 splice: 5, back 4 Ok("ello") to offset 5, to /dev/null 7
 sendfile: 3 Ok("llo") to offset 5

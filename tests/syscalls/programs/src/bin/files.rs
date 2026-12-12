@@ -301,6 +301,11 @@ fn main() -> u64 {
         itself == fd as i64,
         -dup3 == EINVAL as i64
     );
+    // close_range's fds and flags too (fd a, its flags 0).
+    let (a, b) = (guest::open(c"data", O_RDONLY) as u64, guest::open(c"data", O_RDONLY) as u64);
+    guest::syscall3(__NR_close_range, high | a, high | a, high);
+    println!("close_range of upper halves set: {} {}", closed(a), closed(b));
+    guest::close(b);
     // splice: a pipe's bytes into a file, back from it at an offset, and
     // into /dev/null (GNU grep drains its input so when its output is it).
     let (r, w) = guest::pipe(0);

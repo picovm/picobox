@@ -63,8 +63,11 @@ fn main() -> u64 {
         println!("sendmsg, recvmsg of {count}: {} {}", errno(sent), errno(received));
     }
     let messages = &raw mut MESSAGES as u64;
-    let sent = syscall6(__NR_sendmmsg, a, messages, over, MSG_DONTWAIT as u64, 0, 0);
-    println!("sendmmsg of {over}: {sent}");
+    // A count's upper half is ignored, as an int's.
+    for count in [over, 1 << 32 | 2] {
+        let sent = syscall6(__NR_sendmmsg, a, messages, count, MSG_DONTWAIT as u64, 0, 0);
+        println!("sendmmsg of {count}: {sent}");
+    }
 
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
     let events = [0u64; 2];

@@ -1105,12 +1105,13 @@ pub fn sendmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 }
 
 /// Several sends, each a struct mmsghdr: a struct msghdr, and how much was
-/// sent; at most UIO_MAXIOV of them, as Linux cuts the count. glibc's
-/// resolver sends its two queries so.
-pub fn sendmmsg(fd: u64, msgs: u64, count: u64, flags: u64) -> Result<u64> {
+/// sent; at most UIO_MAXIOV of them, as Linux cuts the count (an int's:
+/// its register's upper half ignored). glibc's resolver sends its two
+/// queries so.
+pub fn sendmmsg(fd: u64, msgs: u64, count: u32, flags: u64) -> Result<u64> {
     let (socket, nonblock) = socket_of(fd, flags)?;
     let mut sent = 0;
-    for i in 0..count.min(UIO_MAXIOV as u64) {
+    for i in 0..count.min(UIO_MAXIOV) as u64 {
         let at = msgs + i * size_of::<mmsghdr>() as u64;
         match send_msghdr(&socket, nonblock, &user::read_struct::<mmsghdr>(at)?.msg_hdr, flags) {
             Ok(n) => user::write_struct(at + offset_of!(mmsghdr, msg_len) as u64, &(n as u32))?,

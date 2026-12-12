@@ -275,10 +275,11 @@ files are shared by
 `dup` and `fork`, offset included, as in Linux; each fd also has a
 close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 `EINVAL`). An open fd a call names is an int: its register's upper half
-is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
-leaves garbage there). A closed fd is out of its slot before its file
-drops (`close`, `close_range`, at exec and at the process's end, and
-`dup2` or `dup3` over it, which puts the new file in first): the drop
+is ignored (`fd::slot`, `fd::close`, and `close_range`'s bounds and
+flags; Chromium's shared memory `mmap` leaves garbage there). A closed
+fd is out of its slot before its file drops (`close`, `close_range`, at
+exec and at the process's end, and `dup2` or `dup3` over it, which puts
+the new file in first): the drop
 may walk `/proc/self/fd/N` to it (a terminal's last close removes its
 `/dev/pts/N`), and finds it closed or the new file, never the one
 dropping.

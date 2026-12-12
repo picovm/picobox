@@ -446,7 +446,7 @@ pub(crate) fn end_process(status: u32) -> Result<u64> {
     paging::activate(picobox_abi::BOOT_PAGE_TABLES.0);
     // Its fds close first, while it is still live: an fd's `Drop` takes
     // the process (`process()`), so `p` is taken again after.
-    fd::close_range(0, u64::MAX, 0)?;
+    fd::close_range(0, u32::MAX, 0)?;
     let p = process();
     p.state = State::Zombie(status);
     // Before `processes()`, which takes `p` again.
