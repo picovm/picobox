@@ -6,16 +6,32 @@ small, fast, deterministic environment for the programs AI agents run.
 ## Vision
 
 Agents mostly need to *run programs*, not to have a whole operating system.
-Their workloads usually come as OCI container images. The idea:
+Their workloads usually come as OCI container images. The idea: run the
+programs from an OCI image in a micro-VM, without booting Linux. Our own
+small guest kernel emulates the Linux kernel's syscall interface, so
+programs run unmodified.
 
-- **Run the programs from an OCI image in a micro-VM, without booting Linux.**
-  Our own small guest kernel emulates the Linux kernel's syscall interface,
-  so programs run unmodified.
-- **Use few resources and start fast.** No Linux boot, no devices or drivers;
-  a VM is little more than its memory.
-- **Be deterministic.** The whole system state is a function of the image and
-  the inputs (the agent's commands and anything else from outside). To
-  restore an environment, replay its inputs; no need to persist checkpoints.
+What it should be good at, in order:
+
+1. **Determinism.** The whole system state is a function of the image and the
+   inputs: the agent's commands and everything else from outside, such as
+   network responses. To restore an environment, replay its inputs; there is
+   no need to persist checkpoints.
+2. **Cheap fork.** An agent exploring several actions from one state (search,
+   best-of-N, RL) forks the environment, sharing memory copy-on-write.
+3. **A small attack surface.** Agents run untrusted, LLM-written code. The
+   VMM exposes only a few narrow interfaces to the guest, and no emulated
+   hardware.
+
+Also required: compatibility with OCI images, network access, few resources
+per environment, and fast startup.
+
+One design idea ties these together: everything from outside the guest,
+including the network, crosses a single narrow VMM interface. That interface
+is both the whole attack surface and the record/replay boundary. Networking
+goes through it at the socket level (`connect`, `send`, `recv` forwarded to
+the VMM), so the guest needs no TCP/IP stack and the VMM emulates no network
+card; it can also enforce an allowlist.
 
 ## Status
 
@@ -79,12 +95,20 @@ The vision is plausible, but these points decide whether it holds up.
    `linux/amd64`, but this is arm64-only. Supporting x86 means a second
    kernel port, and x86's 64-bit mode requires page tables.
 
-7. **Is startup really the bottleneck?** An agent waits seconds for each LLM
+7. **Network versus determinism and fork.** Server responses differ between
+   runs, so the bytes received are recorded as inputs, and a replay reads
+   them from the log instead of contacting servers. (TLS still replays: the
+   client's randomness comes from our seeded `getrandom`.) Open connections
+   cannot be forked, since the server holds only one; fork needs defined
+   semantics, e.g. connections close in the child, or fork only when none
+   are open.
+
+8. **Is startup really the bottleneck?** An agent waits seconds for each LLM
    call, and Firecracker restores a Linux snapshot in milliseconds. The
    stronger arguments are density (thousands of environments sharing an
    image's files read-only, which our design makes easy) and determinism.
 
-8. **The alternative: keep Linux, make the hypervisor deterministic.**
+9. **The alternative: keep Linux, make the hypervisor deterministic.**
    Antithesis runs real Linux and containers under a deterministic
    hypervisor (one vCPU, deterministic devices, timer interrupts by
    instruction count). That gives full OCI compatibility and moves all the
@@ -94,9 +118,9 @@ The vision is plausible, but these points decide whether it holds up.
 ## Open questions
 
 - Which architecture do we deploy on: arm64, x86-64, or both?
-- Do programs need the network? If so, responses must be recorded as inputs.
 - Are threads and multiple processes required from the start?
 - Which concrete images and commands are the first target?
+- What does fork do with open network connections?
 
 ## Possible milestones
 
@@ -108,4 +132,6 @@ The vision is plausible, but these points decide whether it holds up.
 4. Run a dynamically linked glibc program (`ld.so`, `mmap`).
 5. `fork`/`execve`/pipes, so `bash -c "..."` works.
 6. `python3 -c "print(1)"` from a stock image.
-7. Record the inputs and replay an environment from them.
+7. Socket-level networking through the VMM, with recording.
+8. Record the inputs and replay an environment from them.
+9. Fork an environment copy-on-write.
