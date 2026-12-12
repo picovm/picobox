@@ -85,6 +85,11 @@ pub(crate) struct ThreadSignals {
 /// Signals no mask may block.
 const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
 
+/// The signals of `set` a mask can hold: all but SIGKILL and SIGSTOP.
+fn blockable(set: u64) -> u64 {
+    set & !UNBLOCKABLE
+}
+
 pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     let sig = sig as u32;
     if !(1..=_NSIG).contains(&sig) || (new != 0 && bit(sig) & UNBLOCKABLE != 0) {
@@ -115,7 +120,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
             SIG_SETMASK => set,
             _ => return Err(EINVAL),
         };
-        t.signals.mask = new & !UNBLOCKABLE;
+        t.signals.mask = blockable(new);
     }
     uaccess::write_unless_null(old, &mask)?;
     Ok(0)
@@ -128,7 +133,7 @@ pub fn rt_sigprocmask(how: u64, set: u64, old: u64) -> Result<u64> {
 /// (`unmask`).
 pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
     let t = current();
-    let mask = mask & !UNBLOCKABLE;
+    let mask = blockable(mask);
     t.signals.saved_mask.get_or_insert(t.signals.mask); // a wait run again keeps the first
     t.signals.mask = mask;
     if t.pending() & !mask == 0 {
@@ -140,7 +145,7 @@ pub fn rt_sigsuspend(mask: u64) -> Result<u64> {
 /// rt_sigtimedwait: take a pending signal in `set` and return its number,
 /// or wait for one until the timeout (EAGAIN).
 pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
-    let set = uaccess::read_struct::<u64>(set)? & !UNBLOCKABLE;
+    let set = blockable(uaccess::read_struct::<u64>(set)?);
     // It takes its own signals and its process's, as on Linux, because
     // OCaml's signal thread waits this way while every thread blocks them.
     let t = current();
@@ -417,7 +422,7 @@ pub fn rt_sigreturn(regs: &mut Regs) -> u64 {
     };
     regs.set_sigcontext(ucontext[UC_MCONTEXT..][..MC_REGS].try_into().unwrap());
     let t = current();
-    t.signals.mask = ucontext[UC_SIGMASK] & !UNBLOCKABLE;
+    t.signals.mask = blockable(ucontext[UC_SIGMASK]);
     let restored = match ucontext[MC_FPSTATE] {
         0 => t.context.set_area(None),
         fp => uaccess::read_if_mapped(fp).is_some_and(|area| t.context.set_area(Some(area))),
@@ -558,7 +563,7 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) -> Acted {
     t.context.set_area(None);
     t.context.restore_fpu_and_bases();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
-    t.signals.mask |= bit(sig) | (mask & !UNBLOCKABLE);
+    t.signals.mask |= bit(sig) | blockable(mask);
     Acted::HandlerEntered
 }
 

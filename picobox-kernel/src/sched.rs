@@ -121,7 +121,12 @@ pub fn after_rdtsc(regs: &mut Regs) {
 fn is_switch_due(t: &Thread) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::now());
     let signal = t.pending() & !t.signals.mask != 0;
-    alarm || signal || time::now() - SCHED.slice_start.get() >= SLICE
+    alarm || signal || is_slice_up()
+}
+
+/// Whether the running thread's slice is used up.
+fn is_slice_up() -> bool {
+    time::now() - SCHED.slice_start.get() >= SLICE
 }
 
 /// If the current thread can't go on (or yielded), switch to the next one
@@ -135,7 +140,7 @@ pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = wait::wakes();
     let yielded = SCHED.yielded.take();
-    let slice_up = time::now() - SCHED.slice_start.get() >= SLICE;
+    let slice_up = is_slice_up();
     // Busy threads never let the CPU idle, so at a slice's end the awaited
     // channels (a live environment's next command, a socket's bytes) are
     // looked at, whichever threads made the slice's syscalls (a pipeline's
