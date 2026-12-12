@@ -1,0 +1,111 @@
+# kvm
+
+A minimal arm64 KVM VMM with its own tiny guest kernel, aiming to become a
+small, fast, deterministic environment for the programs AI agents run.
+
+## Vision
+
+Agents mostly need to *run programs*, not to have a whole operating system.
+Their workloads usually come as OCI container images. The idea:
+
+- **Run the programs from an OCI image in a micro-VM, without booting Linux.**
+  Our own small guest kernel emulates the Linux kernel's syscall interface,
+  so programs run unmodified.
+- **Use few resources and start fast.** No Linux boot, no devices or drivers;
+  a VM is little more than its memory.
+- **Be deterministic.** The whole system state is a function of the image and
+  the inputs (the agent's commands and anything else from outside). To
+  restore an environment, replay its inputs; no need to persist checkpoints.
+
+## Status
+
+What works today:
+
+- `vmm/`: a VMM (Rust, `kvm-ioctls`) that copies a kernel and one program
+  into guest RAM and runs one vCPU. Its only devices are three MMIO
+  registers: console, exit, and kernel panic.
+- `kernel/`: a `no_std` Rust kernel that loads a static Linux ELF, runs it at
+  EL0 with the MMU off, and implements `write` and `exit`. Other syscalls
+  return `-ENOSYS`. EL0 cannot read the timer, which keeps it deterministic.
+- `tests/`: test programs, static `no_std` Linux executables. Each runs twice
+  in the VM (the runs must match) and natively (must match the VM).
+
+Measured on an Apple Silicon Linux VM, with KVM running nested: a syscall
+handled inside the guest costs about 33 ns; a VM exit costs about 31 µs.
+
+## Build and test
+
+```sh
+./setup.sh   # clang, lld, make, Rust with the two bare-metal targets
+make test    # build the kernel and test programs, then cargo test
+make run     # run the hello world test program in the VM
+```
+
+## Critique and risks
+
+The vision is plausible, but these points decide whether it holds up.
+
+1. **Emulating the Linux kernel is a very large job.** Programs in OCI
+   images are dynamically linked against glibc (whose startup alone uses a
+   dozen syscalls), run under `bash` (`fork`/`execve`/pipes for every
+   command), and use threads, files, signals, and `/proc`. gVisor has spent
+   years on roughly 250 syscalls and still has compatibility gaps. To keep
+   this tractable: trace which syscalls the target images actually use,
+   implement them by frequency, and make unimplemented ones fail loudly.
+
+2. **The MMU has to be turned on.** With the MMU off, all memory is Device
+   memory: unaligned accesses fault (glibc's `memcpy` does them) and atomics
+   are unreliable. Separate processes also need separate address spaces.
+
+3. **Threads versus determinism.** Deterministic replay of multithreaded
+   programs needs preemption at deterministic points, i.e. after a counted
+   number of instructions, which needs a virtual PMU. This development host
+   has none (`KVM_CAP_ARM_PMU_V3` is 0). The options: support only
+   single-threaded execution; switch threads only at syscalls (a thread that
+   spin-waits for another then hangs); or require hosts with a PMU.
+
+4. **Replay time grows with history.** Restoring an environment after a
+   10-minute `pip install` means re-running 10 minutes of work. Record/replay
+   systems such as rr add occasional checkpoints for this reason; we will
+   probably need them too, as a cache rather than the source of truth.
+
+5. **Every source of nondeterminism has to become an input**, including some
+   easy to miss: time, randomness, network responses, the CPU's features
+   (glibc picks e.g. its `memcpy` by CPU feature, so the ID registers must be
+   pinned), and the exact kernel and VMM version (a log only replays on the
+   same version).
+
+6. **Architecture.** Most agent images (SWE-bench's, for example) are
+   `linux/amd64`, but this is arm64-only. Supporting x86 means a second
+   kernel port, and x86's 64-bit mode requires page tables.
+
+7. **Is startup really the bottleneck?** An agent waits seconds for each LLM
+   call, and Firecracker restores a Linux snapshot in milliseconds. The
+   stronger arguments are density (thousands of environments sharing an
+   image's files read-only, which our design makes easy) and determinism.
+
+8. **The alternative: keep Linux, make the hypervisor deterministic.**
+   Antithesis runs real Linux and containers under a deterministic
+   hypervisor (one vCPU, deterministic devices, timer interrupts by
+   instruction count). That gives full OCI compatibility and moves all the
+   difficulty into the VMM, at the cost of memory and startup. Related
+   projects: gVisor, Kata Containers, libkrun, Hyperlight, Firecracker.
+
+## Open questions
+
+- Which architecture do we deploy on: arm64, x86-64, or both?
+- Do programs need the network? If so, responses must be recorded as inputs.
+- Are threads and multiple processes required from the start?
+- Which concrete images and commands are the first target?
+
+## Possible milestones
+
+1. Turn the MMU on with an identity map (RAM as Normal memory, MMIO as
+   Device).
+2. Run a static musl program, e.g. busybox `echo`.
+3. An in-memory file system built from OCI image layers, read-only and
+   shared between VMs, with a private writable layer per VM.
+4. Run a dynamically linked glibc program (`ld.so`, `mmap`).
+5. `fork`/`execve`/pipes, so `bash -c "..."` works.
+6. `python3 -c "print(1)"` from a stock image.
+7. Record the inputs and replay an environment from them.
