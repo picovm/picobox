@@ -2,13 +2,8 @@
 //! what it uses, not what it once used, so many fit on a machine. What a
 //! program gets again reads as zero, whatever the host did with it.
 
-use host::journal::{self, Header, Record, Replay};
-use host::{Exit, Live, Ran, Run, Source, Vm};
-use kernook_tests::{Captured, boot, image, record, reference, replay, test_run, vm};
-use std::fs::File;
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::Duration;
+use host::{Exit, Ran, Run, Vm};
+use kernook_tests::{Captured, boot, image, place, record, reference, replay, smaps, test_run, vm};
 
 /// The kernel heap reuses what it frees: making and removing a thousand
 /// files and directories again and again, after a first round, leaves the
@@ -364,28 +359,6 @@ fn reused_memory_reads_zero() {
     assert_eq!(String::from_utf8_lossy(&host.source.output), "-1\n");
 }
 
-/// A shell waiting for its first command holds little: less than one 2 MiB
-/// host page, which where the kernel and its heap start, or at the top of
-/// RAM where its pages start, would hold alone. (Usually about 470 KiB;
-/// over 1 MiB, now and then, under a full test run.) However many files
-/// its image has: here busybox's and 300,000 empty ones, whose inodes'
-/// table (2.4 MB, `fs::INODES`) the host backs only where it holds one.
-#[test]
-fn an_idle_shell_is_small() {
-    use kernook_tests::{Content, layer_of, with_meta};
-    let names: Vec<String> = (0..300_000).map(|i| format!("many/{i}")).collect();
-    let files: Vec<_> = names.iter().map(|n| (&n[..], Content::File(b"", 0o644))).collect();
-    let (_, mut layers) =
-        host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    layers.pop(); // its metadata, for one with the files too
-    layers.push(layer_of("many", &files));
-    let mut vm = boot(&with_meta("many", layers), &["sh"], &["PATH=/bin"], "/");
-    assert_eq!(host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Paused);
-    let held = resident(&vm) >> 10;
-    // Flaky under heavy load (a known gap): when it fails, say where.
-    assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
-}
-
 /// A write far past a file's data (a byte at 1 TiB, whose page map's slots
 /// up to it are 2 GiB) is ENOSPC, as a full tmpfs gives, and the program
 /// goes on: the run doesn't end.
@@ -415,182 +388,6 @@ print(os.pwrite(fd, b'x', 4096))";
 fn more_than_a_gib_is_there() {
     let out = vm(image(&reference("python")), &["python3", "-c", "b'x' * (5 << 28)"]);
     assert_eq!(out.exit, Exit::Code(0), "{}", out.output);
-}
-
-/// A test's stdin that, before its pause (or its end), waits idle once, as
-/// a live environment's does between commands: that read finds nothing
-/// yet, and stdin is a pipe a byte comes on `IDLE` after, so the WAIT for
-/// it meets the host's give-back policy (`Live::give_back`, `POLICY` here)
-/// on the way.
-/// (`Captured`'s stdin alone is always there: it never waits.)
-struct Idle {
-    lines: Captured,
-    pipe: [OwnedFd; 2],
-    idled: bool,
-}
-
-/// How long `Idle`'s stdin waits for its byte, and the policy the tests
-/// give back under: the WAIT starts at once, the margin is for load.
-const IDLE: Duration = Duration::from_secs(3);
-const POLICY: Option<Duration> = Some(Duration::from_secs(1));
-
-impl Idle {
-    fn lines(lines: &[&str], give_back: Option<Duration>) -> Live<Idle> {
-        let mut fds = [0; 2];
-        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
-        let pipe = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        let mut host = Live::new(Idle { lines: Captured::lines(lines).source, pipe, idled: false });
-        host.give_back = give_back;
-        host
-    }
-}
-
-impl Source for Idle {
-    fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
-        self.lines.output(channel, bytes)
-    }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
-        let pausing = self.lines.input.front().is_none_or(Option::is_none);
-        if pausing && !std::mem::replace(&mut self.idled, true) {
-            let mut writer = File::from(self.pipe[1].try_clone()?);
-            std::thread::spawn(move || {
-                std::thread::sleep(IDLE);
-                let _ = writer.write_all(b"x");
-            });
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        self.lines.stdin(buf)
-    }
-    /// Until it idles, always there, as `Captured`'s (a VM paused by
-    /// another host goes on to wait for its stdin at once).
-    fn stdin_fd(&self) -> i32 {
-        if self.idled { self.pipe[0].as_raw_fd() } else { -1 }
-    }
-    /// No real time, as `Captured`'s.
-    fn now(&mut self) -> io::Result<u64> {
-        Ok(0)
-    }
-}
-
-/// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
-/// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
-/// fits once it is deleted. Once the program has exited and the shell has
-/// waited idle a while, their pages go back to the host, but those in
-/// 2 MiB pages still partly in use (`frame::give_back`).
-#[test]
-fn files_are_in_ram() {
-    let busybox = image(&reference("busybox"));
-    let run = Run { ram: 256 << 20, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = host::boot(busybox, &run, true).unwrap();
-    let file = "dd if=/dev/zero of=/f bs=1M count=150 2>/dev/null && echo file
-";
-    let program = "dd if=/dev/zero of=/dev/null bs=200M count=1 2>/dev/null; echo $?\n";
-    let mut host = Captured::lines(&[file, "echo $?\n"]);
-    while !host.source.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
-    }
-    assert_eq!(String::from_utf8_lossy(&host.source.output), "file\n0\n");
-    assert!(resident(&vm) >> 20 > 150, "the file isn't in memory");
-    let mut host = Idle::lines(&["rm /f\n", program], POLICY);
-    while !host.source.lines.input.is_empty() {
-        assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
-    }
-    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n");
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB");
-}
-
-/// A program of 150 MiB ends, the shell waits idle past the host's policy
-/// (1 s here), and its memory goes back to the host: what the host holds
-/// and can't take back (`resident`) is under 64 MiB. That what goes back
-/// is whole 2 MiB pages is the VMM's to say
-/// (`release_only_whole_2_mib_pages`); whether the host keeps them huge
-/// after is the host's (its memory pressure, khugepaged), which made a
-/// check of AnonHugePages here fail under load.
-#[test]
-fn an_ended_programs_memory_goes_back() {
-    let vm = give_back_in(256 << 20, POLICY);
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
-}
-
-/// When to give back is the host's call: one whose policy is never
-/// keeps the ended program's 150 MiB, idle as long.
-#[test]
-fn a_host_that_never_asks_keeps_the_memory() {
-    let vm = give_back_in(256 << 20, None);
-    let held = resident(&vm) >> 20;
-    assert!(held > 150, "the host holds {held} MiB");
-}
-
-/// A VM of 256 GiB with little of it in use gives back as a small one does:
-/// give-back counts each 2 MiB page's free frames in the free list's room,
-/// which the lists' own frames ensure whatever the size
-/// (`frame::ROOM_SUFFICES`).
-#[test]
-fn a_large_vm_gives_back() {
-    let vm = give_back_in(256 << 30, POLICY);
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
-}
-
-/// Each give-back counts from the last, the frames reused since too
-/// (`frame::freed`): a second program of 150 MiB takes again the frames
-/// the first's gave back, and its memory goes back too, though the free
-/// count ends where the last give-back left it.
-#[test]
-fn a_second_programs_memory_goes_back_too() {
-    let mut vm = give_back_in(256 << 20, POLICY);
-    run_and_idle(&mut vm, POLICY);
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the host holds {held} MiB:\n{}", smaps(&vm));
-}
-
-/// A give-back is a response the journal records (a WAIT answered before
-/// its timeout), so a recorded one replays at the same point: the same output, every
-/// response taken, and the memory given back in the replay too.
-#[test]
-fn a_recorded_give_back_replays() {
-    let busybox = image(&reference("busybox"));
-    let run = test_run(&["sh"], &["PATH=/bin"], "/");
-    let header = Header { image: String::new(), run: run.clone() };
-    let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
-    let mut live = Idle::lines(&[program], POLICY);
-    live.source.lines.input.pop_back(); // the end, not a pause: sh exits
-    let mut journal = Vec::new();
-    let mut record = Record::new(live, &mut journal, &header).unwrap();
-    let mut vm = host::boot(busybox, &run, true).unwrap();
-    assert_eq!(host::run(&mut vm, &mut record).unwrap(), Ran::Exited(Exit::Code(0)));
-    let first = record.finish().unwrap().source.lines.output;
-    assert_eq!(String::from_utf8_lossy(&first), "0\n");
-    let (header, _) = journal::parse(&journal).unwrap();
-    let mut replay = Replay::new(Captured::default(), &journal).unwrap();
-    let mut vm = host::boot(busybox, &header.run, true).unwrap();
-    assert_eq!(host::run(&mut vm, &mut replay).unwrap(), Ran::Exited(Exit::Code(0)));
-    assert_eq!(replay.finish().unwrap().output, first);
-    let held = resident(&vm) >> 20;
-    assert!(held < 64, "the replay's host holds {held} MiB");
-}
-
-/// A shell on busybox with `ram` runs a program of 150 MiB, then waits
-/// idle (`Idle`) under the host's policy `give_back`: the VM after.
-fn give_back_in(ram: u64, give_back: Option<Duration>) -> Vm {
-    let busybox = image(&reference("busybox"));
-    let run = Run { ram, ..test_run(&["sh"], &["PATH=/bin"], "/") };
-    let mut vm = host::boot(busybox, &run, true).unwrap();
-    run_and_idle(&mut vm, give_back);
-    vm
-}
-
-/// The shell in `vm` runs a program of 150 MiB, then waits idle (`Idle`)
-/// under the host's policy `give_back`.
-fn run_and_idle(vm: &mut Vm, give_back: Option<Duration>) {
-    let program = "dd if=/dev/zero of=/dev/null bs=150M count=1 2>/dev/null; echo $?\n";
-    let mut host = Idle::lines(&[program, "echo $?\n"], give_back);
-    while !host.source.lines.input.is_empty() {
-        assert_eq!(host::run(vm, &mut host).unwrap(), Ran::Paused);
-    }
-    assert_eq!(String::from_utf8_lossy(&host.source.lines.output), "0\n0\n");
 }
 
 /// A file from the image is never written where the image is (files.md's
@@ -774,32 +571,6 @@ fn ram_is_aligned_for_2_mib_pages() {
     assert_eq!(place(&vm).start % (2 << 20), 0);
 }
 
-/// Each of the image's files starts on a 2 MiB boundary of guest memory,
-/// mapped with MADV_HUGEPAGE, so the host maps the page cache's 2 MiB
-/// pieces of a layer past the first whole, and KVM then maps them so too:
-/// a copy of 1.7 GB from the image faulted 74% less, in 36% less time.
-/// The layer is read from disk afresh (its cache dropped) as the guest
-/// reads its file.
-#[test]
-fn a_second_layer_is_mapped_in_2_mib_pages() {
-    use kernook_tests::{BUILD, Content, layer_of, root, with_meta};
-    let (_, mut layers) =
-        host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
-    layers.pop(); // its metadata, for one with the file too
-    let big = vec![b'x'; 8 << 20];
-    layers.push(layer_of("aligned", &[("big", Content::File(&big, 0o644))]));
-    let image = with_meta("aligned", layers);
-    let path = root().join("target/images").join(BUILD).join("aligned.layer");
-    let file = File::open(path).unwrap();
-    file.sync_all().unwrap();
-    unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-    let mut vm = boot(&image, &["sh"], &["PATH=/bin"], "/");
-    let mut host = Captured::lines(&["cat /big >/dev/null\n"]);
-    assert_eq!(host::run(&mut vm, &mut host).unwrap(), Ran::Paused);
-    let huge = kb(&smaps(&vm), "FilePmdMapped") >> 10;
-    assert!(huge >= 4, "the host maps {huge} MiB of the image in 2 MiB pages");
-}
-
 /// A VM's memory is mappings of its own, so smaps (`resident`) counts its
 /// pages alone: the tail that rounds it up to 2 MiB, writable, merged with
 /// the next VM's RAM, mapped just past it, and an idle shell beside a
@@ -828,12 +599,6 @@ fn the_next_vms_memory_is_not_its_own() {
     unsafe { libc::munmap(at, 4096) };
 }
 
-/// Where `vm`'s guest memory (RAM, then the image) is in this process.
-fn place(vm: &Vm) -> std::ops::Range<usize> {
-    let memory = vm.guest_memory().as_ptr_range();
-    memory.start as usize..memory.end as usize
-}
-
 /// Every mapping smaps gives for `vm` lies in its memory.
 fn mappings_are_its_own(vm: &Vm) {
     let memory = place(vm);
@@ -845,16 +610,6 @@ fn mappings_are_its_own(vm: &Vm) {
             usize::from_str_radix(from, 16).unwrap()..usize::from_str_radix(to, 16).unwrap();
         assert!(memory.start <= range.start && range.end <= memory.end, "{line} in {memory:x?}");
     }
-}
-
-/// How much of `vm`'s guest RAM and disk the host holds now and can't take
-/// back, in bytes: its own pages (anonymous: not the image's pages in the
-/// page cache, shared, but its copies of those it wrote), less what was
-/// freed lazily. Each is several mappings (huge pages or not, the image or
-/// not): all of them count.
-pub fn resident(vm: &Vm) -> usize {
-    let smaps = smaps(vm);
-    (kb(&smaps, "Anonymous") - kb(&smaps, "LazyFree")) << 10
 }
 
 /// The host's copies of the image's pages `vm` wrote, in bytes: anonymous
@@ -873,34 +628,6 @@ fn image_copies(vm: &Vm) -> usize {
         }
     }
     kb << 10
-}
-
-/// The sum of `field` (in kB) over the mappings in `smaps`.
-pub fn kb(smaps: &str, field: &str) -> usize {
-    let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
-    values.map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap()).sum()
-}
-
-/// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
-/// mappings, and what the host holds of it.
-pub fn smaps(vm: &Vm) -> String {
-    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-    let memory = place(vm);
-    let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
-    let mut out = String::new();
-    let mut inside = false;
-    for line in smaps.lines() {
-        let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
-        // Only a mapping's first line has a '-' in its first word.
-        if let Some((from, to)) = range {
-            inside = parse(from) < memory.end && parse(to) > memory.start;
-        }
-        if inside {
-            out += line;
-            out.push('\n');
-        }
-    }
-    out
 }
 
 /// The kernel's log takes nothing from the run: a journal recorded with no

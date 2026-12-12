@@ -11,9 +11,10 @@
 # The lints and (for unit and syscalls) the debug build run as jobs beside
 # the release build; then the tests, as jobs (a binary each, unit's
 # together), all at once in two waves: the rest, then those whose cases
-# race real time (measured, "test.sh"). A job's output goes to
-# target/tmp/test/<job>.log; a line per job says whether it passed and in
-# how long, and a failed one's log follows at the end.
+# race real time (measured, "test.sh"); then resident, alone. A
+# job's output goes to target/tmp/test/<job>.log; a line per job says
+# whether it passed and in how long, and a failed one's log follows at
+# the end.
 # A case's run goes to target/tmp/<tier>/<image>-<name>.out, the tier's table to
 # target/tmp/<tier>.md; NOOK_CASE=<name> runs one, slow ones too. It touches no
 # docker: a case's expected output is in its json. The slow cases (a browser,
@@ -130,6 +131,13 @@ if on features; then
 	for t in network cli output teardown; do
 		job $t cargo test --release --test $t
 	done
+fi
+finish
+# Last, alone and a case at a time: resident.rs measures what the host
+# holds of a VM (smaps), which a loaded host's memory pressure and huge
+# pages change.
+if on features; then
+	job resident cargo test --release --test resident -- --test-threads=1
 fi
 finish
 for t in commands apps; do

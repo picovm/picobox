@@ -8,7 +8,7 @@ edition.workspace = true
 # host; commands/, base images' commands; apps/, applications (a case
 # each, with its expected output: commands.json, apps.json, their scripts/);
 # features/, nook's own (images' files and layers, live environments,
-# forks, memory, the network); repo/, the repository's checks (docs,
+# forks, memory and what the host holds of it, the network); repo/, the repository's checks (docs,
 # size). src/ is what they share, and what the benchmark harness takes its images and the
 # repo's root from; build.rs finds the test programs (cargo builds them,
 # an artifact dependency).
@@ -44,6 +44,10 @@ path = "features/fork.rs"
 [[test]]
 name = "memory"
 path = "features/memory.rs"
+
+[[test]]
+name = "resident"
+path = "features/resident.rs"
 
 [[test]]
 name = "network"

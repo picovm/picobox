@@ -345,3 +345,37 @@ pub fn with_meta(name: &str, mut layers: Vec<Layer>) -> Vec<Layer> {
     layers.push(Layer::open(&path).unwrap());
     layers
 }
+
+/// Where `vm`'s guest memory (RAM, then the image) is in this process.
+pub fn place(vm: &Vm) -> std::ops::Range<usize> {
+    let memory = vm.guest_memory().as_ptr_range();
+    memory.start as usize..memory.end as usize
+}
+
+/// The sum of `field` (in kB) over the mappings in `smaps`.
+pub fn kb(smaps: &str, field: &str) -> usize {
+    let values = smaps.lines().filter_map(|l| l.strip_prefix(field)?.strip_prefix(':'));
+    values.map(|v| v.trim().trim_end_matches(" kB").parse::<usize>().unwrap()).sum()
+}
+
+/// /proc/self/smaps' lines for `vm`'s guest RAM and disk: each of their
+/// mappings, and what the host holds of it.
+pub fn smaps(vm: &Vm) -> String {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let memory = place(vm);
+    let parse = |hex| usize::from_str_radix(hex, 16).unwrap();
+    let mut out = String::new();
+    let mut inside = false;
+    for line in smaps.lines() {
+        let range = line.split_whitespace().next().and_then(|r| r.split_once('-'));
+        // Only a mapping's first line has a '-' in its first word.
+        if let Some((from, to)) = range {
+            inside = parse(from) < memory.end && parse(to) > memory.start;
+        }
+        if inside {
+            out += line;
+            out.push('\n');
+        }
+    }
+    out
+}
