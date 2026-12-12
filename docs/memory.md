@@ -29,9 +29,9 @@ reason: the next VM's memory, placed just below and one writable mapping
 until its image goes in, merged with it otherwise. On a host whose THP
 mode is "always", it also keeps the head off huge pages, as intended.
 
-The first 2 MiB are the layout table in
-[kernook-abi](../kernook-abi/src/lib.rs) (its memory layout section,
-(start, end) pairs whose order a const assert checks), the one source
+The first 2 MiB are the layout table in kernook-abi's
+[memory.rs](../kernook-abi/src/memory.rs) ((start, end) pairs whose
+order a const assert checks), the one source
 of truth for them: the boot page tables (`BOOT_PAGE_TABLES`), the
 kernel's stack (`KERNEL_STACK`, all the room below the kernel), the
 kernel's 512 KiB slot (`KERNEL_SLOT`), and the 512 KiB call area

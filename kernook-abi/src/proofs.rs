@@ -2,6 +2,8 @@
 //! fuzz/decode.rs samples, proved for every request up to a length.
 
 use super::*;
+use Hypercall::*;
+use core::net::{IpAddr, SocketAddr};
 
 /// A request as the VMM lets one through (a head at least), of any
 /// length up to N, of any bytes.
