@@ -6,4 +6,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: ./setup.sh
       - uses: Swatinem/rust-cache@v2
+      # Images the tests fetch; their directory names hold their digests.
+      - uses: actions/cache@v6
+        with:
+          path: oci
+          key: oci-${{ hashFiles('crates/vmm/tests/*.rs') }}
+          restore-keys: oci-
       - run: cargo test

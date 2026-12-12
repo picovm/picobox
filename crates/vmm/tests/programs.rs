@@ -144,25 +144,29 @@ fn timer_access_panics_kernel() {
 }
 
 /// The busybox:musl image (linux/amd64, pinned), fetched on first use and
-/// imported once per test run. Kept in oci/, not target/: CI's cache prunes
-/// target/ and would leave a partial image.
+/// imported once per test run. Kept in oci/, not target/ (CI's cache prunes
+/// target/), under a name with the digest, so a stale cache can't stand in.
 fn busybox() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
-        let oci = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../oci/busybox");
+        let hex = "0bea5460e5899381903a36e09247aa910cbe7df2e3cea9c57a0448ae518700a2";
+        let oci = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../oci/busybox-{hex}"));
         if !oci.exists() {
+            // Fetch next to it and rename, so an interrupted fetch leaves nothing.
+            let tmp = oci.with_extension("tmp");
+            let _ = fs::remove_dir_all(&tmp);
             fs::create_dir_all(oci.parent().unwrap()).unwrap();
-            let digest = "sha256:0bea5460e5899381903a36e09247aa910cbe7df2e3cea9c57a0448ae518700a2";
             let status = Command::new("skopeo")
                 .args([
                     "copy",
                     "-q",
-                    &format!("docker://docker.io/library/busybox@{digest}"),
+                    &format!("docker://docker.io/library/busybox@sha256:{hex}"),
                 ])
-                .arg(format!("oci:{}:musl", oci.display()))
+                .arg(format!("oci:{}:musl", tmp.display()))
                 .status()
                 .expect("skopeo not found: run ./setup.sh");
             assert!(status.success(), "skopeo failed to fetch busybox");
+            fs::rename(&tmp, &oci).unwrap();
         }
         worldline_vmm::import(&oci).unwrap().build()
     })
