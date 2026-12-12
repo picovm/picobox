@@ -8,6 +8,12 @@
 #   apps      applications (tests/apps/apps.json)
 #   features  nook's own: images' files and layers, live environments, forks,
 #             memory, the network, and the `nook` command
+# The lints and (for unit and syscalls) the debug build run as jobs beside
+# the release build; then the tests, as jobs (a binary each, unit's
+# together), all at once in two waves: the rest, then those whose cases
+# race real time (measured, "test.sh"). A job's output goes to
+# target/tmp/test/<job>.log; a line per job says whether it passed and in
+# how long, and a failed one's log follows at the end.
 # A case's run goes to target/tmp/<tier>/<image>-<name>.out, the tier's table to
 # target/tmp/<tier>.md; NOOK_CASE=<name> runs one, slow ones too. It touches no
 # docker: a case's expected output is in its json. The slow cases (a browser,
@@ -18,33 +24,110 @@ cd "$(dirname "$0")"
 # a hang fails in 5 minutes ("exit status: 124"), not blocks the agent.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="timeout 300"
 tier=${1:-all}
-cargo fmt --all --check
-# The host's crates, then the guest's: the kernel and the test programs build
-# for bare metal (x86_64-unknown-none), which one cargo can't give some
-# crates and not others. Release, so the tests below reuse the build.
-cargo clippy --release --all-targets -- -D warnings
-cargo clippy -p kernook-kernel -p kernook-syscall-programs --target x86_64-unknown-none -- -D warnings
 on() { [ "$tier" = all ] || [ "$tier" = "$1" ]; }
-if on unit; then
-	echo "== unit"
-	cargo build --release --bin nook # the live tests drive it
-	cargo test --release --lib --bins --test docs --test size --test calls
-	cargo test --lib
+logs=target/tmp/test
+rm -rf $logs
+mkdir -p $logs
+cargo fmt --all --check
+# `job <name> <command>`: run in the background, its output in its log and
+# its seconds in its .time.
+jobs=
+job() {
+	name=$1
+	shift
+	(
+		start=$(date +%s)
+		status=0
+		"$@" || status=$?
+		echo $(($(date +%s) - start)) > $logs/$name.time
+		exit $status
+	) > $logs/$name.log 2>&1 &
+	jobs="$jobs $name:$!"
+}
+failed=
+# Wait for the jobs started so far, a line each.
+finish() {
+	for j in $jobs; do
+		name=${j%:*}
+		if wait "${j#*:}"; then
+			echo "ok      $name ($(cat $logs/$name.time) s)"
+		else
+			echo "FAILED  $name ($(cat $logs/$name.time) s)"
+			failed="$failed $name"
+		fi
+	done
+	jobs=
+}
+# Ended early (a build failed, or ^C), the script ends its jobs too, each
+# one's processes, found by parent: no signal to the script reaches them
+# (background jobs ignore ^C, and timeout, cargo's runner, puts each test
+# binary in a process group of its own).
+tree() {
+	echo "$1"
+	for child in $(pgrep -P "$1"); do
+		tree "$child"
+	done
+}
+stop() {
+	for j in $jobs; do
+		kill $(tree "${j#*:}") 2>/dev/null || true
+	done
+}
+trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# In a target directory of their own, so that they and the builds don't
+# wait on each other's lock (cargo's is per profile: release's and
+# debug's builds go at once). The host's crates, then the guest's: the
+# kernel and the test programs build for bare metal (x86_64-unknown-none),
+# which one cargo can't give some crates and not others.
+lints() {
+	cargo clippy --target-dir target/clippy --release --all-targets -- -D warnings &&
+		cargo clippy --target-dir target/clippy -p kernook-kernel -p kernook-syscall-programs \
+			--target x86_64-unknown-none -- -D warnings
+}
+job clippy lints
+# Beside the release build; the debug tests' jobs then find it done.
+if on unit || on syscalls; then
+	job build-debug cargo test --no-run --lib --test syscalls
 fi
+cargo build --release --bin nook # the benchmarks' live.rs tests drive it
+cargo test --release --no-run
 if on syscalls; then
-	echo "== syscalls"
-	cargo test --release --test syscalls
-	cargo test --test syscalls
+	job syscalls cargo test --release --test syscalls
+	job syscalls-debug cargo test --test syscalls
 fi
 for t in commands apps; do
 	if on $t; then
-		echo "== $t"
-		cargo test --release --test $t
-		cat target/tmp/$t.md
+		job $t cargo test --release --test $t
 	fi
 done
 if on features; then
-	echo "== features"
-	cargo test --release --test images --test environment --test fork --test memory --test network
-	cargo test --release -p kernook-host --test cli --test output
+	for t in images environment fork memory; do
+		job $t cargo test --release --test $t
+	done
 fi
+finish
+# Then these, with little beside them: their cases race real time (the
+# network's servers, `nook`'s teardown, the benchmark's spin), which load loses
+# more often: network's hung_up still flakes (a known gap, "A flaky test").
+if on unit; then
+	job unit cargo test --release --lib --bins --test docs --test size --test calls
+	job unit-debug cargo test --lib
+fi
+if on features; then
+	for t in network cli output; do
+		job $t cargo test --release --test $t
+	done
+fi
+finish
+for t in commands apps; do
+	if on $t && ! echo "$failed" | grep -qw $t; then
+		cat target/tmp/$t.md
+	fi
+done
+for name in $failed; do
+	echo "== $name failed: $logs/$name.log"
+	cat $logs/$name.log
+done
+[ -z "$failed" ]

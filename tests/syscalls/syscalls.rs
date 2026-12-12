@@ -6,7 +6,7 @@
 //! relative paths, so both see the same files.
 
 use host::{Exit, Mmap};
-use kernook_tests::{Content, Outcome, image_of, vm, vm_log, vm_trace};
+use kernook_tests::{BUILD, Content, Outcome, image_of, vm, vm_log, vm_trace};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{fs, os::unix};
@@ -49,7 +49,7 @@ fn image(program: &str) -> Vec<Mmap> {
 
 fn run_natively(program: &str) -> Outcome {
     let name = program.rsplit('/').next().unwrap();
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixture-{name}"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fixture-{name}-{BUILD}"));
     let _ = fs::remove_dir_all(&dir); // left by a failed run
     for (path, f) in FIXTURE {
         let path = dir.join(path);

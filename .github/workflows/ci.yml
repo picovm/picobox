@@ -17,7 +17,8 @@ jobs:
           key: oci-${{ hashFiles('tests/commands/commands.json', 'tests/apps/apps.json', 'tests/features/images.rs') }}
           restore-keys: oci-
       # test.sh's tiers, a step each, each run even if one before failed
-      # (each also checks formatting and lints, quickly once built).
+      # (each also checks formatting and lints and builds every test binary,
+      # quickly once built; a failed job's log is printed at its end).
       - name: unit
         run: ./test.sh unit
       - name: syscalls

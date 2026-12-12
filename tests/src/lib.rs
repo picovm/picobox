@@ -240,12 +240,20 @@ pub enum Content<'a> {
     Opaque,
 }
 
-/// A layer of `files` (each its path, and what it is), at
-/// target/images/<name>.layer, mapped as `nook run` maps a layer.
-pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
-    let dir = root().join("target/images");
+/// The build the tests are of: test.sh runs release's and debug's at
+/// once, so what they write goes apart by it.
+pub const BUILD: &str = if cfg!(debug_assertions) { "debug" } else { "release" };
+
+fn images() -> PathBuf {
+    let dir = root().join("target/images").join(BUILD);
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.layer"));
+    dir
+}
+
+/// A layer of `files` (each its path, and what it is), at
+/// target/images/<BUILD>/<name>.layer, mapped as `nook run` maps a layer.
+pub fn layer_of(name: &str, files: &[(&str, Content)]) -> Mmap {
+    let path = images().join(format!("{name}.layer"));
     let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
     for (at, content) in files {
         let node = match content {
@@ -274,9 +282,9 @@ pub fn image_of(name: &str, files: &[(&str, Content)]) -> Vec<Mmap> {
 }
 
 /// An image of `layers` (oldest first): them, then their index, at
-/// target/images/<name>.index, as the store makes an image's.
+/// target/images/<BUILD>/<name>.index, as the store makes an image's.
 pub fn with_index(name: &str, mut layers: Vec<Mmap>) -> Vec<Mmap> {
-    let path = root().join(format!("target/images/{name}.index"));
+    let path = images().join(format!("{name}.index"));
     let out = io::BufWriter::new(fs::File::create(&path).unwrap());
     kernook_image::write_index(&layers, out).unwrap();
     layers.push(Mmap::layer(&path).unwrap());

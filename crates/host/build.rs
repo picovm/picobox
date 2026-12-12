@@ -63,8 +63,13 @@ fn main() {
     assert!(cargo.status().unwrap().success(), "building the kernel");
     let elf = dir.join("x86_64-unknown-none").join(profile).join("kernook-kernel");
     let kernel = elf.with_extension("bin");
-    let objcopy = Command::new("objcopy").args(["-O", "binary"]).arg(&elf).arg(&kernel).status();
+    // Written aside, then renamed: objcopy rewrites its output in place, and
+    // another build of this crate (test.sh's clippy beside its build) may be
+    // reading the flat binary into its nook meanwhile.
+    let written = elf.with_extension(format!("bin.{}", std::process::id()));
+    let objcopy = Command::new("objcopy").args(["-O", "binary"]).arg(&elf).arg(&written).status();
     assert!(objcopy.unwrap().success(), "objcopy (binutils) of the kernel's ELF");
+    std::fs::rename(&written, &kernel).unwrap();
     println!("cargo:rustc-env=KERNOOK_KERNEL={}", kernel.display());
     for path in ["crates/kernel", "crates/abi", "crates/image", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
