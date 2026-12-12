@@ -26,7 +26,7 @@ the checkout links there. `./setup.sh /mnt/nvme/picobox` makes that
 directory a link to a larger disk's (it refuses if one with files is
 in the way). The benchmark setup adds what the benchmarks
 compare against: docker (the reference), gVisor,
-and Kata on QEMU, Cloud Hypervisor, and Firecracker (on a containerd of
+and Kata on QEMU and Firecracker (on a containerd of
 its own, as its users run it), and Harbor.
 
 ## Examples
@@ -210,7 +210,7 @@ pbox stop $name
 ## Numbers
 
 The benchmark harness measures `pbox` against native Linux, docker, gVisor, and
-Kata (on QEMU, Cloud Hypervisor, and Firecracker), each on one
+Kata (on QEMU and Firecracker), each on one
 core, at three levels: the
 kernel's operations (`syscall`: LMbench, from one image), commands
 (`commands`: each cold, in a fresh environment, and warm, in a live one;
