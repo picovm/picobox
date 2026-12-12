@@ -7,10 +7,12 @@
 use host::store::EARLIEST;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use worldline_image::{Builder, Node};
 use worldline_vmm::{Exit, Host, Mmap, Net, Run, Vm};
 
 /// How much of `vm`'s guest RAM the host holds now and can't take back, in
@@ -164,19 +166,55 @@ pub fn vm_log(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let run = || {
-        let mut vm = boot(image, cmd, env, cwd, stdin.is_some());
-        let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
-        let exit = vm.run(&mut host).unwrap();
-        let output = String::from_utf8_lossy(&host.output).into();
-        (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
-    };
-    let first = run();
-    assert_eq!(first, run(), "{cmd:?}: two runs in the VM differ");
+    let first = run(image, cmd, env, cwd, stdin);
+    assert_eq!(first, run(image, cmd, env, cwd, stdin), "{cmd:?}: two runs in the VM differ");
     // Shown for failing tests, or all with `-- --nocapture`.
     let (out, log) = &first;
     print!("$ {}\n{}{log}[{:?}]\n", cmd.join(" "), out.output, out.exit);
     first
+}
+
+/// Run `cmd` on `image` in the VM once: what it printed and how it ended,
+/// and the kernel's messages.
+pub fn run(
+    image: &Mmap,
+    cmd: &[&str],
+    env: &[&str],
+    cwd: &str,
+    stdin: Option<&[u8]>,
+) -> (Outcome, String) {
+    let mut vm = boot(image, cmd, env, cwd, stdin.is_some());
+    let mut host = Captured { stdin: stdin.unwrap_or_default(), ..Captured::default() };
+    let exit = vm.run(&mut host).unwrap();
+    let output = String::from_utf8_lossy(&host.output).into();
+    (Outcome { output, exit }, String::from_utf8_lossy(&host.log).into_owned())
+}
+
+/// What a file of an image made by `image_of` is.
+#[derive(Clone, Copy)]
+pub enum Content<'a> {
+    /// Its bytes and mode.
+    File(&'a [u8], u32),
+    /// A symlink, to this.
+    Symlink(&'a str),
+}
+
+/// An image of `files` (each its path in the image, and what it is), at
+/// target/images/<name>.image, mapped as `wl run` maps an image.
+pub fn image_of(name: &str, files: &[(&str, Content)]) -> Mmap {
+    let dir = root().join("target/images");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.image"));
+    let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
+    for (at, content) in files {
+        let node = match content {
+            Content::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
+            Content::Symlink(target) => Node::symlink(target),
+        };
+        tree.insert(at, node);
+    }
+    tree.finish().unwrap();
+    Mmap::image(&path).unwrap()
 }
 
 /// Stdin in chunks, where `None` pauses the VM; the output kept.

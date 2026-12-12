@@ -44,12 +44,12 @@ path = "size.rs"
 [dependencies]
 serde_json = "1.0.154"
 worldline-host = { path = "../crates/host" }
+worldline-image = { workspace = true, features = ["std"] }
 worldline-vmm = { path = "../crates/vmm" }
 
 [dev-dependencies]
 libc = "0.2"
 tar = { version = "0.4.46", default-features = false }
-worldline-image = { workspace = true, features = ["std"] }
 
 # programs.rs runs the guest test programs in the VM.
 worldline-guest-tests = { path = "guest", artifact = "bin", target = "x86_64-unknown-none" }

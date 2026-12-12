@@ -8,8 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
-use worldline_image::{Builder, Node};
-use worldline_tests::{Outcome, native, vm, vm_log};
+use worldline_tests::{Content, Outcome, image_of, native, vm, vm_log};
 use worldline_vmm::{Exit, Mmap};
 
 /// Path of a test program, e.g. `program!("hello")`.
@@ -19,38 +18,23 @@ macro_rules! program {
     };
 }
 
-enum Fixture {
-    File(&'static [u8], u32),
-    Symlink(&'static str),
-}
-
-const FIXTURE: &[(&str, Fixture)] = &[
-    ("data/hello.txt", Fixture::File(b"hello world\n", 0o644)),
-    ("data/sub/inner.txt", Fixture::File(b"inner\n", 0o600)),
-    ("data/link", Fixture::Symlink("hello.txt")),
+const FIXTURE: &[(&str, Content)] = &[
+    ("data/hello.txt", Content::File(b"hello world\n", 0o644)),
+    ("data/sub/inner.txt", Content::File(b"inner\n", 0o600)),
+    ("data/link", Content::Symlink("hello.txt")),
 ];
 
 fn run_in_vm(program: &str) -> Outcome {
-    vm(&image_of(program), &["/prog"])
+    vm(&image(program), &["/prog"])
 }
 
-/// An image with `program` as /prog and FIXTURE: written to a file and
-/// mapped, as wl run does with images.
-fn image_of(program: &str) -> Mmap {
+/// An image with `program` as /prog and FIXTURE.
+fn image(program: &str) -> Mmap {
     let name = program.rsplit('/').next().unwrap();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.image"));
-    let mut tree = Builder::new(fs::File::create(&path).unwrap()).unwrap();
-    let prog = tree.file(fs::File::open(program).unwrap()).unwrap();
-    tree.insert("prog", Node::new(prog, 0o755));
-    for (path, f) in FIXTURE {
-        let node = match f {
-            Fixture::File(data, mode) => Node::new(tree.file(*data).unwrap(), *mode),
-            Fixture::Symlink(target) => Node::symlink(target),
-        };
-        tree.insert(path, node);
-    }
-    tree.finish().unwrap();
-    Mmap::image(&path).unwrap()
+    let bytes = fs::read(program).unwrap();
+    let mut files = vec![("prog", Content::File(&bytes, 0o755))];
+    files.extend(FIXTURE.iter().copied());
+    image_of(name, &files)
 }
 
 fn run_natively(program: &str) -> Outcome {
@@ -61,11 +45,11 @@ fn run_natively(program: &str) -> Outcome {
         let path = dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         match f {
-            Fixture::File(data, mode) => {
+            Content::File(data, mode) => {
                 fs::write(&path, data).unwrap();
                 fs::set_permissions(&path, unix::fs::PermissionsExt::from_mode(*mode)).unwrap();
             }
-            Fixture::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
+            Content::Symlink(target) => unix::fs::symlink(target, &path).unwrap(),
         }
     }
     let outcome = native(Command::new(program).current_dir(&dir), "");
@@ -86,7 +70,7 @@ fn assert_kernel_panics(program: &str) {
 fn enosys() {
     assert_same_as_host(program!("enosys"));
     // Called twice, logged once.
-    let (_, log) = vm_log(&image_of(program!("enosys")), &["/prog"], &[], "/", None);
+    let (_, log) = vm_log(&image(program!("enosys")), &["/prog"], &[], "/", None);
     assert_eq!(log.matches("missing syscall 999").count(), 1, "{log}");
     assert_eq!(log.matches("missing /proc/no-such-file").count(), 1, "{log}");
 }

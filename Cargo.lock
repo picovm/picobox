@@ -640,7 +640,6 @@ dependencies = [
  "tar",
  "worldline-guest-tests",
  "worldline-host",
- "worldline-image",
  "worldline-tests",
  "worldline-vmm",
 ]
