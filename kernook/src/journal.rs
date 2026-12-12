@@ -163,7 +163,7 @@ impl<H: Host, W: Write> Host for Record<H, W> {
 /// The journal at `path` whole, as one file holding it all would: a
 /// branch's is its parent's up to its end (read so in turn), then the
 /// responses in its file. The one reader of a journal's file: replay,
-/// `--at`, a checkpoint's branch, and `nook journal` take its bytes.
+/// `--at`, a restore, and `nook journal` take its bytes.
 pub fn read(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     read_below(path, &mut Vec::new())
 }

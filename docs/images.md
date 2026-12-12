@@ -169,7 +169,7 @@ implies, holding entries of its own under it, keeps an older layer's
 metadata, so a layer adding to /tmp leaves it 1777. A hard link to
 an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer), as does a GNU sparse file (docker writes
-none either; GNU tar's `-S` does). The metadata is the layers' merged, breadth
+none either; GNU tar's `-S` does). The metadata is the layers' metadata merged, breadth
 first, with no whiteouts or flags, in the format
 `kernook-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
@@ -252,7 +252,7 @@ sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
 what no name reaches (an image forgotten, whose files no other image
 names; images share layers), and the files a killed write left beside
 their place (`.tmp<pid>-<n>`, of a process gone; a live writer's
-stays). Older versions' directories, and `meta/` (the older metadata),
+stays). Older versions' directories, and `tree/` (the older metadata),
 go whole only with a bare `nook gc`: they are every image's (a
 Harbor job's `gc <image>` once took the shared store's, 21.3 GiB on
 2026-11-14), and neither Harbor's environment nor `--evict` runs one;

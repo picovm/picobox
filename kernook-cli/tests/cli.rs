@@ -1301,7 +1301,7 @@ fn out_of_memory() {
 
 /// A snapshot keeps an environment's state, memory and files: a branch of
 /// it starts in it, its next pid the same, and goes on apart (and `nook
-/// branch` of that prints an name the client opens); a snapshot runs no
+/// branch` of that prints a name the client opens); a snapshot runs no
 /// command; a stopped snapshot is gone, and so is a stopped environment.
 #[test]
 fn snapshot_and_branch() {

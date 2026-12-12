@@ -105,7 +105,7 @@ environment that wasn't recorded has no checkpoint.
 
 Nothing is copied.
 A branch's journal (a live branch's, a snapshot's copy's, `--at`'s,
-a checkpoint's branch's) is the file `<parent>.<name>` beside its parent's
+a restored environment's) is the file `<parent>.<name>` beside its parent's
 journal, its header naming the parent (by its file name, so a directory
 moved whole still reads) and the parent's end: the byte offset in the
 parent's journal, read whole, where the branch's starts; then only its
@@ -128,7 +128,7 @@ moved over its parent, is refused, naming the file); and
 `Replay` replays those, so a chain replays exactly the bytes a copy
 would have held (`a_branch_reads_as_its_copy`,
 `branches_point_at_their_parents`). `nook replay`, `--at`, a
-checkpoint's branch, `nook journal`, and the benchmark harness
+restore, `nook journal`, the benchmark harness's replay, and its steps
 read through it. `nook journal --flatten FILE` writes it out, a journal
 needing no other (to move a branch alone, or a checkpoint's journal to
 another machine). A parent missing fails at the read, naming its path;

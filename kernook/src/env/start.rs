@@ -136,7 +136,7 @@ pub fn start(
 }
 
 /// `nook replay <journal> --at <index>`: the recorded environment as it was
-/// after its n-th response (an index: `journal::events`), whatever the
+/// after its first n events (an index: `journal::events`), whatever the
 /// guest was doing, live: a new environment's VM starts from the nearest
 /// checkpoint of the journal at or before there (a file beside it named
 /// `<journal>.<anything>.checkpoint` pointing at this journal), or
@@ -209,7 +209,7 @@ pub fn restore(data: &Path, file: &str, end_with: Option<u32>) -> Result<Env, Bo
 
 /// How `detach`'s VM begins: booted (`start`, of the image `reference`);
 /// or a journal (its file and bytes, as `journal::read` gives them)
-/// replayed to its `n`-th response, from a boot or from a checkpoint's
+/// replayed to index `n`, from a boot or from a checkpoint's
 /// `state` at its index, and recorded on in `<file>.<name>`, a branch of
 /// it there (`replay`, and `restore` with nothing to replay).
 enum Start<'a> {

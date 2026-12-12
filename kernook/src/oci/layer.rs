@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(image.ino("old/dir"), None);
     }
 
-    /// The same changes imaged twice are one layer, one image.
+    /// The same changes made into an image twice are one layer, one image.
     #[test]
     fn the_same_changes_once() {
         let store = Store::new("twice");
