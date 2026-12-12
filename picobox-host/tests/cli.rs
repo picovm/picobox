@@ -1507,9 +1507,8 @@ fn out_of_memory() {
 /// the heap and no page of its own.
 #[test]
 fn the_heaps_end_ends_the_run() {
-    let make = "mkdir /d && awk 'BEGIN { for (i = 0; ; i++) \
-        { f = \"/d/\" i; printf \"\" > f; close(f) } }'";
-    let args = ["run", "--console", "-m", "64m", &pinned("busybox"), "sh", "-c", make];
+    let make = "import os\nos.mkdir('/d')\ni = 0\nwhile True:\n    open('/d/%d' % i, 'w').close()\n    i += 1";
+    let args = ["run", "--console", "-m", "64m", &pinned("python"), "python3", "-c", make];
     let out = pbox_command().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{stderr}");
