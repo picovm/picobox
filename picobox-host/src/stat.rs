@@ -74,6 +74,10 @@ impl<H: crate::preempt::Preempts> crate::preempt::Preempts for Counting<H> {
     fn still(&self) -> std::time::Duration {
         self.host.still()
     }
+
+    fn kick_in_handler(&self) -> bool {
+        self.host.kick_in_handler()
+    }
 }
 
 impl<H: Host> Host for Counting<H> {

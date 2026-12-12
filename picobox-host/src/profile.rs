@@ -58,6 +58,9 @@ const fn address(text: &str) -> u64 {
 pub const HANDLE_SYSCALL: u64 = address(env!("PICOBOX_HANDLE_SYSCALL"));
 /// The kernel's `TASKS`, whose first word is the running thread's slot.
 const TASKS: u64 = address(env!("PICOBOX_TASKS"));
+/// Where the kernel takes an exception, `handle_exception` (a preemption
+/// raised among them: `preempt.rs`'s test hook stops there).
+pub const HANDLE_EXCEPTION: u64 = address(env!("PICOBOX_HANDLE_EXCEPTION"));
 /// Where the kernel switches threads, `reschedule`.
 const RESCHEDULE: u64 = address(env!("PICOBOX_RESCHEDULE"));
 /// The kernel's debug counters (frames taken, heap allocations): only

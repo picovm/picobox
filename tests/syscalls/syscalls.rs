@@ -680,6 +680,40 @@ fn a_spinner_is_preempted_with_preempt_and_replays() {
     }
 }
 
+/// A kick that comes as the kernel takes a preemption, before its yield
+/// moves the clock (a host slow to run the vCPU's thread, the vector
+/// taken and the watchdog's wait out again), leaves the preemption to be
+/// settled back in user mode: the switch the kernel then makes is in the
+/// journal, and the replay makes it too. Settled at the kick, it read as
+/// no yield and was dropped, and a replay ran on in the thread the run
+/// had left (spinner.rs: no preemption journaled, though the thread ran).
+#[test]
+fn a_kick_in_the_kernels_handler_leaves_the_preemption_to_settle() {
+    let image = image(&program("spinner"));
+    let Ok(event) = picobox_host::preempt::event() else {
+        return eprintln!("no conditional-branch event known for this CPU: not run");
+    };
+    let run = test_run(&["/prog"], &[], "/");
+    let header = Header { image: String::new(), run, counter: Some(event) };
+    let mut journal = Vec::new();
+    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+    let still = Some(Duration::from_millis(50));
+    let mut host =
+        Settled { host: record, raised: 0, yielded: 0, clock: None, still, in_handler: true };
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
+    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
+    let ran = "the thread ran while the spinner spun: true\n";
+    assert_eq!((output.as_str(), exit), (ran, Exit::Code(0)));
+    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
+    let preemption =
+        |e: &picobox_host::journal::Event| matches!(e, picobox_host::journal::Event::Preemption(_));
+    let preemptions = picobox_host::journal::events(events).filter(preemption).count();
+    assert!(preemptions > 0, "the thread ran, but no preemption was journaled");
+    let (again, _) = replay(image, &journal, false);
+    assert_eq!((again.output.as_str(), again.exit), (ran, Exit::Code(0)));
+}
+
 /// A lone thread computing without a syscall is preempted under
 /// --preempt, but with nothing else to run and none waiting on time the
 /// kernel goes on at once, writing nothing the program can see: its
@@ -785,7 +819,8 @@ fn a_preemption_partway_through_a_faulting_rep_replays() {
     let mut journal = Vec::new();
     let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
     let still = Some(Duration::from_millis(50));
-    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None, still };
+    let mut host =
+        Settled { host: record, raised: 0, yielded: 0, clock: None, still, in_handler: false };
     let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
     let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
     let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
@@ -836,7 +871,14 @@ fn under_preempt(program: &str) -> Option<(Outcome, usize, usize, usize)> {
     let header = Header { image: String::new(), run, counter: Some(event) };
     let mut journal = Vec::new();
     let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None, still: None };
+    let mut host = Settled {
+        host: record,
+        raised: 0,
+        yielded: 0,
+        clock: None,
+        still: None,
+        in_handler: false,
+    };
     let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
     let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
     let (raised, yielded) = (host.raised, host.yielded);
@@ -857,6 +899,8 @@ struct Settled<H> {
     clock: Option<u64>,
     /// The watchdog's wait, if not its own.
     still: Option<Duration>,
+    /// Kick as the kernel takes each preemption (`Preempts::kick_in_handler`).
+    in_handler: bool,
 }
 
 impl<H: picobox_host::Host> picobox_host::Host for Settled<H> {
@@ -887,6 +931,10 @@ impl<H: picobox_host::Preempts> picobox_host::Preempts for Settled<H> {
 
     fn still(&self) -> Duration {
         self.still.unwrap_or(self.host.still())
+    }
+
+    fn kick_in_handler(&self) -> bool {
+        self.in_handler
     }
 
     fn settle(&mut self, clock: u64) -> io::Result<()> {

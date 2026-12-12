@@ -77,6 +77,7 @@ fn main() {
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("TASKS", "picobox_kernel::process::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
+        ("HANDLE_EXCEPTION", "picobox_kernel::arch::handle_exception"),
         ("FRAMES_TAKEN", "picobox_kernel::frame::FRAMES_TAKEN"),
         ("HEAP_ALLOCS", "picobox_kernel::frame::HEAP_ALLOCS"),
     ] {

@@ -203,10 +203,13 @@ none waiting on time, it goes on at once, writing nothing (a lone
 thread's preemptions change nothing it sees: `lone.rs`). So the clock
 moved since says the kernel yielded, and only then is the stop (the
 count and the registers, `preempt::Stop`) a journal event
-(`journals.md`): the host looks before the guest's next call, or at a
-breakpoint where the program goes on, a journal holding the raised one
-until then. A replay lands there again, as rr does: before the guest
-runs on past the response before it, the counter is armed to overflow
+(`journals.md`): the host looks before the guest's next call, at a
+breakpoint where the program goes on, or at the watchdog's next kick
+if the guest is in user mode then, a journal holding the raised one
+until then. A kick in the kernel looks at nothing: it may come as the
+kernel takes the preemption, before its yield moves the clock (a host
+slow to run the vCPU's thread), and would read a yield as none. A
+replay lands there again, as rr does: before the guest runs on past the response before it, the counter is armed to overflow
 200 branches short of the count (the overflow is seen up to 78
 branches late on Ice Lake), then a breakpoint at the stop's rip is hit
 until count and registers are the stop's; at its count and rip with

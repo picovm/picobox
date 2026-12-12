@@ -157,6 +157,10 @@ impl<H: Preempts, W: Write> Preempts for Record<H, W> {
         self.host.still()
     }
 
+    fn kick_in_handler(&self) -> bool {
+        self.host.kick_in_handler()
+    }
+
     /// Held until settled.
     fn preempted(&mut self, stop: &Stop, clock: u64) -> io::Result<()> {
         self.raised = Some((stop.clone(), clock));
