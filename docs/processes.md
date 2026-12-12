@@ -77,12 +77,14 @@ to the earliest timeout, and time moves as far as that took; otherwise
 time jumps to the earliest timeout, and with none the threads are stuck
 for good: the run ends, as killed (137), as a harness's timeout would
 end it (by decision, as running out of memory does). A thread that yields (`sched_yield`) while no other can run
-counts as waiting too, until something happens: if no thread waits on
-the network, time jumps to the earliest timeout, so a thread spinning on
-`sched_yield` until a sleeper wakes doesn't spin forever; if one does,
-the yielder waits for its sockets 1 ms at most (`sched::YIELD_WAIT`, up
-to the earliest timeout), that time passing, and goes on, as a spinner
-on Linux lets the network's answers come in real time. Looking without
+lets a little time pass and goes on: 1 ms (`sched::YIELD_WAIT`, or less,
+to the earliest timeout or alarm), so a thread spinning on `sched_yield`
+until a sleeper wakes reaches its time; if a thread waits on the network,
+the yielder waits for its sockets that long, as a spinner on Linux lets
+the network's answers come in real time. Jumping to the earliest timeout
+instead made stress-ng's link stressor, which yields in its loop, one
+bogo-op under its one-day alarm (`yields.rs`: about 2,000 yields under a
+2 s alarm). Looking without
 waiting and then jumping timed out reads whose bytes were real
 milliseconds away (a resolver's 5 s poll beside uv's spinning threads,
 filter-js-from-html's lookup); waiting out the whole timeout would stall

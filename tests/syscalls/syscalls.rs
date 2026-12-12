@@ -282,6 +282,17 @@ fn an_alarm_fires_when_due() {
     assert_eq!(reads, 100, "{lines:#?}");
 }
 
+/// A yield with nothing else to run lets 1 ms of virtual time pass, not
+/// up to the next deadline: yields.rs yields about 2,000 times under a 2 s
+/// alarm (stress-ng's link stressor made one bogo-op under its one-day
+/// alarm when a lone yield jumped to it).
+#[test]
+fn a_lone_yield_lets_a_millisecond_pass() {
+    let out = run_in_vm(&program("yields"));
+    let yields: u64 = out.output.trim().parse().unwrap();
+    assert!((1_900..=2_100).contains(&yields), "{yields} yields before the alarm");
+}
+
 /// A change wakes the threads waiting on what changed, not every blocked
 /// one (the wake mask): wakes.rs's one pipe write, and one pipe's write
 /// end closed, each make one of its four blocked readers read again, and

@@ -416,12 +416,14 @@ const GIVE_BACK_AFTER: u64 = 10 * SEC;
 /// No thread can run: wait for the host channels programs wait on (sockets,
 /// stdin), up to the
 /// earliest timeout or timer (time passes as long as that took), or else
-/// jump to it; then None, to look again. A yielding thread
-/// waits on them `YIELD_WAIT` at most and goes on, time jumping only if
-/// none is awaited (it may be waiting on none): jumping to the soonest
+/// jump to it; then None, to look again. A yielding thread lets
+/// `YIELD_WAIT` pass at most (or less, to the soonest deadline), waiting
+/// on the channels if any are awaited, and goes on: jumping to the soonest
 /// deadline after a look timed out a read whose bytes were real
 /// milliseconds away (a resolver's lookup beside uv's spinning threads),
-/// and waiting to the deadline would stall a yielder that has work. With
+/// and made stress-ng's link stressor, which yields in its loop, one
+/// bogo-op under its one-day alarm; waiting to the deadline would stall a
+/// yielder that has work. With
 /// no timeout, every thread is blocked for good (nothing will wake them):
 /// the run ends, as killed, as a harness's timeout would end it (decided,
 /// as running out of memory is: the repository's rules).
@@ -445,7 +447,11 @@ fn idle(yielded: bool) -> Option<usize> {
     if ready == Some(true) {
         return None; // a channel is ready
     }
-    if yielded && (ready.is_some() || soonest.is_none()) {
+    if yielded {
+        // A look waited it out already; else the same time passes here.
+        if ready.is_none() {
+            time::jump_to(time::monotonic() + wait.unwrap());
+        }
         return Some(tasks.current);
     }
     let Some(when) = soonest else {
