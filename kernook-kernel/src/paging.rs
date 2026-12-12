@@ -128,25 +128,28 @@ pub fn set_entry(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     let old = core::mem::replace(e, frame | pte_flags(prot));
     // The TLB holds only what was mapped.
     if old & PRESENT != 0 {
-        // SAFETY: invlpg only drops a TLB entry (any address).
-        unsafe { asm!("invlpg [{}]", in(reg) addr) };
+        flush(addr);
     }
 }
 
 /// Unmap `e`, the entry of `addr`.
 pub fn clear_entry(e: &mut u64, addr: u64) {
     *e = 0;
-    // SAFETY: as `set_entry`'s.
-    unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    flush(addr);
 }
 
 /// Set `addr`'s entry in `pml4` to `value`, and drop the TLB's old one
 /// for it; returns the entry it replaced.
 pub fn put_entry(pml4: u64, addr: u64, value: u64) -> u64 {
     let old = core::mem::replace(entry_in(leaf_table(pml4, addr), addr), value);
-    // SAFETY: as `set_entry`'s.
-    unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    flush(addr);
     old
+}
+
+/// Drop `addr`'s entry from the TLB.
+fn flush(addr: u64) {
+    // SAFETY: invlpg only drops a TLB entry (any address).
+    unsafe { asm!("invlpg [{}]", in(reg) addr) };
 }
 
 /// The frame mapped at `addr`, if any.
@@ -202,7 +205,10 @@ pub fn share_pages(from: u64, to: u64, start: u64, end: u64, writable: bool) {
 /// Give each page mapped in [start, end) of the active space the
 /// protection `prot` says for its frame.
 pub fn protect_range(pml4: u64, start: u64, end: u64, prot: &dyn Fn(u64) -> u32) {
-    update_range(pml4, start, end, |_, e| *e = (*e & ADDR_MASK) | pte_flags(prot(*e & ADDR_MASK)));
+    update_range(pml4, start, end, |_, e| {
+        let frame = *e & ADDR_MASK;
+        *e = frame | pte_flags(prot(frame));
+    });
 }
 
 /// Unmap the pages in [start, end) of the active space, handing each
@@ -277,8 +283,7 @@ fn update_range(pml4: u64, start: u64, end: u64, mut f: impl FnMut(u64, &mut u64
         f(addr, e);
         changed += 1;
         if changed <= FLUSH_ALL_PAST {
-            // SAFETY: as `set_entry`'s.
-            unsafe { asm!("invlpg [{}]", in(reg) addr) };
+            flush(addr);
         }
     });
     if changed > FLUSH_ALL_PAST {
