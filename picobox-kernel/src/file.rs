@@ -364,42 +364,39 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    let cloexec = flags & O_CLOEXEC != 0;
+    install(open_file(opened(inode, flags)?, kept), 0, flags & O_CLOEXEC != 0)
+}
+
+/// The target an open of `inode` with `flags` makes.
+fn opened(inode: InodeRef, flags: u32) -> Result<Target> {
     // Some files open as another: a named pipe as an end of its pipe;
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     // /dev/ptmx opens with no borrow of it held: its walk to the new
     // /dev/pts/N may lead back to it (a link a program made there).
     if matches!(inode.borrow().body, Body::Dev(DEV_PTMX)) {
-        let master = Target::Pty(crate::pty::open_master()?);
-        return install(open_file(master, kept), 0, cloexec);
+        return Ok(Target::Pty(crate::pty::open_master()?));
     }
-    let object = match &mut inode.borrow_mut().body {
+    let writable = flags & O_ACCMODE != O_RDONLY;
+    let dir = fs::is_dir(&inode);
+    let mut n = inode.borrow_mut();
+    Ok(match &mut n.body {
         Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
-        Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags))),
-        Body::Dev(DEV_TTY) => Some(Target::Pty(crate::pty::open_tty()?)),
-        Body::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
+        Body::Fifo(pipe) => Target::Pipe(crate::pipe::open_fifo(pipe, flags)),
+        Body::Dev(DEV_TTY) => Target::Pty(crate::pty::open_tty()?),
+        Body::Terminal(pty) => Target::Pty(crate::pty::open_terminal(pty)?),
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
         // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
         // another socket's, an eventfd's, an epoll's, or an inotify fd's
         // doesn't, as Linux's.
-        Body::Object(file) => Some(match &file.borrow().target {
+        Body::Object(file) => match &file.borrow().target {
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),
             Target::Socket(socket) if socket::reopens(socket) => Target::Socket(socket.clone()),
             Target::Socket(_) => return Err(ENXIO), // as Linux's
             _ => return Err(EACCES),
-        }),
-        _ => None,
-    };
-    if let Some(object) = object {
-        return install(open_file(object, kept), 0, cloexec);
-    }
-    let writable = flags & O_ACCMODE != O_RDONLY;
-    let dir = fs::is_dir(&inode);
-    let mut n = inode.borrow_mut();
-    match &mut n.body {
+        },
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
         Body::Symlink(_) if flags & O_PATH == 0 => return Err(ELOOP),
@@ -407,16 +404,13 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's.
         Body::Socket(_) => return Err(ENXIO),
-        Body::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
-        _ => {}
-    }
-    drop(n);
-    let target = if dir {
-        Target::Dir { inode, pos: 0, last_name: None }
-    } else {
-        Target::File { inode, pos: 0 }
-    };
-    install(open_file(target, kept), 0, cloexec)
+        _ if dir => Target::Dir { inode: inode.clone(), pos: 0, last_name: None },
+        Body::File(_) if writable && flags & O_TRUNC != 0 => {
+            n.truncate(0)?;
+            Target::File { inode: inode.clone(), pos: 0 }
+        }
+        _ => Target::File { inode: inode.clone(), pos: 0 },
+    })
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
