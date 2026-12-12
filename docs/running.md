@@ -129,7 +129,7 @@ main (see the measurements): a harness that keeps one connection saves about
 1.3 ms a step over one that runs `nook exec` per step (Harbor's
 `nook.py` makes its requests through the Python binding, below:
 the benchmarks). So a command is the VM's stdin
-and its output the VM's output: `--record` journals an environment like
+and its output the VM's output: `--journal` journals an environment like
 any run, and `nook replay` replays it with no server at all.
 
 The environment lives until `nook stop`, whatever its own command does, as
@@ -294,7 +294,7 @@ other branching or snapshot system does (Firecracker, E2B, and Modal drop
 connections; DMTCP checkpoints both ends; related work): a program
 that wants the network again reconnects, so a branch point should sit
 between commands, not inside a download.
-The journal (with `--record`) isn't copied: the copy journals to
+The journal (with `--journal`) isn't copied: the copy journals to
 `<file>.<id>`, a branch of the original's (`journals.md`), whose
 header points at `<file>` and at how far it had come at the stop (the
 `Record`'s length then, which the forked copy holds), then only the
@@ -348,7 +348,7 @@ next:
 
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
-`--record`). A snapshot has none: it keeps the environment's journal's
+`--journal`). A snapshot has none: it keeps the environment's journal's
 name and its length at the snapshot (in its forked `Record`), and each
 copy's journal is a branch of it there (as a branch's is, `own`), in
 `<file>.<id>`; so a branch of a snapshot replays from the start, without
@@ -442,7 +442,7 @@ Costs: the measurements ("Checkpoints").
 ABI, one build for every Python from 3.9), so a Python harness drives
 environments with the client `nook` is, no protocol of its own:
 
-- `kernook.run(image, args=[], *, memory=, addr=, seed=, record=, cwd=,
+- `kernook.run(image, args=[], *, memory=, addr=, seed=, journal=, cwd=,
   name=, entrypoint=, log=, detach=False, timeout=None) -> Env`, `nook
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`);
   not up within `timeout` seconds, its `nook` is killed and

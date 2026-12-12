@@ -94,14 +94,14 @@ nook run busybox:musl date                     # Wed May 13 02:21:49 UTC 2026: w
 
 ### Record and replay
 
-`--record` keeps a journal of the run: its inputs (all that came in: stdin, the network)
+`--journal` keeps a journal of the run: its inputs (all that came in: stdin, the network)
 and its exit, a few hundred bytes for a run that takes nothing in. `nook
 replay` runs it again from the journal alone and checks that it asks for
 as many inputs as the run did and exits the same (not its output:
 `docs/journals.md`).
 
 ```sh
-nook run -i --record j.nook python:3-slim python3 <<< 'print(6 * 7)'   # 42
+nook run -i --journal j.nook python:3-slim python3 <<< 'print(6 * 7)'   # 42
 nook replay j.nook                                               # 42 again, without our stdin
 ```
 
@@ -116,7 +116,7 @@ that address. A recorded run replays offline.
 
 ```sh
 url='https://www.random.org/integers/?num=1&min=1&max=1000000&col=1&base=10&format=plain'
-nook run --record r.nook curlimages/curl -s "$url"  # 318333: a random number from the internet
+nook run --journal r.nook curlimages/curl -s "$url"  # 318333: a random number from the internet
 nook replay r.nook                                  # 318333 again, offline
 ```
 
@@ -186,7 +186,7 @@ numbers, in the measurements.
 | `nook exec [-i] [-w dir] [-e K=V]... [--position file] <id> <cmd>...` | Run a command in an environment (with `-i`, its stdin ours): its output and errors, apart, then its exit code; with `--position`, the journal position after it written to the file (`nook branch <journal> --at`'s n). |
 | `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state; to take a step back, branch the snapshot taken before it and stop the old one). |
 | `nook branch <file>` | A new environment from a checkpoint, its image already pulled; print its id. It records on in `<journal>.<id>`, beside the journal the checkpoint points at. An argument that is a file that exists is a checkpoint; any other, an id. |
-| `nook branch <journal> --at <n>` | A new environment as a recorded one (`--record`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
+| `nook branch <journal> --at <n>` | A new environment as a recorded one (`--journal`) was after its n-th response (a position: after a command, or inside one): from the nearest checkpoint beside the journal at or before there (`<journal>.<anything>.checkpoint`), or boot, its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook checkpoint <id> <file>` | Write a recorded environment's state to a file, to branch on another machine (it points at the environment's journal, which must be there too); the environment goes on. A file already there is refused. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
@@ -204,7 +204,7 @@ Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM, programs' and the files a run writes: `512m`, `8g`;
 2 GiB without; out of it, a write is `ENOSPC` and a program's page ends
 the run, 137: `docs/memory.md`), `--seed <n>` (the random stream's, 0
-without: `docs/time.md`), `--entrypoint <cmd>`, `--record <file>`,
+without: `docs/time.md`), `--entrypoint <cmd>`, `--journal <file>`,
 `--profile <samples>` (where the guest's instructions go, for `nook
 profile`: the measurements, "How it's measured"), `--rm`
 (accepted; an environment leaves nothing behind).

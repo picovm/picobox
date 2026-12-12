@@ -562,8 +562,8 @@ fn random_hex(bytes: usize) -> io::Result<String> {
 /// run's (`header`) and its server's (`start`).
 #[derive(Default)]
 pub struct Options<'a> {
-    /// `--record`: its journal.
-    pub record: Option<&'a str>,
+    /// `--journal`: its journal.
+    pub journal: Option<&'a str>,
     pub entrypoint: Option<&'a str>,
     /// `--addr`: where the guest's servers are on the host (none: its own
     /// only).
@@ -617,7 +617,7 @@ pub fn plan(
     // A journal is never written over, so what points at one (a branch,
     // a checkpoint anywhere) finds its prefix as it was. A FIFO holds
     // nothing to point at.
-    if let Some(file) = opts.record
+    if let Some(file) = opts.journal
         && Path::new(file).is_file()
     {
         return Err(format!("{file} exists: a journal is recorded to a new name").into());
@@ -749,7 +749,7 @@ fn detach(
     }
     let record = match start {
         Start::Replay { file, .. } => Some(full(&format!("{file}.{id}"))?),
-        Start::Boot { .. } => opts.record.map(full).transpose()?,
+        Start::Boot { .. } => opts.journal.map(full).transpose()?,
     };
     // A replay's or a restore's image by its digest, all its journal or
     // checkpoint names, and no parent: neither names an environment.
@@ -970,7 +970,7 @@ impl Source for Quiet {
     }
 }
 
-/// Where a run's journal goes: `--record`'s file, or nowhere (a run is
+/// Where a run's journal goes: `--journal`'s file, or nowhere (a run is
 /// recorded either way, so both run the same code).
 pub fn journal(record: Option<&str>) -> io::Result<Box<dyn Write>> {
     match record {

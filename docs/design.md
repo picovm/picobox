@@ -259,7 +259,7 @@ image from its own store, `running.md`); and a **recording**, a
 journal and a position in it (any response, at the cost of replaying to it). One command,
 `nook branch`, makes a live environment from any of the four; `nook
 snapshot` makes a snapshot, `nook checkpoint` a checkpoint, and
-`--record` a recording. Snapshots
+`--journal` a recording. Snapshots
 are a cache over replay, and so is a checkpoint while the journal that
 reached it is kept; a journal starts at boot and replays from there. A
 branch's journal copies nothing: it points at its parent's and where it

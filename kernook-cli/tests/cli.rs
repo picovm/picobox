@@ -82,7 +82,7 @@ fn trace_only_when_asked() {
         String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
     let write = " write 0x1 "; // echo's write(1, ...)
-    assert!(!stderr(&["run", "--log", "--record", journal, &image, "echo", "hi"]).contains(write));
+    assert!(!stderr(&["run", "--log", "--journal", journal, &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["run", "--trace", &image, "echo", "hi"]).contains(write));
     assert!(stderr(&["replay", "--trace", journal]).contains(write));
     let detached = nook_command().args(["run", "-d", "--trace", &image]).output().unwrap();
@@ -104,7 +104,7 @@ fn a_trace_line_joins_its_journal() {
     let image = pinned("busybox");
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/joined.nook"));
     let traced = |flag: &str| {
-        let args = ["run", "-i", flag, "--record", journal, &image, "cat"];
+        let args = ["run", "-i", flag, "--journal", journal, &image, "cat"];
         let mut command = nook_command();
         command.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = command.spawn().map(Owned::new).unwrap();
@@ -222,7 +222,7 @@ fn nook_alone_names_the_kernels_functions() {
     // Its last response the end of its stdin, which the replay asks past
     // once the journal is cut short.
     let forks = "for i in $(seq 20); do echo $i | cat >/dev/null; done; cat";
-    let run = ["run", "-i", "--record", &journal, &pinned("busybox"), "sh", "-c", forks];
+    let run = ["run", "-i", "--journal", &journal, &pinned("busybox"), "sh", "-c", forks];
     assert!(alone(&run).status.success());
     // A profiled replay is the replay: its output and exit the same.
     let profiled = alone(&["replay", "--profile", &samples, &journal]);
@@ -295,7 +295,7 @@ fn hostname() {
 #[test]
 fn replay_log() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook"));
-    nook(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
+    nook(&["run", "--journal", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
     let replay = nook_command().args(["replay", "--log", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
@@ -310,7 +310,7 @@ fn a_seed_replays() {
         let cmd = [&pinned("busybox"), "sh", "-c", "head -c 8 /dev/urandom | od -An -tx1"];
         nook(&[&["run"], seed, &cmd].concat())
     };
-    let seeded = urandom(&["--seed", "5", "--record", journal]);
+    let seeded = urandom(&["--seed", "5", "--journal", journal]);
     assert_ne!(seeded, urandom(&[]));
     assert_eq!(nook(&["replay", journal]), seeded);
 }
@@ -334,7 +334,7 @@ for line in sys.stdin:
     held.append(b'x' * (1 << 20))
     print(len(held), flush=True)";
     let image = pinned("python");
-    let args = ["run", "-i", "--log", "--record", journal, "-m", "128m", &image, "python3", "-c"];
+    let args = ["run", "-i", "--log", "--journal", journal, "-m", "128m", &image, "python3", "-c"];
     let mut run = nook_command()
         .args(args)
         .arg(program)
@@ -461,7 +461,7 @@ fn a_failed_stop_fails() {
     mkfifo(&fifo);
     let out = std::fs::File::create(&read).unwrap();
     let reader = Command::new("cat").arg(&fifo).stdout(out).spawn().map(Owned::new).unwrap();
-    let id = nook(&["run", "-d", "--record", &fifo, &pinned("busybox")]).trim().to_owned();
+    let id = nook(&["run", "-d", "--journal", &fifo, &pinned("busybox")]).trim().to_owned();
     until_waiting(|journal| *journal = std::fs::read(&read).unwrap());
     // The reader stopped (before the filling, or its read would take some)
     // and the FIFO full, the stop is taken, and its next record waits
@@ -525,7 +525,7 @@ fn recording_to_a_fifo(fifo: &str) -> (String, std::fs::File, Vec<u8>) {
     mkfifo(fifo);
     let mut ends = std::fs::File::options();
     let pipe = ends.read(true).write(true).custom_flags(libc::O_NONBLOCK).open(fifo).unwrap();
-    let id = nook(&["run", "-d", "--record", fifo, &pinned("busybox")]).trim().to_owned();
+    let id = nook(&["run", "-d", "--journal", fifo, &pinned("busybox")]).trim().to_owned();
     let journal = until_waiting(|journal| drain(&pipe, journal));
     (id, pipe, journal)
 }
@@ -807,7 +807,7 @@ fn a_command_near_the_boot_limit() {
     let script = "read line; echo $line $#; for a; do echo ${#a} $(printf %.1s \"$a\"); done";
     let cmd = [&pinned("busybox"), "sh", "-c", script, "sh"];
     let mut run = nook_command();
-    run.args(["run", "-i", "--log", "--record", journal]).args(cmd).args(&args);
+    run.args(["run", "-i", "--log", "--journal", journal]).args(cmd).args(&args);
     let mut child =
         run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map(Owned::new).unwrap();
     child.stdin.take().unwrap().write_all(b"in\n").unwrap();
@@ -1050,7 +1050,7 @@ fn line_of(tree: &str, id: &str) -> (usize, usize) {
 fn snapshot_journals() {
     let journal = format!("{}/snapshot-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "echo", "before"]);
     let snapshot = nook(&["snapshot", id]);
@@ -1080,7 +1080,7 @@ fn snapshot_journals() {
 fn branches_point_at_their_parents() {
     let journal = format!("{}/chain-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "echo", "one"]);
     let a = nook(&["branch", id]);
@@ -1124,7 +1124,7 @@ fn branch_a_checkpoint() {
     let (tmp, pid) = (env!("CARGO_TARGET_TMPDIR"), std::process::id());
     let (journal, file) =
         (format!("{tmp}/checkpointed-{pid}.nook"), format!("{tmp}/checkpoint-{pid}"));
-    let id = nook(&["run", "-d", "--record", fresh(&journal), &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", fresh(&journal), &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo kept > /f"]);
     nook(&["checkpoint", id, &file]);
@@ -1205,7 +1205,7 @@ fn branches_of(journal: &str) -> Vec<std::ffi::OsString> {
 fn branch_a_recording() {
     let journal = format!("{}/branch-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = id.trim();
     let one = exec_at(id, "echo one > /f");
     // A live copy counts on from its original's, as its journal does.
@@ -1256,7 +1256,7 @@ fn branch_a_recording() {
     // A run's journal, not an environment's, can't be branched.
     let run = format!("{journal}.run");
     fresh(&run);
-    nook(&["run", "--record", &run, &pinned("busybox"), "echo", "hi"]);
+    nook(&["run", "--journal", &run, &pinned("busybox"), "echo", "hi"]);
     let not = nook_command().args(["branch", &run, "--at", "0"]).output().unwrap();
     let why = String::from_utf8_lossy(&not.stderr);
     assert!(why.contains("not a live environment's journal"), "{why}");
@@ -1277,7 +1277,7 @@ fn a_journal_is_never_recorded_over() {
     }
     std::fs::create_dir_all(&elsewhere).unwrap();
     let checkpoint = format!("{elsewhere}/checkpoint");
-    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = id.trim();
     nook(&["exec", id, "sh", "-c", "echo one > /f"]);
     nook(&["checkpoint", id, &checkpoint]);
@@ -1285,11 +1285,11 @@ fn a_journal_is_never_recorded_over() {
     nook(&["stop", id]);
     let why = String::from_utf8_lossy(&onto.stderr);
     assert!(!onto.status.success() && why.contains("written to a new name"), "{why}");
-    let over = ["run", "--record", &journal, &pinned("busybox"), "true"];
+    let over = ["run", "--journal", &journal, &pinned("busybox"), "true"];
     let over = nook_command().args(over).output().unwrap();
     let why = String::from_utf8_lossy(&over.stderr);
     assert!(!over.status.success() && why.contains("exists"), "{why}");
-    nook(&["run", "--record", &again, &pinned("busybox"), "echo", "two"]);
+    nook(&["run", "--journal", &again, &pinned("busybox"), "echo", "two"]);
     let branch = nook(&["branch", &checkpoint]);
     let branch = branch.trim();
     assert_eq!(nook(&["exec", branch, "cat", "/f"]), "one\n");
@@ -1312,7 +1312,7 @@ fn a_journal_is_never_recorded_over() {
 fn branch_a_recorded_checkpoint() {
     let journal = format!("{}/recorded-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
     fresh(&journal);
-    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let id = nook(&["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = id.trim();
     let one = nook(&["exec", id, "sh", "-c", "echo one > /f; cat /f"]);
     let checkpoint = format!("{journal}.one.checkpoint");
@@ -1374,7 +1374,7 @@ fn stdin_read_ahead() {
     // Lines to 20000 (109 KB) by `read`, the rest by `cat`, to the end.
     let script = r#"while read -r l && [ "$l" != 20000 ]; do echo "$l"; done; echo $l; cat"#;
     let mut child = nook_command()
-        .args(["run", "-i", "--record", journal, &pinned("busybox"), "sh", "-c", script])
+        .args(["run", "-i", "--journal", journal, &pinned("busybox"), "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1416,7 +1416,7 @@ fn records_of(mut records: &[u8]) -> Vec<(i64, Vec<u8>)> {
 fn one_record_per_input() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.nook"));
     let mut child = nook_command()
-        .args(["run", "-i", "--record", journal, &pinned("busybox"), "cat"])
+        .args(["run", "-i", "--journal", journal, &pinned("busybox"), "cat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1436,7 +1436,7 @@ fn one_record_per_input() {
 fn no_stdin_ends_at_once() {
     let journal = fresh(concat!(env!("CARGO_TARGET_TMPDIR"), "/no-stdin.nook"));
     let mut child = nook_command()
-        .args(["run", "--record", journal, &pinned("busybox"), "cat"])
+        .args(["run", "--journal", journal, &pinned("busybox"), "cat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1712,7 +1712,7 @@ fn journals_and_checkpoints_are_private() {
     let (journal, checkpoint) = (format!("{dir}/journal"), format!("{dir}/checkpoint"));
     fresh(&journal);
     let mut run = nook_command();
-    run.args(["run", "-d", "--record", &journal, &pinned("busybox")]);
+    run.args(["run", "-d", "--journal", &journal, &pinned("busybox")]);
     let id = String::from_utf8(run.output().unwrap().stdout).unwrap();
     let id = id.trim();
     nook(&["exec", id, "true"]);

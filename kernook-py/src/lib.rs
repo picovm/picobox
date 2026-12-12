@@ -243,7 +243,7 @@ impl Snapshot {
 /// forks the server, which the kill would miss).
 #[pyfunction]
 #[pyo3(signature = (
-    image, args=Vec::new(), *, memory=None, addr=None, seed=None, record=None,
+    image, args=Vec::new(), *, memory=None, addr=None, seed=None, journal=None,
     cwd=None, name=None, entrypoint=None, log=false, detach=false, timeout=None,
 ))]
 #[allow(clippy::too_many_arguments)] // Python's keywords, `nook run`'s flags
@@ -254,7 +254,7 @@ fn run(
     memory: Option<Bound<'_, PyAny>>,
     addr: Option<String>,
     seed: Option<u32>,
-    record: Option<PathBuf>,
+    journal: Option<PathBuf>,
     cwd: Option<String>,
     name: Option<String>,
     entrypoint: Option<String>,
@@ -272,7 +272,7 @@ fn run(
         ("-m", memory),
         ("--addr", addr),
         ("--seed", seed.map(|seed| seed.to_string())),
-        ("--record", record.map(|path| path.to_string_lossy().into_owned())),
+        ("--journal", journal.map(|path| path.to_string_lossy().into_owned())),
         ("-w", cwd),
         ("--name", name),
         ("--entrypoint", entrypoint),

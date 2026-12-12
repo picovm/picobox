@@ -7,7 +7,7 @@ the guest is deterministic, that is enough to run it again, offline.
 ## How journals work
 
 A journal is the abi's messages to the guest, in order, and nothing from
-it. `nook run --record FILE` writes one (`journal.rs`, whose module
+it. `nook run --journal FILE` writes one (`journal.rs`, whose module
 comment has the bytes): a header of what ran, a length and the bytes:
 the image's manifest digest, then the boot block the guest is handed
 first, in abi's encoding (`vmm.md`: the command and environment as
@@ -28,8 +28,8 @@ back where the run did. It wraps the `Host`, so it sees
 exactly what crosses the boundary. Output is not kept: the guest is
 deterministic, so the replay makes it again. A run with no input
 records only its header, a few hundred bytes however much it prints.
-Without `--record`, `nook` records the run to nowhere, so both run the
-same code. Journals (`--record`'s, a branch's, a replay's recording) and
+Without `--journal`, `nook` records the run to nowhere, so both run the
+same code. Journals (`--journal`'s, a branch's, a replay's recording) and
 checkpoints are created for their owner alone (0600, whatever the umask:
 `env::private_file`), as they hold all that came in.
 
@@ -133,7 +133,7 @@ another machine). A parent missing fails at the read, naming its path;
 nothing compares the files (the repository's rules: no validation between our own
 files), so a parent found shorter than the end is "cut short".
 
-A journal is never written over: `nook run --record FILE` refuses a
+A journal is never written over: `nook run --journal FILE` refuses a
 FILE that exists ("exists: a journal is recorded to a new name",
 `kernook::env::plan`; a FIFO can be recorded to, as it holds nothing to point
 at, but a journal recorded to one can't be branched), and a branch's journal takes a new id. So what points at a
@@ -146,7 +146,7 @@ task's directory whole, and Harbor's trial directories (`nook.journal`
 and, in earlier jobs, its branches' `nook.journal.<id>`) go whole as jobs are
 cleaned; nook removes no journal but a branch's own whose start failed.
 A live environment's journal is named in full (from `nook run -d
---record`'s and `--at`'s paths), as a checkpoint names it.
+--journal`'s and `--at`'s paths), as a checkpoint names it.
 
 ## Positions, and branching a recording
 

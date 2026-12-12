@@ -22,7 +22,7 @@ fn each_call_on_a_live_environment() {
 import errno, os, sys, time, kernook
 image, dir, forged = sys.argv[1:]
 journal = os.path.join(dir, "journal")
-env = kernook.run(image, record=journal)
+env = kernook.run(image, journal=journal)
 at = []
 def ran(argv, **kw):
     r = env.exec(argv, **kw)
