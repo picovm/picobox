@@ -395,7 +395,9 @@ Considered and not taken (so not proposed again without a new reason):
   simpler, docker's behavior, and agents mostly write a new file and
   rename it (editors, git, pip, dpkg) or truncate first. Its cost, to
   watch: a file written in place in an image (a SQLite database, a log
-  appended to) is copied whole once, and counts whole against `-m`.
+  appended to) is copied whole once, and counts whole against `-m`:
+  in the OS-needs study's 79 tasks 4.0 MiB in all, logs appended to
+  (the measurements, Image files changed in place).
 - **One extent map over lower blocks and upper frames:** nothing beats
   L1's one compare and add for an unchanged file, and `Data` already is
   that map in two levels (an extent, then a sparse map of upper pages).
