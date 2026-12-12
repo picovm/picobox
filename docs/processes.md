@@ -52,7 +52,11 @@ on Linux lets the network's answers come in real time. Looking without
 waiting and then jumping timed out reads whose bytes were real
 milliseconds away (a resolver's 5 s poll beside uv's spinning threads,
 filter-js-from-html's lookup); waiting out the whole timeout would stall
-a yielder that has work. (A thread woken by a ready socket runs: it is
+a yielder that has work. Its cost: a thread yielding often as the only
+one runnable, beside another waiting on a slow host socket, pays up to
+1 ms of real time a yield (about 1,000 yields a second at most); if a
+task shows it (the profiler's time mode would), the bound drops, or a
+yield waits only when its last look found nothing. (A thread woken by a ready socket runs: it is
 not yielding, though no other thread can run.)
 
 A process (`Process`) is what its threads share, as Linux's

@@ -20,7 +20,9 @@ of zero-timeout polls lets time pass and a sleeper beside it wakes
 sleeps: `spin.rs`). A loop that neither polls nor reads a clock (a
 non-blocking read answering `EAGAIN`) still lets no time pass, and
 starves a sleeper beside it (a known difference from Linux); a `sched_yield` with no other
-thread to run lets time pass (`processes.md`). `clock_getres` says
+thread to run lets time pass: it waits on the sockets other threads
+await for up to 1 ms (`sched::YIELD_WAIT`), that time passing, and with
+none awaited time jumps to the soonest deadline (`processes.md`). `clock_getres` says
 every clock reads to the nanosecond: asyncio fires each timer due within
 the resolution, so a wrong one fires every timeout at once (a garbage
 resolution made Terminal-Bench's chess-best-move time out). `rdtsc` (and `rdtscp`)
