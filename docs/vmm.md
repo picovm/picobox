@@ -121,7 +121,10 @@ VM to the process that made it), and in a forked process `Vm::snapshot`
 lets that KVM VM go, leaving a `Snapshot` (guest RAM, the disk, the
 state, and the channels, reset: their connections stay the original's),
 which `Snapshot::resume` makes a VM again in the process that calls it:
-a branch's child at once, a snapshot's for each copy.
+a branch's child at once, a snapshot's for each copy. Its parts are
+public, and the state is plain bytes (`State` is `repr(C)`), so the host
+writes one out as a checkpoint and builds one again over fresh memory
+(`Mmap::memory`) to resume (`running.md`).
 
 CPUID is not the host's but a fixed table, `PINNED` in `arch.rs`, the
 same on every host: glibc picks its string functions and copy

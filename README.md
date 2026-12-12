@@ -157,6 +157,8 @@ numbers, in the measurements.
 | `nook branch <journal> --at <k>` | A new environment as a recorded one (`--record`) was after its k-th command: its journal replayed to there, then live; print its id. |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
+| `nook checkpoint <id> <file\|->` | Write an environment's or a snapshot's state to a file (`-`: stdout) as a stream, to restore on another machine; the environment goes on. |
+| `nook restore [--record <journal>] <file\|->` | A new environment from a checkpoint (`-`: stdin), its image already pulled; print its id. Recorded, its journal replays from the checkpoint. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |

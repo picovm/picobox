@@ -10,8 +10,8 @@ offline, and check it.
 `nook run --record FILE` writes a journal (`journal.rs`, whose module
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
-whether it had stdin, the wall clock at boot, and RAM's size); then a
-record per answer from outside (`R`, one kind for every call's,
+whether it had stdin, the wall clock at boot, RAM's size, and its base,
+below); then a record per answer from outside (`R`, one kind for every call's,
 `Host::call`'s, `vmm.md`: stdin's wait's and receive's, a connect's,
 send's, receive's, wait's, or hangup's result and bytes, and the host's
 time, 0 where nothing came (`time.md`); output, frames given
@@ -47,6 +47,18 @@ replayed, and the two must match, kernel log and all (`vm` in
 time and which socket is ready first. Headless Chromium's `--dump-dom`
 asks Google's servers for updates on its own, and when its DNS answers
 came in another order, its threads read /proc in another.
+
+A journal starts where its run starts: at boot, or, for an environment
+restored from a checkpoint (`running.md`), at that checkpoint, which its
+header names by its file's path (`Header::base`; empty for a boot). Its
+replay loads the checkpoint (`host::start`) and goes on from there, so
+it replays the commands since the checkpoint, not those before (the
+original's journal, if kept, has those), and `nook branch <journal> --at
+<k>` branches it the same way. The kernel logs as it did when the
+checkpoint was taken: `--log` doesn't change it, as the kernel read its
+log flag at boot. A checkpoint is not checked
+against the journal (no digest, as no versions:
+2026-11-09): another file at that path replays to a divergence.
 
 ## Steps, and branching a recording
 

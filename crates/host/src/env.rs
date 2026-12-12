@@ -11,11 +11,12 @@
 //! those bytes. After its output comes `<nonce> <exit code>\n`; the nonce
 //! is random per environment, so output doesn't fake it. Clients (`Env`)
 //! reach the environment's `Server` over a Unix socket: `x` and a command,
-//! `b` to branch, `k` to keep a snapshot, or `s` to stop; for a command
-//! the answer is chunks, each a tag (`STDOUT`, `STDERR`), a u32 length,
-//! and the bytes, in the order the command wrote them, then `EXITED` and
-//! the exit code (i32); for a branch or snapshot, the new copy's or
-//! snapshot's id.
+//! `b` to branch, `k` to keep a snapshot, `c` for a checkpoint, or `s` to
+//! stop; for a command the answer is chunks, each a tag (`STDOUT`,
+//! `STDERR`), a u32 length, and the bytes, in the order the command wrote
+//! them, then `EXITED` and the exit code (i32); for a branch or snapshot,
+//! the new copy's or snapshot's id; for a checkpoint, its stream
+//! (`checkpoint`).
 //!
 //! A branch pauses the VM between commands (`Exit::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -23,10 +24,13 @@
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
 //! (`keep`): `b` branches a new environment from it, `r` and an
-//! environment's id restore that one, and `s` ends it. Recorded, the
+//! environment's id restore that one, `c` writes it as a checkpoint, and
+//! `s` ends it. A checkpoint's child writes the snapshot it holds to the
+//! client and exits. Recorded, the
 //! server also pauses at each wait for a command, and `serve` marks it in
 //! the journal (`Record::mark`), where a replay can stop.
 
+use crate::checkpoint;
 use crate::journal::Record;
 use kernook_vmm::{Exit, Host, Vm};
 use std::error::Error;
@@ -122,8 +126,8 @@ pub struct Server {
     out: Vec<u8>,
     /// The client that asked to stop, answered when the VM is gone.
     stopper: Option<UnixStream>,
-    /// What paused the VM, `b` (branch) or `k` (snapshot), and the client
-    /// that asked, answered by the copy.
+    /// What paused the VM, `b` (branch), `k` (snapshot), or `c`
+    /// (checkpoint), and the client that asked, answered by the copy.
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
@@ -244,7 +248,7 @@ impl Host for Server {
                     self.stopper = Some(client);
                     return Ok(0); // end of input: the server exits, and the VM
                 }
-                Some((&ask @ (b'b' | b'k'), _)) => {
+                Some((&ask @ (b'b' | b'k' | b'c'), _)) => {
                     self.paused_by = Some((ask, client));
                     return Err(io::ErrorKind::Interrupted.into()); // pause
                 }
@@ -291,11 +295,11 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
             host.mark()?;
             continue;
         }
-        let (ask, client) = host.host().paused_by.take().expect("paused by a client");
+        let (ask, mut client) = host.host().paused_by.take().expect("paused by a client");
         let kind = if ask == b'b' { "sock" } else { "snap" };
         let path = host.host().path.with_file_name(format!("{}.{kind}", random_hex(6)?));
         // Here, before we go on and may journal more.
-        let journal = new_journal(&record, &path)?;
+        let journal = if ask == b'c' { None } else { new_journal(&record, &path)? };
         let state = vm.save()?;
         match unsafe { libc::fork() } {
             -1 => return Err(io::Error::last_os_error().into()),
@@ -303,7 +307,12 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
                 let snapshot = vm.snapshot(state);
                 let done = match ask {
                     b'b' => copy(snapshot, host, journal, path, false, client),
-                    _ => keep(snapshot, host, journal, path, client),
+                    b'k' => keep(snapshot, host, journal, path, client),
+                    // Not `?`: an error here must exit, not return into
+                    // the parent's code with its socket to remove.
+                    _ => {
+                        checkpoint::write(&mut client, host.header(), &snapshot).map_err(Into::into)
+                    }
                 };
                 process::exit(if done.is_ok() { 0 } else { 1 })
             }
@@ -399,9 +408,10 @@ fn own(
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
 /// environment from it, `r` and an
-/// environment's id restore that one to it in place, and `s` ends it,
-/// removing its journal. Each copy resumes in
-/// a child, so the snapshot stays for the next.
+/// environment's id restore that one to it in place, `c` writes it to
+/// the client as a checkpoint, and `s` ends it, removing its journal. Each
+/// copy resumes, and each checkpoint is written, in a child, so the
+/// snapshot stays for the next.
 fn keep(
     snapshot: kernook_vmm::Snapshot,
     mut host: Served,
@@ -423,6 +433,13 @@ fn keep(
                 (id, false)
             }
             Some((b'r', env)) => (String::from_utf8_lossy(env).into_owned(), true),
+            Some((b'c', _)) => {
+                if unsafe { libc::fork() } == 0 {
+                    let done = checkpoint::write(&mut client, host.header(), &snapshot);
+                    process::exit(if done.is_ok() { 0 } else { 1 })
+                }
+                continue; // the child answers (or fails to fork: nothing)
+            }
             Some((b's', _)) => {
                 // Our memory freed and socket removed before `client` is
                 // answered. Our journal goes too: the environment's up to
@@ -534,6 +551,12 @@ impl Env {
         Ok(snapshot(&self.socket, &id))
     }
 
+    /// Write the environment's state, between commands, to `out` as a
+    /// checkpoint (`checkpoint`); it goes on once the state is read.
+    pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
+        write_checkpoint(&self.socket, out)
+    }
+
     /// Put the environment back in `snapshot`'s state, in place: the same
     /// id and socket. A command running (one that never ends) is ended.
     pub fn restore(&self, snapshot: &Snapshot) -> io::Result<()> {
@@ -588,6 +611,11 @@ impl Snapshot {
         branch(&self.socket)
     }
 
+    /// Write the snapshot to `out` as a checkpoint (`checkpoint`).
+    pub fn checkpoint(&self, out: &mut dyn Write) -> io::Result<()> {
+        write_checkpoint(&self.socket, out)
+    }
+
     /// End the snapshot, freeing its memory.
     pub fn stop(&self) -> io::Result<()> {
         ask(&self.socket, b"s")?.read_to_end(&mut Vec::new()).map(|_| ())
@@ -598,6 +626,28 @@ impl Snapshot {
 fn branch(socket: &Path) -> io::Result<Env> {
     let id = answered(ask(socket, b"b")?, "the branch failed")?;
     Ok(Env { socket: socket.with_file_name(format!("{id}.sock")) })
+}
+
+/// Ask the environment or snapshot at `socket` for a checkpoint, copied
+/// to `out`; one that doesn't end in `checkpoint::END` was cut short (the
+/// writer failed, or was killed).
+fn write_checkpoint(socket: &Path, out: &mut dyn Write) -> io::Result<()> {
+    let mut s = ask(socket, b"c")?;
+    let mut buf = vec![0; 1 << 16];
+    let mut tail: Vec<u8> = Vec::new(); // the stream's last bytes
+    loop {
+        let n = s.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        tail.extend(&buf[..n]);
+        tail.drain(..tail.len().saturating_sub(checkpoint::END.len()));
+    }
+    if tail != checkpoint::END {
+        return Err(io::Error::other("the checkpoint failed"));
+    }
+    out.flush()
 }
 
 /// The id `s` answers with; none is `failed`.

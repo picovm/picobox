@@ -144,7 +144,7 @@ impl Mmap {
     /// nor in RAM's top `SMALL_TOP`, where program pages start (frames go
     /// from the top down) and an idle shell holds a few hundred KB: whole
     /// 2 MiB pages there would cost each VM MBs for nothing.
-    fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
+    pub fn memory(ram: usize, image: &[Mmap]) -> io::Result<Self> {
         const SMALL_TOP: usize = 2 << 20;
         let len = ram + image.iter().map(|f| f.len).sum::<usize>();
         let prot = libc::PROT_READ | libc::PROT_WRITE;
@@ -185,7 +185,7 @@ impl Mmap {
         Ok(Mmap { ptr: ptr as *mut u8, len, file: None })
     }
 
-    fn as_mut_slice(&mut self) -> &mut [u8] {
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
         unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
@@ -345,15 +345,16 @@ impl Vm {
     }
 }
 
-/// A paused VM without a KVM VM: its memory, the vCPU's state, and its
-/// host sockets, reset. A process holding one forks to `resume` it, so
-/// that it stays for the next.
+/// A paused VM without a KVM VM: its memory (RAM, then the image), the
+/// vCPU's state, its host sockets, reset, and the RECV it is paused at. A
+/// process holding one forks to `resume` it, so that it stays for the
+/// next; the host writes one out and reads it back as a checkpoint.
 pub struct Snapshot {
-    memory: Mmap,
-    ram: u64,
-    net: Net,
-    state: State,
-    paused: Option<Vec<u8>>,
+    pub memory: Mmap,
+    pub ram: u64,
+    pub net: Net,
+    pub state: State,
+    pub paused: Option<Vec<u8>>,
 }
 
 impl Snapshot {

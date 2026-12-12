@@ -190,6 +190,51 @@ copy; the old process's exit isn't waited for), and a branch of a snapshot
 (anonymous and kernel memory, in a cgroup: page tables), an idle branch of
 the same environment 0.63 MB (its KVM VM too).
 
+## Checkpoint (`Env::checkpoint`, `nook checkpoint`, `nook restore`)
+
+A checkpoint is a snapshot as a byte stream, to move an environment to
+another machine or keep it past the host's life:
+2026-11-09): `nook checkpoint <id> <file|->` writes an environment's or
+a snapshot's to a file or stdout, and `nook restore [--record <journal>]
+<file|->` starts a new environment from one and prints its id, as `nook
+run -d` does. Only these explicit commands make one. A stream, written
+in one pass and read in one, so anything that holds a stream holds it (a
+file, a pipe, `aws s3 cp - s3://...` in theory). The format is
+`checkpoint.rs`'s module comment: the run's journal header (`Header`:
+the image's digest, the command, and the rest), RAM's size as the VMM
+rounded it, the vCPU's state (`kernook_vmm::State`, KVM's structs as they
+are), the RECV the VM is paused at, then extents of guest memory
+(address, page count, bytes). The image isn't in it: the target maps its
+own copy by digest, which must be in its store (`nook pull
+<name>@sha256:<digest>`: the checkpoint has no repository name to pull
+from). Nothing checks it came from the same build of `nook` (the user's
+call: no versions between our own components, so one from another build
+may misbehave), and nothing calls `fsync`.
+
+Writing: an environment pauses as for a snapshot, and its child writes
+the checkpoint to the client and exits (`serve`), so the environment
+goes on after the ~1 ms a snapshot takes; a snapshot forks such a child
+for each (`keep`). The child finds the pages with `PAGEMAP_SCAN` (Linux
+6.7) over its own copy of guest memory, before it writes anything: pages
+present or swapped out, not the shared zero page, and not the image
+file's own (over the image, only those the guest wrote, which the host
+copied); of RAM's, those not all zeros (RAM is in 2 MiB host pages,
+mostly zeros at first). Restoring reads the stream eagerly into a fresh
+VM's memory (`checkpoint::read`; mapping the file instead would split
+RAM's 2 MiB pages into 4 KiB ones on the guest's writes), a
+`kernook_vmm::Snapshot`, which resumes as a branch's copy does: host
+connections reset, the kernel's log as it was (`nook restore` takes no
+`--log`: the kernel read its flag at boot). The stream ends in a mark
+(`checkpoint::END`), which the client checks: one cut short (the writer
+failed, or was killed) fails `nook checkpoint`, which removes the file.
+The restored environment has a journal of its own, if `--record` names
+one (`journals.md`): it starts afresh, its base the checkpoint's file,
+so a checkpoint restored from stdin can't be recorded. The original's
+journal stays apart, a file to keep beside the checkpoint for the whole
+history.
+
+Costs: the measurements ("Checkpoints").
+
 ## Files in and out
 
 An assistant's uploads and results go over the command channel, with no

@@ -372,7 +372,7 @@ print(time.time() - before < 5)",
                     image(&reference); // pulled first
                     let config = kernook_tests::config(&reference);
                     let run = config.run(cmd.iter().map(|s| s.to_string()).collect());
-                    let header = Header { image: reference, run };
+                    let header = Header { image: reference, run, base: String::new() };
                     let mut journal = Vec::new();
                     let captured = Captured::default();
                     let record = Record::new(captured, &mut journal, &header).unwrap();

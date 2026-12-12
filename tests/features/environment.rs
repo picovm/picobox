@@ -1,18 +1,19 @@
 //! A live environment, as `nook run -d`, `nook exec`, and `nook branch` make one,
 //! served in-process by `host::env::serve`. Its own binary, and its tests
 //! one at a time (`FORKING`): a branch forks the process, and no other
-//! test's threads may be running then. Snapshots and restores are cli.rs's.
+//! test's threads may be running then.
 
 use host::Run;
+use host::checkpoint;
 use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
-use kernook_tests::{Captured, image, reference, run_on};
+use kernook_tests::{Captured, image, reference};
 use std::cell::RefCell;
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -139,6 +140,74 @@ fn branches() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A checkpoint, of an environment with files written (one of the image's
+/// in place) and a process running with memory, restored from a file and,
+/// a snapshot's, from a pipe: each restored environment goes on as the
+/// original does, given the same commands, and the one recorded replays
+/// from the checkpoint, its base.
+#[test]
+fn checkpoints() {
+    let served = Served::start("checkpoints");
+    let env = &served.env;
+    // A shell holding 100,000 lines, which counts them for each line it
+    // reads from a named pipe, into a file.
+    let setup = "echo kept > /tmp/f; echo more >> /etc/passwd; mkfifo /tmp/p; \
+        (s=$(seq 100000); while read x < /tmp/p; do echo \"$x $(echo \"$s\" | wc -l)\"; done) \
+        </dev/null >/tmp/out 2>&1 &";
+    assert_eq!(run(env, "", &["sh", "-c", setup]), out("", 0));
+    let file = served.dir.join("checkpoint");
+    env.checkpoint(&mut File::create(&file).unwrap()).unwrap();
+    let snapshot = env.snapshot().unwrap();
+    let steps = [
+        "cat /tmp/f; tail -1 /etc/passwd",
+        "echo a > /tmp/p; sleep 1; echo b > /tmp/p; sleep 1; cat /tmp/out",
+        "echo c >> /tmp/f; cat /tmp/f",
+    ];
+    let go_on = |env: &Env| steps.map(|step| run(env, "", &["sh", "-c", step]));
+    let original = go_on(env);
+    assert_eq!(original[1], out("a 100000\nb 100000\n", 0));
+
+    let from_file =
+        Served::restore(&served.dir, "file", &mut File::open(&file).unwrap(), Some(&file));
+    assert_eq!(go_on(&from_file.env), original);
+    let (mut input, mut output) = UnixStream::pair().unwrap();
+    let writer = thread::spawn(move || {
+        snapshot.checkpoint(&mut output).unwrap();
+        snapshot.stop().unwrap();
+    });
+    let from_pipe = Served::restore(&served.dir, "pipe", &mut input, None);
+    writer.join().unwrap();
+    assert_eq!(go_on(&from_pipe.env), original);
+
+    let record = from_file.record.clone();
+    from_file.stop();
+    from_pipe.stop();
+    let marked: String = original.iter().map(|(o, code)| format!("{o}{NONCE} {code}\n")).collect();
+    assert_eq!(replay(&record), marked);
+    let dir = served.dir.clone();
+    served.stop();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A checkpoint cut short (its writer failed, or was killed) fails, though
+/// bytes came: it lacks the stream's end.
+#[test]
+fn a_checkpoint_cut_short_fails() {
+    let dir = PathBuf::from(format!("/tmp/nook-env-{}-cut", process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("cut.snap");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let writer = thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        client.read_to_end(&mut Vec::new()).unwrap();
+        client.write_all(&checkpoint::END[..8]).unwrap(); // all but the end's last half
+    });
+    let err = host::env::Snapshot { socket }.checkpoint(&mut Vec::new()).unwrap_err();
+    assert!(err.to_string().contains("the checkpoint failed"), "{err}");
+    writer.join().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An environment of busybox served in this process, recorded, its
 /// socket, journal, and logs in a directory of its own.
 struct Served {
@@ -146,7 +215,7 @@ struct Served {
     dir: PathBuf,
     record: String,
     serving: JoinHandle<()>,
-    _one: MutexGuard<'static, ()>,
+    _one: Option<MutexGuard<'static, ()>>,
 }
 
 impl Served {
@@ -156,8 +225,6 @@ impl Served {
         let dir = PathBuf::from(format!("/tmp/nook-env-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("env.sock");
-        let record = dir.join("journal").to_str().unwrap().to_owned();
         let header = Header {
             image: reference("busybox"),
             run: Run {
@@ -169,7 +236,27 @@ impl Served {
                 time: EARLIEST,
                 memory: host::RAM_SIZE,
             },
+            base: String::new(),
         };
+        Served { _one: Some(one), ..Served::serve(&dir, "env", header, None) }
+    }
+
+    /// An environment from the checkpoint `input`, `name` in `dir`;
+    /// its journal's base `base`, the checkpoint's file, if given (as
+    /// `nook restore --record` makes it).
+    fn restore(dir: &Path, name: &str, input: &mut dyn Read, base: Option<&Path>) -> Served {
+        let mut header = checkpoint::header(input).unwrap();
+        header.base = base.map_or(String::new(), |b| b.to_str().unwrap().to_owned());
+        let snapshot = checkpoint::read(input, image(&header.image)).unwrap();
+        Served::serve(dir, name, header, Some(snapshot))
+    }
+
+    /// Serve `name` in `dir`, a run of `header`: booted, or from `snapshot`.
+    fn serve(dir: &Path, name: &str, header: Header, snapshot: Option<host::Snapshot>) -> Served {
+        let socket = dir.join(format!("{name}.sock"));
+        let record =
+            dir.join(if name == "env" { "journal".into() } else { format!("{name}.journal") });
+        let record = record.to_str().unwrap().to_owned();
         let listener = UnixListener::bind(&socket).unwrap();
         let pid = process::id();
         let serving = thread::spawn({
@@ -180,14 +267,17 @@ impl Served {
                 let env = Server::new(listener, socket, NONCE, Some(log));
                 let journal: Box<dyn Write> = Box::new(File::create(&record).unwrap());
                 let host = Record::new(env, journal, &header).unwrap();
-                let vm = host::boot(image(&header.image), &header.run, host::Log::On).unwrap();
+                let vm = match snapshot {
+                    Some(snapshot) => snapshot.resume().unwrap(),
+                    None => host::boot(image(&header.image), &header.run, host::Log::On).unwrap(),
+                };
                 host::env::serve(vm, host, Some(record)).unwrap();
                 if process::id() != pid {
                     unsafe { libc::_exit(0) }; // a copy: not back into the harness
                 }
             }
         });
-        Served { env: Env { socket }, dir, record, serving, _one: one }
+        Served { env: Env { socket }, dir: dir.to_owned(), record, serving, _one: None }
     }
 
     fn stop(self) {
@@ -201,8 +291,10 @@ impl Served {
 fn replay(file: &str) -> String {
     let journal = fs::read(file).unwrap();
     let (header, records) = journal::parse(&journal).unwrap();
-    let replay = Replay::new(Captured::default(), records);
-    run_on(image(&header.image), &header.run, replay, Replay::finish).0.output
+    let mut replay = Replay::new(Captured::default(), records);
+    let mut vm = host::start(image(&header.image), &header, host::Log::On).unwrap();
+    let exit = vm.run(&mut replay).unwrap();
+    String::from_utf8(replay.finish(&exit).unwrap().output).unwrap()
 }
 
 /// A writer for both of a command's streams, into one buffer.

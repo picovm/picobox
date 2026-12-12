@@ -148,7 +148,8 @@ pub fn vm_log(
     cwd: &str,
     stdin: Option<&[u8]>,
 ) -> (Outcome, String) {
-    let header = Header { image: String::new(), run: test_run(cmd, env, cwd, stdin.is_some()) };
+    let run = test_run(cmd, env, cwd, stdin.is_some());
+    let header = Header { image: String::new(), run, base: String::new() };
     let mut journal = Vec::new();
     let record = Record::new(Captured::stdin(stdin), &mut journal, &header).unwrap();
     let first = run_on(image, &header.run, record, Record::finish);

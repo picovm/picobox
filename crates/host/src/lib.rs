@@ -1,16 +1,19 @@
 //! The host's side, but for the VMM: images (pulling them into the data
 //! directory and converting their layers to our format), journals, live
-//! environments, and the kernel a VM boots. The `nook` command
+//! environments and their checkpoints, and the kernel a VM boots. The `nook` command
 //! (main.rs) runs them. The VMM (`kernook_vmm`) is ours alone: what its
 //! users need of it, we re-export.
 
+pub mod checkpoint;
 pub mod env;
 mod import;
 pub mod journal;
 pub mod store;
 
-pub use kernook_vmm::{Exit, Host, Log, Mmap, Run, Vm};
+pub use kernook_vmm::{Exit, Host, Log, Mmap, Run, Snapshot, Vm};
 use std::error::Error;
+use std::fs::File;
+use std::io::BufReader;
 
 /// The guest kernel, built for its own target by build.rs: a `nook` always
 /// runs the kernel it was built with.
@@ -26,4 +29,16 @@ pub const RAM_SIZE: u64 = 2 << 30;
 /// `log` says.
 pub fn boot(layers: &[Mmap], run: &Run, log: Log) -> Result<Vm, Box<dyn Error>> {
     Vm::new(KERNEL, layers, run, log)
+}
+
+/// A VM where a run of `header` starts, on its image's files `layers`:
+/// booted, or loaded from the checkpoint that is its base (`Header::base`),
+/// whose kernel logs as it did.
+pub fn start(layers: &[Mmap], header: &journal::Header, log: Log) -> Result<Vm, Box<dyn Error>> {
+    if header.base.is_empty() {
+        return boot(layers, &header.run, log);
+    }
+    let mut input = BufReader::new(File::open(&header.base)?);
+    checkpoint::header(&mut input)?;
+    checkpoint::read(&mut input, layers)?.resume()
 }

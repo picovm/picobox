@@ -201,10 +201,17 @@ same id), to take back a step that failed or never ends. And because a
 run is a function of its image and its journal, a recorded environment
 branches at any step after the fact, even once it is gone: `nook branch
 <journal> --at <k>` replays its first k commands and goes on live
-(`journals.md`). So a state is reached three ways: a live environment,
-a snapshot (in memory, fast, gone with its process), or a journal and a
-step (on disk, any step, at the cost of replaying it); snapshots are a
-cache over replay. Determinism makes branching meaningful: two copies
+(`journals.md`). So a state is held in four forms: **live**, an
+environment running in its VM; a **snapshot**, its guest memory and vCPU
+kept in a process with no VM (fast, gone with that process); a
+**checkpoint**, a snapshot written out as a byte stream, its memory's own
+pages and the vCPU but not the image (a file, or anything holding a
+stream: it outlives the host and moves to another machine, which maps
+the image from its own store, `running.md`); and a **recording**, a
+journal and a step (any step, at the cost of replaying it). Snapshots
+are a cache over replay, and so is a checkpoint while the journal that
+reached it is kept; a journal starts at boot or at a checkpoint, its
+base, and replays from there. Determinism makes branching meaningful: two copies
 given the same command produce the same result, so differences come
 from the actions, not from noise.
 
@@ -265,7 +272,7 @@ that runs untrusted code firewalls what it must).
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, converting layers, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
-| `running.md` | `nook run`, live environments, branches | `crates/host` |
+| `running.md` | `nook run`, live environments, branches, snapshots, checkpoints | `crates/host` |
 | `rl.md` | Kernook as an RL environment: reset, step, branch, snapshot, what is missing | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |

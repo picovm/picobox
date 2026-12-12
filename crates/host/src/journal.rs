@@ -1,6 +1,6 @@
 //! Journals: what a run took in, to replay it. A journal is records, each
 //! a tag, then its fields, each a length (u32) and the bytes: first `H`,
-//! what ran and when (see `Header`), then a record per answer from outside
+//! what ran and when, and from where (see `Header`), then a record per answer from outside
 //! (`R`: `Host::call`'s, all that comes in, stdin and the network, with
 //! the host's time where something came, `time.md`), and in a live environment's a `C`, with no
 //! fields, where each wait for a command begins (a step: `Record::mark`,
@@ -16,12 +16,45 @@ use std::error::Error;
 use std::io::{self, Write};
 
 /// What a journal ran: enough, with the image, to run it again.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Header {
     /// The image: its manifest digest (hex), as `nook run` records it, or a
     /// reference.
     pub image: String,
     pub run: Run,
+    /// Where the run starts: empty, at boot; else the checkpoint (its
+    /// file's path) of a restored environment, which the run goes on from.
+    pub base: String,
+}
+
+/// `header` as a journal's first record.
+pub fn header_record(header: &Header) -> Vec<u8> {
+    // Each string ends in a NUL, which no argument or variable can hold.
+    let strings = |v: &[String]| v.iter().flat_map(|s| s.bytes().chain([0])).collect::<Vec<_>>();
+    let run = &header.run;
+    record(
+        b'H',
+        &[
+            header.image.as_bytes(),
+            &strings(&run.cmd),
+            &strings(&run.env),
+            run.cwd.as_bytes(),
+            &[run.stdin as u8],
+            &run.time.to_le_bytes(),
+            &run.memory.to_le_bytes(),
+            header.base.as_bytes(),
+        ],
+    )
+}
+
+/// A record: its tag, then each of `parts` with its length.
+fn record(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let mut record = vec![tag];
+    for part in parts {
+        record.extend((part.len() as u32).to_le_bytes());
+        record.extend(*part);
+    }
+    record
 }
 
 /// FNV-1a over what a run sends out, each piece tagged and with its length.
@@ -55,49 +88,32 @@ pub struct Record<H, W: Write> {
     host: H,
     out: W,
     sent: Sent,
+    header: Header,
 }
 
 impl<H: Host, W: Write> Record<H, W> {
-    pub fn new(host: H, out: W, header: &Header) -> io::Result<Self> {
-        let mut record = Record { host, out, sent: Sent::new() };
-        // Each string ends in a NUL, which no argument or variable can hold.
-        let strings =
-            |v: &[String]| v.iter().flat_map(|s| s.bytes().chain([0])).collect::<Vec<_>>();
-        let run = &header.run;
-        record.record(
-            b'H',
-            &[
-                header.image.as_bytes(),
-                &strings(&run.cmd),
-                &strings(&run.env),
-                run.cwd.as_bytes(),
-                &[run.stdin as u8],
-                &run.time.to_le_bytes(),
-                &run.memory.to_le_bytes(),
-            ],
-        )?;
-        Ok(record)
+    pub fn new(host: H, mut out: W, header: &Header) -> io::Result<Self> {
+        out.write_all(&header_record(header))?;
+        Ok(Record { host, out, sent: Sent::new(), header: header.clone() })
     }
 
-    /// A record: its tag, then each of `parts` with its length.
     fn record(&mut self, tag: u8, parts: &[&[u8]]) -> io::Result<()> {
-        let mut record = vec![tag];
-        for part in parts {
-            record.extend((part.len() as u32).to_le_bytes());
-            record.extend(*part);
-        }
-        self.out.write_all(&record)
+        self.out.write_all(&record(tag, parts))
     }
 
     /// A journal's recording continued in `out`, after a replay of its
     /// first records (`Replay::until`) that sent out `sent`: the header is
-    /// already there, and the hash goes on from where it was.
-    pub fn continued(host: H, out: W, sent: u64) -> Self {
-        Record { host, out, sent: Sent(sent) }
+    /// already there (`header`), and the hash goes on from where it was.
+    pub fn continued(host: H, out: W, header: &Header, sent: u64) -> Self {
+        Record { host, out, sent: Sent(sent), header: header.clone() }
     }
 
     pub fn host(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    pub fn header(&self) -> &Header {
+        &self.header
     }
 
     /// A step: an environment begins to wait for its next command.
@@ -164,7 +180,7 @@ pub fn parse(journal: &[u8]) -> Result<(Header, &[u8]), Box<dyn Error>> {
         time: u64::from_le_bytes(field()?.try_into()?),
         memory: u64::from_le_bytes(field()?.try_into()?),
     };
-    let header = Header { image, run };
+    let header = Header { image, run, base: string(field()?)? };
     Ok((header, records))
 }
 
@@ -338,7 +354,7 @@ mod tests {
             time: 7,
             memory: 1 << 30,
         };
-        Header { image: "ab".into(), run }
+        Header { image: "ab".into(), run, base: String::new() }
     }
 
     fn record() -> Vec<u8> {
@@ -358,11 +374,13 @@ mod tests {
         Ok(replay.finish(&exit)?.output)
     }
 
-    /// No arguments, one empty one, and several read back as written.
+    /// No arguments, one empty one, and several read back as written, as
+    /// does a base.
     #[test]
     fn header_round_trips() {
         for cmd in [vec![], vec![String::new()], vec!["a b".into(), String::new()]] {
             let mut h = header();
+            h.base = format!("/c/{}", cmd.len());
             h.run.cmd = cmd;
             let mut journal = Vec::new();
             Record::new(Fake::default(), &mut journal, &h).unwrap();
