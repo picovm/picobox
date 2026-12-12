@@ -36,11 +36,10 @@ by `store::layers`: a pulled image's at its pull, a loaded image's
 (docker's empty layer, 1024 zero bytes, among them) at its first run,
 which has `pbox-images local` convert it (running.md). A pulled or loaded blob
 is written aside as it is read and removed once the layer is converted,
-so it seldom reaches the disk (writeback is cancelled). A layer `pbox
-image` or `pbox build` makes (below) is kept the same way: its tar is
-written aside whole, hashed, converted (`oci::store_tar`), and removed
-(one form of a layer in the store; a built layer was kept as both,
-3.40 GiB of tars for one benchmark's 213 builds). A tar the converter
+so it seldom reaches the disk (writeback is cancelled). A layer `pbox build`
+makes ([running.md](running.md)) is kept the same way: its tar is
+written aside whole, hashed, converted (`oci::store_tar`), and removed.
+A tar the converter
 refuses fails its step at once (the build's error names the RUN or COPY
 line), kept for nothing: it is ours, from a dump or the context, not a
 registry's. So a `CHANGESET`
@@ -139,22 +138,15 @@ Conversion (`oci/import.rs`) reads a layer's tar, streaming, into a
 `LayerBuilder` (`builder.rs`), which writes the blocks as the files come and
 keeps the changeset, whiteouts and opaque directories in it; every image
 gets one more layer, the init layer, written once for each init (by its digest),
-over the image's: the
-kernel's /dev (null, zero, random, urandom, ptmx, and tty as character
-devices, an empty `pts`, `shm`, and the links into /proc/self/fd) and
-/proc (`cpuinfo`, `version`, `stat`, `filesystems`, `net`'s `dev` and `route`,
-`mounts`, and `mountinfo`; the kernel answers
-every other name there as it is looked up: [files.md](files.md)), both opaque, so
-an image's names there are hidden, as docker's mounts hide them; sysfs's
-three lists of CPUs, `/sys/devices/system/cpu/possible`, `present`,
-and `online`, beside what an image has under /sys; and
-docker's `/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)), in place of
-the image's; and Picobox's init, `/pbox-init` ([environments.md](environments.md)), in place of
-any of the image's, zeros after it to 32 KiB (`INIT_ROOM`), so that
-its bytes change neither the init layer's changeset nor any image's metadata:
-the init layer's blocks alone are kept per init, by its digest (`store.rs`)
-(`import::ours`, kept under `META`'s version, so a change to
-it converts no image's layer). An image's own devices (and FIFOs) aren't
+over the image's: the kernel's /dev and /proc, both opaque, so an
+image's names there are hidden, as docker's mounts hide them
+([files.md](files.md)); sysfs's three lists of CPUs; docker's
+`/etc/hosts` and `/etc/resolv.conf` ([network.md](network.md)), in place
+of the image's; and Picobox's init, `/pbox-init`
+([environments.md](environments.md)), padded with zeros to 32 KiB
+(`INIT_ROOM`), so that its bytes change no image's metadata: the init
+layer's blocks alone are kept per init, by its digest (`store.rs`).
+An image's own devices (and FIFOs) aren't
 converted. The VMM never parses a layer, nor the metadata. The formats
 (`picobox-image/src/lib.rs`, which describes them) are the contract
 between converter and kernel, which are one build, so they have no magic
@@ -202,51 +194,18 @@ metadata, so a layer adding to /tmp leaves it 1777. A hard link to
 an older layer's file fails the conversion (docker writes none: its layers'
 links are within the layer), as does a GNU sparse file (docker writes
 none either; GNU tar's `-S` does), and so does a name past 255 bytes
-(Linux's `NAME_MAX`, and the most a dirent holds). The metadata is the layers' metadata merged, breadth
-first, with no whiteouts or flags, in the format
+(Linux's `NAME_MAX`, and the most a dirent holds). The metadata is the
+layers' metadata merged, with no whiteouts or flags, in the format
 `picobox-image/src/meta.rs` describes, which the kernel reads where it
-is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: after a superblock of each part's length (`meta::Superblock`), directory entries (dirents, `meta::Dirent`) apart
-from inodes, a dirent 16 bytes (a page holds 256), its name's first eight bytes as a number (`key`), then
-one word of the name's place in the names (24 bits: no image's names
-table has come near 16 MiB, the store's largest 1.71 MB) and its length
-(8 bits, so a search reads no name of up to eight bytes), then one of
-its inode's place in the inodes (28 bits) and its type (the top 4, so a
-listing reads no inode; `Dirent::ino`, `ty`, `name_len` unpack them),
-and an
-inode (32 bytes) its `Stat` (24 bytes, the one the kernel's vnodes keep):
-its mode, uid, and gid as a place in the
-metadata's table of each distinct (mode, uid, gid) (12 bytes each,
-after the inodes; an image has a few dozen), link count, mtime (in ns, as the kernel keeps it: tar's
-seconds multiplied at import), and size; then where the data is (a device's
-number, `st_rdev`), and a directory's one parent (`parent`, which the host's `Meta::walk`
-follows for `..`; 0, no inode, for anything else; the kernel's vnodes
-keep theirs in their names: [files.md](files.md)); so a hard
-link is two dirents of one inode, its link count the names that show of
-it (one a newer layer whites out is gone from it); an image past the
-metadata's `u32` counts and offsets fails its import (none has come near);
-and the names (and symlinks' targets) each stored once. A directory's
-children are contiguous and in order of name (each dirent holds its
-name's first eight bytes, `key`), so the kernel finds one name by binary
-search, comparing those before the name, and lists a directory in the
-same order everywhere ([files.md](files.md)); a directory's link count is counted
-(2 and one per subdirectory), so `stat` of one needs no listing; a
-file's data is where it is in its layer's blocks, by its first page
-counted from the first layer's start (the blocks are one after another,
-each from a 2 MiB boundary of guest memory from `LAYERS`, where the VMM
-maps them, so a layer's place is the sum of the files before it, each
-rounded up to 2 MiB); and a name's inode number is its inode's place
-(a hard link's two names one inode), inode 0 an empty record that
-nothing names, as 0 is no inode (glibc's readdir skips it), and the root
-inode 1 (`meta::ROOT`), in a layer's metadata as in an image's. The layers are merged at
-import, once (an image of more than 4 Mi inodes, abi's `INODES_MAX`, the
-kernel's table of them, or one whose names and symlink targets, each
-counted once, pass 16 MiB, a dirent's 24 bits of place in them, is
-refused there: picobox-image's `write_meta`), so
-the kernel reads one image's metadata however many layers it
-has: its layers add nothing to git's or
-startup's cost, and its inode numbers are small and
-stable.
+is mapped, no field decoded. A directory's children are in order of
+name, so the kernel finds one name by binary search and lists a
+directory in the same order everywhere ([files.md](files.md)); a hard
+link is two dirents of one inode; and a name's inode number is its
+inode's place, so inode numbers are small and stable. The layers are
+merged at import, once (an image of more than 4 Mi inodes, abi's
+`INODES_MAX`, or whose names pass 16 MiB is refused there:
+picobox-image's `write_meta`), so the kernel reads one image's metadata
+however many layers it has.
 
 A RUN's layer (`pbox build`, [running.md](running.md)) is made on the host
 (`oci/layer.rs`'s `changes`) as a tar that conversion reads as it reads a pulled layer:
@@ -281,67 +240,25 @@ and creation time) is read on the host by `oci::config` and passed in
 the boot block; the kernel never sees it. The host also finds the
 command on `PATH` in the image's metadata and passes its path ([vmm.md](vmm.md)).
 The kernel makes the working directory where missing, as Docker does; one through or at a file, or at
-a dangling symlink (a known difference from Linux), ends the run before the command, as
+a dangling symlink, ends the run before the command, as
 Docker's refusal does: exit 125, `working directory <path>: not a
 directory` (or `no such file or directory`) on stderr.
 
 `pbox gc` (`store::gc`) is the one way anything in the store is
-deleted (the Nix way). With images (`pbox gc <image>...`) it first forgets those names
+deleted. With images (`pbox gc <image>...`) it first forgets those names
 (any not there fails it, before anything changes), as `docker rmi`
-does; a harness that builds images per task removes them so. Then it marks what the names left
-reach at the current versions (each named manifest, its config and
-layers as pulled, converted layers of them, its metadata, and the init layer for this
-pbox's init: another init's is swept, and made again at its next run) and
-sweeps the rest of the current versions' `oci/`, `layers/`, and `meta/`:
-what no name reaches (an image forgotten, whose files no other image
-names; images share layers), and the files a killed write left beside
-their place (`.tmp<pid>-<n>`, once old and not locked: a write keeps its
-file young, and a pull's or conversion's holds its file's lock however
-long it stalls). Older versions' directories, and `tree/` (the metadata's in an
-older layout), go whole only with a bare `pbox gc`: they are every image's, so a
-harness's per-image eviction never runs one;
-a bare `pbox gc` also removes the records (`<name>.json`) in `run/` whose
-servers have gone, and the API sockets beside them or beside none, by the
-records and /proc alone (a connect would wake a live guest, responses in
-its journal)
-(a server killed by SIGKILL, as `--end-with`'s are, can't remove its
-own; [running.md](running.md)), every step cache in `builds/cache/` but its own
-build's ([running.md](running.md)), and every kernel in `kernel/` but its own build's.
-Each pbox build that runs writes its kernel there once, about 360 KB
-(`picobox_host::kernel`). Removing another build's is safe: a VM keeps its mapping
-and its process the open file, a checkpoint maps the kernel of the
-build that restores it, and that build's next run writes its file
-again (within `GRACE` of that write, gc leaves it, below). A
-blob whose lock is held, a layer being converted (`layer` holds its
-blob's lock), stays, though no name reaches it (a conversion of an
-image forgotten meanwhile); the sweep takes the lock of each file it
-removes and holds it until the file is gone, and a conversion that
-waited on it finds the blob gone and fails ("pull the image again"),
-never converting from a blob that goes under it. What no name reached
-before the gc stays while younger than `store::GRACE` (10 minutes, by
-its mtime; git gc's grace for loose objects): `pbox build` stores a
-step's layer before the step names it, and a pull or load its
-blobs before naming the manifest, so an eviction beside them (a
-harness evicting each task's image beside another's builds) would take
-a layer a build then misses ("a blob of its image is gone"). Every file
-is written aside and put in place, so its mtime is its last write; a layer
-stored again (the same layer, a rebuild) makes the one there young.
-What a name reached until this
-gc (an image `gc <image>` forgets) goes at once, however young, so an
-eviction frees its disk at once; a write of the same digest meanwhile
-fails so too. Older versions' directories, other builds' kernels,
-and killed writes' files are no name's, so they wait out the grace too.
-It holds the names' lock, so
-nothing it takes is named meanwhile (a pull at once fetches again, a
-load fails, to be run again), and writes the names before it removes a
-file; an older version's directory goes whole, so a run of an older
-build (another worktree's) converting into it then fails, and its later
-runs convert again. A VM running an image keeps its mapping (the file
-is gone, not its pages); a run opening it at that very moment fails.
-Each file it removes is printed with its size, since every user of the store
-shares it. A pull names its
-manifest under the same lock, and only once
-all it names is here, else it fetches again: a layer it found here may
-have been removed since. A journal of a run on an image whose layers
-are gone (removed, or of an older `CHANGESET`) replays only once the image is
-pulled (or loaded) again.
+does; a harness that builds images per task removes them so. Then it
+removes what no name reaches (images share layers), and the files a
+killed write left beside their place. A bare `pbox gc` also removes the
+store's older versions, the records and API sockets in `run/` whose
+servers have gone ([running.md](running.md)), every step cache in
+`builds/cache/` but its own build's, and every kernel in `kernel/` but
+its own build's (each pbox build writes its kernel there once, about
+360 KB; a checkpoint restores with the kernel of the build that
+restores it). What no name reached before the gc stays while younger
+than `store::GRACE` (10 minutes), since a build or a pull stores a blob
+before naming it; what `gc <image>` forgets goes at once. Each file it
+removes is printed with its size, since every user of the store shares
+it. A VM running an image keeps its mapping (the file is gone, not its
+pages). A journal of a run on an image whose layers are gone replays
+only once the image is pulled (or loaded) again.

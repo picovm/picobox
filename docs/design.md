@@ -78,7 +78,7 @@ structures. So:
   threads' interleaving, children's exit order); every test's run is
   also replayed from its journal and compared.
 - **A journal** is what came in (the calls' responses: stdin, the network,
-  the host's time) and the exit: a run's complete record, small, written
+  the host's time): a run's complete record, small, written
   at no cost per syscall.
 - **A branch** is a copy of guest RAM (the host's copy-on-write `fork(2)`)
   and of the registers: processes, open files, and the clock come along
@@ -149,16 +149,8 @@ any other VM exit ends the VM. There are no devices, no
 host mounts, no shared directories: the image is the only host data the
 guest reads. A program that took over our kernel could break its own
 determinism, not the host. Programs still run in user mode (ring 3), for
-Linux's behavior rather than for safety: a touch of a guard page
-(`PROT_NONE`, its entry not present) or a wild write into the
-kernel faults, and the program gets `SIGSEGV` as on Linux, where in ring
-0 it would corrupt the kernel; and a fault switches to the kernel's
-stack, sparing the 128 bytes below the program's stack pointer that
-x86-64 code may use. In ring 0 a guard page would still fault, its
-entry being not present, and a stack per exception (IST) could spare
-the red zone, for some 15 lines and a few cycles a syscall; but a wild
-write into the kernel would need protection keys, which this hardware
-lacks.
+Linux's behavior rather than for safety: a wild write into the kernel
+gets `SIGSEGV`, as on Linux, rather than corrupting it.
 
 Owning the kernel is what makes the rest simple: the scheduler,
 the clock, the random source, the file system, and the address-space
@@ -179,10 +171,6 @@ interception.
   frames are allocated in a fixed order. So a secret made inside a guest
   (a key, a token, a password) is predictable to whoever knows the
   image and the run's inputs; secrets a guest needs come in from the host.
-  A page fault that replaces a present entry flushes it from the TLB,
-  though the fault dropped it already: the CPU may cache the old
-  translation again meanwhile, and the retried access would fault once
-  more on some runs and not others.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' responses: stdin, the network's bytes and
   readiness, and the host's time. Only one call waits (POLL), for time
@@ -264,7 +252,7 @@ every replay, and work raced against a timer can lose, as on Linux. A
 computation between syscalls still appears to take no time, and a timer
 in the guest (`timeout N`, SIGALRM, a watchdog) never fires around it;
 with no preemption, a pure CPU loop also starves the guest's other
-processes (a known difference from Linux).
+processes.
 
 ### Journals hold inputs
 
@@ -282,75 +270,35 @@ no timestamps or instruction counts (rr's and QEMU's replay inject
 events into a running machine and must). The code says request and
 response; an input is what a response brings from outside.
 
-A journal is the abi's messages to the guest, in order: the header (a
-run's from boot: the image digest, then the boot block, abi's bytes: start time, RAM's size, and
-init's first message, the entrypoint's EXEC: the command, environment, and directory;
-a branch's: its parent and where in it the branch starts, its image and run
-its chain's first journal's), then each
-response from outside (stdin and the network: all that comes in), as the
-guest got it; nothing from the guest, not even its exit. Output is not
-stored: replay produces it again. A replay checks that the run asks for
-exactly the responses recorded and then exits by itself, not what it asks
-or sends out (no hashes of the output), so a
-replay that diverged but asks as often passes; its exit code is its own
-result ([journals.md](journals.md)).
-A run with no input journals in a few hundred bytes, however much it prints;
-a run that fetched from the internet replays offline, years later. The
-journal is written at the boundary, so it covers what the guest does in
-full, and costs nothing per syscall.
+So a journal holds the responses from outside, in order, and nothing
+from the guest: output is not stored, since replay produces it again. A
+run with no input journals in a few hundred bytes, however much it
+prints; a run that fetched from the internet replays offline, years
+later. The journal is written at the boundary, so it covers what the
+guest does in full, and costs nothing per syscall ([journals.md](journals.md)
+has the format and what a replay checks).
 
 ### Branch the whole environment
 
-An environment stops between commands (after its read of the next one), and
-`pbox branch` copies the VMM process with `fork(2)`: guest RAM becomes the
-host's copy-on-write copy, and the copy makes its own KVM VM with the same
-vCPU state. Because all guest state (processes, files, the clock) lives
-in guest memory, nothing else needs copying, and each side pays only for
-the pages it writes (the costs: [environments.md](environments.md)). Each branch's
-journal continues from the original's, so every branch replays from the
-start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
-but branches new environments in its state; to take back a step that
-failed or never ends, the snapshot taken before it is branched and the
-environment stopped (a new name: there is no restore in place). (A
-snapshot in a file system's sense: read-only, point in time,
-copy-on-write, in memory; not Firecracker's, which is written to files,
-our checkpoint.) And because a
-run is a function of its image and its journal, a recorded environment
-is had again at any event after the fact, even once it is gone: `pbox
-replay <journal> --at <index>` replays its events up to the index,
-mid-command or between commands ([journals.md](journals.md)), to a snapshot there. So a state is held in four forms: **live**, an
-environment running in its VM; a **snapshot**, its guest memory and vCPU
-kept in a process with no VM (fast, gone with that process); a
-**checkpoint**, a recorded environment's snapshot written out to a file
-beside its journal, its memory's own pages and the vCPU but not the
-image or the journal (it outlives the host and moves, with its journal's
-directory, to another machine, which maps the image from its own store,
-[environments.md](environments.md)); and a **recording**, a
-journal and an index in it (any event, at the cost of replaying to it).
-The snapshot is the hub, read-only, of a point in time, and copied on
-write: every other form converts to or from it, and only a branch runs
-one. `pbox snapshot` takes a live environment to a snapshot, `pbox
-branch` a snapshot to a live environment, `pbox checkpoint` a snapshot to
-bytes, `pbox restore` bytes to a snapshot, and `pbox replay --at` a
-journal's first events to a snapshot; given a live environment, `branch`
-branches it directly and `checkpoint` writes its snapshot's, the
-snapshot then stopped; and given a
-checkpoint or `<journal> --at <index>`, `branch` restores or replays to
-a snapshot, branches it, and stops it, the two steps as one. So a
-restored or replayed state is branched as often as wanted, restored or
-replayed once. Snapshots
-are a cache over replay, and so is a checkpoint while the journal that
-reached it is kept; a journal starts at boot and replays from there. A
-branch's journal copies nothing: it points at its parent's and where it
-branched, then holds its own responses, and so does a checkpoint, so an environment branched from it records on, and `pbox replay <journal> --at
-<index>` starts from the nearest checkpoint at or before the index beside the journal. Determinism makes branching meaningful: two branches
-given the same command produce the same result, so differences come
-from the actions, not from noise.
+`pbox branch` copies a stopped environment's VMM process with `fork(2)`:
+guest RAM becomes the host's copy-on-write copy, and the copy makes its
+own KVM VM with the same vCPU state. Processes, files, and the clock come
+along, and each side pays only for the pages it writes
+([environments.md](environments.md)). A state is held in four forms:
+**live**, an environment running in its VM; a **snapshot**, its memory and
+vCPU kept in a process with no VM; a **checkpoint**, a snapshot written to
+a file beside its journal, which outlives the host; and a **recording**, a
+journal and an index in it, had again by replaying to it. The snapshot is
+the hub: every other form converts to or from it, and only a branch runs
+one. To take back a step, the snapshot taken before it is branched and the
+old environment stopped (there is no restore in place). Each branch's
+journal points at its parent's and holds its own responses, so every
+branch replays from boot; snapshots and checkpoints are a cache over
+replay. Determinism makes branching meaningful: two branches given the
+same command produce the same result.
 
-The concepts in pairs, a form kept and its use, and where each is in
-the code; restore and replay each give back a snapshot: the one a
-checkpoint was written from, or the state a recording passed at the
-index:
+Each pair is a form kept and its use; restore and replay each give back
+a snapshot:
 
 | Pair | Keep | Use | Host (`picobox-host/src/env/`) | VMM |
 |---|---|---|---|---|
@@ -381,12 +329,7 @@ maps the image read-only, so a stray write ends the run. So starting
 costs nothing per file, images share the layers they have in common, on
 disk and in the host's page cache, all a run changed is in its own
 frames, and the file system the guest sees is the image plus its own
-writes, in its memory, which branches with it. Files' new pages and
-copies are RAM's, so `-m` bounds programs and files together, as
-Docker's memory cgroup counts tmpfs and the page cache (rather than a
-disk of its own, whose large KVM slot would cost most of a start on
-Linux 6.8). Hard links are common (uv links packages from its cache),
-so `link` must be cheap.
+writes, in its memory, which branches with it.
 
 ### Docker's interface, kept outside the kernel
 
@@ -498,7 +441,7 @@ How to use it ([environments.md](environments.md) has the costs):
 
 | Document | What | Code |
 |---|---|---|
-| [vmm.md](vmm.md) | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads | `picobox-vmm`, `picobox-abi` |
+| [vmm.md](vmm.md) | the boundary: the seven hypercalls and the halt that ends a run, memory map, boot, what the trace reads, a panic's report | `picobox-vmm`, `picobox-abi` |
 | [kernel.md](kernel.md) | how syscalls are answered; starting programs | `picobox-kernel/src/main.rs`, `hypercall.rs`, `exec.rs`, `arch.rs` |
 | [memory.md](memory.md) | frames, the kernel heap, address spaces, page faults, copy-on-write | `frame.rs`, `heap.rs`, `mm.rs`, `paging.rs` |
 | [processes.md](processes.md) | threads, scheduling at syscalls, blocking, signals, ids | `task.rs`, `wait.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
@@ -507,8 +450,7 @@ How to use it ([environments.md](environments.md) has the costs):
 | [network.md](network.md) | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `inet.rs`, `netdev.rs`, `picobox-vmm/src/live.rs` |
 | [images.md](images.md) | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/store.rs`, `picobox-host/src/oci/import.rs` |
 | [journals.md](journals.md) | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
-| [debugging.md](debugging.md) | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/trace.rs`, `picobox-host/src/symbols.rs` |
-| [running.md](running.md) | using it: `pbox run` and its counts, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
+| [running.md](running.md) | using it: `pbox run` and its counts, tracing a run's syscalls, `pbox` and `pbox-images`, the Python binding, files in and out, `pbox build`, seeing a GUI program | `picobox-host`, `picobox-py` |
 | [environments.md](environments.md) | how a live environment works: its server and init, the API socket, and by verb branch, snapshot, checkpoint, restore, and replay to an index | `picobox-host/src/env/`, `picobox-init` |
 
 ## Limits
@@ -547,40 +489,29 @@ can't be given is the process's SIGBUS, as Linux's past a file's end),
 and so is every thread blocked for good. The speed of preparing an image
 (pull, convert) is not a goal.
 
-What the kernel assumes of the machine and the system it presents,
-true today and relied on: one file system and no mounts (every path's
-`st_dev` is 1, `statfs` the same tmpfs answer everywhere, `rename` and
-`link` never `EXDEV` but of /proc's files and of anon files, which are no
-file of the tree, `mount` `ENOSYS`); /dev and /proc the kernel's
-alone, as docker's mounts make them (an image's names there are hidden,
-and only /proc, /proc/net, /proc/sys, /proc/sys/kernel, and their constant files
-(cpuinfo, version, stat, filesystems, net's two, pid_max, and the mount table:
-[files.md](files.md)) are in the init layer, each other name there the kernel's at its lookup, so boot
-makes nothing);
-no `/sys` but the init layer's three lists of CPUs (another path under it is `ENOENT`, logged); pseudo-terminals as
-tmux and ssh need them, two pipes and a line discipline on write (no
-canonical mode or sessions); one user (ids kept, a new file the creator's, its group a
-set-group-ID directory's, and permission bits reported, but
-none enforced, an environment having one user, but for an execute bit at
-exec and `access(X_OK)`, and only root taking ids it lacks); and one CPU
-(one vCPU per environment: CPU 0 in `sched_getaffinity` and `getcpu`,
-one processor in /proc/cpuinfo and sysfs's CPU lists).
+Picobox implements what programs need, not all of Linux: a syscall, flag,
+or error case is there because a real image needed it. One that isn't
+fails as Linux would (`ENOSYS`, `EINVAL`), or is ignored if programs work
+without it, and is logged either way with `hypercall::missing`: `pbox run
+--console` shows each once.
 
-Signals as far as programs have needed
-(handlers, `kill`, faults as SIGSEGV, SIGBUS, SIGFPE, SIGILL, and SIGTRAP, `alarm` and `setitimer`
-in virtual time, process groups); no preemption between syscalls, so a
-thread spinning without them is stopped only from outside, and a command
-sent to a live environment waits while its programs compute without
-syscalls (the kernel looks at its control channel every 10 ms of
-virtual time, 1,000 syscalls, and when every thread waits: an `exec` behind a 10 s pure-Python loop
-waits the 10 s); CPU work between syscalls not counted; x86-64
-with KVM only, on a host no older than Intel's Core Haswell or AMD's Zen 3,
-of which the guest sees a fixed model (agents' images are amd64 first).
-The host runs Linux
-6.8 or later (a KVM memory slot's cost grows with its size on Ubuntu's
-6.8, so with RAM and the image: [vmm.md](vmm.md)). The syscalls are the ones real images need: `pbox
-run --console` shows each missing one once (and each missing `/proc` or
-`/sys` path).
+What the system presents, and programs may rely on:
+
+- **One file system, no mounts**: `mount` is `ENOSYS`, and /dev and /proc
+  are the kernel's alone, as docker's mounts make them ([files.md](files.md)).
+- **No `/sys`** but the lists of CPUs.
+- **Pseudo-terminals** as tmux and ssh need them, with no canonical mode
+  or sessions ([files.md](files.md)).
+- **One user**: ids are kept and permission bits reported, but none
+  enforced but an execute bit.
+- **One CPU**: one vCPU per environment.
+- **Signals** as far as programs have needed ([processes.md](processes.md)).
+- **No preemption between syscalls**: a thread spinning without them is
+  stopped only from outside, and a command sent to a live environment
+  waits for it ([processes.md](processes.md)).
+- **x86-64 with KVM only**, on a host no older than Intel's Haswell or
+  AMD's Zen 3, of which the guest sees a fixed model, running Linux 6.8
+  or later ([vmm.md](vmm.md)).
 
 Choices that bound what Picobox protects:
 

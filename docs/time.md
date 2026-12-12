@@ -11,21 +11,13 @@ way, and what it costs, is in [design.md](design.md).
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 10 µs (`time::CHARGE`) as each syscall is done
 (`sched::after_syscall`) and at every emulated
-`rdtsc` and `rdtscp`; nothing inside a call moves it, so a clock read
-and a file time set read the time before the call's own charge. A call
-that waits is charged once, as it is done, however many times the
-kernel ran it again meanwhile (a futex wait's or a vfork parent's retry
-for a wake's answer, a pipe read's for a write), so a program's clock
-doesn't depend on how it was woken (an `exit` too is charged as it is
-done, as its thread ends, and a wait a signal ends with EINTR as the
-handler is set up; one whose process is killed meanwhile isn't). A program's work so takes time by its own calls, the same on
-every replay: loops waiting for time to pass end, a loop of syscalls
-(a zero-timeout `select`, as tox's output readers spin on while its
-main thread sleeps: `spin.rs`; a non-blocking read answering `EAGAIN`)
-lets a sleeper beside it wake, and work raced against a timer can
-lose, as on Linux (Firefox's headless screenshot needs the parent's size
-update, sent on a timer tick, before its page loads, which 10 µs a call
-lets come). Work between syscalls (pure compute) still takes
+`rdtsc` and `rdtscp`; nothing inside a call moves it. A call that waits
+is charged once, as it is done, however many times the kernel ran it
+again meanwhile, so a program's clock doesn't depend on how it was
+woken. A program's work so takes time by its own calls, the same on
+every replay: a loop of syscalls (a zero-timeout `select`, as `spin.rs`
+does) lets a sleeper beside it wake, and work raced against a timer can
+lose, as on Linux. Work between syscalls (pure compute) still takes
 no time (below). A `sched_yield` with no other
 thread to run lets 1 ms pass (`sched::YIELD_WAIT`, or less, to the
 soonest deadline), waiting on the sockets other threads await, if any,
@@ -76,8 +68,7 @@ guest waits for the next in a POLL, which takes real time
 ([environments.md](environments.md)).
 
 CPU time is not counted, only calls: a loop that makes no syscall and
-no `rdtsc` takes no time, and a timer never fires around it
-(a known difference from Linux). There is no vDSO, so libc asks the kernel.
+no `rdtsc` takes no time, and a timer never fires around it. There is no vDSO, so libc asks the kernel.
 
 ## Randomness
 
@@ -103,22 +94,12 @@ the same inputs:
 - `RDRAND` and `RDSEED` are absent from the pinned CPUID ([vmm.md](vmm.md)), and
   there is no address randomization.
 
-The noise on `rdtsc` is a case where a steady clock is not enough. With
-RDRAND hidden, aws-lc seeds itself from CPU jitter: it times its own
-loops with `rdtsc` and takes the variation as entropy. Its health tests
-first check that the timer isn't stuck: the first, second, and third
-differences of successive readings must not be zero, and the same delta
-must not repeat too often. A counter rising a fixed step per read has a constant
-first difference, so every second difference is zero, and aws-lc would
-give up on its only entropy source and abort, silently, and hf_xet's
-downloads with it. A step that varies by a
-simple pattern (1000, 1001, 1002, ...) fails the same tests a difference
-later, so the steps need noise that looks random. Noise from a fixed state keeps
-runs repeating (its state is in guest memory, so a branch and a replay go
-on with it), and it stays under the 10 µs each read adds, so `rdtsc`
-still only rises. The entropy is not real, and need not be: nothing in
-the VM is unpredictable to someone holding the image and the inputs,
-which is what makes a run repeat.
+The noise on `rdtsc` is there because a steady clock is not enough: with
+RDRAND hidden, aws-lc seeds itself from CPU jitter, timing its own loops
+with `rdtsc`, and its health tests abort when successive differences are
+constant or repeat. The noise comes from a fixed state in guest memory,
+so a branch and a replay go on with it, and it stays under the 10 µs
+each read adds, so `rdtsc` still only rises.
 
 The cost: every environment draws the same stream, so N runs, or N
 branches from one point, make the same random choices unless their

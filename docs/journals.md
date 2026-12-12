@@ -33,10 +33,7 @@ host time and its event holds only the count of channels it awaited,
 a u32, shorter than any response's head (`live::is_timed_out`,
 `journal::timeout_channels`); a replay, at a POLL, makes that
 response again (the timeout passed, nothing ready on that many
-channels), and a POLL awaiting another count fails there as a response
-that doesn't fit its call (below). It keeps its event, so indexes count
-it as before: 8 bytes with its length, not 28 and a word a channel, so
-a desktop's journal is about a quarter smaller.
+channels).
 An input not there yet when the guest reads it is recorded as such
 (-EAGAIN, then the POLL that waited for it), so a journal's events
 depend on when its input came, as for any channel's, and its replay is
@@ -102,30 +99,8 @@ not necessarily where it went wrong; but a response must fit its call
 (replay's `fits`, above: an ACCEPT's the channel it named), or the
 replay fails at it (the journal holds no hash of the output to compare).
 
-A replay on another machine should run the same: the guest's CPUID is a fixed table, not the host's ([vmm.md](vmm.md)),
-so programs pick the same code there (untested on a second kind of
-CPU).
-The table is fixed per `pbox` build, so the journal doesn't name it.
-
-The tests hold every run in the VM to more: each is recorded and
-replayed, and the two must match, output, exit, and kernel console (`vm` in
-`tests/src/lib.rs`, which keeps both outputs to compare). Two live runs
-needn't: the network brings in the host's time and which socket is
-ready first. Headless Chromium's `--dump-dom`
-asks Google's servers for updates on its own, and when its DNS answers
-came in another order, its threads read /proc in another.
-
-A replay's kernel logs as `--console` asks, whatever the run's did: the console
-takes no heap ([kernel.md](kernel.md)), so a run is the same at any level, and the
-header doesn't record it. A journal recorded without the console replays
-exactly with `--console` (`the_console_is_no_part_of_a_run`) and `--trace`
-(`a_trace_changes_nothing`: the VMM's probes add no guest instruction).
-
-A journal starts at boot. A checkpoint of a recorded environment
-([environments.md](environments.md)) points at its journal so far and holds its index there,
-so an environment branched
-from it records on from there, a branch of that journal; an
-environment that wasn't recorded has no checkpoint.
+A replay's kernel logs as `--console` asks, whatever the run's did, and
+`--trace` adds no guest instruction, so either replays a journal exactly.
 
 ## A branch's journal points at its parent's
 
