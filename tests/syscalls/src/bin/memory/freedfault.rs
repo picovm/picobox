@@ -1,17 +1,12 @@
 //! A child frees a page and writes from it, its fault absorbed (with
 //! "fault"): the frames held after it are the same as without.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{syscall3, syscall6};
 
-guest::entry!(main);
-
 const LEN: u64 = 8 << 20;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let fault = guest::args().nth(1) == Some(c"fault");
     let pid = guest::fork();
     if pid != 0 {

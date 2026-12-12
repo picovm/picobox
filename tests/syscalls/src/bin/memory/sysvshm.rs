@@ -3,13 +3,8 @@
 //! attached read-only, and removed while attached, gone at its last
 //! detach. IPC_PRIVATE's alone: a key is the kernel's ENOSYS.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 const IPC_PRIVATE: u64 = 0;
 const IPC_CREAT: u64 = 0o1000;
@@ -35,7 +30,7 @@ fn attach(id: i64, flags: u64) -> *mut u64 {
     syscall3(__NR_shmat, id as u64, 0, flags) as *mut u64
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let id = syscall3(__NR_shmget, IPC_PRIVATE, SIZE, IPC_CREAT | 0o600);
     println!("created: {}", id >= 0);
     println!("new: {:?}", stat(id));

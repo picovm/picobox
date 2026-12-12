@@ -1,15 +1,10 @@
 //! /proc/meminfo against sysinfo(2), in Linux's line format, as libgtop
 //! reads it; and /proc/uptime's shape, which procps' ps needs.
 
-#![no_std]
-#![no_main]
-
 use core::ffi::CStr;
 use guest::linux::*;
 use guest::println;
 use linux_raw_sys::system::sysinfo;
-
-guest::entry!(main);
 
 /// The lines libgtop reads (glibtop_get_mem's and _swap's).
 const KEYS: [&str; 9] = [
@@ -71,7 +66,7 @@ fn is_seconds(field: &str) -> bool {
     digits(whole) && digits(hundredths) && hundredths.len() == 2
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let meminfo = text(c"/proc/meminfo");
     let mut info: sysinfo = unsafe { core::mem::zeroed() };
     guest::syscall3(__NR_sysinfo, &mut info as *mut _ as u64, 0, 0);

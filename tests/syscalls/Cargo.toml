@@ -33,11 +33,6 @@ path = "src/bin/exec.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "freedfault"
-path = "src/bin/freedfault.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "fs"
 path = "src/bin/fs/main.rs"
 required-features = ["programs"]
@@ -48,13 +43,8 @@ path = "src/bin/futex/main.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "meminfo"
-path = "src/bin/meminfo.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "mmap"
-path = "src/bin/mmap.rs"
+name = "memory"
+path = "src/bin/memory/main.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -78,16 +68,6 @@ path = "src/bin/process/main.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "procpid"
-path = "src/bin/procpid.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "procstat"
-path = "src/bin/procstat.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "pty"
 path = "src/bin/pty/main.rs"
 required-features = ["programs"]
@@ -95,11 +75,6 @@ required-features = ["programs"]
 [[bin]]
 name = "sched"
 path = "src/bin/sched/main.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "sharedmap"
-path = "src/bin/sharedmap.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -120,11 +95,6 @@ required-features = ["programs"]
 [[bin]]
 name = "syscallregs"
 path = "src/bin/syscallregs.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "sysvshm"
-path = "src/bin/sysvshm.rs"
 required-features = ["programs"]
 
 [[test]]

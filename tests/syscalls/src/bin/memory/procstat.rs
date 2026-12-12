@@ -1,13 +1,8 @@
 //! /proc/stat and sysfs's CPU list in Linux's format, as libgtop and
 //! lscpu read them. VM only, with `fixed`: our layer's values.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::println;
-
-guest::entry!(main);
 
 /// The lines libgtop reads.
 const KEYS: [&str; 8] =
@@ -48,7 +43,7 @@ fn line<'a>(stat: &'a str, key: &str) -> Option<&'a str> {
     stat.lines().find(|line| line.split(' ').next() == Some(key))
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1) == Some(c"fixed") {
         return fixed();
     }

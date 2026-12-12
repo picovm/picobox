@@ -2,13 +2,8 @@
 //! shared file and anonymous mappings across processes (mvnd), mremap,
 //! mprotect, and I/O into a mapping of the same file.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
-
-guest::entry!(main);
 
 const SIZE: u64 = 1 << 30;
 
@@ -126,7 +121,7 @@ fn huge_mincore() {
     guest::syscall3(__NR_munmap, range, huge, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1) == Some(c"mincore") {
         huge_mincore();
         return 0;
@@ -347,7 +342,7 @@ fn main() -> u64 {
     guest::println!(
         "maps: stack {:?}, code {:?}",
         perms(&raw const local as u64),
-        perms(main as *const () as u64)
+        perms(run as *const () as u64)
     );
     guest::println!("unlinked file mapped: {:?}", perms(file as u64));
     // Memory mapped below the stack doesn't join it.

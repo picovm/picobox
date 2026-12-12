@@ -1,13 +1,8 @@
 //! /proc/<pid>, as procps's ps, pgrep, and pkill read it: a child's stat,
 //! status, cmdline and exe, zombie and reaped, and /proc/self.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{path, println, syscall3, syscall4};
-
-guest::entry!(main);
 
 /// /proc/`pid`/`file`'s bytes, if it opens.
 fn read<'a>(pid: i64, file: &str, buf: &'a mut [u8; 512]) -> Option<&'a [u8]> {
@@ -128,7 +123,7 @@ fn show(pid: i64, when: &str) {
     );
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // The child, run again: until the pipe (fd 9) ends.
     if guest::args().nth(1).is_some_and(|a| a.to_bytes() == b"child") {
         guest::read(9, &mut [0]);

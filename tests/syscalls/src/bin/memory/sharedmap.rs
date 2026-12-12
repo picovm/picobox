@@ -3,14 +3,9 @@
 //! server's writes, also after it grows the file. Then a mapping far past
 //! a file's end, which the kernel can't write.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::net::{AF_UNIX, SCM_RIGHTS, SOCK_STREAM, SOL_SOCKET};
 use guest::{println, syscall3, syscall6};
-
-guest::entry!(main);
 
 const PAGE: u64 = 4096;
 /// The session mapping's first size, 64 KiB, and its size grown.
@@ -62,7 +57,7 @@ fn recv_fd(socket: u64) -> u64 {
     control[2] & 0xffff_ffff
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut fds = [0u32; 2];
     let fds_at = fds.as_mut_ptr() as u64;
     syscall6(__NR_socketpair, AF_UNIX as u64, SOCK_STREAM as u64, 0, fds_at, 0, 0);
