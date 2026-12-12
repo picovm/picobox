@@ -976,8 +976,9 @@ reads a logical line an instruction (continuations joined, comments
 dropped), its words split at whitespace outside quotes (`'...'` as it
 is; `"..."` and a bare word with `$NAME` and `${NAME}` substituted from
 the ARGs, the config's ENV over them); a RUN's heredocs after its
-command (`cat > f <<'EOF'`) go to the shell with it (`<<-`, which
-strips tabs, is refused: none of them uses it). In order:
+command (`cat > f <<'EOF'`) go to the shell with it, a `<<` in quotes
+opening none (`python3 -c "print(1<<8)"`; `<<-`, which strips tabs, is
+refused: none of them uses it). In order:
 
 - `FROM <image> [AS <name>]` (only ARGs before the first; a name used
   twice is refused, as BuildKit's): each FROM

@@ -65,15 +65,18 @@ pub fn instructions(text: &str) -> Result<Vec<Instruction>, String> {
 }
 
 /// The heredocs a command opens (`<<EOF`, `<<'EOF'`, `<<"EOF"`), in order:
-/// each one's ending word. A here-string (`<<<`) is none; `<<-`, which
-/// strips tabs, is refused (no benchmark's Dockerfile uses it).
+/// each one's ending word. A here-string (`<<<`) is none, and so is a `<<`
+/// in quotes (`python3 -c "print(1<<8)"`); `<<-`, which strips tabs, is
+/// refused (no benchmark's Dockerfile uses it).
 fn heredocs(command: &str) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
-    let mut rest = command;
-    while let Some(at) = rest.find("<<") {
-        rest = &rest[at + 2..];
-        if rest.starts_with('<') {
-            rest = rest.trim_start_matches('<');
+    let mut from = 0;
+    while let Some(next) = command[from..].find("<<") {
+        let at = from + next;
+        let rest = command[at..].trim_start_matches('<');
+        from = command.len() - rest.len();
+        let here_string = from - at > 2;
+        if here_string || in_quotes(&command[..at]) {
             continue;
         }
         if rest.starts_with('-') {
@@ -87,6 +90,24 @@ fn heredocs(command: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(found)
+}
+
+/// Whether the end of `text` is inside quotes (`'...'` or `"..."`), a
+/// backslash escaping the next character outside single quotes, as the
+/// shell reads them.
+fn in_quotes(text: &str) -> bool {
+    let mut quote = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => _ = chars.next(),
+            (None, '\'' | '"') => quote = Some(c),
+            _ => {}
+        }
+    }
+    quote.is_some()
 }
 
 /// A command as an instruction gives it: the exec form, a JSON array, as
@@ -191,6 +212,9 @@ mod tests {
             ]
         );
         assert_eq!(parsed("RUN cat <<<word\n"), [pair("RUN", "cat <<<word")]);
+        // A shift in quotes opens none.
+        let shift = r#"python3 -c "print(1<<8)" && echo 'a<<b'"#;
+        assert_eq!(parsed(&format!("RUN {shift}\n")), [pair("RUN", shift)]);
         let tabbed = instructions("RUN cat <<-END\n\tbody\n\tEND\n").unwrap_err();
         assert!(tabbed.starts_with("line 1: <<- heredoc not supported"), "{tabbed}");
         assert!(instructions("RUN cat <<EOF\nnever\n").unwrap_err().contains("never ends"));
