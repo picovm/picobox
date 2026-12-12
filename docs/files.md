@@ -46,7 +46,13 @@ by what was written, and a read takes no more than a pipe or socket out
 has room for. `readv` and `writev`
 take the buffers in turn and stop at a short
 transfer, as Linux does: a socket takes what it can, and the program
-writes the rest. A pipe holds 64 KiB, as Linux's (`fs::CAPACITY`): a
+writes the rest. A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is
+a node holding a pipe, whose opening gives one of its ends
+(`fs::open_fifo`), a new pipe when no end is open, as each opening
+starts afresh on Linux; opening doesn't wait for the other end as
+Linux's does, but until a writer has opened a read waits rather than
+ending, and until a reader has a write goes in rather than failing.
+`mknod` makes nothing else but empty files. A pipe holds 64 KiB, as Linux's (`fs::CAPACITY`): a
 write of up to 4 KiB goes in whole or waits for room (`EAGAIN` with
 `O_NONBLOCK` or `MSG_DONTWAIT`), a larger one takes what fits; unbounded, a writer running
 ahead of its reader filled memory, and `yes | head` never let `head` run

@@ -208,5 +208,36 @@ fn main() -> u64 {
     // "r+b") checks it can seek: dill, so HuggingFace's datasets, failed).
     let null = guest::open(c"/dev/null", O_RDWR) as u64;
     println!("/dev/null lseek: {}", guest::syscall3(__NR_lseek, null, 5, SEEK_SET as u64));
+    // A named pipe (mkfifo; valgrind's vgdb): a FIFO file, and what one
+    // end writes the other reads, whichever opens first.
+    let at = AT_FDCWD as u64;
+    let made = guest::syscall4(
+        __NR_mknodat,
+        at,
+        c"data/fifo".as_ptr() as u64,
+        (S_IFIFO | 0o644) as u64,
+        0,
+    );
+    let fifo = guest::stat(c"data/fifo", 0).is_ok_and(|st| st.st_mode & S_IFMT == S_IFIFO);
+    let r = guest::open(c"data/fifo", O_RDONLY | O_NONBLOCK) as u64;
+    let w = guest::open(c"data/fifo", O_WRONLY) as u64;
+    guest::write(w, b"hi");
+    let mut buf = [0u8; 4];
+    let n = guest::read(r, &mut buf);
+    guest::close(w);
+    guest::close(r);
+    let pid = guest::syscall6(__NR_clone, SIGCHLD as u64, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        let w = guest::open(c"data/fifo", O_WRONLY) as u64;
+        guest::write(w, b"x");
+        guest::exit(0);
+    }
+    let r = guest::open(c"data/fifo", O_RDONLY) as u64;
+    let m = guest::read(r, &mut buf[2..]);
+    guest::syscall6(__NR_wait4, pid as u64, 0, 0, 0, 0, 0);
+    println!(
+        "mknod fifo {made}, a fifo {fifo}: {:?}",
+        core::str::from_utf8(&buf[..(n.max(0) + m.max(0)) as usize])
+    );
     0
 }

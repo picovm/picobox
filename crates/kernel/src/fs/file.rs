@@ -59,8 +59,9 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         }
         Err(e) => return Err(e),
     };
-    let node = match node.borrow().kind {
+    let node = match &mut node.borrow_mut().kind {
         Kind::SelfMaps => fs::new_node(S_IFREG | 0o444, Kind::File(Data::Owned(crate::mm::maps()))),
+        Kind::Fifo(pipe) => fs::new_node(S_IFIFO | 0o600, fs::open_fifo(pipe, flags & O_ACCMODE)),
         _ => node.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
@@ -506,6 +507,19 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         _ => crate::write_u64s(in_off, &[pos + written]),
     }
     Ok(written)
+}
+
+/// A named pipe, or an empty file; devices aren't made here.
+pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
+    let mode = mode as u32;
+    let (ty, kind) = match mode & S_IFMT {
+        S_IFIFO => (S_IFIFO, Kind::Fifo(fs::Pipe::fifo())),
+        0 | S_IFREG => (S_IFREG, Kind::File(Data::Owned(Vec::new()))),
+        _ => return Err(EPERM),
+    };
+    let (dir, name) = fs::resolve_parent(&start(dirfd)?, user_cstr(path)?)?;
+    fs::insert(&dir, name, ty | mode & 0o7777 & !files().umask, kind)?;
+    Ok(0)
 }
 
 pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {

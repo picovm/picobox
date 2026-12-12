@@ -164,6 +164,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_readlinkat => file::readlinkat(a0, a1, a2, a3),
             __NR_faccessat | __NR_faccessat2 => file::faccessat(a0, a1, a2),
             __NR_mkdirat => file::mkdirat(a0, a1, a2),
+            __NR_mknodat => file::mknodat(a0, a1, a2),
+            __NR_mknod => file::mknodat(CWD, a0, a1),
             __NR_symlinkat => file::symlinkat(a0, a1, a2),
             __NR_unlinkat => file::unlinkat(a0, a1, a2),
             __NR_linkat => file::linkat(a0, a1, a2, a3, a4),

@@ -64,24 +64,72 @@ pub enum Kind {
     /// eventfd: a counter (and EFD_SEMAPHORE).
     EventFd(u64, bool),
     Epoll(crate::poll::Epoll),
+    /// A named pipe (mknod, mkfifo): opening it gives an end of its pipe.
+    Fifo(PipeRef),
 }
 
 /// What a pipe holds, as Linux's.
 pub const CAPACITY: usize = 64 << 10;
 
-/// The counts are of open files (shared by dup and fork) on each end.
+/// The counts are of open files (shared by dup and fork) on each end. A
+/// named pipe's ends open one at a time: until a writer has, a read waits
+/// rather than ending; until a reader has, a write goes in rather than
+/// failing (Linux's open waits for the other end instead).
 pub struct Pipe {
     pub buf: VecDeque<u8>,
     pub readers: usize,
     pub writers: usize,
+    had_reader: bool,
+    had_writer: bool,
 }
 
 pub type PipeRef = Rc<RefCell<Pipe>>;
 
 impl Pipe {
     pub fn new() -> PipeRef {
-        Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: 1, writers: 1 }))
+        let pipe = Pipe {
+            buf: VecDeque::new(),
+            readers: 1,
+            writers: 1,
+            had_reader: true,
+            had_writer: true,
+        };
+        Rc::new(RefCell::new(pipe))
     }
+
+    /// A named pipe's, with no end open yet.
+    pub fn fifo() -> PipeRef {
+        let pipe = Pipe {
+            buf: VecDeque::new(),
+            readers: 0,
+            writers: 0,
+            had_reader: false,
+            had_writer: false,
+        };
+        Rc::new(RefCell::new(pipe))
+    }
+}
+
+/// Opening a named pipe: an end of its pipe, as `access` asks, a new pipe
+/// when no end is open (each opening starts afresh, as on Linux).
+pub fn open_fifo(pipe: &mut PipeRef, access: u32) -> Kind {
+    let idle = |p: &Pipe| p.readers == 0 && p.writers == 0;
+    if idle(&pipe.borrow()) {
+        *pipe = Pipe::fifo();
+    }
+    let mut p = pipe.borrow_mut();
+    let (read, write) = (access != O_WRONLY, access != O_RDONLY);
+    if read {
+        p.readers += 1;
+        p.had_reader = true;
+    }
+    if write {
+        p.writers += 1;
+        p.had_writer = true;
+    }
+    drop(p);
+    crate::proc::event(); // a reader waiting for a writer
+    Kind::Pipe(Stream { rx: read.then(|| pipe.clone()), tx: write.then(|| pipe.clone()) })
 }
 
 /// One end of a byte stream inside the guest: a pipe's end reads or writes
@@ -98,7 +146,7 @@ impl Stream {
         let Some(pipe) = &self.rx else { return Some(0) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
-            return if pipe.writers > 0 { None } else { Some(0) };
+            return if pipe.writers > 0 || !pipe.had_writer { None } else { Some(0) };
         }
         let n = pipe.buf.len().min(out.len());
         out.iter_mut().zip(pipe.buf.drain(..n)).for_each(|(o, b)| *o = b);
@@ -113,7 +161,7 @@ impl Stream {
     /// means some of any write goes in.
     pub fn write(&self, bytes: &[u8]) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
-        if pipe.readers == 0 {
+        if pipe.readers == 0 && pipe.had_reader {
             return Err(EPIPE); // and SIGPIPE: see proc::sigpipe
         }
         let room = CAPACITY - pipe.buf.len();
@@ -129,7 +177,8 @@ impl Stream {
     /// How much a write may put in now (no limit with no reader left: it
     /// fails, EPIPE).
     pub fn room(&self) -> usize {
-        let room = |p: &Pipe| if p.readers == 0 { usize::MAX } else { CAPACITY - p.buf.len() };
+        let gone = |p: &Pipe| p.readers == 0 && p.had_reader;
+        let room = |p: &Pipe| if gone(p) { usize::MAX } else { CAPACITY - p.buf.len() };
         self.tx.as_ref().map_or(0, |p| room(&p.borrow()))
     }
 
@@ -137,7 +186,7 @@ impl Stream {
     pub fn ready(&self) -> (bool, bool) {
         let read = self.rx.as_ref().is_some_and(|p| {
             let p = p.borrow();
-            !p.buf.is_empty() || p.writers == 0
+            !p.buf.is_empty() || p.writers == 0 && p.had_writer
         });
         let write = self.room() >= 4096; // or no reader left: EPIPE
         (read, write)
