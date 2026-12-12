@@ -4,11 +4,22 @@
 //! enters `_start` here in 64-bit mode, in the higher half (its side is
 //! kernook-vmm/src/arch.rs); page tables are paging.rs's. We use Linux's
 //! segment selectors so that programs see the same cs and ss.
+//!
+//! Sections, in order:
+//! - Setup: the segment selectors, GDT, TSS, and IDT, and `init`.
+//! - Entering and leaving the kernel: `_start`, the syscall and exception
+//!   entries, `enter_user`.
+//! - The saved registers: `Regs`.
+//! - A thread's CPU state: `Context` (the xsave area, fs's and gs's bases),
+//!   `arch_prctl`.
+//! - Exceptions: `handle_exception`.
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
 use kernook_abi::*;
 use linux_raw_sys::general::*;
+
+// ## Setup
 
 /// A selector names a GDT entry: its index times 8, with the privilege it
 /// is used at (RPL, 0 the kernel, 3 a program) in its low two bits. So
@@ -22,21 +33,6 @@ use linux_raw_sys::general::*;
 const USER32_CS: u64 = 0x23;
 pub const USER_DS: u64 = USER32_CS + 8; // 0x2b
 pub const USER_CS: u64 = USER32_CS + 16; // 0x33
-
-/// MSRs (model-specific registers) are CPU settings outside the usual
-/// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
-/// where the fs segment starts, which programs use as their thread-local
-/// storage pointer; GS_BASE is gs's, which the kernel doesn't use (no
-/// swapgs), so it is the program's alone.
-const MSR_FS_BASE: u32 = 0xc000_0100;
-const MSR_GS_BASE: u32 = 0xc000_0101;
-
-/// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
-/// has only ARCH_SET_FS).
-const ARCH_SET_GS: u32 = 0x1001;
-const ARCH_GET_GS: u32 = 0x1004;
-/// Linux's highest user address plus one, less a guard page.
-pub const TASK_SIZE_MAX: u64 = (1 << 47) - crate::frame::PAGE;
 
 /// rflags bits: TF single-steps (a trap after each instruction); IF lets
 /// interrupts in; DF makes string instructions run backwards; IOPL is a
@@ -213,6 +209,8 @@ unsafe fn wrmsr(msr: u32, value: u64) {
     unsafe { asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32) };
 }
 
+// ## Entering and leaving the kernel
+
 /// The registers, in Regs's order: `saved!(push)` pushes them
 /// (r15 first, so rax ends lowest, at the frame's start) and `saved!(pop)`
 /// pops them, each a string of instructions.
@@ -357,34 +355,12 @@ extern "C" fn exception_entry() -> ! {
     )
 }
 
-/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
-/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
-/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
-/// needn't read them back.
-pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
-    // Wine's exception path reads gs's base back, into `addr`.
-    if code as u32 == ARCH_GET_GS {
-        crate::mm::write_struct(addr, &arch.gs_base)?;
-        return Ok(0);
-    }
-    // Past the program's half, as Linux refuses it: a non-canonical base
-    // would fault our wrmsr.
-    if addr >= TASK_SIZE_MAX {
-        return Err(linux_raw_sys::errno::EPERM);
-    }
-    match code as u32 {
-        ARCH_SET_FS => arch.fs_base = addr,
-        ARCH_SET_GS => arch.gs_base = addr,
-        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
-    }
-    arch.write_bases();
-    Ok(0)
-}
-
 /// Start running the program `regs` describes, in user mode.
 pub fn enter_user(regs: &Regs) -> ! {
     unsafe { asm!("mov rsp, {}", "jmp {}", in(reg) regs, sym syscall_return, options(noreturn)) }
 }
+
+// ## The saved registers
 
 /// The program's registers, saved by `syscall_entry` or
 /// `exception_entry`, in one layout (as Linux's pt_regs): with the rest of
@@ -419,6 +395,13 @@ pub struct Regs {
     pub rsp: u64,
     ss: u64,
 }
+
+/// The syscall instruction's length (0f 05): a syscall's rip is past it.
+const SYSCALL_LEN: u64 = 2;
+
+/// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
+/// ZF, AF, PF, CF, RF.
+const FIX_EFLAGS: u64 = 0x50dd5;
 
 impl Regs {
     /// A new program: zeroed registers, as Linux does, and IF.
@@ -489,6 +472,16 @@ impl Regs {
     }
 }
 
+/// A rip the program set: if not canonical, 0, where the program faults
+/// (sysret and iret would fault in the kernel, sysret on the user's stack).
+/// Canonical: x86-64 uses 48 address bits, and bits 63-48 must copy bit 47
+/// (the shifts sign-extend it).
+fn canonical(rip: u64) -> u64 {
+    if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
+}
+
+// ## A thread's CPU state
+
 /// A thread's CPU state while it is off the CPU: its registers, the FPU,
 /// SSE, and AVX registers (as xsave saves them; kernook-abi's XCR0), the
 /// TLS pointer (fs's base), and gs's base, which `arch_prctl` keeps.
@@ -502,12 +495,20 @@ pub struct Context {
     gs_base: u64,
 }
 
-/// The syscall instruction's length (0f 05): a syscall's rip is past it.
-const SYSCALL_LEN: u64 = 2;
+/// MSRs (model-specific registers) are CPU settings outside the usual
+/// registers, read and written by number with `rdmsr`/`wrmsr`. FS_BASE is
+/// where the fs segment starts, which programs use as their thread-local
+/// storage pointer; GS_BASE is gs's, which the kernel doesn't use (no
+/// swapgs), so it is the program's alone.
+const MSR_FS_BASE: u32 = 0xc000_0100;
+const MSR_GS_BASE: u32 = 0xc000_0101;
 
-/// Linux's FIX_EFLAGS, the rflags a program may change: AC, OF, DF, TF, SF,
-/// ZF, AF, PF, CF, RF.
-const FIX_EFLAGS: u64 = 0x50dd5;
+/// arch_prctl's code for gs's base (Linux's asm/prctl.h; linux-raw-sys
+/// has only ARCH_SET_FS).
+const ARCH_SET_GS: u32 = 0x1001;
+const ARCH_GET_GS: u32 = 0x1004;
+/// Linux's highest user address plus one, less a guard page.
+pub const TASK_SIZE_MAX: u64 = (1 << 47) - crate::frame::PAGE;
 
 /// Offsets in the xsave area: MXCSR, SSE's control and status register (its
 /// upper 16 bits reserved), in the legacy part; the header's XSTATE_BV (the
@@ -518,6 +519,30 @@ const XSTATE_BV: usize = 512;
 const XCOMP_BV: usize = 520;
 /// MXCSR's reset value: every float exception masked, round to nearest.
 const MXCSR_DEFAULT: u32 = 0x1f80;
+
+/// Setting the TLS pointer (fs's base), or gs's base (Thunderbird's
+/// wasm2c sandboxes point it at their memory). Kept in the thread's `arch`
+/// too: with CR4.FSGSBASE off, only this and clone set them, so a switch
+/// needn't read them back.
+pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64> {
+    // Wine's exception path reads gs's base back, into `addr`.
+    if code as u32 == ARCH_GET_GS {
+        crate::mm::write_struct(addr, &arch.gs_base)?;
+        return Ok(0);
+    }
+    // Past the program's half, as Linux refuses it: a non-canonical base
+    // would fault our wrmsr.
+    if addr >= TASK_SIZE_MAX {
+        return Err(linux_raw_sys::errno::EPERM);
+    }
+    match code as u32 {
+        ARCH_SET_FS => arch.fs_base = addr,
+        ARCH_SET_GS => arch.gs_base = addr,
+        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
+    }
+    arch.write_bases();
+    Ok(0)
+}
 
 impl Default for Context {
     /// As after exec: every component in its initial state (the header's
@@ -572,13 +597,7 @@ impl Context {
     }
 }
 
-/// A rip the program set: if not canonical, 0, where the program faults
-/// (sysret and iret would fault in the kernel, sysret on the user's stack).
-/// Canonical: x86-64 uses 48 address bits, and bits 63-48 must copy bit 47
-/// (the shifts sign-extend it).
-fn canonical(rip: u64) -> u64 {
-    if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
-}
+// ## Exceptions
 
 const DIVIDE_ERROR: u64 = 0;
 const DEBUG: u64 = 1;
