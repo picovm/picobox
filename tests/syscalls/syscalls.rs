@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 use std::{fs, os::unix};
 
 /// Path of a test program, e.g. `program("files")`.
@@ -761,6 +762,45 @@ fn a_preemption_with_only_a_sleeper_jumps_to_its_deadline() {
     assert_eq!(out.output, "the sleeper woke while the spinner spun: true\n");
 }
 
+/// A preemption partway through a rep whose copy faults its pages in as
+/// it goes (repfault.rs, into a fresh mapping) replays exactly: stepping
+/// to the stop's registers goes through the kernel's fault handler, which
+/// leaves rcx as it was. The watchdog waits 50 ms here, to stop the
+/// second of copying often.
+#[test]
+fn a_preemption_partway_through_a_faulting_rep_replays() {
+    let image = image(&program("repfault"));
+    let Ok(event) = picobox_host::preempt::event() else {
+        return eprintln!("no conditional-branch event known for this CPU: not run");
+    };
+    let run = test_run(&["/prog"], &[], "/");
+    let header = Header { image: String::new(), run, counter: Some(event) };
+    let mut journal = Vec::new();
+    let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
+    let still = Some(Duration::from_millis(50));
+    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None, still };
+    let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
+    let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
+    let output = String::from_utf8(host.host.finish().unwrap().source.output).unwrap();
+    assert_eq!((output.as_str(), exit), ("copied 1835008\n", Exit::Code(0)));
+    const LEN: u64 = 64 << 10; // repfault.rs's copy
+    const RCX: usize = 4;
+    let (_, events) = picobox_host::journal::parse(&journal).unwrap();
+    let stops: Vec<_> = picobox_host::journal::events(events)
+        .filter_map(|e| match e {
+            picobox_host::journal::Event::Preemption(stop) => Some(stop),
+            _ => None,
+        })
+        .collect();
+    let partway = stops.iter().filter(|stop| (1..LEN).contains(&stop.regs[RCX])).count();
+    eprintln!("{} preemptions, {partway} partway through a faulting rep movsb", stops.len());
+    assert!(partway > 0, "no stop partway through a copy");
+    for _ in 0..3 {
+        let (again, _) = replay(image, &journal, false);
+        assert_eq!((&again.output, again.exit), (&output, Exit::Code(0)));
+    }
+}
+
 /// A trace and --preempt both stop the guest at breakpoints: together,
 /// refused, not a trace that misses lines.
 #[test]
@@ -789,7 +829,7 @@ fn under_preempt(program: &str) -> Option<(Outcome, usize, usize, usize)> {
     let header = Header { image: String::new(), run, counter: Some(event) };
     let mut journal = Vec::new();
     let record = Record::new(Live::new(Captured::default()), &mut journal, &header).unwrap();
-    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None };
+    let mut host = Settled { host: record, raised: 0, yielded: 0, clock: None, still: None };
     let mut vm = picobox_host::boot_counted(image, &header, false).unwrap();
     let exit = picobox_tests::exited(picobox_host::run(&mut vm, &mut host).unwrap());
     let (raised, yielded) = (host.raised, host.yielded);
@@ -808,6 +848,8 @@ struct Settled<H> {
     raised: usize,
     yielded: usize,
     clock: Option<u64>,
+    /// The watchdog's wait, if not its own.
+    still: Option<Duration>,
 }
 
 impl<H: picobox_host::Host> picobox_host::Host for Settled<H> {
@@ -837,6 +879,10 @@ impl<H: picobox_host::Preempts> picobox_host::Preempts for Settled<H> {
         self.raised += 1;
         self.clock = Some(clock);
         self.host.preempted(stop, clock)
+    }
+
+    fn still(&self) -> Duration {
+        self.still.unwrap_or(self.host.still())
     }
 
     fn settle(&mut self, clock: u64) -> io::Result<()> {

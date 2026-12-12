@@ -153,6 +153,10 @@ impl<H: Preempts, W: Write> Preempts for Record<H, W> {
         self.host.next_stop()
     }
 
+    fn still(&self) -> std::time::Duration {
+        self.host.still()
+    }
+
     /// Held until settled.
     fn preempted(&mut self, stop: &Stop, clock: u64) -> io::Result<()> {
         self.raised = Some((stop.clone(), clock));

@@ -71,6 +71,10 @@ impl<H: crate::preempt::Preempts> crate::preempt::Preempts for Counting<H> {
     fn settle(&mut self, clock: u64) -> io::Result<()> {
         self.host.settle(clock)
     }
+
+    fn still(&self) -> std::time::Duration {
+        self.host.still()
+    }
 }
 
 impl<H: Host> Host for Counting<H> {
