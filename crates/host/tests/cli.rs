@@ -242,6 +242,36 @@ fn a_failed_stop_fails() {
     std::fs::remove_file(&read).unwrap();
 }
 
+/// A stop answers once the journal is whole, before the VM's teardown
+/// (closing KVM's VM waits for RCU, 15-20 ms), as `nook run` exits before
+/// it: the serving process outlives the stop by that teardown (torn down
+/// first, it outlived the stop by microseconds, 3.6 ms at most in 20 runs
+/// at load 39; after, by 20-47 ms), and its name is free at once.
+#[test]
+fn stop_answers_before_the_teardown() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
+    let name = format!("teardown-{}", std::process::id());
+    let env = start(bin, &["--name", &name, &pinned("busybox")]).unwrap();
+    // The server, as `Env::stop` finds it; the connection, empty, it ignores.
+    let s = std::os::unix::net::UnixStream::connect(&env.socket).unwrap();
+    let (mut pidfd, mut len) = (-1, size_of::<i32>() as libc::socklen_t);
+    const SO_PEERPIDFD: i32 = 77;
+    let opt = (&raw mut pidfd).cast();
+    let fd = s.as_raw_fd();
+    assert_eq!(unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, opt, &mut len) }, 0);
+    let server = unsafe { OwnedFd::from_raw_fd(pidfd) };
+    drop(s);
+    env.stop().unwrap();
+    let stopped = std::time::Instant::now();
+    // A pidfd reads as ready once its process has exited.
+    let mut exited = libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut exited, 1, -1) };
+    let after = stopped.elapsed();
+    assert!(after >= std::time::Duration::from_millis(8), "the VM was gone {after:?} after");
+    start(bin, &["--name", &name, &pinned("busybox")]).unwrap().stop().unwrap();
+}
+
 /// A recorded environment of busybox (its id) at its first wait for a
 /// command, journaling to the FIFO `fifo`, and the journal so far. The
 /// FIFO's ends are ours, read and write (so nook's open finds a reader,

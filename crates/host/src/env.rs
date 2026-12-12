@@ -17,7 +17,7 @@
 //! them, then `EXITED` and the exit code (i32); for a branch or snapshot,
 //! the new copy's or snapshot's id; for a checkpoint, its stream
 //! (`checkpoint`); for a stop, `TAKEN` at once, then `STOPPED` once the
-//! journal is whole and the VM gone.
+//! journal is whole (the VM torn down after).
 //!
 //! A branch pauses the VM between commands (`Exit::Paused`), reads its vCPU
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
@@ -119,7 +119,8 @@ pub struct Server {
     client: Option<UnixStream>,
     /// Output not yet sent: it may end in part of the marker.
     out: Vec<u8>,
-    /// The client that asked to stop, told `STOPPED` when the VM is gone.
+    /// The client that asked to stop, told `STOPPED` once the journal is
+    /// whole.
     stopper: Option<UnixStream>,
     /// What paused the VM, `b` (branch), `k` (snapshot), or `c`
     /// (checkpoint), and the client that asked, answered by the copy.
@@ -274,7 +275,7 @@ type Served = Record<Server, Box<dyn Write>>;
 /// or keeping a snapshot of it when one asks. The copy (a branch, `copy`)
 /// or the snapshot (`keep`), in a new process, gets a new id and
 /// socket beside ours, and its own journal: `record`'s (if any) so far.
-/// Returns once the VM is gone.
+/// Returns once the VM is gone, after answering the stop.
 pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(), Box<dyn Error>> {
     // Copies and snapshots, our children, end with no one to wait for them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -315,11 +316,15 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         }
     };
     let mut env = host.finish(&exit)?;
-    drop(vm); // gone before `nook stop` returns
-    if let Some(stopper) = &mut env.stopper {
+    let stopper = env.stopper.take();
+    drop(env); // its socket removed: the name is free once the stop returns
+    if let Some(mut stopper) = stopper {
         let _ = stopper.write_all(&[STOPPED]);
-    }
-    Ok(()) // dropping `env` removes the socket, then ends the stop's connection
+    } // the stop's connection ended: it returns
+    // KVM's teardown (closing the VM's fd waits for RCU, 15-20 ms) after
+    // the answer, as `nook run` exits before it.
+    drop(vm);
+    Ok(())
 }
 
 /// In a forked child, first: the parent's socket is not ours to remove
@@ -550,10 +555,10 @@ impl Env {
     }
 
     /// End the environment, returning once its journal is whole and its
-    /// VM gone, or the snapshot, freeing its memory. An environment busy
-    /// with a command that never ends (a harness gave up on it) never
-    /// takes the request: after a second without `TAKEN`, its process is
-    /// killed. One that took it is waited for however long it takes (its
+    /// socket gone (its VM torn down after), or the snapshot, freeing its
+    /// memory. An environment busy with a command that never ends (a
+    /// harness gave up on it) never takes the request: after a second
+    /// without `TAKEN`, its process is killed. One that took it is waited for however long it takes (its
     /// journal's end slow to write), and fails if it ends without
     /// `STOPPED` (that end not written).
     pub fn stop(&self) -> io::Result<()> {
