@@ -53,7 +53,10 @@ pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
     // mappings for each field was once most of a poll's cost).
     let len = (count as usize).checked_mul(size_of::<pollfd>()).ok_or(EINVAL)?;
     let fds = mm::bytes_mut(fds, len)?.as_chunks_mut::<{ size_of::<pollfd>() }>().0;
-    let channel = |p: &[u8; _]| fd::get(read_head::<pollfd>(p).fd as u64).ok()?.borrow().channel();
+    let channel = |p: &[u8; _]| {
+        let fd = read_head::<pollfd>(p).fd as u64;
+        fd::get(fd).ok()?.borrow().channel()
+    };
     net::ask(fds.iter().filter_map(channel));
     let mut found = 0;
     for p in fds {
@@ -62,8 +65,10 @@ pub fn poll(fds: u64, count: u64, wait: Wait) -> Result<u64> {
         let revents = match fd {
             ..0 => 0,
             // An error or hangup whether asked for or not, as Linux's.
-            fd => fd::get(fd as u64)
-                .map_or(POLLNVAL, |f| (events | POLLERR | POLLHUP) & f.borrow().ready()),
+            fd => match fd::get(fd as u64) {
+                Ok(f) => (events | POLLERR | POLLHUP) & f.borrow().ready(),
+                Err(_) => POLLNVAL,
+            },
         };
         p[offset_of!(pollfd, revents)..].copy_from_slice(&(revents as i16).to_le_bytes());
         if revents != 0 {
@@ -192,9 +197,13 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, wait: Wait) -> Result<u64> 
         let f = interest.file.upgrade().unwrap();
         let now = f.borrow().ready() & interest.events;
         let channel = f.borrow().channel();
-        let count = channel.map_or_else(sched::wake_count, net::edges);
+        let count = match channel {
+            Some(id) => net::edges(id),
+            None => sched::wake_count(),
+        };
         let edge = interest.events & EPOLLET != 0;
-        let report = if edge && count == interest.seen { now & !interest.reported } else { now };
+        let nothing_new = count == interest.seen;
+        let report = if edge && nothing_new { now & !interest.reported } else { now };
         interest.reported = now;
         interest.seen = count;
         if report != 0 {
