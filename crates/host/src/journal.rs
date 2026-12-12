@@ -236,24 +236,13 @@ impl<'a, H: Host> Replay<'a, H> {
         self.sent.0
     }
 
-    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
-        take(&mut self.records, n)
-    }
-
     /// The next record, which must be a `tag` record (`what` the run did
     /// instead).
     fn next(&mut self, tag: u8, what: &str) -> io::Result<&'a [u8]> {
-        if self.take(1)? != [tag] {
+        if take(&mut self.records, 1)? != [tag] {
             return Err(diverged(what));
         }
         field(&mut self.records)
-    }
-
-    /// Recorded bytes for a guest's buffer.
-    fn answer(bytes: &[u8], buf: &mut [u8]) -> io::Result<usize> {
-        let to = buf.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
-        to.copy_from_slice(bytes);
-        Ok(bytes.len())
     }
 
     /// The run ended with `exit`, which must be the recorded end; returns
@@ -290,7 +279,7 @@ impl<H: Host> Host for Replay<'_, H> {
     /// command.
     fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         while self.records.first() == Some(&b'C') {
-            self.take(1)?;
+            take(&mut self.records, 1)?;
             self.steps += 1;
             if self.until == Some(self.steps) {
                 return Err(io::ErrorKind::Interrupted.into()); // pause here
@@ -298,7 +287,9 @@ impl<H: Host> Host for Replay<'_, H> {
         }
         let bytes = self.next(b'R', "the program asked for input past its end")?;
         self.sent.add(b'N', request);
-        Self::answer(bytes, answer)
+        let to = answer.get_mut(..bytes.len()).ok_or_else(|| diverged("a smaller buffer"))?;
+        to.copy_from_slice(bytes);
+        Ok(bytes.len())
     }
 }
 
