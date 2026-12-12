@@ -223,7 +223,8 @@ page the first time the guest touches it.
 A process's address space (`Mm`) is its page table plus a sorted
 `Vec` of VMAs: a range, its protection, and what it maps (`Map`):
 anonymous memory, or a file at an offset, privately or shared, one enum
-so that a mapping's flags can't disagree. The address space is shared
+so that a mapping's flags can't disagree (a VMA is 56 bytes: the private
+variant's fields leave the enum's tag no spare value). The address space is shared
 by its threads and by a vfork child; the last process to let go of it
 frees it, off its page tables first
 (`proc::end_process`). A range's VMAs are found by binary search

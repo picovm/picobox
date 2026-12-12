@@ -67,7 +67,8 @@ impl Map {
     }
 }
 
-// A fork, a split, and an insert copy VMAs.
+// A fork, a split, and an insert copy VMAs. 56 bytes, not 48: `Map::Private`'s
+// fields leave no spare value for the enum's tag, so it takes a byte of its own.
 const _: () = assert!(size_of::<Vma>() == 56);
 
 /// An address space, shared by a process's threads and by processes made
