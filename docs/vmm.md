@@ -491,7 +491,7 @@ reason names too),
 2 MiB; the host maps such a piece with one 2 MiB entry, and KVM then
 maps it 2 MiB at a time, only where the file's offset and the guest's
 and host's addresses agree modulo 2 MiB (`-m` rounds RAM up to whole
-2 MiB for RAM's own huge pages; `memory.md`'s "The image's frames" has what it saves and
+2 MiB pages, so RAM's map whole too; `memory.md`'s "The image's frames" has what it saves and
 costs). A host with `kvm.nx_huge_pages=Y` (this one's: the iTLB
 multihit mitigation, on Cascade Lake) has KVM split a 2 MiB mapping the
 guest executes from back to 4 KiB pages, so programs' code in the image

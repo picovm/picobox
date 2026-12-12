@@ -1,5 +1,5 @@
 //! What the host holds of a VM's memory (smaps), and what it gets back:
-//! these measure the host, whose memory pressure and huge pages a loaded
+//! these measure the host, whose memory pressure and 2 MiB pages a loaded
 //! machine changes, so test.sh runs them alone, a case at a time, after
 //! the other tests.
 
@@ -298,7 +298,7 @@ fn a_second_layer_is_mapped_in_2_mib_pages() {
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
 /// back, in bytes: its own pages (anonymous: not the image's pages in the
 /// page cache, shared, but its copies of those it wrote), less what was
-/// freed lazily. Each is several mappings (huge pages or not, the image or
+/// freed lazily. Each is several mappings (2 MiB pages or not, the image or
 /// not): all of them count.
 fn resident(vm: &Vm) -> usize {
     let smaps = smaps(vm);

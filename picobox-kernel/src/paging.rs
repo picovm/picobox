@@ -86,9 +86,9 @@ fn pte_flags(prot: u32) -> u64 {
 static mut BOOT_TABLES: [[u64; ENTRIES]; 3] = boot_tables();
 
 const fn boot_tables() -> [[u64; ENTRIES]; 3] {
-    const HUGE: u64 = 1 << 7; // "PS": a 1 GiB page here
+    const PS: u64 = 1 << 7; // "page size": a 1 GiB page here
     let (direct, kernel) = (BOOT_PAGE_TABLES.0 + PAGE_SIZE, BOOT_PAGE_TABLES.0 + 2 * PAGE_SIZE);
-    let gib = PRESENT | WRITABLE | HUGE | GLOBAL;
+    let gib = PRESENT | WRITABLE | PS | GLOBAL;
     let mut tables = [[0; ENTRIES]; 3];
     tables[0][index(DIRECT_MAP, TOP)] = direct | PRESENT | WRITABLE;
     tables[0][index(KERNEL_VIRT, TOP)] = kernel | PRESENT | WRITABLE;

@@ -96,10 +96,10 @@ pub const META_MAX: u64 = 1 << 30;
 pub const INODES_MAX: u64 = 4 << 20;
 
 pub const PAGE_SIZE: u64 = 4096;
-/// The host's large pages, which back RAM but its first and last, and
-/// what the host takes back; RAM is a whole number of them, and each of
-/// the image's files starts on one, so the host and KVM map its page
-/// cache's 2 MiB pieces whole.
+/// A 2 MiB page's size: the host's unit, which backs RAM but its first
+/// and last, and what the host takes back; RAM is a whole number of
+/// them, and each of the image's files starts on one, so the host and
+/// KVM map its page cache's 2 MiB pieces whole.
 pub const HUGE_PAGE_SIZE: u64 = 2 << 20;
 pub const HUGE_FREE_BYTES: u64 = 2;
 pub const HUGE_PAGE_FRAMES: u16 = (HUGE_PAGE_SIZE / PAGE_SIZE) as u16;

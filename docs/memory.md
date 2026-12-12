@@ -1,5 +1,10 @@
 # Memory
 
+- **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and of `FRAME_REFS`.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **run**: a range of RAM's frames the kernel takes its own from (`frame::kernel`: the heap's, the scratch frame's): 64 frames at first, then up to two 2 MiB pages (a VM's run, boot to end, is the other sense).
+- **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
+
 Guest physical memory is the kernel's first GiB, then one pool of
 frames, RAM and the image, each from a fixed base (`RAM_START` at 1 GiB, the
 image's metadata at `META` and its layers at `LAYERS`), which the kernel
@@ -29,7 +34,7 @@ VM's RAM, in a test process), and smaps counted that as this VM's. The
 first GiB and RAM's first 2 MiB are marked `MADV_NOHUGEPAGE` for the same
 reason: the next VM's memory, placed just below and one writable mapping
 until its image goes in, merged with it otherwise. On a host whose THP
-mode is "always", it also keeps the head off huge pages, as intended.
+mode is "always", it also keeps the head off 2 MiB pages, as intended.
 
 The first GiB is the kernel's, laid out by the table in picobox-abi's
 [memory.rs](../picobox-abi/src/memory.rs) ((start, end) pairs whose

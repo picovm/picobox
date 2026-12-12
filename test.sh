@@ -140,7 +140,7 @@ if on features; then
 fi
 finish
 # Last, alone and a case at a time: resident.rs measures what the host
-# holds of a VM (smaps), which a loaded host's memory pressure and huge
+# holds of a VM (smaps), which a loaded host's memory pressure and 2 MiB
 # pages change.
 if on features; then
 	job resident cargo test --release --test resident -- --test-threads=1

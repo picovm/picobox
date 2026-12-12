@@ -152,7 +152,7 @@ pub fn plan(
         run.cwd = dir.into();
     }
     if let Some(memory) = opts.memory {
-        // Whole 2 MiB pages, the host's huge pages RAM is in
+        // Whole 2 MiB pages, the host's unit of RAM
         // (`Memory::new`).
         run.ram = memory.next_multiple_of(HUGE_PAGE_SIZE);
     }
