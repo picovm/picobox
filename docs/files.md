@@ -376,7 +376,9 @@ two entries to one node are a hard link (the builder already keeps
 node to inode), and an entry naming a lower-backed node elsewhere (a
 lower file renamed or linked) is copied up. The costly case, written
 down and not solved: a lower directory renamed is O(1) in memory, and
-a commit then writes its whole subtree. A checkpoint needs none of it:
+a commit then writes its whole subtree (overlayfs's answer is
+redirect_dir: the rename recorded as a redirect to the lower directory,
+not its subtree copied). A checkpoint needs none of it:
 it is memory, and after I1 RAM's frames alone.
 
 **The next steps are plans**, in the order the user approved
