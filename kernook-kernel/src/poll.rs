@@ -157,7 +157,7 @@ pub struct Epoll {
     /// What it watches, by fd.
     interests: Interests,
     /// Its number (`file::object_ino`), its waiters' `Key::Epoll`'s.
-    number: u64,
+    ino: u64,
 }
 
 type Interests = Rc<RefCell<BTreeMap<i32, Interest>>>;
@@ -179,7 +179,7 @@ impl Epoll {
     /// readable so (Electron's embed thread waits on libuv's). A change of
     /// its set wakes the look's waiters too.
     pub fn ready(&self, depth: usize) -> bool {
-        sched::wait_on(Key::Epoll(self.number));
+        sched::wait_on(Key::Epoll(self.ino));
         // Its set held by its own wait: this look came back to it, a loop.
         let Ok(set) = self.interests.try_borrow() else { return false };
         if depth > MAX_NESTS {
@@ -203,12 +203,12 @@ impl Epoll {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let epoll = Target::Epoll(Epoll { interests: Default::default(), number: file::object_ino() });
+    let epoll = Target::Epoll(Epoll { interests: Default::default(), ino: file::object_ino() });
     fd::install_target(epoll, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
-    let (set, number) = interests(epfd)?;
+    let (set, ino) = interests(epfd)?;
     let file = fd::get(fd)?;
     if Rc::ptr_eq(&file, &fd::get(epfd)?) {
         return Err(EINVAL); // itself
@@ -238,7 +238,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
         EPOLL_CTL_DEL => drop(map.remove(&fd)),
         _ => return Err(EINVAL),
     }
-    sched::wake(Key::Epoll(number));
+    sched::wake(Key::Epoll(ino));
     Ok(0)
 }
 
@@ -254,8 +254,8 @@ pub fn epoll_pwait(
         return Err(EINVAL);
     }
     let max = max as usize;
-    let (set, number) = interests(epfd)?;
-    sched::wait_on(Key::Epoll(number));
+    let (set, ino) = interests(epfd)?;
+    sched::wait_on(Key::Epoll(ino));
     let mut map = set.borrow_mut();
     // EFAULT before any interest is marked reported, for NULL or past the
     // program's half (at a bad address in it, as it returns).
@@ -296,10 +296,10 @@ pub fn epoll_pwait(
     found_or_wait(n as u64, timeout, sigmask)
 }
 
-/// An epoll's set and number.
+/// An epoll's set and ino.
 fn interests(epfd: u64) -> Result<(Interests, u64)> {
     match &fd::get(epfd)?.borrow().target {
-        Target::Epoll(Epoll { interests, number }) => Ok((interests.clone(), *number)),
+        Target::Epoll(Epoll { interests, ino }) => Ok((interests.clone(), *ino)),
         _ => Err(EINVAL),
     }
 }
@@ -313,7 +313,7 @@ pub struct EventFd {
     /// How many writes ever came.
     pub writes: Cell<u64>,
     /// Its number (`file::object_ino`), its waiters' `Key::Object`'s.
-    number: u64,
+    ino: u64,
 }
 
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
@@ -321,9 +321,9 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    let number = file::object_ino();
+    let ino = file::object_ino();
     fd::install_target(
-        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), number }),
+        Target::EventFd(EventFd { count: Cell::new(initval), writes: Cell::new(0), ino }),
         O_RDWR,
         flags,
     )
@@ -334,7 +334,7 @@ impl EventFd {
     pub fn read(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
         let out: &mut [u8; 8] = out.first_chunk_mut().ok_or(EINVAL)?;
         if self.count.get() == 0 {
-            sched::wait_on(Key::Object(self.number));
+            sched::wait_on(Key::Object(self.ino));
             return Err(would_block(nonblock));
         }
         *out = self.count.take().to_le_bytes();
@@ -350,7 +350,7 @@ impl EventFd {
         }
         self.count.set(self.count.get().checked_add(add).ok_or(EAGAIN)?);
         self.writes.set(self.writes.get() + 1);
-        sched::wake(Key::Object(self.number));
+        sched::wake(Key::Object(self.ino));
         Ok(bytes.len())
     }
 
@@ -358,7 +358,7 @@ impl EventFd {
     /// readable, as an EPOLLET entry that reported it waits for its next
     /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        sched::wait_on(Key::Object(self.number));
+        sched::wait_on(Key::Object(self.ino));
         (self.count.get() > 0, true)
     }
 }
