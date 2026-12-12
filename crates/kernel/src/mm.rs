@@ -11,6 +11,7 @@ use crate::{Global, Result, arch, user};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
@@ -157,7 +158,8 @@ fn insert(start: u64, end: u64, prot: u32, file: Option<FileMap>) {
 /// Make `addr` a VMA boundary.
 fn split(addr: u64) {
     let vmas = &mut space().vmas;
-    if let Some(i) = vmas.iter().position(|v| v.start < addr && addr < v.end) {
+    let i = vmas.partition_point(|v| v.end <= addr);
+    if vmas.get(i).is_some_and(|v| v.start < addr) {
         let v = &vmas[i];
         let file = v.file.clone().map(|f| FileMap { offset: f.offset + addr - v.start, ..f });
         let tail = Vma { start: addr, file, ..v.clone() };
@@ -171,13 +173,15 @@ fn unmap(start: u64, end: u64) {
     split(start);
     split(end);
     let space = space();
-    let (gone, kept) = core::mem::take(&mut space.vmas)
-        .into_iter()
-        .partition(|v| start <= v.start && v.end <= end);
-    space.vmas = kept;
-    for v in gone {
+    let gone = overlapping(&space.vmas, start, end);
+    for v in space.vmas.drain(gone) {
         arch::unmap(space.pml4, v.start, v.end, &mut frame::release);
     }
+}
+
+/// The indices of the VMAs overlapping [start, end).
+fn overlapping(vmas: &[Vma], start: u64, end: u64) -> Range<usize> {
+    vmas.partition_point(|v| v.end <= start)..vmas.partition_point(|v| v.start < end)
 }
 
 /// The mapping `addr` is in.
@@ -291,7 +295,7 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     // Without MAP_FIXED, `addr` is a hint, taken if the range is free, as
     // Linux takes it; MAP_FIXED_NOREPLACE is one too.
     let end = addr.checked_add(len).filter(|&e| e <= USER_END);
-    let free = end.is_some_and(|end| space().vmas.iter().all(|v| v.end <= addr || end <= v.start));
+    let free = end.is_some_and(|end| overlapping(&space().vmas, addr, end).is_empty());
     let start = if flags & MAP_FIXED != 0 {
         end.ok_or(EINVAL)?;
         unmap(addr, addr + len);
@@ -332,7 +336,7 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
         return Ok(0);
     }
     let space = space();
-    for v in (space.vmas.iter()).filter(|v| v.start < end && addr < v.end && !v.shared()) {
+    for v in space.vmas[overlapping(&space.vmas, addr, end)].iter().filter(|v| !v.shared()) {
         arch::unmap(space.pml4, v.start.max(addr), v.end.min(end), &mut frame::release);
     }
     Ok(0)
@@ -368,7 +372,7 @@ pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {
     let end = page_end(addr, len)?;
     let space = space();
     let pages = || (addr..end).step_by(PAGE as usize);
-    let mapped = |p: u64| space.vmas.iter().any(|v| v.start <= p && p < v.end);
+    let mapped = |p: u64| vma_at(&space.vmas, p).is_some();
     if !pages().all(mapped) {
         return Err(ENOMEM);
     }
@@ -418,7 +422,7 @@ pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let new = find_gap(new_len)?;
     split(old);
     split(old_end);
-    let i = space.vmas.iter().position(|v| v.start == old).unwrap();
+    let i = space.vmas.partition_point(|v| v.start < old);
     let mut v = space.vmas.remove(i);
     let pages = arch::pages(space.pml4, old, old_end);
     arch::unmap(space.pml4, old, old_end, &mut |_| {}); // the frames move, not free
@@ -435,7 +439,8 @@ pub fn mprotect(addr: u64, len: u64, prot: u64) -> Result<u64> {
     split(addr);
     split(end);
     let space = space();
-    for v in space.vmas.iter_mut().filter(|v| addr <= v.start && v.end <= end) {
+    let range = overlapping(&space.vmas, addr, end);
+    for v in &mut space.vmas[range] {
         v.prot = prot as u32;
         for (addr, frame) in arch::pages(space.pml4, v.start, v.end) {
             arch::protect(space.pml4, addr, page_prot(v, frame));
@@ -453,7 +458,7 @@ fn page_prot(v: &Vma, frame: u64) -> u32 {
 /// Nothing is mapped in [start, end), and it is below the mmap area's top.
 fn is_free(start: u64, end: u64) -> bool {
     let vmas = &space().vmas;
-    end <= MMAP_TOP && !vmas.iter().any(|v| v.start < end && start < v.end)
+    end <= MMAP_TOP && overlapping(vmas, start, end).is_empty()
 }
 
 /// Map [start, end) from a file, or zeroed (the ELF loader).
