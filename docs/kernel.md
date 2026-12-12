@@ -195,17 +195,17 @@ absorbed (`mm::absorb`): one the page fault handler refuses (it
 runs first, so copy-on-write and first touches are as before), in the
 program's half, maps a frame of the kernel's there for the kernel alone,
 the entry it replaced kept, and the copy goes on, reading zeros (or what
-the syscall wrote there). Each is logged (the syscall's number and the
-address), so a kernel bug's wild access shows in the run's log, and the
-syscall tests fail on one but in the programs that probe on purpose. As
+the syscall wrote there). A syscall's first is logged (its number and
+the address), so a kernel bug's wild access shows in the run's log, and
+the syscall tests fail on one but in the programs that probe on purpose. As
 the syscall returns (`mm::absorbing`, around every syscall: a result or
 a wait), and as a process ends (`proc::end_process`, before its space
 is let go or handed back to a vfork parent), the entries are put back;
 as it returns, the frame is zeroed too (but not after a process ended
-in it: a known gap), and the syscall fails, `EFAULT`. The record holds 8
-(`MAX_ABSORBED`): past them the oldest is put back to make room, and the
-process ends instead, SIGSEGV (logged), so a huge bad buffer costs a
-fault a page, no more record, and leaves nothing mapped (a known difference from Linux).
+in it: a known gap), and the syscall fails, `EFAULT`, however many pages
+it faulted on: the record is a list of 16 bytes a page (a 1 GiB bad
+buffer's 4 MiB, back to the kernel heap as the pages are put back), and nothing is left
+mapped (a known difference from Linux).
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
 absorbed (a signal mask, an action, an address, clone3's arguments, a

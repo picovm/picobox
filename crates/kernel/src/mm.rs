@@ -403,66 +403,52 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     true
 }
 
-/// The pages a syscall may have absorbed and still fail, EFAULT, going on
-/// (a probe takes one): one faulting on more ends its process, SIGSEGV,
-/// so a huge bad buffer costs no more record.
-const MAX_ABSORBED: usize = 8;
-
 /// What a syscall's faults at addresses no mapping allows replaced
 /// (`absorb`), put back as it returns (`absorbing`).
 struct Absorbed {
     /// The running syscall's number: only its faults are absorbed.
     syscall: Option<u64>,
-    /// The last pages absorbed, each with the entry it had; `count`, all.
-    kept: [(u64, u64); MAX_ABSORBED],
-    count: usize,
+    /// The pages absorbed, each with the entry it had: 16 bytes a page, so
+    /// 4 MiB for a 1 GiB bad buffer, back to the heap as they are put back.
+    kept: Vec<(u64, u64)>,
     /// The frame mapped there for the kernel alone (made at the first
     /// absorb), zeroed as each syscall that used it returns (`absorbing`).
     scratch: Option<u64>,
 }
 
 static ABSORBED: Global<Absorbed> =
-    Global::new(Absorbed { syscall: None, kept: [(0, 0); MAX_ABSORBED], count: 0, scratch: None });
+    Global::new(Absorbed { syscall: None, kept: Vec::new(), scratch: None });
 
 /// The kernel's fault at `addr`, in the program's half, that `page_fault`
 /// refused (no mapping allows the access): during a syscall, the scratch
 /// frame is mapped there, for the kernel alone, so that the access goes
 /// ahead and the syscall goes on (reading zeros, or what it wrote there),
-/// and it fails as it returns. Logged, so that a kernel bug's wild access
-/// shows. Returns false outside a syscall or past the program's half.
+/// and it fails as it returns. The syscall's first is logged, so that a
+/// kernel bug's wild access shows. Returns false outside a syscall or
+/// past the program's half.
 pub fn absorb(addr: u64) -> bool {
     let a = ABSORBED.get();
     let Some(nr) = a.syscall.filter(|_| addr < USER_END) else { return false };
-    // Past MAX_ABSORBED, the oldest is put back to make room (and the
-    // process ends as the syscall returns), so no more are ever left mapped.
-    let slot = &mut a.kept[a.count % MAX_ABSORBED];
-    if a.count < MAX_ABSORBED {
+    if a.kept.is_empty() {
         crate::log!("absorbed: syscall {nr}'s fault at {addr:#x}");
-    } else {
-        paging::put_entry(mm().pml4, slot.0, slot.1);
     }
     let scratch = *a.scratch.get_or_insert_with(frame::alloc);
     let page = addr & !(PAGE - 1);
-    *slot = (page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN));
-    a.count += 1;
+    a.kept.push((page, paging::put_entry(mm().pml4, page, scratch | paging::HIDDEN)));
     true
 }
 
 /// Put back every page the running syscall absorbed: as it returns, and
 /// as its process ends (`proc::end_process`), before its space is let go
-/// or handed back (a vfork parent's). How many it absorbed.
-pub fn put_all_back() -> usize {
-    let a = seen();
-    let count = core::mem::take(&mut a.count);
-    for &(page, e) in &a.kept[..count.min(MAX_ABSORBED)] {
+/// or handed back (a vfork parent's).
+pub fn put_all_back() {
+    for (page, e) in core::mem::take(&mut seen().kept) {
         paging::put_entry(mm().pml4, page, e);
     }
-    count
 }
 
 /// Syscall `nr`, its faults absorbed: as it returns (or must wait), if one
-/// was, its pages are as they were, and it fails, EFAULT, or for more than
-/// `MAX_ABSORBED`, its process ends, SIGSEGV.
+/// was, its pages are as they were, and it fails, EFAULT.
 pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> {
     ABSORBED.get().syscall = Some(nr);
     let ret = syscall();
@@ -470,19 +456,15 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     if !absorbed() {
         return ret; // nearly every syscall: put_all_back not called
     }
-    let count = put_all_back();
+    put_all_back();
     frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
-    if count > MAX_ABSORBED {
-        crate::log!("absorbed: {count} pages, too many: SIGSEGV");
-        return crate::proc::end_process(SIGSEGV);
-    }
     Err(EFAULT)
 }
 
 /// Whether the syscall so far had a fault absorbed: one about to act for
 /// good on what it read (a path, a struct, a file's write) fails first.
 pub fn absorbed() -> bool {
-    seen().count > 0
+    !seen().kept.is_empty()
 }
 
 /// The record, read after every access before this to the program's
