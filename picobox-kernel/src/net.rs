@@ -14,8 +14,7 @@
 //! - Connections: an internet socket's (`Inet`), in its phases.
 //! - Waiting: what blocked threads await, and the POLL that asks for it.
 
-use crate::pipe::copy_front;
-use crate::socket::Received;
+use crate::pipe::{Received, copy_front};
 use crate::wait::{self, BLOCK, Key, would_block};
 use crate::{Errno, OneCpu, Result, Unchecked, hypercall};
 use alloc::collections::VecDeque;
@@ -388,7 +387,7 @@ impl Inet {
                     if !stream {
                         let (from, from_len) = picobox_abi::sockaddr(inet_addr(from).unwrap());
                         let from = from[..from_len].to_vec();
-                        return Ok(Received { len: n as u64, from, passed: Default::default() });
+                        return Ok(Received { len: n as u64, from, ..Default::default() });
                     }
                     n
                 }

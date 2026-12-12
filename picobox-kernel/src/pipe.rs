@@ -223,13 +223,16 @@ impl Drop for PipeEnds {
 
 // ## Reading and writing
 
-/// What a receive gives besides the bytes: the files passed with them, and
-/// the sender's credentials if the reader asked for them (`passcred`:
-/// its socket's SO_PASSCRED).
+/// A receive's bytes (`len`, in the buffer given), who sent them (a
+/// socket's peer), and what was passed with them: the files, and the
+/// sender's credentials if the reader asked for them (`passcred`: its
+/// socket's SO_PASSCRED).
 #[derive(Default)]
-pub struct Passed {
-    pub files: Vec<OpenFileRef>,
-    pub cred: Option<ucred>,
+pub struct Received {
+    pub len: u64,
+    pub(crate) from: Vec<u8>,
+    pub(crate) files: Vec<OpenFileRef>,
+    pub(crate) cred: Option<ucred>,
 }
 
 /// Copy the first bytes of `buf` into all of `out` (a pipe's read,
@@ -277,12 +280,12 @@ impl PipeEnds {
         nonblock: bool,
         flags: u32,
         passcred: bool,
-    ) -> Result<(usize, Passed)> {
-        let Some(rx) = &self.rx else { return Ok((0, Default::default())) };
+    ) -> Result<Received> {
+        let Some(rx) = &self.rx else { return Ok(Received::default()) };
         let mut pipe = rx.borrow_mut();
         if pipe.buf.is_empty() {
             if pipe.no_writer() {
-                return Ok((0, Default::default()));
+                return Ok(Received::default());
             }
             wait::wait_on(pipe.read_side());
             return Err(would_block(nonblock));
@@ -315,18 +318,18 @@ impl PipeEnds {
         let n = end.min(out.len());
         copy_front(buf, &mut out[..n]);
         let said = if packets && flags & MSG_TRUNC != 0 { end } else { n };
+        let mut received = Received { len: said as u64, ..Received::default() };
         if flags & MSG_PEEK != 0 {
-            return Ok((said, Default::default()));
+            return Ok(received);
         }
         // A packet goes whole, what didn't fit dropped.
         let taken = if packets { end } else { n };
-        let mut passed = Passed::default();
         if let Shape::MessageStream(messages) | Shape::Packets(messages) = shape {
-            passed.cred = passcred.then_some(messages.front().unwrap().cred);
+            received.cred = passcred.then_some(messages.front().unwrap().cred);
             let mut left = taken;
             while left > 0 {
                 let m = messages.front_mut().unwrap();
-                passed.files.append(&mut m.files);
+                received.files.append(&mut m.files);
                 let k = left.min(m.len);
                 m.len -= k;
                 left -= k;
@@ -349,7 +352,7 @@ impl PipeEnds {
             pipe.reads += 1;
             wait::wake(room);
         }
-        Ok((said, passed))
+        Ok(received)
     }
 
     /// A write, passing `files` too. A writer ahead of its reader waits (or

@@ -185,7 +185,7 @@ impl PtyEnd {
         let packet = self.is_master() && self.pty.borrow().packet;
         let status = if packet && !out.is_empty() { 1 } else { 0 };
         let data = &mut out[status..];
-        let n = self.pipes.recv(data, nonblock, 0, false)?.0;
+        let n = self.pipes.recv(data, nonblock, 0, false)?.len as usize;
         if n == 0 && self.is_master() && !data.is_empty() {
             return Err(EIO);
         }

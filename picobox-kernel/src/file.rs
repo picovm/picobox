@@ -170,7 +170,7 @@ impl OpenFile {
             // No bytes asked: 0 at once, as Linux's pipe_read, not a wait
             // for input.
             Backing::Pipe(_) if out.is_empty() => return Ok(0),
-            Backing::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.0 as u64),
+            Backing::Pipe(ends) => return Ok(ends.recv(out, nonblock, 0, false)?.len),
             Backing::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Backing::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
             Backing::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
@@ -204,7 +204,7 @@ impl OpenFile {
         if !self.readable() {
             return Some(Err(EBADF));
         }
-        Some(ends.recv(out, self.nonblock(), MSG_PEEK, false).map(|(n, _)| n as u64))
+        Some(ends.recv(out, self.nonblock(), MSG_PEEK, false).map(|r| r.len))
     }
 
     /// Write `bytes` at `at`, or else at its position, which moves on past

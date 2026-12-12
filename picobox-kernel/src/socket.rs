@@ -21,7 +21,7 @@
 use crate::file::{Backing, OpenFileRef};
 use crate::fs::{self, Body};
 use crate::net::{self, HostChannel, Inet};
-use crate::pipe::{self, Pipe, PipeEnds, PipeRef};
+use crate::pipe::{self, Pipe, PipeEnds, PipeRef, Received};
 use crate::wait::{self, would_block};
 use crate::{OneCpu, Result, Unchecked, fd, user};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -510,15 +510,6 @@ fn io_socket(fd: u64, flags: u32) -> Result<(SocketRef, bool)> {
 // What the file calls (`file.rs`, `fd.rs`, `poll.rs`) use: sockets as
 // files.
 
-/// A receive's bytes (`len`, in the buffer given), who sent them, and
-/// what was passed with them.
-#[derive(Default)]
-pub struct Received {
-    pub len: u64,
-    pub(crate) from: Vec<u8>,
-    pub(crate) passed: crate::pipe::Passed,
-}
-
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
 pub fn send(
@@ -601,8 +592,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
         }
         _ => return Err(ENOTCONN),
     };
-    let (n, passed) = ends.recv(out, nonblock, flags, passcred)?;
-    Ok(Received { len: n as u64, from, passed })
+    Ok(Received { from, ..ends.recv(out, nonblock, flags, passcred)? })
 }
 
 /// What a read would get now (FIONREAD), from a socket connected inside
@@ -1154,7 +1144,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let peek = flags & MSG_PEEK != 0;
     // Asked with MSG_TRUNC, a datagram's whole length, for msg_flags.
     let whole = flags | MSG_TRUNC;
-    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, whole)?;
+    let Received { len, from, files, cred } = recv(&socket, &mut buf, nonblock, whole)?;
     let cut = len as usize > buf.len();
     let mut full = len as usize == buf.len();
     buf.truncate(len as usize);
@@ -1189,7 +1179,7 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     }
     let control = user::bytes_mut(m.msg_control as u64, m.msg_controllen)?;
     let cloexec = flags & MSG_CMSG_CLOEXEC != 0;
-    let (used, control_cut) = put_control(control, passed, cloexec);
+    let (used, control_cut) = put_control(control, cred, files, cloexec);
     let msg_flags = control_cut | if cut { MSG_TRUNC } else { 0 };
     user::write_struct(msg + offset_of!(msghdr, msg_controllen) as u64, &used)?;
     user::write_struct(msg + offset_of!(msghdr, msg_flags) as u64, &msg_flags)?;
@@ -1197,19 +1187,24 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
 }
 
 /// What came with a receive's bytes as control messages in `control`: the
-/// sender's credentials, then the files `passed`, each given an fd (with
+/// sender's credentials `cred`, then `files`, each given an fd (with
 /// `cloexec`). Returns the length used, and MSG_CTRUNC if any was dropped
 /// (it didn't fit, or no fd was left for it), else 0.
-fn put_control(control: &mut [u8], passed: pipe::Passed, cloexec: bool) -> (usize, u32) {
+fn put_control(
+    control: &mut [u8],
+    cred: Option<ucred>,
+    files: Vec<OpenFileRef>,
+    cloexec: bool,
+) -> (usize, u32) {
     let mut used = 0;
     let mut truncated = false;
-    if let Some(cred) = passed.cred {
+    if let Some(cred) = cred {
         truncated |= !put_cmsg(control, &mut used, SCM_CREDENTIALS, &ucred_bytes(cred));
     }
-    let sent = passed.files.len();
+    let sent = files.len();
     let fit = (control.len().saturating_sub(used + CMSG_HEAD) / FD_SIZE).min(sent);
     let mut fds = Vec::new();
-    for file in passed.files.into_iter().take(fit) {
+    for file in files.into_iter().take(fit) {
         // No fd left for one (EMFILE): it and the rest are dropped.
         let Ok(fd) = fd::install(file, 0, cloexec) else { break };
         fds.extend((fd as u32).to_le_bytes());
