@@ -55,6 +55,7 @@ impl OpenFile {
         if !self.readable() {
             return Err(EBADF);
         }
+        self.make_text()?;
         let nonblock = self.nonblock();
         let mut inode = self.inode.borrow_mut();
         let n = match &mut inode.kind {
@@ -153,6 +154,18 @@ impl OpenFile {
         }
     }
 
+    /// A /proc text file's text, made at the first read of this open, the
+    /// inode then a file of it: as Linux makes it as it is read, so an open
+    /// never read costs nothing (chromedriver's thread that forks Chrome
+    /// opens /proc/self/maps and closes it unread).
+    fn make_text(&self) -> Result<()> {
+        let Kind::Proc(ProcFile::Text(text)) = self.inode.borrow().kind else { return Ok(()) };
+        self.inode.borrow_mut().kind = Kind::File(Pages::default());
+        // RAM full (no frame taken): the next read tries again, not an EOF.
+        let undo = |_: &_| self.inode.borrow_mut().kind = Kind::Proc(ProcFile::Text(text));
+        fs::write(&self.inode, 0, &text()).map(drop).inspect_err(undo)
+    }
+
     /// Whether the file is a stream, with no position: a pipe or a socket.
     fn is_stream(&self) -> bool {
         matches!(self.inode.borrow().kind, Kind::Pipe(_) | Kind::Socket(_))
@@ -170,14 +183,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
     let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
     // Some files open as another: a /proc text file (`ProcFile::Text`:
-    // /proc/self/maps the address space now, cpuinfo, version) as a file of
-    // its text, made now; a named pipe as an end of its pipe.
+    // /proc/self/maps, cpuinfo, version) as one of its own, its text made at
+    // its first read (`make_text`); a named pipe as an end of its pipe.
     let inode = match &mut inode.borrow_mut().kind {
-        Kind::Proc(ProcFile::Text(text)) => {
-            let inode = fs::new_inode(S_IFREG | 0o444, Kind::File(Pages::default()));
-            fs::write(&inode, 0, &text())?;
-            inode
-        }
+        Kind::Proc(text @ ProcFile::Text(_)) => fs::new_inode(S_IFREG | 0o444, Kind::Proc(*text)),
         Kind::Fifo(pipe) => {
             fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
@@ -265,6 +274,10 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let size = match &f.inode.borrow().kind {
         Kind::File(_) => f.inode.borrow().dinode.size as i64,
         Kind::Dir(_) => 0,
+        // A /proc text not made yet, which a seek doesn't make: as Linux's
+        // seq_file, no end to seek from (Python's open asks where it is).
+        Kind::Proc(ProcFile::Text(_)) if whence as u32 == SEEK_END => return Err(EINVAL),
+        Kind::Proc(ProcFile::Text(_)) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev(_) => return Ok(0),
         _ => return Err(ESPIPE),

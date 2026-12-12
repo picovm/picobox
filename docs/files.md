@@ -278,9 +278,11 @@ lists nothing (getdents `ENOTDIR`: a known difference from Linux). `/proc/self`'
 its space (`mm::Mm`'s `argv`, shared by a fork's copy). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
-/proc for not mounted without it); each, opened, is a file made then of
-its text (`ProcFile::Text`, as `/proc/self/maps`, below; a boot makes no
-frames for them), and stat gives it no size, as Linux's. `/proc/self/maps`, opened, is a file made then from the
+/proc for not mounted without it); each, opened, is a file of its own,
+its text made at the open's first read (`ProcFile::Text`,
+`OpenFile::make_text`; as `/proc/self/maps`, below), so a boot makes no
+frames for them and an open never read makes nothing; stat gives it no
+size, as Linux's (an fstat after the first read, the text's). `/proc/self/maps`, read, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose name in its directory is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero

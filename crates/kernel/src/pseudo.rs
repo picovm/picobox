@@ -58,9 +58,10 @@ impl Dev {
 pub enum ProcFile {
     /// exe: a symlink to the running program's file.
     Exe,
-    /// Opened, a file made then of what this gives: /proc/self/maps the
-    /// address space as it is now, /proc/cpuinfo and /proc/version their
-    /// text (so a boot makes no frames for them).
+    /// Opened, a file of what this gives, made at its first read
+    /// (`OpenFile::make_text`): /proc/self/maps the address space as it is
+    /// then, /proc/cpuinfo and /proc/version their text (so a boot makes no
+    /// frames for them).
     Text(fn() -> Vec<u8>),
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
     /// /dev/fd/N, a link here).

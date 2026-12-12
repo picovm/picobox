@@ -282,6 +282,29 @@ print(lines)";
     assert!(more < 0.01, "in the large directory {:.1}% more instructions", more * 100.0);
 }
 
+/// /proc/self/maps' listing is made at the open's first read, not at the
+/// open: chromedriver's thread that forks Chrome opens it and closes it
+/// unread (`programs.md`), so 200 such opens among 500 mappings cost what
+/// 200 of /proc/version do; and read after 10 more mappings, it has them.
+#[test]
+fn an_unread_listing_is_never_made() {
+    use kernook_tests::vm_instructions;
+    let script = "import mmap, sys
+maps = [mmap.mmap(-1, 4096) for _ in range(500)]
+for _ in range(200):
+    open(sys.argv[1]).close()
+f = open(sys.argv[1])
+maps += [mmap.mmap(-1, 4096) for _ in range(10)]
+print(f.read().count('/dev/zero (deleted)'))";
+    let run = |path| vm_instructions(image(&reference("python")), &["python3", "-c", script, path]);
+    let ((maps, maps_n), (version, version_n)) = (run("/proc/self/maps"), run("/proc/version"));
+    assert_eq!((&maps.output[..], &maps.exit), ("510\n", &Exit::Code(0)));
+    assert_eq!((&version.output[..], &version.exit), ("0\n", &Exit::Code(0)));
+    let more = maps_n as f64 / version_n as f64 - 1.0;
+    println!("guest instructions: {maps_n} opening maps, {version_n} opening version");
+    assert!(more < 0.05, "opening maps {:.1}% more instructions", more * 100.0);
+}
+
 /// The command is searched on PATH in order: past a directory that isn't
 /// there and one without it, to the first that has it, which is the path
 /// /proc/self/exe gives (an applet is a hard link, its own file); and
