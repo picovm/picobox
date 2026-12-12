@@ -56,8 +56,8 @@ handler:
 
 - anonymous: a zeroed frame;
 - a shared file mapping's: the file's frame for that page;
-- a file page whose data in the image is a whole, page-aligned page: the
-  image's own frame, mapped read-only (a write copies it);
+- a file page whose data in the image is a whole, page-aligned page,
+  read: the image's own frame, mapped read-only (a write copies it);
 - any other file page: a copy of the data (the tail past the end of the
   file reads as zero).
 
@@ -68,8 +68,9 @@ it any more (copy-on-write). `mmap` places mappings top-down below an 8 MiB
 stack that ends at `0x7fff_ffff_f000` (or at a fixed address); `munmap`,
 `mprotect`, and `brk` split VMAs; `mremap` shrinks a mapping, grows it in
 place, or moves its page table entries to a new range. Walks of the page tables (unmapping,
-`mprotect`) visit only the entries in their range and skip missing tables; the space's page tables go when the last thread
-holding it exits or execs. `madvise(MADV_DONTNEED)`
+`mprotect`) visit only the entries in their range and skip missing tables; the space's pages and page tables go, in one walk, when the last thread
+holding it exits or execs. A page table entry is flushed from the TLB
+only if it was present. `madvise(MADV_DONTNEED)`
 (and `MADV_FREE`) drops a private mapping's pages, so they read as zeros,
 or the file, again, as allocators expect (jemalloc checks); `mincore`
 says which pages are present, and `ENOMEM` past a mapping (GNU grep finds

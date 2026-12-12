@@ -59,8 +59,12 @@ fn flags(prot: u32) -> u64 {
 }
 
 pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
-    *entry(pml4, addr, true).unwrap() = frame | flags(prot);
-    unsafe { asm!("invlpg [{}]", in(reg) addr) }; // it may have been mapped
+    let e = entry(pml4, addr, true).unwrap();
+    let old = core::mem::replace(e, frame | flags(prot));
+    // The TLB holds only what was mapped.
+    if old & PRESENT != 0 {
+        unsafe { asm!("invlpg [{}]", in(reg) addr) };
+    }
 }
 
 /// The frame mapped at `addr`, if any.
@@ -117,12 +121,13 @@ pub fn unmap(pml4: u64, start: u64, end: u64, free: &mut dyn FnMut(u64)) {
     });
 }
 
-/// Free the tables of the program's half, once its pages are unmapped.
+/// Free the program's half of an inactive space: its pages and tables,
+/// in one walk.
 pub fn free_tables(pml4: u64) {
     fn free_level(t: u64, level: u32) {
         let entries = if level == 3 { 256 } else { 512 };
         for e in table(t)[..entries].iter_mut().filter(|e| **e & PRESENT != 0) {
-            if level > 1 {
+            if level > 0 {
                 free_level(*e & FRAME, level - 1);
             }
             crate::frame::release(*e & FRAME);

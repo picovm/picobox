@@ -87,9 +87,8 @@ impl Drop for Space {
         for v in &self.vmas {
             write_back(self.pml4, v);
         }
-        arch::unmap(self.pml4, 0, USER_END, &mut frame::release);
-        self.vmas.iter().for_each(uncache);
         arch::free_tables(self.pml4);
+        self.vmas.iter().for_each(uncache);
         frame::release(self.pml4);
     }
 }
@@ -243,17 +242,15 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     }
     let file = v.file.as_ref().map(|(node, off)| (node.borrow(), (off + page - v.start) as usize));
     let frame = match file.as_ref().map(|(node, from)| (&node.kind, *from)) {
-        // A whole, page-aligned page of the image: map it in place, read
-        // only; a write copies it.
+        // A whole, page-aligned page of the image, read: map it in place,
+        // read only (a write copies it, as one now does below).
         Some((Kind::File(Data::Image(data)), from))
-            if from + PAGE as usize <= data.len()
+            if !write
+                && from + PAGE as usize <= data.len()
                 && (data.as_ptr() as usize + from).is_multiple_of(PAGE as usize) =>
         {
             let frame = data.as_ptr() as u64 + from as u64 - worldline_abi::DIRECT_MAP;
             arch::map(space.pml4, page, frame, v.prot & !PROT_WRITE);
-            if write {
-                unshare(space.pml4, page, frame, v.prot);
-            }
             return true;
         }
         Some((Kind::File(data), from)) => filled(data.bytes(), from),
