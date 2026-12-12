@@ -62,7 +62,7 @@ Docker Hub or any registry.
 ## In a minute
 
 ```sh
-env=$(pbox run -d --entrypoint '' python:3-slim)  # no command: idle
+env=$(pbox run -d python:3-slim)                  # a live environment
 pbox exec $env sh -c 'echo original > /tmp/f'
 b=$(pbox branch $env)                             # a running branch
 pbox exec $b sh -c 'echo changed > /tmp/f'
@@ -82,7 +82,7 @@ pbox replay r.pbox                                    # the same number, offline
 ```python
 import picobox
 
-env = picobox.run("python:3-slim", entrypoint="")  # no command: idle
+env = picobox.run("python:3-slim")           # up until stopped
 env.exec(["pip", "install", "requests"])     # set up once
 env.write("/app/main.py", b"import requests\nprint(requests.__version__)\n")
 branches = env.branches(64)                  # 64 running branches of that state

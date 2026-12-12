@@ -292,7 +292,8 @@ print("ok")
 
 /// An environment with no command (`entrypoint=""`, `--entrypoint ''`,
 /// or an image with none: FROM scratch, busybox's binary alone, no shell
-/// or sleep) runs nothing and is up until stopped.
+/// or sleep) runs nothing and is up until stopped; so is one whose
+/// command has ended.
 #[test]
 fn no_command_runs_nothing() {
     let script = r#"
@@ -307,6 +308,12 @@ pbox = os.environ["PICOBOX_PBOX"]
 subprocess.run([pbox, "build", "-t", made, context], check=True, stdout=subprocess.DEVNULL)
 none = picobox.run(made)
 cleared = picobox.run(image, entrypoint="")
+# The image's command (busybox's sh, its stdin closed) ended, pid 2, the
+# environment up after it: this command pid 3.
+with picobox.run(image) as env:
+    time.sleep(0.2)
+    pids = env.exec(["ls", "/proc"]).stdout.split()
+    assert [p for p in pids if p.isdigit()] == [b"1", b"3"], pids
 for env, ls in [(none, ["/busybox", "ls", "/proc"]), (cleared, ["ls", "/proc"])]:
     with env:
         time.sleep(0.2)  # an entrypoint, had there been one, has ended

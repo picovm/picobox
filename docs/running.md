@@ -45,8 +45,9 @@ after it if built with uncommitted changes.
 
 ## Commands in an environment (`pbox exec`)
 
-`pbox run -d` starts an environment and prints its name (`--entrypoint
-''` with no args, or an image with no command, runs none); `pbox exec
+`pbox run -d` starts an environment and prints its name; it stays up
+when the image's command ends (to start without the image's command,
+e.g. a server's, pass `--entrypoint ''`); `pbox exec
 <name> <command>...` runs a command in it, its output and errors apart,
 and exits with the command's exit code (how it works:
 [environments.md](environments.md)). Its flags are docker's:
@@ -177,8 +178,8 @@ environments with the client `pbox` is, no protocol of its own:
   name=, entrypoint=, console=, detach=False, timeout=None) -> Env`, `pbox
   run -d`'s flags (`memory` in bytes, or a size as `-m` takes it: `8g`;
   `publish` a free address by default, an address as `--publish` takes
-  it, `False` for `--no-publish`; `entrypoint=""` with no `args`, no
-  command); not up within `timeout` seconds, its `pbox` is killed and
+  it, `False` for `--no-publish`; to start without the image's
+  command, e.g. a server's, pass `entrypoint=""`); not up within `timeout` seconds, its `pbox` is killed and
   `picobox.Timeout` raised (not with `detach`, whose `pbox` forks);
   `picobox.restore(path)` (`pbox restore <file>`) and
   `picobox.replay(journal, at=index)` (`pbox replay <journal>
