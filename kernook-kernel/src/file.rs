@@ -8,11 +8,11 @@
 //! type: an object's, a VMM channel's (fd 0 to 2) in vmm.rs, a pipe's
 //! `PipeEnd` in pipe.rs, a socket's in socket.rs, a terminal's in pty.rs, an
 //! eventfd's and an epoll's in poll.rs; a tree file's then on its inode's
-//! `Kind`: a regular file's `Inode` methods over its `Pages` in fs.rs, a
+//! `Body`: a regular file's `Inode` methods over its `Pages` in fs.rs, a
 //! device's `dev_read` in pseudo.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Found, InodeRef, Kind, Pages, Walk, path_at};
+use crate::fs::{self, Body, Found, InodeRef, Pages, Walk, path_at};
 use crate::pipe::PipeEnd;
 use crate::poll::{Epoll, EventFd};
 use crate::proc::files;
@@ -176,12 +176,12 @@ impl OpenFile {
         let mut copy = at.unwrap_or(0);
         let pos = if at.is_some() { &mut copy } else { pos };
         let mut inode = file.borrow_mut();
-        let n = match &mut inode.kind {
-            Kind::File(_) => {
+        let n = match &mut inode.body {
+            Body::File(_) => {
                 drop(inode); // fs::read borrows it
                 fs::read(file, *pos, out)
             }
-            Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
+            Body::Dev => pseudo::dev_read(inode.dinode.off, out),
             // A symlink with O_PATH (the other kinds open as another).
             _ => return Err(EISDIR),
         };
@@ -226,15 +226,15 @@ impl OpenFile {
         let mut copy = at.unwrap_or(0); // as read_at's
         let pos = if at.is_some() { &mut copy } else { pos };
         let mut inode = file.borrow_mut();
-        let n = match &mut inode.kind {
-            Kind::File(_) => {
+        let n = match &mut inode.body {
+            Body::File(_) => {
                 let off = if append { inode.dinode.size } else { *pos };
                 drop(inode); // fs::write borrows it
                 let n = fs::write(file, off, bytes)? as u64;
                 *pos = off + n;
                 return Ok((n, off));
             }
-            Kind::Dev => bytes.len() as u64, // dropped
+            Body::Dev => bytes.len() as u64, // dropped
             // A symlink with O_PATH.
             _ => return Err(EINVAL),
         };
@@ -322,10 +322,10 @@ impl OpenFile {
 /// read costs nothing (chromedriver's thread that forks Chrome opens it and
 /// closes it unread).
 fn make_maps(file: &InodeRef) -> Result<()> {
-    let Kind::Proc(ProcFile::Maps) = file.borrow().kind else { return Ok(()) };
-    file.borrow_mut().kind = Kind::File(Pages::Upper(Vec::new()));
+    let Body::Proc(ProcFile::Maps) = file.borrow().body else { return Ok(()) };
+    file.borrow_mut().body = Body::File(Pages::Upper(Vec::new()));
     // RAM full (no frame taken): the next read tries again, not an EOF.
-    let undo = |_: &_| file.borrow_mut().kind = Kind::Proc(ProcFile::Maps);
+    let undo = |_: &_| file.borrow_mut().body = Body::Proc(ProcFile::Maps);
     fs::write(file, 0, &mm::maps()).map(drop).inspect_err(undo)
 }
 
@@ -352,17 +352,17 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // /dev/ptmx as a new pseudo-terminal's master, /dev/pts/N as its
     // terminal, /dev/tty as the caller's controlling one (pty.rs).
     let off = inode.borrow().dinode.off;
-    let object = match &mut inode.borrow_mut().kind {
-        Kind::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
-        Kind::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags & O_ACCMODE))),
-        Kind::Dev if off == DEV_PTMX => Some(Target::Pty(crate::pty::open_master()?)),
-        Kind::Dev if off == DEV_TTY => Some(Target::Pty(crate::pty::open_tty()?)),
-        Kind::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
+    let object = match &mut inode.borrow_mut().body {
+        Body::Fifo(_) if flags & O_DIRECTORY != 0 => return Err(ENOTDIR),
+        Body::Fifo(pipe) => Some(Target::Pipe(crate::pipe::open_fifo(pipe, flags & O_ACCMODE))),
+        Body::Dev if off == DEV_PTMX => Some(Target::Pty(crate::pty::open_master()?)),
+        Body::Dev if off == DEV_TTY => Some(Target::Pty(crate::pty::open_tty()?)),
+        Body::Terminal(pty) => Some(Target::Pty(crate::pty::open_terminal(pty)?)),
         // /proc/self/fd/N of an object: a channel's (/dev/stdout) opens it
         // again, a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
         // a socket's, an eventfd's, or an epoll's doesn't, as Linux's.
-        Kind::Object(file) => Some(match &file.borrow().target {
+        Body::Object(file) => Some(match &file.borrow().target {
             Target::Stdio(c) => Target::Stdio(*c),
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),
@@ -377,15 +377,15 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let writable = flags & O_ACCMODE != O_RDONLY;
     let dir = fs::is_dir(&inode);
     let mut n = inode.borrow_mut();
-    match &mut n.kind {
+    match &mut n.body {
         // Found itself only with O_NOFOLLOW, and opened so only with
         // O_PATH (glibc's fchmodat with AT_SYMLINK_NOFOLLOW: GNU tar -x).
-        Kind::Symlink(_) if flags & O_PATH == 0 => return Err(ELOOP),
+        Body::Symlink(_) if flags & O_PATH == 0 => return Err(ELOOP),
         _ if dir && writable => return Err(EISDIR),
         _ if flags & O_DIRECTORY != 0 && !dir => return Err(ENOTDIR),
         // A Unix socket's file (bind's) opens as nothing, as Linux's.
-        Kind::Socket(_) => return Err(ENXIO),
-        Kind::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
+        Body::Socket(_) => return Err(ENXIO),
+        Body::File(_) if writable && flags & O_TRUNC != 0 => n.truncate(0)?,
         _ => {}
     }
     drop(n);
@@ -410,7 +410,7 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
     fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
         Some(found) if flags & O_EXCL == 0 && found.is_dir() => Err(EISDIR),
         Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
-        _ => fs::create(&w, mode, Kind::File(Pages::Upper(Vec::new()))),
+        _ => fs::create(&w, mode, Body::File(Pages::Upper(Vec::new()))),
     })
 }
 
@@ -439,15 +439,15 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         Target::Dir { inode, pos, last_name } => (&*inode, pos, Some(last_name)),
         _ => return Err(ESPIPE),
     };
-    let size = match &inode.borrow().kind {
-        Kind::File(_) => inode.borrow().dinode.size as i64,
-        Kind::Dir(_) => 0,
+    let size = match &inode.borrow().body {
+        Body::File(_) => inode.borrow().dinode.size as i64,
+        Body::Dir(_) => 0,
         // A /proc text not made yet, which a seek doesn't make: as Linux's
         // seq_file, no end to seek from (Python's open asks where it is).
-        Kind::Proc(ProcFile::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
-        Kind::Proc(ProcFile::Maps) => 0,
+        Body::Proc(ProcFile::Maps) if whence as u32 == SEEK_END => return Err(EINVAL),
+        Body::Proc(ProcFile::Maps) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
-        Kind::Dev => return Ok(0),
+        Body::Dev => return Ok(0),
         _ => return Err(ESPIPE),
     };
     let base = match whence as u32 {
@@ -467,8 +467,8 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let f = f.borrow();
     let mut inode = f.inode().ok_or(EINVAL)?.borrow_mut();
-    match &mut inode.kind {
-        Kind::File(_) if f.writable() => inode.truncate(len)?,
+    match &mut inode.body {
+        Body::File(_) if f.writable() => inode.truncate(len)?,
         _ => return Err(EINVAL),
     }
     Ok(0)
@@ -478,9 +478,9 @@ pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
 pub fn truncate(path: u64, len: u64) -> Result<u64> {
     let inode = fs::path_at(AT_FDCWD as u64, mm::path(path)?, true)?;
     let mut inode = inode.borrow_mut();
-    match inode.kind {
-        Kind::File(_) => inode.truncate(len).map(|_| 0),
-        Kind::Dir(_) => Err(EISDIR),
+    match inode.body {
+        Body::File(_) => inode.truncate(len).map(|_| 0),
+        Body::Dir(_) => Err(EISDIR),
         _ => Err(EINVAL),
     }
 }
@@ -500,16 +500,16 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // (this one among them, so before it is borrowed for writing).
     let n = dir.borrow();
     let links;
-    let names = match &n.kind {
-        Kind::Proc(ProcFile::Fd) => {
+    let names = match &n.body {
+        Body::Proc(ProcFile::Fd) => {
             links = pseudo::fd_entries();
             &links
         }
-        Kind::Dir(_) if let Some(which) = pseudo::proc_which(n.ino) => {
+        Body::Dir(_) if let Some(which) = pseudo::proc_which(n.ino) => {
             links = pseudo::proc_entries(which);
             &links
         }
-        Kind::Dir(names) => names,
+        Body::Dir(names) => names,
         _ => return Err(ENOTDIR),
     };
     let f = &mut *file.borrow_mut();
@@ -606,9 +606,9 @@ pub fn mappable(fd: u64) -> Result<(InodeRef, bool)> {
     let f = fd::get(fd)?;
     let f = f.borrow();
     let inode = f.inode().ok_or(ENODEV)?;
-    match (&inode.borrow().kind, f.flags & O_ACCMODE) {
-        (Kind::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
-        (Kind::File(_), _) => Err(EACCES),
+    match (&inode.borrow().body, f.flags & O_ACCMODE) {
+        (Body::File(_), O_RDONLY | O_RDWR) => Ok((inode.clone(), f.flags & O_ACCMODE == O_RDWR)),
+        (Body::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }
 }
@@ -692,7 +692,7 @@ fn changeable_at(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
 /// /proc/self/fd/N, has none (EOPNOTSUPP, Linux's anonymous inode's
 /// answer; not a pipe's, a socket's, or a terminal's: a known gap).
 fn changeable(inode: InodeRef) -> Result<InodeRef> {
-    if let Kind::Object(_) = inode.borrow().kind {
+    if let Body::Object(_) = inode.borrow().body {
         return Err(EOPNOTSUPP);
     }
     Ok(inode)
@@ -754,7 +754,7 @@ fn stat(ino: u64, dinode: &Dinode) -> stat {
 fn stat_of(inode: &InodeRef) -> stat {
     let n = inode.borrow();
     let mut st = stat(n.ino, &n.dinode);
-    if let Kind::Proc(file) = n.kind {
+    if let Body::Proc(file) = n.body {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
             st.st_nlink = 2 + crate::proc::thread_count() as u64;
@@ -833,7 +833,7 @@ pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 
 pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = S_IFDIR | mode as u32 & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, Kind::Dir(fs::Dir::default())))?;
+    walk(dirfd, path, |w| fs::create(w, mode, Body::Dir(fs::Dir::default())))?;
     Ok(0)
 }
 
@@ -843,7 +843,7 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     if target.is_empty() {
         return Err(ENOENT);
     }
-    let link = Kind::Symlink(target.to_vec().into());
+    let link = Body::Symlink(target.to_vec().into());
     walk(dirfd, path, |w| fs::create(w, S_IFLNK | 0o777, link))?;
     Ok(0)
 }
@@ -992,12 +992,12 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let mode = mode as u32;
     // A FIFO, or an empty regular file (of type 0 too: Python's
     // os.mknod(path) asks so).
-    let (ty, kind) = match mode & S_IFMT {
-        S_IFIFO => (S_IFIFO, Kind::Fifo(crate::pipe::Pipe::fifo())),
-        0 | S_IFREG => (S_IFREG, Kind::File(fs::Pages::Upper(Vec::new()))),
+    let (ty, body) = match mode & S_IFMT {
+        S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::fifo())),
+        0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
         _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | mode & 0o7777 & !files().umask;
-    walk(dirfd, path, |w| fs::create(w, mode, kind))?;
+    walk(dirfd, path, |w| fs::create(w, mode, body))?;
     Ok(0)
 }

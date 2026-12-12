@@ -12,7 +12,7 @@
 //! that take a struct msghdr, and the addresses' reading and writing.
 
 use crate::file::{OpenFileRef, Target};
-use crate::fs::{self, Kind};
+use crate::fs::{self, Body};
 use crate::net::{self, Channel, Outbound};
 use crate::pipe::{self, Pipe, PipeEnd};
 use crate::{Global, Result, fd, mm, proc, sched, would_block};
@@ -72,7 +72,7 @@ enum Local {
     Unbound,
     /// Named but not in `BOUND`: an accepted socket, its listener's
     /// address; a Unix socket bound to a path, which its name there
-    /// holds (`fs::Kind::Socket`).
+    /// holds (`fs::Body::Socket`).
     Named(Addr),
     /// Bound, found in `BOUND` by its key until it drops.
     Bound(Addr, Port),
@@ -631,7 +631,7 @@ fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
     let path = unix_path(addr).map_err(|_| EINVAL)?;
     let mode = S_IFSOCK | (0o777 & !proc::files().umask);
     fs::walk_to(AT_FDCWD as u64, path)
-        .and_then(|w| fs::create(&w, mode, Kind::Socket(Rc::downgrade(socket))))
+        .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
         .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
     s.local = Local::Named(Addr::Unix(path.to_vec()));
     Ok(())
@@ -701,7 +701,7 @@ fn unix_datagram(socket: &SocketRef, addr: &[u8]) -> Result<Option<Option<pipe::
 /// there; an abstract name refused (`unix_path`).
 fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
     let inode = fs::path_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
-    let Kind::Socket(socket) = &inode.borrow().kind else { return Ok(None) };
+    let Body::Socket(socket) = &inode.borrow().body else { return Ok(None) };
     Ok(socket.upgrade())
 }
 

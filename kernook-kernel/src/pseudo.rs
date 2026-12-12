@@ -2,7 +2,7 @@
 //! systems: the devices, then /proc.
 
 use crate::file::{OpenFileRef, Target};
-use crate::fs::{self, Dir, InodeRef, Kind, Pages, new_inode};
+use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
 use crate::{Global, Result, fd, mm, proc};
 use kernook_image::meta::Meta;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
@@ -109,7 +109,7 @@ pub fn lookup_proc(which: usize, name: &[u8]) -> Result<InodeRef> {
 
 /// A process's directory, as it is listed or looked up.
 fn pid_dir(pid: u32) -> InodeRef {
-    new_inode(S_IFDIR | 0o555, Kind::Proc(ProcFile::Pid(pid)))
+    new_inode(S_IFDIR | 0o555, Body::Proc(ProcFile::Pid(pid)))
 }
 
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
@@ -121,17 +121,17 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
         _ => None, // a zombie's
     };
     let mine = pid == proc::getpid()? as u32;
-    let (mode, kind) = match name {
+    let (mode, body) = match name {
         b"exe" => {
             let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
-            (S_IFLNK | 0o777, Kind::Symlink(exe.into()))
+            (S_IFLNK | 0o777, Body::Symlink(exe.into()))
         }
-        b"maps" if mine => (S_IFREG | 0o444, Kind::Proc(ProcFile::Maps)),
-        b"fd" if mine => (S_IFDIR | 0o500, Kind::Proc(ProcFile::Fd)),
-        b"task" if mine => (S_IFDIR | 0o555, Kind::Proc(ProcFile::Task)),
+        b"maps" if mine => (S_IFREG | 0o444, Body::Proc(ProcFile::Maps)),
+        b"fd" if mine => (S_IFDIR | 0o500, Body::Proc(ProcFile::Fd)),
+        b"task" if mine => (S_IFDIR | 0o555, Body::Proc(ProcFile::Task)),
         _ => return pid_text(p, space, name),
     };
-    Ok(new_inode(mode, kind))
+    Ok(new_inode(mode, body))
 }
 
 /// /proc/<pid>'s cmdline, stat, or status (`name`), of process `p`, whose
@@ -167,7 +167,7 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let inode = new_inode(S_IFREG | 0o444, Kind::File(Pages::Upper(alloc::vec::Vec::new())));
+    let inode = new_inode(S_IFREG | 0o444, Body::File(Pages::Upper(alloc::vec::Vec::new())));
     fs::write(&inode, 0, &text)?;
     Ok(inode)
 }
@@ -176,7 +176,7 @@ fn pid_text(p: &proc::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<In
 /// fd, a `link` unless the walk follows it on.
 pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
     let name = core::str::from_utf8(name).ok();
-    let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
+    let Body::Proc(file) = dir.borrow().body else { unreachable!() };
     match file {
         ProcFile::Pid(pid) => pid_file(pid, name.unwrap_or_default().as_bytes()),
         ProcFile::Fd => {
@@ -187,7 +187,7 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
             tid.filter(|&tid| proc::is_thread(tid)).ok_or(ENOENT)?;
-            Ok(new_inode(S_IFDIR | 0o555, Kind::Dir(Dir::default())))
+            Ok(new_inode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
         }
     }
 }
@@ -229,5 +229,5 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
         Target::Socket(_) => nameless("socket"),
         _ => nameless("anon_inode"),
     };
-    new_inode(S_IFLNK | 0o777, Kind::Symlink(target.into()))
+    new_inode(S_IFLNK | 0o777, Body::Symlink(target.into()))
 }

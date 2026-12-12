@@ -12,7 +12,7 @@
 //! readable at once); no sessions: TIOCSCTTY is refused to no one and
 //! sets the foreground group; numbers are not reused.
 
-use crate::fs::{self, Kind};
+use crate::fs::{self, Body};
 use crate::pipe::{Pipe, PipeEnd, PipeRef};
 use crate::{Global, Result, mm};
 use alloc::rc::{Rc, Weak};
@@ -81,7 +81,7 @@ pub fn open_master() -> Result<End> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
     // The node first, for its number (`Pty::ino`); its terminal once made.
-    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Kind::Terminal(Weak::new())))?;
+    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Body::Terminal(Weak::new())))?;
     let pty = Rc::new(RefCell::new(Pty {
         n,
         ino: node.borrow().ino,
@@ -92,7 +92,7 @@ pub fn open_master() -> Result<End> {
         output: Pipe::fifo(),
     }));
     node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
-    node.borrow_mut().kind = Kind::Terminal(Rc::downgrade(&pty));
+    node.borrow_mut().body = Body::Terminal(Rc::downgrade(&pty));
     Ok(open(&pty, DEV_PTMX))
 }
 

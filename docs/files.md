@@ -37,10 +37,10 @@ the inode borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
 the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
-image's on-disk record. Its kind (`fs::Kind`) holds what its type needs
+image's on-disk record. Its body (`fs::Body`) holds what its type needs
 (a file's pages, a symlink's target, a directory's names, a FIFO's pipe,
 a terminal); the mode holds the type (`from_lower` takes the kind from
-it). A Unix socket's name (bind's) is `Kind::Socket`, holding its
+it). A Unix socket's name (bind's) is `Body::Socket`, holding its
 socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
 Linux's), and it opens as nothing (ENXIO, as Linux's). An inode holds its number and its `Dinode`, an
@@ -166,8 +166,8 @@ and in a debug build an inode freed unkept that differs from the image's
 a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::RECENT`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
-(rm conda about +4%). An inode holds where its name is (`fs::Place`: the
-root's; a name's, its parent, strong, and the dentry it was found by;
+(rm conda about +4%). An inode holds where its name is (`fs::Name`: the
+root's; `In` a directory, its parent, strong, and the dentry it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
 parents an inode alone held go as it does, in a loop, not each inside its
@@ -687,7 +687,7 @@ it is memory, and after I1 RAM's frames alone.
 agree: `SLOT` and `UPPER` (its variants A and B landed, C
 rejected as built); one path
 walk landed (above), and the objects as a trait was
-rejected on lines, the `Kind` matches staying.
+rejected on lines, the `Body` matches staying.
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook
 commit`): a walk of the tree's inodes (since then a walk makes no inode for a directory

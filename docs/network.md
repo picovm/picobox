@@ -187,7 +187,7 @@ in 32768-60999 after the last it picked, so a port bound and closed isn't
 picked again at once: Jupyter finds free ports so) in the bound sockets'
 table (`BOUND`: each socket held weakly, by family and port, until its
 `Drop`, so one bound and closed leaves nothing; a Unix socket bound to a
-path is held by its name there, `fs::Kind::Socket`), `listen` makes a queue, and a stream's connect to that port at
+path is held by its name there, `fs::Body::Socket`), `listen` makes a queue, and a stream's connect to that port at
 127.0.0.1, ::1, or any address puts a connection in it (an IPv4 connect
 reaches an IPv6 listener when no IPv4 one listens there): two pipes, one each
 way (`PipeEnd`), the same as a socketpair. A client bound to any address

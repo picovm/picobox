@@ -2,7 +2,7 @@
 //! stack.
 
 use crate::arch::{Regs, TASK_SIZE_MAX};
-use crate::fs::{self, InodeRef, Kind, Program};
+use crate::fs::{self, Body, InodeRef, Program};
 use crate::{Result, frame, mm, proc};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -81,7 +81,7 @@ pub fn exec(
 /// The file's first page, where a #! line is, read where it is.
 fn head(inode: &InodeRef) -> &'static [u8] {
     let inode = inode.borrow();
-    let Kind::File(_) = inode.kind else { return &[] };
+    let Body::File(_) = inode.body else { return &[] };
     let len = inode.dinode.size.min(frame::PAGE) as usize;
     inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
@@ -273,7 +273,7 @@ struct Elf {
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
 fn parse(inode: InodeRef) -> Option<Elf> {
     let file = inode.borrow();
-    let Kind::File(_) = file.kind else { return None };
+    let Body::File(_) = file.body else { return None };
     let h: elf64_hdr = read(&file, 0);
     if file.dinode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
         return None;
