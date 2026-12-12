@@ -274,6 +274,40 @@ fn an_ask_past_its_bound_is_dropped() {
     served.stop();
 }
 
+/// A command that never reads its stdin, whose client hangs up while
+/// sending a large one, is killed at once, and the next command runs: the
+/// SIGKILL never waits behind stdin the command doesn't take.
+#[test]
+fn a_hung_up_client_kills_a_command_that_reads_nothing() {
+    let served = Served::start("wedge");
+    let mut s = connected(&served);
+    // Its sleeps' clock jumps, so it ends only when killed; its stdin
+    // held open.
+    let argv = ["sh", "-c", "while :; do sleep 1; done"].map(String::from);
+    s.write_all(&kernook::exec_message(0, "", &argv, &[])).unwrap();
+    let mut to = s.try_clone().unwrap();
+    // 8 MiB, more than any pipe and buffer between holds: the writes block.
+    let sending = thread::spawn(move || {
+        let chunk = stdin(&vec![b'x'; 64 << 10]);
+        for _ in 0..128 {
+            if to.write_all(&chunk).is_err() {
+                return;
+            }
+        }
+    });
+    thread::sleep(std::time::Duration::from_millis(300));
+    s.shutdown(std::net::Shutdown::Both).unwrap(); // the client gone
+    drop(s);
+    sending.join().unwrap();
+    let (done, next) = std::sync::mpsc::channel();
+    let env = served.env.clone();
+    let left = ["sh", "-c", "ps -o args | grep -c '[w]hile'"];
+    thread::spawn(move || done.send(run(&env, "", &left)));
+    let next = next.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(next, Ok(out("0\n", 1)), "the next command, with the first killed");
+    served.stop();
+}
+
 /// What a command leaves behind and ends is reaped (pid 1 its parent):
 /// no zombie is left for the next command to see.
 #[test]

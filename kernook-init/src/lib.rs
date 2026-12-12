@@ -1,7 +1,7 @@
 //! The exec protocol between the host and our init (src/main.rs):
 //! messages, each its type (a byte), its payload's length (a u32), and the
 //! payload; numbers little-endian. CONTROL (channel 0, init's fd 0) brings
-//! the host's (EXEC, STDIN, SIGNAL) and takes init's (EXITED).
+//! the host's (EXEC, STDIN, SIGNAL) and takes init's (STDIN, EXITED).
 
 #![no_std]
 
@@ -20,6 +20,8 @@ pub const EXEC: u8 = b'x';
 /// CONTROL its stdin.
 pub const BACKGROUND: u8 = 1;
 /// Bytes of stdin for the command running; empty, the end of its input.
+/// Init's, always empty: the host's last STDIN taken (written whole to the
+/// pipe, or dropped), so its next may come.
 pub const STDIN: u8 = b'i';
 /// A signal's number (a u32), for the command running: its process group.
 pub const SIGNAL: u8 = b'k';

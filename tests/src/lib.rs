@@ -80,12 +80,15 @@ impl Source for Captured {
         let to = match channel {
             STDOUT => &mut self.output,
             STDERR => &mut self.errors,
-            // A served command's end (init's EXITED message, its code
-            // last), shown in the output as a line of its own (the real
-            // host's is out of band: `kernook::env`); a run's program's
-            // write to its fd 0, anything shorter, dropped.
+            // A served command's end (init's EXITED message, b'e', its
+            // code last), shown in the output as a line of its own (the
+            // real host's is out of band: `kernook::env`); init's other
+            // messages (a STDIN taken) and a run's program's writes to its
+            // fd 0 dropped.
             CONTROL => {
-                if let Some(code) = bytes.last_chunk::<4>() {
+                if bytes.first() == Some(&b'e')
+                    && let Some(code) = bytes.last_chunk::<4>()
+                {
                     let code = i32::from_le_bytes(*code);
                     self.output.extend(format!("= {code}\n").as_bytes());
                 }

@@ -172,7 +172,7 @@ impl Server {
                 Some(Ask::Exec) => {
                     let wait = epoll(&[client.as_raw_fd()], libc::EPOLLIN as u32)?;
                     self.give(&message(kind, &payload));
-                    self.command = Command::For { client, wait, writing: true };
+                    self.command = Command::For { client, wait, writing: true, feeding: false };
                     return Ok(None);
                 }
                 Some(Ask::Stop) => {
@@ -190,46 +190,50 @@ impl Server {
     }
 
     /// The command's client's next message (its stdin, or a signal), the
-    /// guest's to read (None), once it has come whole; else none yet. Its
-    /// client hung up, or sending a message past `MOST_STDIN`, the command
-    /// is killed.
+    /// guest's to read (None), once it has come whole, a STDIN once init
+    /// has taken the one before (`feeding`); else none yet. Its client hung
+    /// up, or sending a message past `MOST_STDIN`, the command is killed.
     fn take_from_client(&mut self) -> io::Result<Option<Input>> {
         let mut chunk = [0; 1 << 16];
         loop {
+            let Command::For { client, wait, writing, feeding } = &mut self.command else {
+                unreachable!()
+            };
             if let Some(head) = self.from_client.first_chunk::<HEAD>() {
                 let whole = HEAD + u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
                 if whole > HEAD + MOST_STDIN {
                     self.cancel(true);
                     return Ok(None);
                 }
-                if self.from_client.len() >= whole {
+                let stdin = head[0] == STDIN;
+                if self.from_client.len() >= whole && !(stdin && *feeding) {
+                    *feeding |= stdin;
+                    self.command.watch()?;
                     let message: Vec<u8> = self.from_client.drain(..whole).collect();
                     self.give(&message);
                     return Ok(None);
                 }
             }
-            let Command::For { client, wait, writing } = &mut self.command else { unreachable!() };
             if !readable(wait.as_raw_fd(), 0) {
                 return Ok(Some(Input::NoneYet));
             }
-            if !*writing {
-                self.cancel(true); // its hangup
+            // Watched for its hangup alone (`watch`): it hung up.
+            if !*writing || *feeding {
+                self.cancel(true);
                 return Ok(None);
             }
             match client.read(&mut chunk) {
-                // Its writing ended: from here, its wait is for its hangup,
-                // and its command's input ends with it, as an empty STDIN
-                // would end it; mid-message, the command is killed, as no
-                // more of that message can come.
+                // Its writing ended, and its command's input with it, as an
+                // empty STDIN would end it; mid-message, the command is
+                // killed, as no more of that message can come.
                 Ok(0) => {
-                    *wait = epoll(&[client.as_raw_fd()], 0)?;
                     *writing = false;
                     if !self.from_client.is_empty() {
                         self.cancel(true);
                         return Ok(None);
                     }
-                    self.give(&message(STDIN, &[]));
-                    return Ok(None);
+                    self.from_client.extend(message(STDIN, &[]));
+                    self.command.watch()?;
                 }
                 Ok(n) => self.from_client.extend(&chunk[..n]),
                 Err(_) => {
@@ -239,19 +243,30 @@ impl Server {
             }
         }
     }
+
+    /// Init has taken the STDIN it was given (its empty STDIN back): the
+    /// client's next may go.
+    fn taken(&mut self) -> io::Result<()> {
+        if let Command::For { feeding, .. } = &mut self.command {
+            *feeding = false;
+        }
+        self.command.watch()
+    }
 }
 
 /// The command a live environment runs, if any, as its server sees it.
 /// `wait`: an epoll of its client alone, readable once that client sent
-/// more (while `writing`), or else once it has hung up (a harness's
-/// timeout): the command is then killed.
+/// more (while it is `writing` and init isn't `feeding`), or else once it
+/// has hung up (a harness's timeout): the command is then killed.
 enum Command {
     Idle,
-    /// Running, for `client`.
+    /// Running, for `client`; `feeding`: init holds a STDIN of its client's
+    /// not yet taken, and its next waits (init's flow control).
     For {
         client: UnixStream,
         wait: OwnedFd,
         writing: bool,
+        feeding: bool,
     },
     /// Its client gone: SIGKILL is the guest's next read.
     Gone(OwnedFd),
@@ -259,11 +274,25 @@ enum Command {
     Cancelled(OwnedFd),
 }
 
+impl Command {
+    /// Its client watched for more while it writes and init can take more
+    /// (EPOLLIN), else for its hangup alone.
+    fn watch(&mut self) -> io::Result<()> {
+        if let Command::For { client, wait, writing, feeding } = self {
+            let events = if *writing && !*feeding { libc::EPOLLIN as u32 } else { 0 };
+            *wait = epoll(&[client.as_raw_fd()], events)?;
+        }
+        Ok(())
+    }
+}
+
 impl Source for Server {
     fn output(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()> {
         match (channel, &mut self.log) {
             (STDOUT, _) => self.send(Reply::Stdout, bytes),
             (STDERR, _) => self.send(Reply::Stderr, bytes),
+            // Init's: a STDIN taken, or a command's end.
+            (CONTROL, _) if bytes.first() == Some(&STDIN) => self.taken()?,
             (CONTROL, _) => self.exited(bytes),
             (_, Some(log)) => log.write_all(bytes)?,
             (_, None) => {}

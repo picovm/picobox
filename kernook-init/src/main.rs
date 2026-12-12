@@ -191,34 +191,36 @@ fn serve(memory: &mut Memory) -> ! {
             }
         }
         // CONTROL read before any wait, so that its READ's none yet is the
-        // last response before the idle wait; not while a STDIN message
-        // is fed, so that a command that reads slowly holds back the next.
+        // last response before the idle wait; read while a STDIN message is
+        // fed too, so a SIGNAL never waits behind stdin a command doesn't
+        // take (the host sends the next STDIN only once this one is taken).
         let feeding = running.as_ref().is_some_and(|command| command.feeding.going());
-        if !feeding {
-            let mut head = [0u8; HEAD];
-            let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
-            if got == 0 {
-                exit(0)
-            }
-            if got > 0 {
-                read_exact(&mut head[got as usize..]);
-                let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
-                match (head[0], &mut running) {
-                    (EXEC, None) => running = start(memory, len, base_envc, null),
-                    (STDIN, Some(command)) if len == 0 => end_input(command),
-                    (STDIN, Some(command)) => {
-                        command.feeding = Feeding { left: len, ..Feeding::default() };
-                        feed(command, &mut memory.chunk);
-                    }
-                    (SIGNAL, Some(command)) if len == 4 => {
-                        let mut signal = [0u8; 4];
-                        read_exact(&mut signal);
-                        signal_group(command.pid, u32::from_le_bytes(signal) as usize);
-                    }
-                    _ => drop_bytes(len, &mut memory.chunk),
+        let mut head = [0u8; HEAD];
+        let got = syscall(__NR_read, [CONTROL, head.as_mut_ptr() as usize, HEAD, 0, 0, 0]);
+        if got == 0 {
+            exit(0)
+        }
+        if got > 0 {
+            read_exact(&mut head[got as usize..]);
+            let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+            match (head[0], &mut running) {
+                (EXEC, None) => running = start(memory, len, base_envc, null),
+                (STDIN, Some(command)) if len == 0 => {
+                    end_input(command);
+                    taken();
                 }
-                continue;
+                (STDIN, Some(command)) if !feeding => {
+                    command.feeding = Feeding { left: len, ..Feeding::default() };
+                    feed(command, &mut memory.chunk);
+                }
+                (SIGNAL, Some(command)) if len == 4 => {
+                    let mut signal = [0u8; 4];
+                    read_exact(&mut signal);
+                    signal_group(command.pid, u32::from_le_bytes(signal) as usize);
+                }
+                _ => drop_bytes(len, &mut memory.chunk),
             }
+            continue;
         }
         // Nothing yet (EAGAIN): wait for it, room in the pipe, or a child's
         // end (EINTR).
@@ -226,9 +228,7 @@ fn serve(memory: &mut Memory) -> ! {
         let mut fds =
             [pollfd(CONTROL as i32, POLLIN), pollfd(pipe.map_or(-1, |fd| fd as i32), POLLOUT)];
         let unmasked: u64 = 0;
-        let watched = if feeding { &mut fds[1..] } else { &mut fds[..] };
-        let (at, n) = (watched.as_mut_ptr() as usize, watched.len());
-        syscall(__NR_ppoll, [at, n, 0, &raw const unmasked as usize, 8, 0]);
+        syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 2, 0, &raw const unmasked as usize, 8, 0]);
         if fds[1].revents != 0
             && let Some(command) = &mut running
         {
@@ -334,6 +334,15 @@ fn feed(child: &mut Child, chunk: &mut [u8]) {
         end_input(child);
         drop_bytes(left, chunk);
     }
+    if !child.feeding.going() {
+        taken();
+    }
+}
+
+/// A STDIN message taken, said on CONTROL (an empty STDIN of init's): the
+/// host's next may come.
+fn taken() {
+    write_all(CONTROL, &head(STDIN, 0));
 }
 
 /// The child's input ended: its pipe closed.

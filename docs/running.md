@@ -118,9 +118,11 @@ its side, our SWE-bench runner in the command, as SWE-bench's evaluator
 needs). Its stdin is a pipe of its own, which init fills from `STDIN`
 messages as the command reads, an empty one its end, so a job an
 earlier command left holding its stdin reads its end, never a later
-command's; init reads no further message from CONTROL while one is on
-its way to the pipe, so a command that reads slowly holds back its
-client. It runs in the directory asked for, with the environment's
+command's. Init says each STDIN taken (an empty STDIN of its own, on
+CONTROL, once the pipe has it all), and the server gives the next only
+then, so a command that reads slowly holds back its client while init
+still reads CONTROL: a hung-up client's SIGKILL never waits behind
+stdin the command doesn't take. It runs in the directory asked for, with the environment's
 variables (Docker's: no PWD or OLDPWD of ours; busybox sh's SHLVL is
 its own), found down PATH as execvp finds it. One that can't start ends
 with Docker's codes, unsaid: 2 for a directory missing, 127 for a
@@ -257,13 +259,14 @@ message, then reads the reply until the server closes:
 
 A snapshot's socket takes `b` and `s` alone. An exec's messages go to
 init as they are (`Server::take_from_client`): the `EXEC` first, then each
-of the rest once it has come whole, so the client streams its stdin
+of the rest once it has come whole (a STDIN once init has taken the one
+before, above), so the client streams its stdin
 (`nook exec -i` sends it as it reads it, a thread of its own writing
 while the replies come) and no exec's stdin is held whole. A message
 past `MOST_STDIN` ends the command as a hangup does. The server watches
-the client while its command runs (`Command`'s epoll), readable as more
-comes, and once the client has shut its writing, as it hangs up; it
-accepts no other client meanwhile. A request cut short (its client
+the client while its command runs (`Command`'s epoll, `watch`): for
+more while the client writes and init has taken its last STDIN, else
+for its hangup alone; it accepts no other client meanwhile. A request cut short (its client
 killed while writing it) is dropped, and one the server doesn't know
 closes with no reply. The exit code is the command's, as init's
 `EXITED` brought it, and `nook exec` exits with its low byte, as the
