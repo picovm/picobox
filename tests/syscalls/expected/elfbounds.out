@@ -1,0 +1,6 @@
+exit 0
+"data/kernel-half": status 0xb
+"data/overflow": status 0xb
+"data/relocatable": status 0x800
+"data/huge-interp": status 0xb
+"data/runs": status 0x0

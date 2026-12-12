@@ -1,0 +1,4 @@
+exit 0
+killed by signal 9
+SIG_IGN: wait4 gives ECHILD: true
+SA_NOCLDWAIT: wait4 gives ECHILD: true

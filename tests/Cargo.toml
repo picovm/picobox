@@ -4,14 +4,15 @@ version.workspace = true
 edition.workspace = true
 
 # The system's tests beyond the unit tests, in tiers (test.sh runs each):
-# syscalls/, our test programs (syscalls/programs) in the VM against the
-# host; commands/, base images' commands; apps/, applications (a case
-# each, with its expected output: commands.json, apps.json, their scripts/);
-# features/, nook's own (images' files and layers, live environments,
-# forks, memory and what the host holds of it, the network); repo/, the repository's checks (docs,
-# size). src/ is what they share, and what the benchmark harness takes its images and the
-# repo's root from; build.rs finds the test programs (cargo builds them,
-# an artifact dependency).
+# syscalls/, our test programs (syscalls/programs) in the VM against what
+# they give on the host (syscalls/expected); commands/, base images'
+# commands; apps/, applications (a case each, with its expected output:
+# commands.json, apps.json, their scripts/); features/, nook's own
+# (images' files and layers, live environments, forks, memory and what
+# the host holds of it, the network); repo/, the repository's checks
+# (docs, size). src/ is what they share, and what the benchmark harness takes its images
+# and the repo's root from; build.rs finds the test programs (cargo builds
+# them, an artifact dependency).
 [lib]
 path = "src/lib.rs"
 test = false

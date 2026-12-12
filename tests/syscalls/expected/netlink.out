@@ -1,0 +1,11 @@
+exit 0
+first link: new true, type 772, index 1, flags 0x10049, lo
+done, seq 7; every message the request's seq, our port: true
+lo's address: new true, family 2, 127.0.0.1/8, flags 0x80, scope 254, lo
+done, seq 7; every message the request's seq, our port: true
+done, seq 7; every message the request's seq, our port: true
+a route to 127.0.0.1: true
+link 1 alone: whole true, new true, flags 0, index 1, lo, then EAGAIN true
+bad length, no request: EAGAIN true
+unknown: 40 bytes, NLMSG_ERROR true, error -95
+a stream: ESOCKTNOSUPPORT true

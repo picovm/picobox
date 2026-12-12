@@ -1,0 +1,5 @@
+exit 0
+monotonic: timed out true, at its time true
+monotonic, long past: timed out true, at once true
+realtime: timed out true, at its time true
+realtime, long past: timed out true, at once true

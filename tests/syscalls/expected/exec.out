@@ -1,0 +1,33 @@
+exit 0
+before exec: fds 3 and 4
+ELOOP true, ENOEXEC true
+a read-only segment's .bss: exit 7
+E2BIG true
+after exec: fd 3 open: false, fd 4 open: true
+AT_RANDOM new: true
+AT_EXECFN: Some("data/s")
+its name: Ok("s")
+no alternate signal stack: true
+SIGUSR1's handler the default: true, SIGUSR2 ignored: false
+MXCSR 0x1f80, x87's control word 0x37f
+exe absolute: true, the file, not the symlink run: false
+the shared mapping's write: Ok("\0\0\0\0")
+after exec of /proc/self/exe, the file: false
+its name: Ok("exe")
+PR_SET_NAME: PR_GET_NAME Ok("a-name-of-twent\0"), its name Ok("a-name-of-twent")
+its fork's name: Ok("a-name-of-twent")
+the vfork child, after its exec, read 'x'
+the vfork parent went on at its child's exec
+after exec: fd 3 open: false, fd 4 open: true
+AT_RANDOM new: true
+AT_EXECFN: Some("./m")
+its name: Ok("m")
+no alternate signal stack: true
+SIGUSR1's handler the default: true, SIGUSR2 ignored: true
+MXCSR 0x1f80, x87's control word 0x37f
+exe absolute: true, the file, not the symlink run: true
+the shared mapping's write: Ok("new\n")
+after exec of /proc/self/exe, the file: true
+its name: Ok("exe")
+PR_SET_NAME: PR_GET_NAME Ok("a-name-of-twent\0"), its name Ok("a-name-of-twent")
+its fork's name: Ok("a-name-of-twent")

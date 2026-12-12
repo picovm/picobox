@@ -1,0 +1,57 @@
+exit 0
+mkdir: 0
+mkdir again: -17
+make "data/w/.": mkdir, symlink, link, mknod [17, 17, 17, 17]
+make "data/w/..": mkdir, symlink, link, mknod [17, 17, 17, 17]
+make "/": mkdir, symlink, link, mknod [17, 17, 17, 17]
+make "": mkdir, symlink, link, mknod [2, 2, 2, 2]
+symlink to "": 2
+write: 12
+"data/w/a.txt": "hello world\n"
+"data/w/a.txt": "HELLO_world\n"
+"data/w/a.txt": "HELLO_wo"
+excl: 17
+excl through a dangling symlink: EEXIST true
+through a dangling symlink: write 4
+"data/w/target.txt": "made"
+O_NOFOLLOW: ELOOP true, made nothing true
+"data/w/t/f": "chain"
+O_PATH | O_NOFOLLOW: a link true
+O_CREAT with a trailing slash: [21, 21]
+creat: true
+"data/w/a.txt": ""
+"data/hello.txt": "Jello world\n"
+rename: 0
+old name: 2
+"data/w/b.txt": ""
+noreplace: EEXIST true
+under itself: EINVAL true
+moved: .. is its new parent true
+link: 0, links: Ok(2)
+noreplace onto the same file: [17, 17]
+links after unlink: Ok(1)
+the directory's time moves: link true, rename true
+"data/w/b.txt": "M"
+pages: read 10001, [97, 98], 3 nonzero
+hole: read 4096, 0 nonzero
+cut at 4096, grown: read 8192, 1 nonzero
+cut at 4000, grown: read 8192, 0 nonzero
+reused page: read 4096, 1 nonzero
+pwritev 5, pwritev2 5; preadv 8: [0, 97, 98, 99] [100, 101, 0, 0]
+preadv2 6: [0, 97, 98, 99] [100, 101, 0, 0]; position 0
+"data/sub/inner.txt": "in\0\0"
+"data/sub/inner.txt": "x"
+truncate an image file: 0
+"data/sub/inner.txt": "x\0\0"
+truncate through a symlink: 0
+"data/w/b.txt": "M\0"
+truncate: a directory EISDIR true, missing ENOENT true
+mknod of type 0o100000: 0, a regular file of Ok((true, 0))
+mknod of type 0o0: 0, a regular file of Ok((true, 0))
+chdir: 0
+"b.txt": "M\0"
+rmdir non-empty: 22
+unlink: 0
+rmdir: 0
+gone: 2
+removed cwd: nlink Ok(0), create 2, mkdir 2, link 2, rename 2

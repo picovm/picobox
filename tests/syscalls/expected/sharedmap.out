@@ -1,0 +1,9 @@
+exit 0
+client: page 0 0xa0 0xa0
+client: page 5 before 0 0
+server: page 2 0xc2
+client: page 5 after 0xa5 0xa5
+client: page 0 again 0xb0 0xb0
+client: grown page before 0
+client: grown pages after 0xd0 0xd1
+client: whole 0xa5 0xd1

@@ -1,0 +1,6 @@
+exit 0
+write end, epoll: 1 true, in time true
+write end, poll: 1 true, in time true
+read end, epoll: 1 0x10, in time true
+read end, poll: 1 0x10, in time true
+a Unix stream's peer shut, then closed: 0x2001, then 0x2011

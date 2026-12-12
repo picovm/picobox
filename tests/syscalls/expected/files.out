@@ -1,0 +1,88 @@
+exit 0
+read 12: "hello world\n"
+at end: 0
+after seek: "world"
+syncfs 0, of a closed fd -9
+"data/hello.txt": file 644 size 12
+"data/sub": dir
+"data/link": file 644 size 12
+"data/link": symlink 777 size 9
+"data/sub/inner.txt": file 600 size 6
+"/": dir
+"///": dir
+"data//sub//": dir
+"data///hello.txt": file 644 size 12
+"data/hello.txt//": error 20
+an absolute path from fd 999: 0, a relative one: -9
+link -> "hello.txt"
+readlink link/: 20
+"data/link/": error 20
+via ..: "hello world\n"
+missing: true
+not a dir: true
+read a dir: true
+more entries: 0
+entry "." 4
+entry ".." 4
+entry "big" 8
+entry "big2" 8
+entry "hello.txt" 8
+entry "link" 10
+entry "one" 8
+entry "sub" 4
+entry "two" 8
+mkdir . and data/..: -17 -17
+link onto a name: EEXIST true; of a directory: EPERM true, onto a name EEXIST true
+lock: 0, 0, type 2
+write lock, read-only: EBADF true
+read-only: write EBADF true, ftruncate EINVAL true
+write-only: read EBADF true, read lock EBADF true
+open file description lock: 0
+statfs 0 true, fstatfs 0 true
+statfs of nothing -2, fstatfs -9
+statx 0: file 644 size 12
+NULL path: EFAULT true true
+closed: true true
+backwards: EINVAL true
+dup2 onto itself: true, cloexec 1; dup3: EINVAL true
+dup2 onto an upper half set: 50, onto itself true; dup3 onto itself EINVAL true
+splice of 0: 0; an offset on a pipe: ESPIPE true
+splice: 5, back 4 Ok("ello") to offset 5, to /dev/null 7
+sendfile: 3 Ok("llo") to offset 5
+splice into a full pipe: read 65541, the splice 5
+copy_file_range to an offset 2: Ok("helhe"), the offset 5
+fchmodat2 of an fd 0: 640
+fchmodat2 of a symlink: EOPNOTSUPP true, 640
+fchmodat2 of a symlink: EOPNOTSUPP true, 640
+copy_file_range 5: Ok("hello"); fchmodat2 0: 600; prctl 0 0 0
+capget 0 net_raw false; an old version -22 0x20080522; asked 0 0x20080522
+/dev/null lseek: 0
+mknod fifo 0, a fifo true: Ok("hix")
+a fifo's writer first: Ok("yo"), then 0
+/dev/fd/N of a pipe: Ok("abc"); /dev/stdout opens true; a closed fd's: -2
+/dev/stdin fd 0's true, reads 0; /dev/stderr fd 2's true, writes 10
+stdout a FIFO true, its link a pipe's true
+/proc/self/fd/N links to its file: true, a pipe's: true
+an eventfd's number: its dup's true, through /dev/fd true, another's true, a file's false
+its link anon_inode: true; its /dev/fd opens -13
+its fchmod -95, fchown -95
+an epoll's number the eventfd's true, its link anon_inode: true, its /dev/fd opens -13, fchmod -95
+a pipe's number: its ends' one true, its dup's true, another pipe's false; a FIFO true; its write end read 1
+a pipe's fchmodat2 0, fchownat 0, utimensat 0 by AT_EMPTY_PATH
+a socket's number: its dup's true, its peer's false, its link's true; a socket true; its /dev/fd opens -6; fchmod 0
+from the fd directory: links to its file true, its "." EINVAL true
+a dir's fd in /proc/self/fd: lstat Ok("symlink"), stat Ok("dir")
+a dir's fd in /dev/fd: lstat Ok("symlink"), stat Ok("dir")
+lstat /dev/stdin: Ok("symlink")
+a dir's fd with a slash: EINVAL true; /proc/<pid>/exe opens true
+FIOASYNC 0, F_SETOWN 0
+/proc/self/fd: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 50]
+/proc/self/fd's read -21, open to write -21
+F_GETFL: made 0o102001, read 0o500000
+utimes 0: mtime 2000.000005000
+rename onto its other name: 0, both there: true
+X_OK: hello.txt -13, sub 0
+cwd lower/sub: true, then ..: true
+rename within 0 (true), between 0 (true)
+linked through /proc: a pipe -18, then its read 0; /proc/self/stat -18; a file 0, its link itself -18
+truncate to -1: ftruncate -22, truncate -22, size 3

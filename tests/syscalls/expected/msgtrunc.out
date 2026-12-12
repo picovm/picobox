@@ -1,0 +1,6 @@
+exit 0
+netlink: peek says the read's length: true
+seqpacket: peek 100, read 100, then EAGAIN true
+seqpacket: without MSG_TRUNC 10
+datagram: peek 100, read 100, then EAGAIN true
+datagram: without MSG_TRUNC 10

@@ -1,0 +1,13 @@
+exit 0
+readv of 1025: EINVAL
+writev of 1025: EINVAL
+sendmsg, recvmsg of 1025: EMSGSIZE EMSGSIZE
+sendmsg, recvmsg of 1099511627776: EMSGSIZE EMSGSIZE
+sendmmsg of 1025: 1024
+epoll_wait of 0x0: EINVAL
+epoll_wait of 0xffffffffffffffff: EINVAL
+epoll_wait of 0xffffffff: EINVAL
+epoll_wait of 0xaaaaaab: EINVAL
+poll of 1025: EINVAL
+TIOCSPGRP of -1: EINVAL
+eventfd write of 0xffffffffffffffff: EINVAL, then 1

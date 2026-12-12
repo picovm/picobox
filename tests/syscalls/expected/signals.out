@@ -1,0 +1,40 @@
+exit 0
+sigsuspend: true
+handler: signal 17, from the child: true, status 7
+mask back: true
+on the alternate stack: true
+the other thread read: 1
+handler ran, after the wake: 1
+SIGSEGV: code 1, address 0, then true
+then SIGCHLD: signal 17, from the child: true, status 3
+then SIGUSR1: code 0
+kill 0 0: status 0xf
+kill, handled: status 0x500
+kill of a reaped child: ESRCH true
+signal 65: EINVAL true
+killed, its first thread gone: status 0xf
+killed, through its second thread: status 0xf
+crashed: signals 11 8
+crashed in a second thread: signal 11
+SIGCHLD of a killed child: code 2, status 15
+SIGPIPE: status 0xd, ignored 0x100
+pselect6 with a mask: (true, 17, 4, true); ppoll: (true, 17, 4, true)
+setitimer: pause EINTR true, handler ran 1; alarm left 5; unhandled: signal 14
+read: EINTR true; ready, then the handler: 1; sleep EINTR true
+SA_RESTART: read (1, true), poll (-4, true), sleep (-4, true), futex (-4, true)
+process group: its own true, not ours true, killed whole: 15, none: ESRCH true
+PTRACE_TRACEME: status 0x0
+getsid true, getpriority true, setpriority 0
+sigtimedwait: 12, si_signo 12; again: EAGAIN true
+blocked SIGWINCH kept: true
+threads: the handler shared true, the group true
+a signal for the process, to its other thread: status 0x300
+alarm: the child's 0x0, ours 50
+the trap flag set: killed by 5
+the direction flag set at a fault: killed by 0
+a stack pointer not canonical: killed by 7
+ud2: SIGILL, code 2, at the instruction true
+ud2 with no handler: killed by 4
+a stack past the end: the parent goes on
+a stack that wraps to 1,284: killed by 11
+a forked child's handler on the stack: true

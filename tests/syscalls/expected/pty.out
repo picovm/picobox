@@ -1,0 +1,21 @@
+exit 0
+a terminal: true
+a pts device: true
+its fd's link is its path: true
+its fd is that file: true
+the master /dev/ptmx's: true; its fd opened again a terminal true
+nothing to read yet: false
+typed: "hi\n"
+echoed: "hi\r\n"
+then readable: true
+written: "a\r\n"
+without echo: "ab"
+a NUL, VINTR off: readable true
+read: "\0"
+the child's: "r"
+^C kills it: true
+window size: 30 rows, 100 columns
+terminal closed: what it wrote first "bye\r\n"
+then master reads EIO true
+master closed: terminal reads 0, writes EIO true
+/dev/null a terminal: ENOTTY true

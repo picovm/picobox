@@ -1,0 +1,317 @@
+exit 0
+== lower
+"lower/abcdefgh0": 100000 links 1 "abcdefgh0\n"
+"lower/abcdefgha": 100000 links 1 "abcdefgha\n"
+"lower/abcdefghij": 100000 links 1 "abcdefghij\n"
+"lower/abcdefgh": 100000 links 1 "abcdefgh\n"
+"lower/abcdefgi": 100000 links 1 "abcdefgi\n"
+"lower/abcdefg": 100000 links 1 "abcdefg\n"
+"lower/abcdefgh1": 100000 links 1 "abcdefgh1\n"
+"lower/abcdefgh2": error 2
+"lower/abcdefghi": error 2
+"lower/abcdefghijk": error 2
+"lower/abcdefh": error 2
+"lower/abcdefgha": error 2
+"lower", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed abcdefgh 8
+listed link 10
+listed abcdefgh0 8
+listed c 8
+listed f 8
+"lower", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed abcdefgh 8
+listed link 10
+listed abcdefgh0 8
+listed c 8
+listed f 8
+"lower/d": error 2
+rename: 0
+"lower/abcdefgh0": error 2
+"lower/abcdefghij": 100000 links 1 "abcdefgh0\n"
+rename: 0
+"lower/abcdefgh": error 2
+"lower/abcdefgh1": 100000 links 1 "abcdefgh\n"
+"lower", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed link 10
+listed c 8
+listed f 8
+"lower/b": error 2
+mkdir: 0
+"lower/b": 40000 links 2 ""
+"lower", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 4
+listed link 10
+listed c 8
+listed f 8
+rmdir: 0
+"lower/b": error 2
+"lower/b": 100000 links 1 "again\n"
+"lower/b": error 2
+rename: 0
+"lower/f": error 2
+"lower/h": 100000 links 1 "f\n"
+named Some("lower/h")
+away: 0
+named Some("lower/sub/h")
+back: 0
+"lower/h": error 2
+"lower/f": 100000 links 1 "f\n"
+named Some("lower/f")
+the same inode: true
+rename over: 0
+"lower/link": 100000 links 1 "a\n"
+"lower", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed e 8
+listed g 8
+listed abcdefg 8
+listed link 8
+listed c 8
+listed f 8
+"lower/link": error 2
+link: 0
+"lower/inner2": 100000 links 1 "sub/inner\n"
+named Some("lower/inner2")
+link back: 0
+"lower/sub/inner": 100000 links 2 "sub/inner\n"
+one file: true
+linked again: -2
+"lower/f": error 2
+"lower": 40000 links 3 ""
+"lower": 40000 links 5 ""
+"lower": 40000 links 4 ""
+"lower/sub": 40000 links 3 ""
+"lower": 40000 links 3 ""
+rmdir: 0
+mkdir: 0
+"lower/sub", 4096 bytes a read:
+listed . 4
+listed .. 4
+"lower/sub/inner": error 2
+"lower": 40000 links 3 ""
+an lseek to here before each read: true
+from the third's position, what followed it: true
+rm -r "lower/sub": 0
+rm -r "lower": 0
+"lower", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed sub 4
+"lower/sub", 4096 bytes a read:
+listed . 4
+listed .. 4
+"lower/f": error 2
+"lower/sub/inner": error 2
+== made
+"made/abcdefgh0": 100000 links 1 "abcdefgh0\n"
+"made/abcdefgha": 100000 links 1 "abcdefgha\n"
+"made/abcdefghij": 100000 links 1 "abcdefghij\n"
+"made/abcdefgh": 100000 links 1 "abcdefgh\n"
+"made/abcdefgi": 100000 links 1 "abcdefgi\n"
+"made/abcdefg": 100000 links 1 "abcdefg\n"
+"made/abcdefgh1": 100000 links 1 "abcdefgh1\n"
+"made/abcdefgh2": error 2
+"made/abcdefghi": error 2
+"made/abcdefghijk": error 2
+"made/abcdefh": error 2
+"made/abcdefgha": error 2
+"made", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed abcdefgh 8
+listed link 10
+listed abcdefgh0 8
+listed c 8
+listed f 8
+"made", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed abcdefgh 8
+listed link 10
+listed abcdefgh0 8
+listed c 8
+listed f 8
+"made/d": error 2
+rename: 0
+"made/abcdefgh0": error 2
+"made/abcdefghij": 100000 links 1 "abcdefgh0\n"
+rename: 0
+"made/abcdefgh": error 2
+"made/abcdefgh1": 100000 links 1 "abcdefgh\n"
+"made", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 8
+listed link 10
+listed c 8
+listed f 8
+"made/b": error 2
+mkdir: 0
+"made/b": 40000 links 2 ""
+"made", 32 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed a 8
+listed e 8
+listed g 8
+listed abcdefg 8
+listed b 4
+listed link 10
+listed c 8
+listed f 8
+rmdir: 0
+"made/b": error 2
+"made/b": 100000 links 1 "again\n"
+"made/b": error 2
+rename: 0
+"made/f": error 2
+"made/h": 100000 links 1 "f\n"
+named Some("made/h")
+away: 0
+named Some("made/sub/h")
+back: 0
+"made/h": error 2
+"made/f": 100000 links 1 "f\n"
+named Some("made/f")
+the same inode: true
+rename over: 0
+"made/link": 100000 links 1 "a\n"
+"made", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed abcdefgh1 8
+listed abcdefgi 8
+listed abcdefghij 8
+listed sub 4
+listed e 8
+listed g 8
+listed abcdefg 8
+listed link 8
+listed c 8
+listed f 8
+"made/link": error 2
+link: 0
+"made/inner2": 100000 links 1 "sub/inner\n"
+named Some("made/inner2")
+link back: 0
+"made/sub/inner": 100000 links 2 "sub/inner\n"
+one file: true
+linked again: -2
+"made/f": error 2
+"made": 40000 links 3 ""
+"made": 40000 links 5 ""
+"made": 40000 links 4 ""
+"made/sub": 40000 links 3 ""
+"made": 40000 links 3 ""
+rmdir: 0
+mkdir: 0
+"made/sub", 4096 bytes a read:
+listed . 4
+listed .. 4
+"made/sub/inner": error 2
+"made": 40000 links 3 ""
+an lseek to here before each read: true
+from the third's position, what followed it: true
+rm -r "made/sub": 0
+rm -r "made": 0
+"made", 4096 bytes a read:
+listed . 4
+listed .. 4
+listed sub 4
+"made/sub", 4096 bytes a read:
+listed . 4
+listed .. 4
+"made/f": error 2
+"made/sub/inner": error 2
+mkdir 0
+rename 0
+moved false true
+rmdir 0
+gone false
+mkdir .: -17
+mkdir ..: -17
+mknod .: -17
+symlink .: -17
+link ..: -17
+rename to .. fails: true
+rename . fails: true
+bind ..: -98
+dots: 3 names, f there: true

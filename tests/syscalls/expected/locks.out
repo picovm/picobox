@@ -1,0 +1,38 @@
+exit 0
+server's lock: 0
+its own lock in its way: false
+-k: write lock true, by the server true
+a second server's lock: EAGAIN true
+before byte 0: EINVAL true
+type 7: EINVAL true true true
+F_GETLK of an unlock: EINVAL true
+ranges, as another process finds them:
+  1073741824: nothing
+  1073741837: read 1073741837+499
+  1073741826: nothing
+  100: write 100+3
+  103: read 103+2
+  104: nothing
+  105: write 105+5
+  11: write 11+1
+  7: write 7+1
+  6: nothing
+  1099511627776: nothing
+  2199023255552: write 2199023255552+0
+  1073741836: write 1073741836+1
+  1073741837: read 1073741837+499
+  400: write 400+2
+  402: nothing
+  403: write 403+7
+  290: write 290+10
+  300: nothing
+first close: locked through one fd true
+first close: after the other fd's close false
+fork: the child finds the parent's lock true
+fork: still the parent's after the child's close true
+unlock: held by the child true
+unlock: F_SETLKW once it lets go: 0
+close: held by the child true
+close: F_SETLKW once it lets go: 0
+exit: held by the child true
+exit: F_SETLKW once it lets go: 0

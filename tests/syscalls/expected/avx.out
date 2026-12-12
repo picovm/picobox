@@ -1,0 +1,11 @@
+exit 0
+xcr0 has SSE and AVX: true
+ymm0 survives a syscall and a fork: true
+the frame's FPU state is xsave's, as Linux's: true
+the handler saw ymm0: true
+its change is in ymm0 after: true
+no fpregs: ymm0 [0, 0, 0, 0], MXCSR 0x1f80
+MXCSR's bit 31 spoiled: wait status 0xb
+XSTATE_BV's bit 63 spoiled: wait status 0xb
+XCOMP_BV spoiled: wait status 0xb
+fpregs's alignment spoiled: wait status 0x100

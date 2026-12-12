@@ -1,0 +1,10 @@
+exit 0
+arch_prctl 0, fs:0 = 0x12345678
+ARCH_SET_GS 0, gs:0 = 0x9abcdef0
+ARCH_GET_GS 0, the base set: true
+child: gs:0 = 0x9abcdef0
+child, its own: gs:0 = 0x11112222
+after the child: gs:0 = 0x9abcdef0
+0x1002 outside: -1 -1
+0x1001 outside: -1 -1
+clone with its TLS outside: -1

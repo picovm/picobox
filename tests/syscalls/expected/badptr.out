@@ -1,0 +1,55 @@
+exit 0
+clock_gettime into a bad pointer: EFAULT true
+clock_gettime into NULL: EFAULT true
+uname into a bad pointer: EFAULT true
+read into a bad pointer: EFAULT true
+exit with a bad clear_tid: status 0x300
+access to a NULL path: EFAULT true
+pread of a file into a bad pointer: EFAULT true
+then: pread 3 Ok("abc"), size Ok(3)
+pread into and write from the kernel's half: EFAULT true true
+pread into and write from the last byte: EFAULT true true
+pread into and write from a non-canonical address: EFAULT true true
+pread into and write from a PROT_NONE page: EFAULT true true
+a PROT_NONE page written before: EFAULT true true, kept true
+sched_getaffinity into NULL: EFAULT true
+statx of a NULL path: EFAULT true
+getrlimit into a read-only page: EFAULT true, its bytes kept true
+then again: EFAULT true
+sched_getaffinity into a bad pointer: EFAULT true
+statx of a bad path, as Rust's: EFAULT true
+statx of a bad path: EFAULT true
+statx with AT_EMPTY_PATH of a bad path: EFAULT true
+open of a bad path: EFAULT true
+mkdir of a bad path: EFAULT true
+unlink of a bad path: EFAULT true
+rename to it of a bad path: EFAULT true
+chdir of a bad path: EFAULT true
+readlink of a bad path: EFAULT true
+execve of a bad path: EFAULT true
+the file renamed to it: still there true
+select of bad fd sets: EFAULT true
+a futex wait at a bad address: EFAULT true
+poll of bad pollfds: EFAULT true
+then the kernel's reads there: EFAULT [true, true]
+select of two bad sets far apart: EFAULT true, a page between kept true
+read into a bad pointer from an empty pipe: EFAULT true
+then a write from the bad pointer: EFAULT true
+a read half into a gap: EFAULT or 4096 true
+its mapped page read true
+then a write from the gap: EFAULT true
+getrandom of 64 GiB into a gap: EFAULT true
+getrandom with flags 8: EINVAL true
+unlink of a path into a gap: EFAULT true
+the file it would name: still there true
+execve of a bad argv: EFAULT true
+clone3 of bad args: EFAULT true, no child true
+a read of 512 GiB into a gap: EFAULT true
+a read of a 1 TiB hole into a gap: EFAULT true
+a vfork child's read of 10 pages into a gap: EFAULT true
+then the parent's read there: EFAULT true, the pages beside kept true
+a read into a copy-on-write page: child 0x0, parent's [45, 45, 45]
+a child's tid set at a bad address: status 0x500
+a handler with a bad stack: killed by 11
+a SIGSEGV handler, its stack overflowed: killed by 11
+rt_sigreturn from a bad stack: killed by 11

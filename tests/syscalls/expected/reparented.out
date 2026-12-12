@@ -1,0 +1,3 @@
+exit 0
+SIGCHLD for the orphan C: reaped 1, its exit code 3
+SIGCHLD for A, killed: reaped 2, statuses [0, 9]

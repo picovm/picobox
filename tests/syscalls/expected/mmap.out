@@ -1,0 +1,52 @@
+exit 0
+4 pages made read-only, written: 4 faulted
+64 pages made read-only, written: 64 faulted
+edges: 15 and 15 of 15 kept, writes faulted 0b10000001000
+sum 120
+munmap 0
+fresh page reads 0
+pages of a mapping gone, read again: 0
+MAP_FIXED_NOREPLACE over a mapping: -17
+MAP_FIXED_NOREPLACE at a free page: the page asked for true
+dropped page resident: 0
+after MADV_DONTNEED: 0
+touched page resident: 1
+mincore past a mapping: ENOMEM true
+mincore over 96 TiB into a page: EFAULT true
+sysinfo 0: true
+getcpu 0: true
+cpuinfo: true true
+prlimit into read-only memory: EFAULT true
+sched_getaffinity into NULL: -14
+sched_getaffinity of 0, 4 bytes: -22 -22; of 8, 128: true true
+grown: 42 7
+moved true: 1200 of 1200 pages as they were
+shrunk in place: true, still 42
+mremap of 0 bytes: EINVAL true; unaligned mprotect: EINVAL true; still 42
+huge lengths: mmap ENOMEM true; munmap true true, madvise true, mremap true true: EINVAL; brk stays true; still 42
+64 mappings alike, as at most 2 more: true
+maps: stack Some("rw-p"), code Some("r-xp")
+unlinked file mapped: Some("r--p")
+the stack's mapping at most 8 MiB: true
+fd with its upper half set: 1
+closed so: 0
+shared mapping, the child's writes: 42 7
+a read far past the file in a shared mapping: signal 7
+after pwrite: true
+read while mapped: [5, 42, 7]
+msync: 0
+written back: [5, 42, 7]
+open to read, shared and writable: EACCES true, made so: EACCES true; private: true
+shared anonymous mapping, after the child's writes: [2, 3]
+in maps as /dev/zero (deleted): true
+file pages mapped after a read of one: 8
+private file mapping around a read: [9, 77, 99, 14], the file [10, 12]
+shared file mapping: 1, 8 pages mapped, the file 55
+a file mapping across page tables: [10, 11, 1, 18], every page as written: true
+image file, shared: Ok("Jello")
+cut and grown, mapped: 0
+unlinked, written, unmapped
+read into a mapping of the file: 4096 4096 4096 4096, the pages [(2, 2), (3, 3), (3, 3), (1, 1)]
+write from a mapping of the file: 4096 4096 4096 4096, the file [0, 3, 3, 0, 0]
+splice with its offset in a mapping of the file: 8 [0, 0, 0, 0, 0, 0, 0, 0], at 8
+the last page: mapped -12; a syscall at the end of the one before: true

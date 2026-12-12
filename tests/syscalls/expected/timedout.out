@@ -1,0 +1,2 @@
+exit 0
+poll 0, futex -110

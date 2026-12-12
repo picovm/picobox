@@ -2,8 +2,11 @@
 # Everything that must pass before a push: formatting, lints, and the
 # tests by tier (`./test.sh <tier>` for one; all by default):
 #   unit      beside the code (in release and in debug), and the repo's checks
-#   syscalls  our test programs (tests/syscalls/programs) in the VM against the host
-#             (in release and in debug, for overflow and UB checks)
+#   syscalls  our test programs (tests/syscalls/programs) in the VM against what
+#             they give natively, kept in tests/syscalls/expected (in release
+#             and in debug, for overflow and UB checks)
+#   host      those files still the host's: the programs run natively; before a
+#             push that touches the programs (NOOK_BLESS=1 rewrites the files)
 #   commands  base images' commands (tests/commands/commands.json)
 #   apps      applications (tests/apps/apps.json)
 #   features  nook's own: images' files and layers, live environments, forks,
@@ -108,6 +111,9 @@ cargo test --release --no-run
 if on syscalls; then
 	job syscalls cargo test --release --test syscalls
 	job syscalls-debug cargo test --test syscalls
+fi
+if on host; then
+	job host cargo test --release --test syscalls -- --ignored expected_is_the_hosts
 fi
 for t in commands apps; do
 	if on $t; then

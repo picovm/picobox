@@ -1,0 +1,28 @@
+exit 0
+sent 1, received 1 with 24 bytes of control, flags 0: true; it reads Ok("through the fd")
+getpeername: 12 bytes
+connected: it reads Ok("by path")
+SO_PASSCRED before connect: 1 byte, 32 bytes of control, SCM_CREDENTIALS true
+its file opens: -6
+bind to data/.: EADDRINUSE true
+with SO_PASSCRED: 1 byte, 32 bytes of control, SCM_CREDENTIALS true, pid mine true
+no room: 1 byte, 0 of control, MSG_CTRUNC true
+seqpacket reads: [2, 2, 2, -11]
+huge cmsg_len: EINVAL true; peer gone: EPIPE true
+SO_PEERCRED: our pid true, our uid true
+getresuid: true true
+getgroups: true true
+abstract, unbound: ECONNREFUSED true
+AF_UNSPEC: EINVAL true
+files between: peek 4, read 4 with 24 bytes of control, then 2
+seqpacket messages past the room: 300000 bytes read
+datagram getpeername, not connected: ENOTCONN true
+datagrams: sendto 3, connect 0, send 6; read 3, 4
+then EAGAIN true; it reads Ok("twot")
+polls 4; to a stream EPROTOTYPE true; no peer ENOTCONN true
+waited: poll 1, then 100 reads of 400 bytes
+receiver shut for writing: read -11, sent 1, read 1
+sender shut for writing: sends -32
+to one shut for reading: fails true
+sendfile to one shut for writing: EPIPE true
+a name renamed 0, linked 0; closed -111, the name there true

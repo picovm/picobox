@@ -1,0 +1,8 @@
+exit 0
+sse divide by zero: a float code true, at the faulting rip true, fresh FPU true
+  then false
+sse invalid: a float code true, at the faulting rip true, fresh FPU true
+  then false
+sse overflow: a float code true, at the faulting rip true, fresh FPU true
+  then false
+x87 divide by zero: a float code true, at the faulting rip true, fresh FPU true

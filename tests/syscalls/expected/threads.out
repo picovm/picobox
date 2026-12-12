@@ -1,0 +1,23 @@
+exit 0
+/proc/self/task links, one thread: 3
+spawned: true
+joined, shared = 42
+read through the thread's fd: Ok("hello world\n")
+a fork's copy lacks a later open: true
+task dirs: mine 0, the joined thread's gone true
+timed out: true
+with no time to wait, at once: true
+another thread's timed out: true, this one slept: true
+with the waiter too: 4
+the woken thread ran while its waker computed: true
+its wait returned 0: true
+a sleeper woke while another thread ran: true
+and slept its 1 ms: true
+absolute sleeps: a past one returns true, a wall-clock one at its time true
+negative times, or past a second's ns, EINVAL: true
+one futex's waiters in turn: woke 1 then 1, (retrier, later) (0, 1) then (1, 1)
+a sleep for i64::MAX seconds still sleeps: true
+a signal for the process outlives the thread it waited on: 10
+a sigtimedwait takes a signal sent as it waits: 10, at once true
+a sigsuspend ends for the exited thread's signal: true
+a signal tkill'd at a thread that exits reaches another: false

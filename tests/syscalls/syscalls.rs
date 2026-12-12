@@ -1,5 +1,5 @@
 //! Runs the test programs (tests/syscalls/programs/src/bin/, built for their own
-//! target: `kernook_tests::guest`) in the VM and natively.
+//! target: `kernook_tests::guest`) in the VM, against what they give natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
@@ -14,7 +14,6 @@ use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{PoisonError, RwLock};
 use std::thread;
 use std::{fs, os::unix};
 
@@ -89,13 +88,53 @@ fn run_natively_with(program: &str, args: &[&str]) -> Outcome {
     outcome
 }
 
+/// What `program` gives natively, as syscalls/expected/<name>.out keeps it
+/// (its exit's line, then its output), so the tests run nothing on the
+/// host beside the VMs. With NOOK_BLESS=1 it runs natively and writes the
+/// file: `NOOK_BLESS=1 cargo test --release --test syscalls <test>` for a
+/// new program's, `NOOK_BLESS=1 ./test.sh host` for all of them.
+fn expected(program: &str) -> Outcome {
+    let name = program.rsplit('/').next().unwrap();
+    let path = Path::new(EXPECTED).join(format!("{name}.out"));
+    if std::env::var_os("NOOK_BLESS").is_some() {
+        let host = run_natively(program);
+        let Exit::Code(code) = host.exit else { unreachable!("native() gives a code") };
+        fs::write(&path, format!("exit {code}\n{}", host.output)).unwrap();
+        return host;
+    }
+    let kept = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let (exit, output) = kept.split_once('\n').unwrap();
+    let code = exit.strip_prefix("exit ").unwrap().parse().unwrap();
+    Outcome { output: output.into(), exit: Exit::Code(code) }
+}
+
+const EXPECTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/syscalls/expected");
+
+/// The expected outputs are still the host's: each program, run natively
+/// now, gives its file's, but for the order of its listings (`by_name`:
+/// the host's file system's). `./test.sh host`, in test.sh's full run.
+/// Each native run is in a process without the VMs (manychannels' 16,000
+/// host fds made select.rs's fd table, natively, that large).
+#[test]
+#[ignore]
+fn expected_is_the_hosts() {
+    for file in fs::read_dir(EXPECTED).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let program = program(name);
+        let (expected, host) = (expected(&program), run_natively(&program));
+        let kept = (by_name(&expected.output), expected.exit);
+        assert_eq!(kept, (by_name(&host.output), host.exit), "{name}: expected vs. host");
+    }
+}
+
 /// The program must behave in the VM exactly as it does natively.
 /// No fault is absorbed in it (`mm::absorbing` logs a syscall's first page), but in those that
 /// pass bad pointers on purpose: badptr, and mmap's Chromium probe.
 fn assert_same_as_host(program: &str) {
     let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
     let (vm, log) = vm_log(&image(program), &["/prog"], &env, "/", None);
-    assert_eq!(vm, run_natively(program), "{program}: VM vs. host");
+    assert_eq!(vm, expected(program), "{program}: VM vs. host");
     let absorbed = log.contains("absorbed: ");
     let on_purpose = program.ends_with("/badptr") || program.ends_with("/mmap");
     assert_eq!(absorbed, on_purpose, "{program}'s log:\n{log}");
@@ -597,11 +636,6 @@ fn inet() {
     assert_eq!(vm, host, "{program}: VM vs. host");
 }
 
-/// manychannels.rs's run in the VM holds some 16,000 host fds in this
-/// process: a program started natively beside it would inherit an fd table
-/// that large (select.rs's n past the table reads it), so it runs alone.
-static FDS: RwLock<()> = RwLock::new(());
-
 /// A host whose stdin never has anything yet (`Host::input`, a pipe never
 /// written, its writer kept so it never reads as ended): a reader of it
 /// awaits STDIN in the idle wait's WAIT.
@@ -639,7 +673,7 @@ fn zeroread() {
     let finish =
         |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
     let (vm, _) = run_on(&image, &header.run, true, record.unwrap(), finish);
-    let host = run_natively(&program("zeroread"));
+    let host = expected(&program("zeroread"));
     assert_eq!((vm.output, vm.exit), (host.output, host.exit));
 }
 
@@ -650,21 +684,17 @@ fn zeroread() {
 /// when STDIN's place wasn't counted). Logged once.
 #[test]
 fn manychannels() {
-    let (out, log) = {
-        let _alone = FDS.write().unwrap_or_else(PoisonError::into_inner);
-        let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
-        let image = image(&program("manychannels"));
-        let (input, _writer) = io::pipe().unwrap();
-        let host = NothingYet { captured: Captured::default(), input, _writer };
-        let mut journal = Vec::new();
-        let record = Record::new(Live::new(host), &mut journal, &header);
-        let finish = |record: Record<Live<NothingYet>, _>, _: &Exit| {
-            record.finish().map(|h| h.source.captured)
-        };
-        let first = run_on(&image, &header.run, true, record.unwrap(), finish);
-        assert_eq!(first, replay(&image, &journal, true), "a run and its replay differ");
-        first
-    };
+    let header = Header { image: String::new(), run: test_run(&["/prog"], &[], "/") };
+    let image = image(&program("manychannels"));
+    let (input, _writer) = io::pipe().unwrap();
+    let host = NothingYet { captured: Captured::default(), input, _writer };
+    let mut journal = Vec::new();
+    let record = Record::new(Live::new(host), &mut journal, &header);
+    let finish =
+        |record: Record<Live<NothingYet>, _>, _: &Exit| record.finish().map(|h| h.source.captured);
+    let first = run_on(&image, &header.run, true, record.unwrap(), finish);
+    assert_eq!(first, replay(&image, &journal, true), "a run and its replay differ");
+    let (out, log) = first;
     assert_eq!(log.matches("missing more than 8189 host channels at once").count(), 1, "{log}");
     let mut expected: String =
         (0..8).map(|i| format!("process {i}: 0 connects EADDRNOTAVAIL\n")).collect();
@@ -680,17 +710,20 @@ fn manychannels() {
 /// VM's by name.
 #[test]
 fn dirs() {
-    let (vm, host) = (run_in_vm(&program("dirs")), run_natively(&program("dirs")));
-    let by_name = |output: &str| {
-        let mut lines: Vec<String> = output.lines().map(String::from).collect();
-        let listed = |l: &String| l.starts_with("listed ");
-        for run in lines.chunk_by_mut(|a, b| listed(a) && listed(b)) {
-            run.sort();
-        }
-        lines
-    };
+    let (vm, host) = (run_in_vm(&program("dirs")), expected(&program("dirs")));
     assert_eq!(vm.output.lines().collect::<Vec<_>>(), by_name(&vm.output), "in name order");
     assert_eq!((by_name(&vm.output), vm.exit), (by_name(&host.output), host.exit), "VM vs. host");
+}
+
+/// `output`'s lines, each run of "listed" lines (a directory's listing) in
+/// name order.
+fn by_name(output: &str) -> Vec<String> {
+    let mut lines: Vec<String> = output.lines().map(String::from).collect();
+    let listed = |l: &String| l.starts_with("listed ");
+    for run in lines.chunk_by_mut(|a, b| listed(a) && listed(b)) {
+        run.sort();
+    }
+    lines
 }
 
 /// Files from the image changed in place (copyup.rs), as on the host; and
@@ -751,7 +784,6 @@ fn native(cmd: &mut Command) -> Outcome {
             _ => Err(std::io::Error::last_os_error()),
         }
     };
-    let _beside = FDS.read().unwrap_or_else(PoisonError::into_inner);
     let cmd = unsafe { cmd.pre_exec(no_core) };
     let cmd = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Its stdin closed at once, by wait_with_output.
