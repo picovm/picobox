@@ -1,12 +1,13 @@
 //! What the tests share, and the benchmarks take their images, docker's and podman's commands,
 //! and the repo's root from: the images (containers.json, pulled and
-//! mapped as `wl run` does), docker's and podman's runs and exports of them, and running
+//! mapped as `nook run` does), docker's and podman's runs and exports of them, and running
 //! a VM in-process with a host that feeds it input and keeps its output
 //! (`Captured`).
 
 use host::journal::{self, Header, Record, Replay};
 use host::store::EARLIEST;
 use host::{Exit, Host, Mmap, Run, Vm};
+use kernook_image::{Builder, Node};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -14,7 +15,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use worldline_image::{Builder, Node};
 
 /// How much of `vm`'s guest RAM and disk the host holds now and can't take
 /// back, in bytes: its own pages (anonymous: not the image's pages in the
@@ -77,7 +77,7 @@ pub fn config(reference: &str) -> host::store::Config {
 
 /// An image pinned by the digest of its linux/amd64 manifest
 /// (`name@sha256:...`): pulled into data/ on first use, flattened, and
-/// mapped, as `wl run` does; once per process.
+/// mapped, as `nook run` does; once per process.
 pub fn image(reference: &str) -> &'static Mmap {
     static CACHE: Mutex<BTreeMap<String, &'static Mmap>> = Mutex::new(BTreeMap::new());
     let mut cache = CACHE.lock().unwrap();
@@ -92,7 +92,7 @@ pub fn qualified(reference: &str) -> String {
     host::store::qualified(reference).unwrap()
 }
 
-/// `reference` into podman's storage from wl's store (an OCI layout, pulled
+/// `reference` into podman's storage from nook's store (an OCI layout, pulled
 /// into first if need be), so podman downloads nothing; but from its
 /// registry if its manifest is Docker's (Terminal-Bench's images), which
 /// podman reads only from a registry, and converting it would change its
@@ -132,7 +132,7 @@ pub fn podman_pull(reference: &str) -> Result<(), String> {
 const DOCKER_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v2+json";
 
 /// `reference` (pinned) into the storage of `runtime`, docker or podman,
-/// before a run and outside anything timed: podman's from wl's store
+/// before a run and outside anything timed: podman's from nook's store
 /// (`podman_pull`); docker's from its registry (it reads no OCI layout),
 /// unless it has it: Docker Hub counts each pull against a limit.
 pub fn container_pull(runtime: &str, reference: &str) -> Result<(), String> {
@@ -350,7 +350,7 @@ pub const PINNED_CPUID: &str = "\
 /// A guest program of tests/guest/src/bin (ops, files, ...): its path.
 /// build.rs builds them, for the bare-metal target.
 pub fn guest(name: &str) -> PathBuf {
-    PathBuf::from(env!("WORLDLINE_GUEST")).join(name)
+    PathBuf::from(env!("KERNOOK_GUEST")).join(name)
 }
 
 /// What a file of an image made by `image_of` is.
@@ -363,7 +363,7 @@ pub enum Content<'a> {
 }
 
 /// An image of `files` (each its path in the image, and what it is), at
-/// target/images/<name>.image, mapped as `wl run` maps an image.
+/// target/images/<name>.image, mapped as `nook run` maps an image.
 pub fn image_of(name: &str, files: &[(&str, Content)]) -> Mmap {
     let dir = root().join("target/images");
     fs::create_dir_all(&dir).unwrap();

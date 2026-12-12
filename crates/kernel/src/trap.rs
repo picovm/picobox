@@ -4,10 +4,10 @@
 use crate::cpu::{MSR_FS_BASE, RFLAGS_DF, RFLAGS_IF, USER_CS, USER_DS, wrmsr};
 use core::arch::{asm, global_asm};
 use core::mem::offset_of;
+use kernook_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
 use linux_raw_sys::general::{
     ARCH_SET_FS, FPE_INTDIV, SEGV_ACCERR, SEGV_MAPERR, SI_KERNEL, SIGFPE, SIGSEGV,
 };
-use worldline_abi::{RFLAGS_RESERVED, XSAVE_SIZE};
 
 global_asm!(
     r#"
@@ -227,7 +227,7 @@ impl TrapFrame {
 }
 
 /// The rest of a process's CPU state: the FPU, SSE, and AVX registers (as
-/// xsave saves them; worldline-abi's XCR0), and the TLS pointer (fs's base,
+/// xsave saves them; kernook-abi's XCR0), and the TLS pointer (fs's base,
 /// which `arch_prctl` keeps). Kernel code uses neither.
 #[derive(Clone)]
 #[repr(C, align(64))]

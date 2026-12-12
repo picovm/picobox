@@ -1,6 +1,6 @@
 # Design
 
-What Worldline is, how it differs from what exists, and the ideas that
+What Kernook is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
 to use it; the rest is left for later; `use-cases.md` has what it is for.
 
@@ -24,9 +24,9 @@ needs, containers don't give:
 And it has to run the images and harnesses as they are: SWE-bench's
 images, mini-swe-agent's `docker run -d` and `docker exec`.
 
-## What Worldline is
+## What Kernook is
 
-`wl run` runs an OCI image in a micro-VM whose kernel is ours: a small
+`nook run` runs an OCI image in a micro-VM whose kernel is ours: a small
 Linux-compatible kernel written for this (about 5,300 lines of Rust code),
 behind a VMM (under 600) whose whole interface to the guest is one
 register. Inside, a run is deterministic: one vCPU, threads switching
@@ -37,7 +37,7 @@ forked: the whole VM, copy-on-write, in about 3 ms.
 
 ## The one cut
 
-Most of what Worldline does follows from one decision: **all of an
+Most of what Kernook does follows from one decision: **all of an
 environment's state is guest RAM and one vCPU's registers, and
 everything else crosses one register.** Processes, files, sockets'
 guest side, the clock: all live in guest memory, in our kernel's data
@@ -60,7 +60,7 @@ nothing else is runnable, where a container waits it out.
 
 ## How it differs
 
-| | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Worldline |
+| | Containers (runc, crun) | gVisor | Firecracker, Kata | rr, Hermit, DetTrace | Kernook |
 |---|---|---|---|---|---|
 | Kernel the program sees | the host's Linux | the Sentry (Go), in user space | a full Linux guest | the host's Linux, intercepted | ours, in a VM |
 | Boundary | the host kernel's syscalls | Sentry + seccomp | a VMM with virtio devices | none (a debugger, a test tool) | 1 MMIO register, synchronous requests |
@@ -174,7 +174,7 @@ full, and costs nothing per syscall.
 ### Fork the whole environment
 
 An environment pauses between commands (at its read of the next one), and
-`wl fork` copies the VMM process with `fork(2)`: guest RAM becomes the
+`nook fork` copies the VMM process with `fork(2)`: guest RAM becomes the
 host's copy-on-write copy, and the copy makes its own KVM VM with the same
 vCPU state. Because all guest state (processes, files, the clock) lives
 in guest RAM, nothing else needs copying, and each side pays only for
@@ -183,7 +183,7 @@ journal continues from the original's, so every branch replays from the
 start. A checkpoint is a fork kept idle, with no KVM VM: it runs nothing,
 but forks new environments in its state or restores one in place (the
 same id), an undo for a step that failed or never ends; an environment
-takes one before each command, so `wl undo` takes back its last few. Determinism
+takes one before each command, so `nook undo` takes back its last few. Determinism
 makes branching meaningful: two copies given the same command produce
 the same result, so differences come from the actions, not from noise.
 
@@ -201,9 +201,9 @@ programs, as docker's does.
 
 ### Docker's interface, kept outside the kernel
 
-Harnesses call `docker run -d` and `docker exec`; `wl` takes the same
+Harnesses call `docker run -d` and `docker exec`; `nook` takes the same
 arguments. A live environment's program is a small shell script that
-reads commands on stdin and runs them; `wl exec` feeds it over a socket.
+reads commands on stdin and runs them; `nook exec` feeds it over a socket.
 So the kernel knows nothing of environments, and a whole agent session is
 one run: journaled, replayable, and forkable like any other.
 
@@ -229,8 +229,8 @@ that runs untrusted code firewalls what it must).
 | `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `net.rs`, `net/{local,host}.rs`, `crates/vmm/src/net.rs` |
 | `images.md` | pulling, flattening, the image format | `crates/image`, `crates/host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
-| `running.md` | `wl run`, live environments, fork | `crates/host` |
-| `rl.md` | Worldline as an RL environment: reset, step, branch, density, best-of-N search | |
+| `running.md` | `nook run`, live environments, fork | `crates/host` |
+| `rl.md` | Kernook as an RL environment: reset, step, branch, density, best-of-N search | |
 | `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 | `programs.md` | what programs depend on: each Linux behavior a named program needed or broke on, and whether it is specified, documented, or undocumented | |
 
@@ -246,7 +246,7 @@ of which the guest sees a fixed model (agents' images are amd64 first,
 SWE-bench's amd64 only; the
 arm64 port the prototype began on is in git history). The host runs Linux
 7.0, where a KVM memory slot's cost doesn't grow with its size (not Ubuntu
-24.04's stock 6.8: `vmm.md`). The syscalls are the ones real images have needed: `wl
+24.04's stock 6.8: `vmm.md`). The syscalls are the ones real images have needed: `nook
 run --log` shows each missing one once (and each missing `/proc` or
 `/sys` path), and the parity runs against docker say
 which come next.

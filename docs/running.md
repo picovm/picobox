@@ -1,12 +1,12 @@
-# Running: `wl run`, live environments, and fork
+# Running: `nook run`, live environments, and fork
 
-`wl` runs images as `docker run` does, keeps environments alive for
+`nook` runs images as `docker run` does, keeps environments alive for
 harnesses as `docker run -d` and `docker exec` do, and copies a live
 environment, copy-on-write, between two commands.
 
 ## Running an image
 
-`wl run` starts an image as `docker run` would: its config (read from
+`nook run` starts an image as `docker run` would: its config (read from
 the data directory by `store::config`; the kernel never sees it) gives
 the entrypoint and command, which `--entrypoint` and the command line
 override (`Config::argv`), and the rest of the run (`Config::run`, which
@@ -14,19 +14,19 @@ the tests use too): RAM (2 GiB, or `-m` as `512m` or `8g`; files are not in it),
 Docker's default `PATH` and `HOME` when missing), and the working
 directory, which the boot block passes to the kernel (created if
 missing). Destroying a VM takes about 10 ms (KVM waits for RCU grace
-periods), so `wl run` exits first: a child inherits the VM and tears it
-down once `wl` is gone. The child shares `wl`'s memory (`CLONE_VM`; a
-fork copied guest RAM's page tables, 2 ms), and `wl` closes its stdio
+periods), so `nook run` exits first: a child inherits the VM and tears it
+down once `nook` is gone. The child shares `nook`'s memory (`CLONE_VM`; a
+fork copied guest RAM's page tables, 2 ms), and `nook` closes its stdio
 before making it, so a harness reading the output until it closes
 doesn't wait out the teardown (`busybox echo` takes 5 ms end to end).
 
 ## Live environments (`crates/host/src/env.rs`)
 
 Agent harnesses start a container and run many commands in it, as
-`docker run -d` and `docker exec` do, so `wl` takes the same arguments
-(`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `wl run -d`
+`docker run -d` and `docker exec` do, so `nook` takes the same arguments
+(`run -d --name -w --rm`, `exec -w -e`, `stop`, `rm -f`). `nook run -d`
 forks a process that boots the VM, listens on `run/<id>.sock` in the
-data directory, and serves the environment (`host::env::serve`); `wl`
+data directory, and serves the environment (`host::env::serve`); `nook`
 prints the id once the VM is up. The child lets go of the terminal at
 once, since harnesses read `docker run -d`'s output until it closes
 (with `--log`, the kernel's log goes to `run/<id>.log` beside it).
@@ -44,21 +44,21 @@ the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is one, `host::env::Env`
 (`start`, `open`, `exec`, `put`, `get`, `fork`, `checkpoint`, `restore`,
 `undo`, `stop`: a request on its socket or a snapshot's each, but
-`start`, which runs `wl run -d`): `wl exec`, `wl fork`, and the others are it,
+`start`, which runs `nook run -d`): `nook exec`, `nook fork`, and the others are it,
 from the command line. `exec` sends a command and gets its output
-in chunks, then its exit code (`wl exec`'s own); `wl exec -e` runs the
-command under `env`. `python/worldline.py` mirrors it for trainers and
+in chunks, then its exit code (`nook exec`'s own); `nook exec -e` runs the
+command under `env`. `python/kernook.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
-runs `wl stop`, for its fallback below, and undo `wl undo`, the simple
+runs `nook stop`, for its fallback below, and undo `nook undo`, the simple
 route for a call that is rare), and a step costs 0.5 ms (`true`;
-the benchmarks, load ~20) where a `wl exec` process costs 1.5. So a command is the VM's stdin
+the benchmarks, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
-any run, and `wl replay` replays it with no server at all.
+any run, and `nook replay` replays it with no server at all.
 
-The environment lives until `wl stop`, whatever its own command does, as
+The environment lives until `nook stop`, whatever its own command does, as
 E2B's and Modal's sandboxes do: under docker a container ends with its
 main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
-/dev/null`). We accept that and run it, but need none: `wl run -d
+/dev/null`). We accept that and run it, but need none: `nook run -d
 python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
@@ -68,10 +68,10 @@ monotonic clock doesn't move, but the wall clock catches up to the
 host's time when the next command arrives (`time.md`); a command a
 client gave up on (a harness's timeout) runs to its end, its output
 dropped, and the commands after it wait. One that never ends (a server,
-a loop) would hold the environment, so `wl stop` gives an environment a
+a loop) would hold the environment, so `nook stop` gives an environment a
 second to take its request and then kills its process (the socket's
 owner, as a pidfd from `SO_PEERPIDFD`, so the kill can't reach another
-process that took its pid; the serving process binds it, not the `wl run
+process that took its pid; the serving process binds it, not the `nook run
 -d` that exits once it is up): a harness that times out a step can
 always stop the environment and start another, or restore it to a
 checkpoint taken before the step (below), which ends the command with
@@ -79,9 +79,9 @@ the process serving it. Ending just the command would need the host to
 signal the guest while it runs, which the boundary has no way to do:
 only the guest makes requests.
 
-## Fork (`Env::fork`, `wl fork`)
+## Fork (`Env::fork`, `nook fork`)
 
-`wl fork <id>` copies a live environment between commands: the copy is a
+`nook fork <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
 of its next command (its `Server` answers the read with `Interrupted`), and
@@ -127,12 +127,12 @@ child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared c
 with the environment, which goes on) and the vCPU's state, and lets the
 KVM VM go (`Vm::snapshot`), so it holds no VM and runs nothing. It
 serves `<id>.snap` beside the environment's socket (`keep`), not a
-`.sock`, so `wl exec` doesn't find it, and answers three requests, each
+`.sock`, so `nook exec` doesn't find it, and answers three requests, each
 but the last in a child it forks, so the snapshot stays for the next:
 
-- **fork** (`Snapshot::fork`, `wl fork <snapshot>`): a new environment in
-  its state, as `wl fork` of the environment would have made then.
-- **restore** (`Env::restore`, `wl restore <id> <snapshot>`, the
+- **fork** (`Snapshot::fork`, `nook fork <snapshot>`): a new environment in
+  its state, as `nook fork` of the environment would have made then.
+- **restore** (`Env::restore`, `nook restore <id> <snapshot>`, the
   request naming the environment's id): the snapshot copies the journal
   (below) and forks; the child binds a socket beside the environment's, renames it over the
   old one, and kills the environment's process (by its pidfd, as `stop`
@@ -148,7 +148,7 @@ but the last in a child it forks, so the snapshot stays for the next:
   their socket over the path, so the first's copy runs on with no socket
   (its memory held until it is killed by hand). Restoring twice, or another environment,
   from one snapshot works the same.
-- **stop** (`Snapshot::stop`, `wl stop <snapshot>`): it ends, its memory
+- **stop** (`Snapshot::stop`, `nook stop <snapshot>`): it ends, its memory
   freed and its journal (below) removed: the environment's up to the
   checkpoint, kept only for copies to start from (undo's snapshots, one
   a command, would leave one each).
@@ -171,7 +171,7 @@ environment or a snapshot) writes its kernel's log to its own
 `run/<id>.log` (a restored environment appends to its id's); a snapshot
 runs nothing, so it logs nothing.
 
-Costs (`python/worldline.py`, a `python:3-slim` environment after a
+Costs (`python/kernook.py`, a `python:3-slim` environment after a
 Python step, unpinned; medians of 50, over runs): a checkpoint takes
 0.7-0.9 ms, a restore 1.4-1.5 ms (a new KVM VM and vCPU, as a fork's
 copy; the old process's exit isn't waited for), and a fork of a snapshot
@@ -179,14 +179,14 @@ copy; the old process's exit isn't waited for), and a fork of a snapshot
 (anonymous and kernel memory, in a cgroup: page tables), an idle fork of
 the same environment 0.63 MB (its KVM VM too).
 
-## Undo (`Env::undo`, `wl undo`)
+## Undo (`Env::undo`, `nook undo`)
 
-An assistant takes back a step as a user would: `wl undo <id> [k]` puts
+An assistant takes back a step as a user would: `nook undo <id> [k]` puts
 the environment back as it was before its k-th last command (1 if not
 given), processes included. Each command (`x`) first checkpoints the
 environment (`Server::read` pauses as for `c`, and the snapshot answers
 the server, on a socket pair, once it serves: `Server::keep_step`), and
-the server keeps the last `--undo` of them (`wl run -d --undo <n>`, 10
+the server keeps the last `--undo` of them (`nook run -d --undo <n>`, 10
 if not given; 0 takes none), their ids, oldest first, in `run/<id>.undo`
 beside the socket; one past that is stopped, not waited for. Ten because
 an assistant takes back the last step or a few, and each snapshot kept
@@ -224,10 +224,10 @@ file 5-6 to 37 ms. With ten kept after twelve Python steps, an
 environment and its snapshots hold 54 MB (Pss), not 16; after twelve
 that each write 1 MB, 33 MB, not 17.
 
-## Files in and out (`Env::put`, `Env::get`, `wl put`, `wl get`)
+## Files in and out (`Env::put`, `Env::get`, `nook put`, `nook get`)
 
 An assistant's uploads and results go over the command channel, with no
-host mount: `wl put <id> <path>` writes its stdin to the file, and `wl
+host mount: `nook put <id> <path>` writes its stdin to the file, and `nook
 get <id> <path>` prints the file, any bytes. A put is a command of its
 own kind: the path, `<` and the byte count as the argument-count line,
 then the bytes, which the server copies to the file with `head -c` (read

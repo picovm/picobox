@@ -6,9 +6,9 @@ run, no overlay, and VMs share one copy in the host's page cache.
 
 ## How images work
 
-`wl pull` fetches an image from its registry into the data directory,
-`~/.local/share/worldline` (`store::data_dir`, the same whatever
-directory `wl` runs in), and flattens it into our format there.
+`nook pull` fetches an image from its registry into the data directory,
+`~/.local/share/kernook` (`store::data_dir`, the same whatever
+directory `nook` runs in), and flattens it into our format there.
 The registry's files (manifests, configs, and layers, as served and named
 by their digest) are the source of truth, kept as an OCI image layout
 (`oci/`) so other tools read them too (`podman pull oci:<dir>:<reference>`); our flattened images are a
@@ -28,12 +28,12 @@ reads a reference as docker does (`busybox` is
 served so that its digest is the registry's. Then it fetches the config
 and the layers it names that aren't there yet, at once, each checked
 against its digest as it streams in. Every file is written aside and
-renamed into place, so pulls at once (every `wl` shares the store) see
+renamed into place, so pulls at once (every `nook` shares the store) see
 whole files; the layout's index.json, which every pull (and `remove`) changes, is changed
 under a lock held for that alone, and for `remove` (readers need none). Docker, the
 tests' and the benchmarks' reference, reads no layout: it pulls each image from
-its registry by digest (`worldline_tests::container_pull`). The benchmarks give podman its images from the layout (`worldline_tests::podman_pull`),
-so it downloads nothing `wl` has, but for images whose manifest is
+its registry by digest (`kernook_tests::container_pull`). The benchmarks give podman its images from the layout (`kernook_tests::podman_pull`),
+so it downloads nothing `nook` has, but for images whose manifest is
 Docker's (Terminal-Bench's): podman reads those only from a registry, and
 converting one would change its digest. An image built locally goes
 into the store with no import of ours: `docker save --platform
@@ -54,7 +54,7 @@ auth. Without docker, write that file by hand:
 (`printf user:token | base64 -w0`). A login kept by a credential helper
 (`credsStore`, `credHelpers`), or saved by `podman login` (in its own
 `auth.json`), isn't read: the pull is anonymous. One Docker Hub rejects (revoked, expired)
-is said once on stderr, and the pull goes on anonymously. `wl` never
+is said once on stderr, and the pull goes on anonymously. `nook` never
 logs or stores the login.
 
 Flattening (`import.rs`) applies the layers in order, streaming, honoring

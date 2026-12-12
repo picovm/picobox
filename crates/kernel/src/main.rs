@@ -2,7 +2,7 @@
 //! user mode (static or dynamically linked; processes and threads), and
 //! implements their syscalls. The CPU's own code is in cpu.rs (its setup),
 //! trap.rs (entry, traps, entering user mode; the VMM enters `_start`
-//! there), and paging.rs. The VMM's boot information (see worldline-abi) gives the
+//! there), and paging.rs. The VMM's boot information (see kernook-abi) gives the
 //! command and its environment.
 
 #![no_std]
@@ -17,10 +17,10 @@ use linux_raw_sys::ptrace::PTRACE_TRACEME;
 
 /// The kernel's address for physical address `p`.
 const fn phys(p: u64) -> *mut u8 {
-    (worldline_abi::DIRECT_MAP + p) as *mut u8
+    (kernook_abi::DIRECT_MAP + p) as *mut u8
 }
 
-const BOOT: *mut u8 = phys(worldline_abi::BOOT);
+const BOOT: *mut u8 = phys(kernook_abi::BOOT);
 
 mod cpu;
 mod fd;
@@ -81,8 +81,8 @@ macro_rules! log {
 }
 
 /// The boot information's fixed part, as the VMM wrote it.
-fn boot() -> worldline_abi::Boot {
-    unsafe { BOOT.cast::<worldline_abi::Boot>().read_unaligned() }
+fn boot() -> kernook_abi::Boot {
+    unsafe { BOOT.cast::<kernook_abi::Boot>().read_unaligned() }
 }
 
 #[unsafe(no_mangle)]
@@ -98,7 +98,7 @@ extern "C" fn kmain() -> ! {
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);
     assert!(argc >= 1, "no boot command");
-    let mut next = BOOT.wrapping_add(size_of::<worldline_abi::Boot>());
+    let mut next = BOOT.wrapping_add(size_of::<kernook_abi::Boot>());
     let mut argv: Vec<Vec<u8>> = (0..=argc + envc)
         .map(|_| {
             let s = unsafe { core::ffi::CStr::from_ptr(next.cast()) }.to_bytes();

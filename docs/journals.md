@@ -6,7 +6,7 @@ run it again, offline, and check it.
 
 ## How journals work
 
-`wl run --record FILE` writes a journal (`journal.rs`, whose module
+`nook run --record FILE` writes a journal (`journal.rs`, whose module
 comment has the bytes): a header of what ran (the image's manifest digest,
 the command and environment as resolved from its config, the directory,
 whether it had stdin, the wall clock at boot, and RAM's size); then a
@@ -17,10 +17,10 @@ run sent out: its output, errors, and network requests. It wraps the
 messages (`LOG`), which it neither keeps nor hashes. Output is not kept:
 the guest is deterministic, so the replay makes it again. A run with no
 input records only its header and end, a few hundred bytes however much
-it prints. Without `--record`, `wl` records the run to nowhere, so both
+it prints. Without `--record`, `nook` records the run to nowhere, so both
 run the same code.
 
-`wl replay FILE` boots the same image and command at the same time,
+`nook replay FILE` boots the same image and command at the same time,
 answers reads and network requests from the journal in order (so it runs
 offline), and checks the exit and the hash: any difference (another
 kernel, a changed image, a bug) fails the replay. A different kind of
@@ -29,7 +29,7 @@ other differences, at the end. A replay on another machine should run
 the same: the guest's CPUID is a fixed table, not the host's (`vmm.md`),
 so programs pick the same code there (no second kind of CPU has
 replayed a journal yet).
-The table is fixed per `wl` build, so the journal doesn't name it.
+The table is fixed per `nook` build, so the journal doesn't name it.
 
 The tests hold every run in the VM to this: each is recorded and
 replayed, and the two must match, kernel log and all (`vm` in
@@ -40,7 +40,7 @@ came in another order, its threads read /proc in another.
 
 ## Reading one (`trace.rs`)
 
-A journal is inputs and a hash, not readable on its own; `wl replay
+A journal is inputs and a hash, not readable on its own; `nook replay
 --trace FILE` replays it and prints, as JSON lines, everything that
 crosses the boundary: the header, each read of stdin (a live
 environment's commands), each write to stdout or stderr, each network

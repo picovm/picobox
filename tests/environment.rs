@@ -1,4 +1,4 @@
-//! A live environment, as `wl run -d`, `wl exec`, and `wl fork` make one,
+//! A live environment, as `nook run -d`, `nook exec`, and `nook fork` make one,
 //! served in-process by `host::env::serve`. Its own binary: a fork forks
 //! the process, and no other test's threads may be running then.
 
@@ -6,12 +6,12 @@ use host::Run;
 use host::env::{Env, Server};
 use host::journal::{self, Header, Record, Replay};
 use host::store::{DEFAULT_PATH, EARLIEST};
+use kernook_tests::{Captured, image, reference};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::{process, thread};
-use worldline_tests::{Captured, image, reference};
 
 /// Commands run one at a time in one VM, each seeing what the last left,
 /// with stderr merged into the output, the exit code, a directory, and
@@ -24,7 +24,7 @@ use worldline_tests::{Captured, image, reference};
 #[test]
 fn environment() {
     // Short: a socket's path has at most 107 bytes.
-    let dir = PathBuf::from(format!("/tmp/wl-env-{}", process::id()));
+    let dir = PathBuf::from(format!("/tmp/nook-env-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("env.sock");

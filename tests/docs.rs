@@ -3,9 +3,9 @@
 //! (`a::b`) is defined, and every source file is named by some doc. What
 //! they say about it is for review to check.
 
+use kernook_tests::root;
 use std::fs;
 use std::path::{Path, PathBuf};
-use worldline_tests::root;
 
 /// The docs, with their text.
 fn docs() -> Vec<(PathBuf, String)> {

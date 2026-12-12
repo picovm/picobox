@@ -1,20 +1,20 @@
 //! Runs the test programs (tests/guest/src/bin/, built for their own
-//! target: `worldline_tests::guest`) in the VM and natively.
+//! target: `kernook_tests::guest`) in the VM and natively.
 //!
 //! In the VM, a program runs as /prog on an image that also holds FIXTURE
 //! under /; natively, it runs in a directory holding FIXTURE. Programs use
 //! relative paths, so both see the same files.
 
 use host::{Exit, Mmap};
+use kernook_tests::{Content, Outcome, image_of, native, vm, vm_log};
 use std::path::Path;
 use std::process::Command;
 use std::{fs, os::unix};
-use worldline_tests::{Content, Outcome, image_of, native, vm, vm_log};
 
 /// Path of a test program, e.g. `program!("files")`.
 macro_rules! program {
     ($name:expr) => {
-        worldline_tests::guest($name).to_str().unwrap()
+        kernook_tests::guest($name).to_str().unwrap()
     };
 }
 
@@ -120,7 +120,7 @@ fn rdrand_panics_kernel() {
 #[test]
 fn cpuid_is_pinned() {
     let out = run_in_vm(program!("cpuid"));
-    assert_eq!((out.output.as_str(), out.exit), (worldline_tests::PINNED_CPUID, Exit::Code(0)));
+    assert_eq!((out.output.as_str(), out.exit), (kernook_tests::PINNED_CPUID, Exit::Code(0)));
 }
 
 /// Programs whose output and exit must be the same in the VM as natively.

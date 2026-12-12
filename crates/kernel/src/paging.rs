@@ -3,10 +3,10 @@
 
 use alloc::vec::Vec;
 use core::arch::asm;
+use kernook_abi::{GLOBAL, PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 use linux_raw_sys::general::*;
-use worldline_abi::{GLOBAL, PAGE_TABLES, PRESENT, TABLE_ENTRIES as ENTRIES, WRITABLE};
 
-/// A page-table entry's bit (with worldline-abi's).
+/// A page-table entry's bit (with kernook-abi's).
 const USER: u64 = 1 << 2;
 /// The frame or table an entry points to.
 const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;

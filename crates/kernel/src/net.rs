@@ -25,6 +25,7 @@ use core::cell::RefCell;
 use core::mem::offset_of;
 use core::net::SocketAddr;
 use host::HostSocket;
+use kernook_abi::{IO_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::{
@@ -33,7 +34,6 @@ use linux_raw_sys::net::{
     SO_PASSCRED, SO_PEERCRED, SO_TYPE, SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
     cmsghdr, in_addr, in6_addr, mmsghdr, msghdr, sockaddr_in, sockaddr_in6, sockaddr_un,
 };
-use worldline_abi::{IO_BUF_SIZE, SIN_ADDR, SIN_PORT, SIN6_ADDR, socket_addr};
 
 pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).

@@ -21,7 +21,7 @@ cargo fmt --all --check
 cargo clippy --release --all-targets -- -D warnings
 # One cargo per step: each waits for the lock on ~/.cargo, shared by every
 # checkout on the host.
-cargo clippy -p worldline-kernel -p worldline-guest-tests --target x86_64-unknown-none -- -D warnings
+cargo clippy -p kernook-kernel -p kernook-guest-tests --target x86_64-unknown-none -- -D warnings
 cargo test --lib --test programs
 cargo test --release -- $([ "$1" = --all ] && echo --include-ignored --skip docker_)
 cat target/tmp/containers.md # what each container case did

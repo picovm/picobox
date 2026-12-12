@@ -1,17 +1,17 @@
 //! The network, at the socket level: the guest's internet sockets are host
-//! sockets here, which we use on its behalf (requests: see worldline-abi).
+//! sockets here, which we use on its behalf (requests: see kernook-abi).
 //! The host's TCP/IP does the protocol; the guest keeps the sockets' state
 //! as programs see it. The kernel is ours and makes its requests right;
 //! what its programs choose (a socket's family, an address) is checked;
 //! where they go is the host network's to say, as for a container.
 
-use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::Instant;
-use worldline_abi::{
+use kernook_abi::{
     ANSWER_HEAD, Answer, NET_ADDR_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
     NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD, Request, read_head, socket_addr, write_head,
 };
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::Instant;
 
 /// A guest's host sockets, by the number the guest knows them by. They
 /// reach wherever the host's do.

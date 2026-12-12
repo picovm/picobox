@@ -4,14 +4,14 @@
 //! other test's threads are running when the process forks.
 
 use host::{Exit, Run};
+use kernook_tests::{
+    Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
+};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
-use worldline_tests::{
-    Captured, Content, PINNED_CPUID, boot, config, guest, image, image_of, reference,
-};
 
 /// Held by each test: a fork copies only its own thread.
 static FORKING: Mutex<()> = Mutex::new(());

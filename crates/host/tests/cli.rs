@@ -1,17 +1,17 @@
-//! `wl` as a command.
+//! `nook` as a command.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// `wl`, run from the repository.
-fn wl_command() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_wl"));
+/// `nook`, run from the repository.
+fn nook_command() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_nook"));
     c.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     c
 }
 
-fn wl(args: &[&str]) -> String {
-    String::from_utf8(wl_command().args(args).output().unwrap().stdout).unwrap()
+fn nook(args: &[&str]) -> String {
+    String::from_utf8(nook_command().args(args).output().unwrap().stdout).unwrap()
 }
 
 /// An image, pinned as the tests pin it.
@@ -28,7 +28,7 @@ fn log_only_when_asked() {
     let image = pinned("busybox");
     let stderr = |log: &[&str]| {
         let args = [&["run"], log, &[&image, "cat", "/proc/no-such-file"]].concat();
-        String::from_utf8(wl_command().args(args).output().unwrap().stderr).unwrap()
+        String::from_utf8(nook_command().args(args).output().unwrap().stderr).unwrap()
     };
     assert!(!stderr(&[]).contains("missing"));
     assert!(stderr(&["--log"]).contains("missing /proc/no-such-file"));
@@ -37,38 +37,46 @@ fn log_only_when_asked() {
 /// A run's directory is the image's (golang's WORKDIR), or `-w`'s.
 #[test]
 fn working_directory() {
-    assert_eq!(wl(&["run", &pinned("golang"), "pwd"]), "/go\n");
-    assert_eq!(wl(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
+    assert_eq!(nook(&["run", &pinned("golang"), "pwd"]), "/go\n");
+    assert_eq!(nook(&["run", "-w", "/tmp", &pinned("busybox"), "pwd"]), "/tmp\n");
 }
 
-/// `wl replay --trace --log` shows the kernel's log, as `--log` does
+/// uname's node name is the project's (a container's is its id).
+#[test]
+fn hostname() {
+    assert_eq!(nook(&["run", &pinned("busybox"), "uname", "-n"]), "kernook\n");
+}
+
+/// `nook replay --trace --log` shows the kernel's log, as `--log` does
 /// without `--trace`.
 #[test]
 fn replay_trace_log() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.wl");
-    wl(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
-    let replay = wl_command().args(["replay", "--trace", "--log", journal]).output().unwrap();
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/missing.nook");
+    nook(&["run", "--record", journal, &pinned("busybox"), "cat", "/proc/no-such-file"]);
+    let replay = nook_command().args(["replay", "--trace", "--log", journal]).output().unwrap();
     let stderr = String::from_utf8(replay.stderr).unwrap();
     assert!(stderr.contains("missing /proc/no-such-file"), "{stderr}");
 }
 
 /// A step that never ends (a harness gave up on it) doesn't take the
-/// environment hostage: `wl stop` still ends it.
+/// environment hostage: `nook stop` still ends it.
 #[test]
 fn stop_a_busy_environment() {
     let name = format!("busy-{}", std::process::id());
-    let id = wl(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
-    let mut endless =
-        wl_command().args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"]).spawn().unwrap();
+    let id = nook(&["run", "-d", "--name", &name, &pinned("busybox")]).trim().to_owned();
+    let mut endless = nook_command()
+        .args(["exec", &id, "sh", "-c", "cat /dev/zero > /dev/null"])
+        .spawn()
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
     endless.kill().unwrap(); // the harness's timeout
     endless.wait().unwrap();
     let start = std::time::Instant::now();
-    let mut stop = wl_command().args(["stop", &id]).spawn().unwrap();
+    let mut stop = nook_command().args(["stop", &id]).spawn().unwrap();
     while stop.try_wait().unwrap().is_none() {
         if start.elapsed().as_secs() >= 5 {
             stop.kill().unwrap();
-            panic!("wl stop hangs");
+            panic!("nook stop hangs");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -84,22 +92,22 @@ fn stop_a_busy_environment() {
 #[test]
 fn commands_bring_the_time() {
     let id = format!("clock-{}", std::process::id());
-    wl(&["run", "-d", "--name", &id, &pinned("busybox")]);
-    let date: u64 = wl(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
-    wl(&["stop", &id]);
+    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
+    let date: u64 = nook(&["exec", &id, "date", "+%s"]).trim().parse().unwrap();
+    nook(&["stop", &id]);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap().as_secs();
     assert!(date + 5 >= now && date <= now, "date {date}, host {now}");
 }
 
-/// Once `wl run` has exited, its output is at its end: the VM's teardown,
+/// Once `nook run` has exited, its output is at its end: the VM's teardown,
 /// which goes on after it, holds no copy of it (a harness reads output
 /// until it closes, and would wait out the teardown).
 #[test]
-fn output_ends_with_wl() {
+fn output_ends_with_nook() {
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    let mut child = wl_command()
+    let mut child = nook_command()
         .args(["run", &pinned("busybox"), "echo", "hi"])
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -117,10 +125,10 @@ fn output_ends_with_wl() {
 /// exit code 1): environments are short-lived.
 #[test]
 fn a_stuck_command_ends_the_environment() {
-    let id = wl(&["run", "-d", &pinned("python")]).trim().to_owned();
+    let id = nook(&["run", "-d", &pinned("python")]).trim().to_owned();
     let stuck = "import threading; l = threading.Lock(); l.acquire(); l.acquire()";
-    let status = wl_command().args(["exec", &id, "python3", "-c", stuck]).output().unwrap();
-    let after = wl_command().args(["exec", &id, "echo", "alive"]).output().unwrap();
+    let status = nook_command().args(["exec", &id, "python3", "-c", stuck]).output().unwrap();
+    let after = nook_command().args(["exec", &id, "echo", "alive"]).output().unwrap();
     assert_eq!((status.status.success(), after.status.success()), (false, false));
 }
 
@@ -133,7 +141,7 @@ fn out_of_memory() {
     // `sh` reads its commands on stdin, as a live environment's does: the
     // kernel gives memory back at each read.
     let run_in = |memory: &str, command: &[&str], stdin: &str| {
-        let mut child = wl_command()
+        let mut child = nook_command()
             .args(["run", "-i", "-m", memory, &pinned("python")])
             .args(command)
             .stdin(Stdio::piped())
@@ -173,15 +181,15 @@ fn out_of_memory() {
     assert_eq!(run_in("128m", &["sh"], &then), (Some(0), "0\n".into()));
 }
 
-/// The Python client (python/worldline.py): commands with their exit code
+/// The Python client (python/kernook.py): commands with their exit code
 /// and output, stderr merged, a directory, a fork that goes on apart, and
 /// a checkpoint restored and forked, as the Rust client gives them over
 /// the same socket.
 #[test]
 fn python_client() {
     let script = r#"
-import sys; sys.path.insert(0, sys.argv[1]); from worldline import Env
-env = Env.start(sys.argv[3], wl=sys.argv[2])
+import sys; sys.path.insert(0, sys.argv[1]); from kernook import Env
+env = Env.start(sys.argv[3], nook=sys.argv[2])
 print(env.exec(["sh", "-c", "echo a > /f; echo out; echo err >&2; exit 3"]))
 copy = env.fork()
 print(copy.exec(["sh", "-c", "echo b >> f; cat f"], cwd="/"))
@@ -194,9 +202,10 @@ print(env.exec(["cat", "/f"]), fresh.exec(["cat", "/f"]))
 snap.stop(); fresh.stop(); copy.stop(); env.stop()
 "#;
     let python = concat!(env!("CARGO_MANIFEST_DIR"), "/../../python");
-    let wl = env!("CARGO_BIN_EXE_wl");
-    let out =
-        Command::new("python3").args(["-B", "-c", script, python, wl, &pinned("busybox")]).output();
+    let nook = env!("CARGO_BIN_EXE_nook");
+    let out = Command::new("python3")
+        .args(["-B", "-c", script, python, nook, &pinned("busybox")])
+        .output();
     let out = out.unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let expected =
@@ -204,13 +213,13 @@ snap.stop(); fresh.stop(); copy.stop(); env.stop()
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
 
-/// The Rust client (`host::env::Env`), as `wl`'s commands use it: an
+/// The Rust client (`host::env::Env`), as `nook`'s commands use it: an
 /// environment started, a command's exit code and output, and a fork
 /// that goes on apart.
 #[test]
 fn rust_client() {
     use host::env::Env;
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_wl"));
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
@@ -220,8 +229,8 @@ fn rust_client() {
     assert_eq!(run(&env, "echo a > /f; echo out; exit 3"), (3, "out\n".into()));
     let copy = env.fork().unwrap();
     assert_eq!(run(&copy, "echo b >> /f; cat /f"), (0, "a\nb\n".into()));
-    // `wl fork` prints the copy's id.
-    let cli = Env::open(&host::store::data_dir(), wl(&["fork", copy.id()]).trim()).unwrap();
+    // `nook fork` prints the copy's id.
+    let cli = Env::open(&host::store::data_dir(), nook(&["fork", copy.id()]).trim()).unwrap();
     assert_eq!(run(&cli, "cat /f"), (0, "a\nb\n".into()));
     cli.stop().unwrap();
     assert_eq!(run(&env, "cat /f"), (0, "a\n".into()));
@@ -241,7 +250,7 @@ fn rust_client() {
 fn checkpoint_and_restore() {
     use host::env::{Env, Snapshot};
     let data = host::store::data_dir();
-    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_wl"));
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_nook"));
     let env = Env::start(bin, &[&pinned("busybox")]).unwrap();
     let run = |env: &Env, cmd: &str| {
         let mut out = Vec::new();
@@ -294,27 +303,27 @@ fn checkpoint_and_restore() {
 
 /// A restored environment's journal is the snapshot's, the commands since
 /// the checkpoint left out, continued: it replays the branch kept; so is a
-/// fork of the snapshot's. With `wl checkpoint`, `wl restore`, and `wl
+/// fork of the snapshot's. With `nook checkpoint`, `nook restore`, and `nook
 /// fork` of a snapshot.
 #[test]
 fn restore_journals() {
-    let journal = format!("{}/restore-{}.wl", env!("CARGO_TARGET_TMPDIR"), std::process::id());
-    let id = wl(&["run", "-d", "--record", &journal, &pinned("busybox")]);
+    let journal = format!("{}/restore-{}.nook", env!("CARGO_TARGET_TMPDIR"), std::process::id());
+    let id = nook(&["run", "-d", "--record", &journal, &pinned("busybox")]);
     let id = id.trim();
-    wl(&["exec", id, "echo", "before"]);
-    let snapshot = wl(&["checkpoint", id]);
+    nook(&["exec", id, "echo", "before"]);
+    let snapshot = nook(&["checkpoint", id]);
     let snapshot = snapshot.trim();
-    assert_eq!(wl(&["exec", id, "echo", "dropped"]), "dropped\n");
-    wl(&["restore", id, snapshot]);
-    assert_eq!(wl(&["exec", id, "echo", "after"]), "after\n");
-    let copy = wl(&["fork", snapshot]);
+    assert_eq!(nook(&["exec", id, "echo", "dropped"]), "dropped\n");
+    nook(&["restore", id, snapshot]);
+    assert_eq!(nook(&["exec", id, "echo", "after"]), "after\n");
+    let copy = nook(&["fork", snapshot]);
     let copy = copy.trim();
-    assert_eq!(wl(&["exec", copy, "echo", "forked"]), "forked\n");
+    assert_eq!(nook(&["exec", copy, "echo", "forked"]), "forked\n");
     for env in [id, copy, snapshot] {
-        wl(&["stop", env]);
+        nook(&["stop", env]);
     }
     for (env, kept, not) in [(id, "after", "forked"), (copy, "forked", "after")] {
-        let replayed = wl(&["replay", &format!("{journal}.{snapshot}.{env}")]);
+        let replayed = nook(&["replay", &format!("{journal}.{snapshot}.{env}")]);
         assert!(replayed.contains("before\n") && replayed.contains(kept), "{replayed}");
         assert!(!replayed.contains("dropped") && !replayed.contains(not), "{replayed}");
     }
@@ -328,11 +337,11 @@ fn restore_journals() {
 /// before), as the journal's replay shows.
 #[test]
 fn stdin_read_ahead() {
-    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.wl");
+    let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/stdin.nook");
     let input: String = (0..30000).map(|i| format!("{i}\n")).collect();
     // Lines to 20000 (109 KB) by `read`, the rest by `cat`, to the end.
     let script = r#"while read -r l && [ "$l" != 20000 ]; do echo "$l"; done; echo $l; cat"#;
-    let mut child = wl_command()
+    let mut child = nook_command()
         .args(["run", "-i", "--record", journal, &pinned("busybox"), "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -345,7 +354,7 @@ fn stdin_read_ahead() {
     let out = child.wait_with_output().unwrap();
     writer.join().unwrap();
     assert_eq!((out.status.code(), out.stdout == input.as_bytes()), (Some(0), true));
-    let trace = wl(&["replay", "--trace", journal]);
+    let trace = nook(&["replay", "--trace", journal]);
     let reads = trace.lines().filter(|l| l.contains(r#""event":"stdin""#)).count();
     assert!(reads < 10, "{reads} reads of the host");
 }

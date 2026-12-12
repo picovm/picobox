@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install what's missing to build, run, test, and measure wl (Ubuntu host
+# Install what's missing to build, run, test, and measure nook (Ubuntu host
 # with KVM and Linux 7.0, not 24.04's stock 6.8: docs/vmm.md); then
 # `cargo install --locked --path crates/host` installs it.
 # With --all, also the runtimes ./test.sh --all and the benchmark compare
@@ -51,7 +51,7 @@ rustup toolchain install
 # perf may count the guest's instructions (the instruction count; until the next
 # reboot).
 [ "$(cat /proc/sys/kernel/perf_event_paranoid)" -le 1 ] || sudo sysctl -q kernel.perf_event_paranoid=1
-# Images live in ~/.local/share/worldline; data/, where the benchmark keeps
+# Images live in ~/.local/share/kernook; data/, where the benchmark keeps
 # its results, links to it.
-mkdir -p ~/.local/share/worldline
-ln -sfn ~/.local/share/worldline data
+mkdir -p ~/.local/share/kernook
+ln -sfn ~/.local/share/kernook data

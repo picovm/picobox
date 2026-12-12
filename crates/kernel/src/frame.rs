@@ -25,10 +25,10 @@ use crate::{Global, paging, phys};
 use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
+use kernook_abi::{DISK, DISK_SIZE, FRAME_LIST_BYTES, HEAP_START};
 use linked_list_allocator::Heap;
-use worldline_abi::{DISK, DISK_SIZE, FRAME_LIST_BYTES, HEAP_START};
 
-pub const PAGE: u64 = worldline_abi::PAGE_SIZE;
+pub const PAGE: u64 = kernook_abi::PAGE_SIZE;
 /// Where the kernel heap is mapped: a top-level page table entry of its
 /// own in the kernel's half, which every address space shares.
 const HEAP_VIRT: u64 = 0xffff_c000_0000_0000;
@@ -88,7 +88,7 @@ impl Pool {
         let frames = &self.free[self.released..to];
         let bytes =
             unsafe { core::slice::from_raw_parts(frames.as_ptr().cast::<u8>(), frames.len() * 8) };
-        crate::vmm::out(worldline_abi::RELEASE, 0, bytes);
+        crate::vmm::out(kernook_abi::RELEASE, 0, bytes);
         self.released = to;
     }
 }

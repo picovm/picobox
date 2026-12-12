@@ -248,6 +248,85 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "kernook-abi"
+version = "0.1.0"
+
+[[package]]
+name = "kernook-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "flate2",
+ "kernook-host",
+ "kernook-image",
+ "kernook-tests",
+ "libc",
+ "serde",
+ "serde_json",
+ "tar",
+ "toml",
+]
+
+[[package]]
+name = "kernook-guest-tests"
+version = "0.1.0"
+dependencies = [
+ "linux-raw-sys",
+]
+
+[[package]]
+name = "kernook-host"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "kernook-abi",
+ "kernook-image",
+ "kernook-vmm",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tar",
+ "ureq",
+]
+
+[[package]]
+name = "kernook-image"
+version = "0.1.0"
+
+[[package]]
+name = "kernook-kernel"
+version = "0.1.0"
+dependencies = [
+ "kernook-abi",
+ "kernook-image",
+ "linked_list_allocator",
+ "linux-raw-sys",
+]
+
+[[package]]
+name = "kernook-tests"
+version = "0.1.0"
+dependencies = [
+ "kernook-abi",
+ "kernook-host",
+ "kernook-image",
+ "libc",
+ "serde_json",
+ "tar",
+]
+
+[[package]]
+name = "kernook-vmm"
+version = "0.1.0"
+dependencies = [
+ "kernook-abi",
+ "kvm-bindings",
+ "kvm-ioctls",
+ "libc",
+]
+
+[[package]]
 name = "kvm-bindings"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -705,85 +784,6 @@ name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
-
-[[package]]
-name = "worldline-abi"
-version = "0.1.0"
-
-[[package]]
-name = "worldline-bench"
-version = "0.1.0"
-dependencies = [
- "clap",
- "flate2",
- "libc",
- "serde",
- "serde_json",
- "tar",
- "toml",
- "worldline-host",
- "worldline-image",
- "worldline-tests",
-]
-
-[[package]]
-name = "worldline-guest-tests"
-version = "0.1.0"
-dependencies = [
- "linux-raw-sys",
-]
-
-[[package]]
-name = "worldline-host"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "libc",
- "ring",
- "serde",
- "serde_json",
- "tar",
- "ureq",
- "worldline-abi",
- "worldline-image",
- "worldline-vmm",
-]
-
-[[package]]
-name = "worldline-image"
-version = "0.1.0"
-
-[[package]]
-name = "worldline-kernel"
-version = "0.1.0"
-dependencies = [
- "linked_list_allocator",
- "linux-raw-sys",
- "worldline-abi",
- "worldline-image",
-]
-
-[[package]]
-name = "worldline-tests"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde_json",
- "tar",
- "worldline-abi",
- "worldline-host",
- "worldline-image",
-]
-
-[[package]]
-name = "worldline-vmm"
-version = "0.1.0"
-dependencies = [
- "kvm-bindings",
- "kvm-ioctls",
- "libc",
- "worldline-abi",
-]
 
 [[package]]
 name = "zeroize"

@@ -1,5 +1,5 @@
 [package]
-name = "worldline-tests"
+name = "kernook-tests"
 version.workspace = true
 edition.workspace = true
 
@@ -49,9 +49,9 @@ path = "size.rs"
 
 [dependencies]
 serde_json = "1.0.154"
-worldline-host = { path = "../crates/host" }
-worldline-abi.workspace = true
-worldline-image = { workspace = true, features = ["std"] }
+kernook-host = { path = "../crates/host" }
+kernook-abi.workspace = true
+kernook-image = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 libc = "0.2"

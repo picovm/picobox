@@ -4,7 +4,7 @@
 vCPU, guest RAM, a disk that starts as the image, and one register through
 which the guest asks the host for anything. It is the security boundary:
 whatever the guest does, it reaches the host only through that
-register. Only `crates/host` uses it, re-exporting what `wl`, the tests,
+register. Only `crates/host` uses it, re-exporting what `nook`, the tests,
 and the benchmarks need (`Vm`, `Host`, `Run`, `Exit`, `Mmap`), so the
 boundary's interface is the one `host` sees. About 600 lines of code:
 
@@ -24,7 +24,7 @@ for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives `Vm::new` the kernel binary
-(`wl` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
+(`nook` embeds it, `host::KERNEL`; the VMM doesn't build or choose it),
 the boot block (the image's length, the wall clock at boot, flags, argv,
 envp, and cwd), and the image. The image is the only host data the guest
 reads, by design: no host mounts or shared directories. A
@@ -32,7 +32,7 @@ program's files are the image plus what it writes, on the VM's own disk
 (the image mapped private), so nothing on the host changes under it and
 a fork of the VM forks its files.
 At run time the guest writes output, kernel messages, and its exit, reads
-stdin (with `wl run -i`, and in a live environment, where stdin carries
+stdin (with `nook run -i`, and in a live environment, where stdin carries
 the commands), uses the network, and gives freed memory back.
 
 That is the VMM's whole interface: one MMIO register, `CALL`
@@ -47,11 +47,11 @@ doc, their one home):
 
 | Op | Meaning |
 |---|---|
-| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `wl run` keeps them apart, as `docker run` does), or `LOG`, the kernel's log, sent only if the boot block's `log` asks (`wl run --log` shows it on stderr, so a program's output is its own, as under docker) |
+| `WRITE` | bytes to a stream: `STDOUT` (fd 1), `STDERR` (fd 2: `nook run` keeps them apart, as `docker run` does), or `LOG`, the kernel's log, sent only if the boot block's `log` asks (`nook run --log` shows it on stderr, so a program's output is its own, as under docker) |
 | `READ` | read stdin, at most the size given: the count (0 at the end), the host's time when it came (or 0), and the bytes |
 | `NET_*` | a network request (socket, connect, send, receive, shut down, close, wait), answered with the host's time (`network.md`) |
 | `RELEASE` | free frames the host may take back: their addresses (see `memory.md`) |
-| `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `wl` then exits 255) |
+| `EXIT` | the VM is done: the handle is the program's exit code, or `EXIT_PANIC` if the kernel panicked (after logging why; `nook` then exits 255) |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
 error. The kernel is ours, built with the VMM, so its requests aren't
@@ -63,7 +63,7 @@ The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the vCPU,
 the KVM VM, guest RAM, the disk, and the guest's host sockets (`Net`).
 Everything else (the file tree, processes, time, even `IO_BUF`) is in
 guest RAM. `Vm::run` turns the exits into calls on a `Host` (stdout,
-stderr, log, read, now, net): the terminal for `wl run`, a live
+stderr, log, read, now, net): the terminal for `nook run`, a live
 environment's server, a buffer in tests, a journal wrapping any of them.
 It answers `WRITE`, `READ`, `RELEASE`, and `EXIT` through the `Host`'s
 methods, a read's time from `Host::now` (the host's clock unless the
@@ -101,7 +101,7 @@ AVX-512, whose registers XCR0 leaves off: a program that uses ADX or SHA
 without asking CPUID still runs where the host has them, and faults
 where it doesn't. The table is fixed per build, as the kernel
 is, so a journal doesn't carry it. The kernel enables the extended state
-the table has (`CR4.OSXSAVE`; worldline-abi's `XCR0`: x87, SSE, AVX,
+the table has (`CR4.OSXSAVE`; kernook-abi's `XCR0`: x87, SSE, AVX,
 an 832-byte xsave area per thread), so programs can use AVX and read
 XCR0 with `xgetbv`, which numpy does at start-up. `tests/programs.rs`
 checks every leaf a program sees, `tests/fork.rs` that a fork's copy (a

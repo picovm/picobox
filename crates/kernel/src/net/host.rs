@@ -1,5 +1,5 @@
 //! Host sockets: an internet socket's calls go to the VMM at the socket
-//! level (worldline-abi's NET_* requests), which makes them on a socket of
+//! level (kernook-abi's NET_* requests), which makes them on a socket of
 //! the host's, so the host's TCP/IP does the protocol.
 //!
 //! Poll and epoll ask the VMM whether a host socket is ready (`ready`).
@@ -13,13 +13,13 @@ use crate::{Global, Result, vmm, would_block};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use linux_raw_sys::errno::*;
-use linux_raw_sys::general::*;
-use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
-use worldline_abi::{
+use kernook_abi::{
     ANSWER_HEAD, IO_BUF_SIZE, NET_CLOSE, NET_CONNECT, NET_RECV, NET_RECV_HEAD, NET_SEND,
     NET_SHUTDOWN, NET_SOCKET, NET_WAIT, REQUEST_HEAD,
 };
+use linux_raw_sys::errno::*;
+use linux_raw_sys::general::*;
+use linux_raw_sys::net::{MSG_PEEK, SOCK_STREAM};
 
 /// A sockaddr's length (u32), before the sockaddr, in a NET_SEND request
 /// and a NET_RECV answer.

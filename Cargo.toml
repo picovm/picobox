@@ -3,7 +3,7 @@
 # the benchmarks: measuring it.
 members = ["crates/*", "tests", "tests/guest", "bench"]
 # The kernel and guest test programs build for bare-metal targets, so plain
-# `cargo build`/`cargo test` skip them; wl embeds the kernel and the
+# `cargo build`/`cargo test` skip them; nook embeds the kernel and the
 # tests run the guest programs, each built for its own target.
 default-members = ["crates/abi", "crates/image", "crates/vmm", "crates/host", "tests", "bench"]
 resolver = "3"
@@ -13,8 +13,8 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-worldline-abi = { path = "crates/abi" }
-worldline-image = { path = "crates/image" }
+kernook-abi = { path = "crates/abi" }
+kernook-image = { path = "crates/image" }
 
 # The kernel and guest programs can't unwind; this also lets editors check
 # them for the host target.
@@ -23,7 +23,7 @@ panic = "abort"
 
 # Unoptimized, the kernel outgrows its 512 KiB in guest RAM; overflow checks
 # and debug assertions stay on.
-[profile.dev.package.worldline-kernel]
+[profile.dev.package.kernook-kernel]
 opt-level = 1
 
 [profile.release]

@@ -1,5 +1,5 @@
 [package]
-name = "worldline-image"
+name = "kernook-image"
 version.workspace = true
 edition.workspace = true
 

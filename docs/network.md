@@ -32,7 +32,7 @@ reads and writes the addresses.
 Internet sockets go to the VMM at the socket level, as gVisor's host
 network and libkrun's TSI do: the VMM makes the calls on host sockets,
 so the host's TCP/IP does the protocol, and there is no network stack in
-the guest and no network card. `wl` gives every run the network, as
+the guest and no network card. `nook` gives every run the network, as
 Docker gives a container by default, and no option takes it away (an
 RL episode that must repeat exactly replays its journal, or uses no
 network). Each internet socket starts with a host socket (`Host`). A blocking socket's

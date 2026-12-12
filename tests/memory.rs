@@ -4,7 +4,7 @@
 
 use host::store::EARLIEST;
 use host::{Exit, Run};
-use worldline_tests::{Captured, boot, image, kb, reference, resident, smaps};
+use kernook_tests::{Captured, boot, image, kb, reference, resident, smaps};
 
 /// A shell runs `dd` with a 128 MiB buffer and waits for its next command:
 /// the host then holds far less than the 128 MiB the guest touched (the
@@ -88,7 +88,7 @@ fn files_are_on_the_disk() {
 /// trip between two takes 24% fewer guest cycles.
 #[test]
 fn kernel_pages_are_global() {
-    use worldline_abi::{PAGE_TABLES, PRESENT, TABLE_ENTRIES};
+    use kernook_abi::{PAGE_TABLES, PRESENT, TABLE_ENTRIES};
     const GLOBAL: u64 = 1 << 8;
     const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
     let vm = boot(image(&reference("busybox")), &["true"], &[], "/", false);

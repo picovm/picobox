@@ -1,9 +1,14 @@
 //! Minimal KVM VMM (x86-64). Maps guest RAM and a disk (the file system
 //! image, mapped private) into the guest, copies the kernel it is given
 //! and the command into guest RAM, and starts the kernel, which does everything else. The memory map and
-//! the one register's requests are defined in `worldline-abi`; arch.rs
+//! the one register's requests are defined in `kernook-abi`; arch.rs
 //! sets up the vCPU.
 
+use kernook_abi::{
+    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HUGE_PAGE_SIZE,
+    IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE,
+    REQUEST_HEAD, Request, STDERR, STDOUT, WRITE, read_head, write_head,
+};
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::error::Error;
@@ -12,11 +17,6 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
-use worldline_abi::{
-    ANSWER_HEAD, Answer, BOOT, Boot, CALL, DISK, DISK_SIZE, EXIT, EXIT_PANIC, HUGE_PAGE_SIZE,
-    IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET_SOCKET, NET_WAIT, PAGE_SIZE, READ, RELEASE,
-    REQUEST_HEAD, Request, STDERR, STDOUT, WRITE, read_head, write_head,
-};
 
 mod arch;
 mod net;
@@ -112,7 +112,7 @@ impl Mmap {
         const SMALL_TOP: usize = 2 << 20;
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         let m = Self::new(len, libc::PROT_READ | libc::PROT_WRITE, flags, -1)?;
-        let low = worldline_abi::small_pages(len as u64) as usize;
+        let low = kernook_abi::small_pages(len as u64) as usize;
         let high = m.len - SMALL_TOP;
         unsafe { libc::madvise(m.ptr.add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
         Ok(m)
@@ -195,7 +195,7 @@ pub struct Vm {
 
 impl Vm {
     /// A fresh VM about to start `kernel` (a flat binary), which will do
-    /// `run` on the file system `image` (worldline-image format), and send
+    /// `run` on the file system `image` (kernook-image format), and send
     /// its log (`Host::log`) if `log`.
     pub fn new(kernel: &[u8], image: &Mmap, run: &Run, log: bool) -> Result<Self, Box<dyn Error>> {
         if kernel.len() > (BOOT - KERNEL_ADDR) as usize {

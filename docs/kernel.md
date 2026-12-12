@@ -75,7 +75,7 @@ connecting (no effect); a socket of a family, type, or
 protocol not there (`EAFNOSUPPORT`, or `EOPNOTSUPP`, `EINVAL`; netlink's
 `EINVAL`, for ZeroMQ: `network.md`). What is approximated on
 purpose, without a log, is a known difference from Linux. The kernel sends its log only
-when the boot block asks (`vmm::LOGGING`: `wl run --log`, the benchmark
+when the boot block asks (`vmm::LOGGING`: `nook run --log`, the benchmark
 runners, and the tests); otherwise `log!` and `missing` do nothing, not
 even format their message.
 

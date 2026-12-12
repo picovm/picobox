@@ -14,10 +14,10 @@ use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
 use core::cell::{RefCell, RefMut};
 use core::ops::Range;
+use kernook_abi::{STDERR, STDOUT, WRITE};
+use kernook_image::{Entry, Image};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use worldline_abi::{STDERR, STDOUT, WRITE};
-use worldline_image::{Entry, Image};
 
 pub type NodeRef = Rc<RefCell<Node>>;
 
@@ -191,7 +191,7 @@ pub enum Dev {
     Zero,
     /// /dev/random and /dev/urandom: getrandom's bytes.
     Random,
-    /// fd 0 with `wl run -i`: the VMM's stdin.
+    /// fd 0 with `nook run -i`: the VMM's stdin.
     Stdin,
     /// fd 1 and 2: the VMM's STDOUT and STDERR; pipes, as under `docker
     /// run` without `-t`.
@@ -230,7 +230,7 @@ impl Dev {
 
 pub fn image() -> Image<'static> {
     let len = crate::boot().image_len as usize;
-    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(worldline_abi::DISK), len) };
+    let bytes = unsafe { core::slice::from_raw_parts(crate::phys(kernook_abi::DISK), len) };
     Image::new(bytes)
 }
 
@@ -281,7 +281,7 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
             let data = img.data(&e);
             let len = data.len() as u64;
             Kind::File(Data {
-                image: data.as_ptr() as u64 - worldline_abi::DIRECT_MAP,
+                image: data.as_ptr() as u64 - kernook_abi::DIRECT_MAP,
                 image_pages: len.div_ceil(PAGE),
                 frames: BTreeMap::new(),
                 len,

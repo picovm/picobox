@@ -19,9 +19,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
 use core::ops::Bound::{Excluded, Included, Unbounded};
+use kernook_image::Entry;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use worldline_image::Entry;
 
 pub struct OpenFile {
     pub node: NodeRef,

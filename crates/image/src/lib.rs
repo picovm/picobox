@@ -1,5 +1,5 @@
 //! Our image format: a container image's file system, flattened once on
-//! the host (`wl pull`) and used in place by the guest kernel, each VM in
+//! the host (`nook pull`) and used in place by the guest kernel, each VM in
 //! its own copy (the host's file is never written).
 //! The format is the contract between the two, so writer and reader live
 //! here together.

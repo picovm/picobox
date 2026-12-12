@@ -1,4 +1,4 @@
-//! wl embeds the kernel (lib.rs's KERNEL): built here, by cargo, for its
+//! nook embeds the kernel (lib.rs's KERNEL): built here, by cargo, for its
 //! own bare-metal target, into target/kernel/ (a directory of its own: the
 //! cargo running this holds target/'s lock).
 
@@ -11,7 +11,7 @@ fn main() {
     let dir = root.join("target/kernel");
     let release = env::var("PROFILE").unwrap() == "release";
     let mut cargo = Command::new(env::var("CARGO").unwrap());
-    cargo.args(["build", "-p", "worldline-kernel", "--target", "x86_64-unknown-none"]);
+    cargo.args(["build", "-p", "kernook-kernel", "--target", "x86_64-unknown-none"]);
     cargo.arg("--target-dir").arg(&dir).current_dir(&root);
     if release {
         cargo.arg("--release");
@@ -28,8 +28,8 @@ fn main() {
     }
     assert!(cargo.status().unwrap().success(), "building the kernel");
     let profile = if release { "release" } else { "debug" };
-    let kernel = dir.join("x86_64-unknown-none").join(profile).join("worldline-kernel");
-    println!("cargo:rustc-env=WORLDLINE_KERNEL={}", kernel.display());
+    let kernel = dir.join("x86_64-unknown-none").join(profile).join("kernook-kernel");
+    println!("cargo:rustc-env=KERNOOK_KERNEL={}", kernel.display());
     for path in ["crates/kernel", "crates/abi", "crates/image", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }

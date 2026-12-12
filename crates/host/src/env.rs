@@ -21,11 +21,12 @@
 //! (`Vm::save`), and forks the process; the child resumes the VM in a KVM
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A checkpoint's child instead keeps it as a
-//! `worldline_vmm::Snapshot`, answering with its id and serving `<id>.snap`
+//! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
 //! (`keep`): `f` forks a new environment from it, `r` (or `u`, for undo)
 //! and an environment's id restore that one, and `s` ends it.
 
 use crate::journal::Record;
+use kernook_vmm::{Exit, Host, Vm};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -33,7 +34,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use worldline_vmm::{Exit, Host, Vm};
 
 /// The server: the environment's own command (as `docker run -d`'s) runs in
 /// the background with its output dropped, then each command in a
@@ -64,7 +64,7 @@ pub fn command(nonce: &str, cmd: &[String]) -> Vec<String> {
     head.into_iter().chain(cmd.iter().cloned()).collect()
 }
 
-/// `cmd` under `env` setting `vars` (`K=V`), as `wl exec -e` runs it.
+/// `cmd` under `env` setting `vars` (`K=V`), as `nook exec -e` runs it.
 pub fn argv(vars: &[&str], cmd: &[&str]) -> Vec<String> {
     let env = (!vars.is_empty()).then_some("env");
     env.into_iter()
@@ -304,7 +304,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
         }
     };
     let env = host.finish(&exit)?;
-    drop(vm); // gone before `wl stop` returns: dropping `env` answers it
+    drop(vm); // gone before `nook stop` returns: dropping `env` answers it
     drop(env);
     Ok(())
 }
@@ -344,7 +344,7 @@ fn copy_journal(
 /// A forked child's copy: `snapshot` a VM again, serving `path` (a new
 /// socket, or the environment's to `restore`) until it is stopped.
 fn copy(
-    snapshot: worldline_vmm::Snapshot,
+    snapshot: kernook_vmm::Snapshot,
     mut host: Served,
     journal: Option<String>,
     path: PathBuf,
@@ -401,7 +401,7 @@ fn own(
 /// removing its journal. Each copy resumes in
 /// a child, so the snapshot stays for the next.
 fn keep(
-    snapshot: worldline_vmm::Snapshot,
+    snapshot: kernook_vmm::Snapshot,
     mut host: Served,
     record: Option<String>,
     path: PathBuf,
@@ -478,17 +478,17 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A client of a live environment, what `wl exec`, `wl fork`, `wl stop`,
-/// and the others are (and `python/worldline.py` mirrors): each call a
+/// A client of a live environment, what `nook exec`, `nook fork`, `nook stop`,
+/// and the others are (and `python/kernook.py` mirrors): each call a
 /// request on its socket or a snapshot's.
 pub struct Env {
     pub socket: PathBuf,
 }
 
 impl Env {
-    /// `wl run -d args`, with the `wl` at `wl`: a new environment.
-    pub fn start(wl: &Path, args: &[&str]) -> io::Result<Env> {
-        let run = Command::new(wl).args(["run", "-d"]).args(args).output()?;
+    /// `nook run -d args`, with the `nook` at `nook`: a new environment.
+    pub fn start(nook: &Path, args: &[&str]) -> io::Result<Env> {
+        let run = Command::new(nook).args(["run", "-d"]).args(args).output()?;
         if !run.status.success() {
             return Err(io::Error::other(String::from_utf8_lossy(&run.stderr).trim().to_owned()));
         }
@@ -590,7 +590,7 @@ impl Env {
     }
 
     /// Take the environment back `k` commands, processes included, to the
-    /// checkpoint kept before the k-th last (`wl run -d --undo`), as
+    /// checkpoint kept before the k-th last (`nook run -d --undo`), as
     /// `restore` puts one back: a command running is ended. What is taken back is
     /// gone (no redo).
     pub fn undo(&self, k: usize) -> io::Result<()> {

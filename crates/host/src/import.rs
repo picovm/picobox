@@ -3,12 +3,12 @@
 //! image; the VMM itself never parses images.
 
 use crate::store;
+use kernook_image::{Builder, Kind, Node};
 use serde_json::Value;
 use std::error::Error;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
-use worldline_image::{Builder, Kind, Node};
 
 /// The files every image gets, in place of its own.
 const ETC: [(&str, &[u8]); 2] = [
@@ -103,15 +103,15 @@ fn apply_layer<W: Write + Seek>(
 #[cfg(test)]
 mod tests {
     use super::import;
+    use kernook_image::{Image, S_IFLNK, S_IFMT};
     use std::fs;
     use std::io::{Cursor, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use worldline_image::{Image, S_IFLNK, S_IFMT};
 
     /// Where one test builds its layout.
     fn scratch(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("wl-import-{name}-{}", std::process::id()))
+        std::env::temp_dir().join(format!("nook-import-{name}-{}", std::process::id()))
     }
 
     fn tar_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {

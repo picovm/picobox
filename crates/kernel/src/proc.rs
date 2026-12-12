@@ -627,7 +627,7 @@ fn end_process(status: u32) -> Result<u64> {
     p.alarm = None;
     threads_of(p.pid).for_each(|t| t.run = Run::Exited);
     // Off this process's page tables before its space is freed.
-    crate::paging::activate(worldline_abi::PAGE_TABLES);
+    crate::paging::activate(kernook_abi::PAGE_TABLES);
     p.mm = None;
     p.files = None;
     release_vfork_parent();

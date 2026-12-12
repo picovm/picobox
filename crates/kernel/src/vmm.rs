@@ -1,5 +1,5 @@
 //! The VMM, as the kernel sees it: requests through IO_BUF and CALL (see
-//! worldline-abi), output, stdin, the end of the run, and the kernel's own
+//! kernook-abi), output, stdin, the end of the run, and the kernel's own
 //! log and panics.
 
 use crate::frame;
@@ -9,7 +9,7 @@ use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
-use worldline_abi::{
+use kernook_abi::{
     ANSWER_HEAD, Answer, EXIT, IO_BUF_SIZE, LOG, READ, REQUEST_HEAD, Request, WRITE,
 };
 
@@ -28,18 +28,18 @@ fn end(how: u32) -> ! {
     }
 }
 
-/// A request to the VMM (see worldline-abi): one VM exit. The result, and
+/// A request to the VMM (see kernook-abi): one VM exit. The result, and
 /// the answer's data, in IO_BUF until the next request.
 pub fn call(op: u32, handle: u32, data: &[&[u8]]) -> (Result<usize>, &'static [u8]) {
-    let buf = unsafe { slice::from_raw_parts_mut(phys(worldline_abi::IO_BUF), IO_BUF_SIZE) };
-    worldline_abi::write_head(buf, Request { op, handle });
+    let buf = unsafe { slice::from_raw_parts_mut(phys(kernook_abi::IO_BUF), IO_BUF_SIZE) };
+    kernook_abi::write_head(buf, Request { op, handle });
     let mut len = REQUEST_HEAD;
     for d in data {
         buf[len..len + d.len()].copy_from_slice(d);
         len += d.len();
     }
-    unsafe { phys(worldline_abi::CALL).cast::<u64>().write_volatile(len as u64) };
-    let answer: Answer = worldline_abi::read_head(buf);
+    unsafe { phys(kernook_abi::CALL).cast::<u64>().write_volatile(len as u64) };
+    let answer: Answer = kernook_abi::read_head(buf);
     time::catch_up_boot_time(answer.time);
     let result = match answer.result {
         ..0 => Err(-answer.result as u32),
@@ -104,5 +104,5 @@ impl Write for Log {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log!("kernel {info}");
-    end(worldline_abi::EXIT_PANIC)
+    end(kernook_abi::EXIT_PANIC)
 }

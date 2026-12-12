@@ -1,5 +1,5 @@
 [package]
-name = "worldline-abi"
+name = "kernook-abi"
 version.workspace = true
 edition.workspace = true
 

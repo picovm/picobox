@@ -25,7 +25,7 @@ so debug builds compile it with `opt-level = 1`). The rest is one pool.
 First come each frame's count and the list of free frames, each with
 room for all of RAM, then the kernel heap's frames, growing up; page frames for programs and page tables are
 handed out from the top of RAM down (RAM's size comes in the boot block:
-2 GiB, or `wl run -m`). The kernel heap (`linked_list_allocator`, which
+2 GiB, or `nook run -m`). The kernel heap (`linked_list_allocator`, which
 carves allocations from the bottom; a buddy allocator writes into every
 half it splits) holds the file tree (but not files' data, which is on the
 disk). It is mapped at its own place in the kernel's half, a page at a

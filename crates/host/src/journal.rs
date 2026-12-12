@@ -9,14 +9,14 @@
 //! from the journal and checks the hash. Output isn't kept: the replay
 //! makes it again.
 
+use kernook_vmm::{Exit, Host, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
-use worldline_vmm::{Exit, Host, Net, Run};
 
 /// What a journal ran: enough, with the image, to run it again.
 #[derive(Debug, PartialEq)]
 pub struct Header {
-    /// The image: its manifest digest (hex), as `wl run` records it, or a
+    /// The image: its manifest digest (hex), as `nook run` records it, or a
     /// reference.
     pub image: String,
     pub run: Run,

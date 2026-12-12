@@ -28,7 +28,7 @@ back) so that the wall clock reads it (`catch_up_boot_time`). What comes from ou
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
 Input brings it too: a read of stdin from a host that keeps real time
-(`wl run -i`, a live environment's commands) carries the host's time,
+(`nook run -i`, a live environment's commands) carries the host's time,
 so between an agent's commands the clock moves on as real time did
 (seconds of the model's thinking), and file times, `date`, and Python's
 cached bytecode behave across steps as under docker. Hosts that keep no

@@ -14,7 +14,7 @@
 //!                        rebuilt when it changes
 //! ```
 //!
-//! Every `wl` shares the store, so each file is written aside and renamed
+//! Every `nook` shares the store, so each file is written aside and renamed
 //! into place: no reader, or pull at once, sees one partly written; and
 //! index.json, which every pull changes, is changed under a lock
 //! (index.lock), held only for that and for deleting blobs (`remove`).
@@ -37,9 +37,9 @@ use ureq::Agent;
 use ureq::Body;
 use ureq::http::Response;
 
-/// Where images live: one place whatever directory `wl` runs in, as docker's.
+/// Where images live: one place whatever directory `nook` runs in, as docker's.
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/worldline")
+    PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".local/share/kernook")
 }
 
 /// What Docker sets when an image doesn't.
@@ -49,7 +49,7 @@ pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 /// for linux/amd64, and return its manifest digest.
 pub fn pull(data: &Path, reference: &str) -> Result<String, Box<dyn Error>> {
     let reference = Reference::parse(reference)?;
-    eprintln!("wl: pulling {}", reference.qualified());
+    eprintln!("nook: pulling {}", reference.qualified());
     fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     let layout = data.join("oci/oci-layout");
     if !layout.exists() {
@@ -131,7 +131,7 @@ fn complete(data: &Path, hex: &str) -> Result<bool, Box<dyn Error>> {
     Ok(named.is_some_and(|hexes| hexes.iter().all(|h| blob(data, h).exists())))
 }
 
-/// The OCI layout's index.json as `T` (only wl writes it); None if no
+/// The OCI layout's index.json as `T` (only nook writes it); None if no
 /// image was pulled yet.
 fn index<T: DeserializeOwned>(data: &Path) -> Result<Option<T>, Box<dyn Error>> {
     match fs::read(data.join("oci/index.json")) {
@@ -236,7 +236,7 @@ impl Registry {
         let mut response = match token_for(login.as_deref()) {
             Err(ureq::Error::StatusCode(401)) if login.is_some() => {
                 eprintln!(
-                    "wl: Docker Hub rejected the login in ~/.docker/config.json; pulling anonymously"
+                    "nook: Docker Hub rejected the login in ~/.docker/config.json; pulling anonymously"
                 );
                 token_for(None)?
             }
@@ -542,7 +542,7 @@ const FLATTENED: u32 = 4;
 pub fn flatten(data: &Path, hex: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = data.join("images").join(format!("{hex}.{FLATTENED}"));
     if !path.exists() {
-        eprintln!("wl: converting it to our image format (once per image)");
+        eprintln!("nook: converting it to our image format (once per image)");
         fs::create_dir_all(data.join("images"))?;
         write_aside(&path, |f| {
             import(data, hex, BufWriter::new(f))?;
@@ -598,7 +598,7 @@ mod tests {
     /// (it is changed under a lock).
     #[test]
     fn an_adopted_layout_is_named_and_its_blobs_moved_in() {
-        let tmp = std::env::temp_dir().join(format!("wl-adopt-{}", process::id()));
+        let tmp = std::env::temp_dir().join(format!("nook-adopt-{}", process::id()));
         let (data, layout) = (tmp.join("data"), tmp.join("layout"));
         fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
         let hex = format!("{:064x}", 7);
@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn names_at_once_all_land() {
-        let data = std::env::temp_dir().join(format!("wl-index-{}", process::id()));
+        let data = std::env::temp_dir().join(format!("nook-index-{}", process::id()));
         fs::create_dir_all(data.join("oci")).unwrap();
         let hex = |i: usize| format!("{i:064x}");
         thread::scope(|s| {
@@ -644,7 +644,7 @@ mod tests {
     /// request would fail).
     #[test]
     fn pinned_and_here_pulls_offline() {
-        let data = std::env::temp_dir().join(format!("wl-pinned-{}", process::id()));
+        let data = std::env::temp_dir().join(format!("nook-pinned-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         let config = sha256(b"{}");
         fs::write(blob(&data, &config), b"{}").unwrap();
@@ -664,7 +664,7 @@ mod tests {
     /// name, its manifest, and the layer they share.
     #[test]
     fn remove_keeps_what_others_need() {
-        let data = std::env::temp_dir().join(format!("wl-remove-{}", process::id()));
+        let data = std::env::temp_dir().join(format!("nook-remove-{}", process::id()));
         fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
         fs::create_dir_all(data.join("images")).unwrap();
         let store = |bytes: &[u8]| {
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn docker_hub_logins() {
-        let dir = std::env::temp_dir().join(format!("wl-login-{}", process::id()));
+        let dir = std::env::temp_dir().join(format!("nook-login-{}", process::id()));
         fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.json");
         assert_eq!(docker_hub_login(&config), None, "no file");

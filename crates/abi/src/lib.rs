@@ -14,7 +14,7 @@
 //! 0x40_0000_0000  CALL: the one register. Writing the length (u64) of a
 //!                 request in IO_BUF asks the VMM for it; when the write
 //!                 completes, the answer is in IO_BUF
-//! 0x60_0000_0000  DISK: the file system image (worldline-image), then
+//! 0x60_0000_0000  DISK: the file system image (kernook-image), then
 //!                 room for files' new pages, DISK_SIZE bytes in all; the
 //!                 VM's own copy, written in place (docs/memory.md)
 //! ```

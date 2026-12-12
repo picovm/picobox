@@ -46,7 +46,7 @@ has a close-on-exec flag (`dup2` onto the same fd keeps it; `dup3` so is
 is ignored (`fd::slot`, `fd::close`; Chromium's shared memory `mmap`
 leaves garbage there).
 
-fd 0 is `/dev/null`, or with `wl run -i` and in a live environment a
+fd 0 is `/dev/null`, or with `nook run -i` and in a live environment a
 pipe whose reads ask the VMM (`READ`; `FIONREAD` on it is `ENOTTY`); the
 whole VM waits for the answer, so nothing runs meanwhile and the run
 doesn't depend on when input comes (poll says it is always readable).

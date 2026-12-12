@@ -1,5 +1,5 @@
 [package]
-name = "worldline-vmm"
+name = "kernook-vmm"
 version.workspace = true
 edition.workspace = true
 
@@ -11,4 +11,4 @@ doctest = false
 kvm-bindings = "0.14.2"
 kvm-ioctls = "0.25.1"
 libc = "0.2"
-worldline-abi.workspace = true
+kernook-abi.workspace = true
