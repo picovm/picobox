@@ -131,11 +131,19 @@ fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     Ok(Channel { id })
 }
 
+/// A datagram socket's key while it has no channel, by the channel's
+/// place: its receivers and pollers wait on it, and the send (another
+/// thread's) that dials the channel wakes them.
+fn unsent(channel: &Option<Channel>) -> Key {
+    Key::Object(channel as *const Option<Channel> as usize)
+}
+
 /// A datagram socket's channel, dialed at its first send or connect, for
 /// its family only (a sockaddr's first field): its sends name where to.
 fn datagram_channel(family: u32, channel: &mut Option<Channel>) -> Result<u32> {
     if channel.is_none() {
         *channel = Some(dial(DIAL_DATAGRAM, &(family as u16).to_le_bytes())?);
+        sched::wake(unsent(channel));
     }
     Ok(channel.as_ref().unwrap().id)
 }
@@ -153,6 +161,13 @@ impl Outbound {
             Outbound::Connecting(c, _) | Outbound::Connected(c, _) | Outbound::Failed(c) => Some(c),
             Outbound::Datagram { channel, .. } => channel.as_mut(),
             Outbound::Unconnected => None,
+        }
+    }
+
+    /// A datagram socket with no channel waits for a send to dial one.
+    fn awaits_channel(&self) {
+        if let Outbound::Datagram { channel, .. } = self {
+            sched::wait_on(unsent(channel));
         }
     }
 
@@ -229,6 +244,7 @@ impl Outbound {
         let stream = !matches!(self, Outbound::Datagram { .. });
         let Some(channel) = self.channel() else {
             // A stream never connected; a datagram socket waits for one sent to it.
+            self.awaits_channel();
             return Err(if stream { ENOTCONN } else { would_block(nonblock) });
         };
         if let Some(e) = channel.known().error.take() {
@@ -252,6 +268,7 @@ impl Outbound {
                 // Nothing comes on a lost datagram channel.
                 (Err(ECONNRESET), _) if !stream => {
                     self.lost();
+                    self.awaits_channel();
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) if got == 0 && !more => {
@@ -318,7 +335,10 @@ impl Outbound {
     /// kept, for `wait` (a poller that found it not ready waits for either).
     pub fn ready(&mut self) -> ((bool, bool), u32) {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
-        let Some(id) = self.channel().map(|c| c.id) else { return ((false, true), 0) };
+        let Some(id) = self.channel().map(|c| c.id) else {
+            self.awaits_channel();
+            return ((false, true), 0);
+        };
         let events = CHANNELS.get()[id as usize].as_ref().unwrap().response;
         awaits(id, (POLLIN | POLLOUT) & !events);
         ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))

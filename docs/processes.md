@@ -49,12 +49,13 @@ event wake all (the audit, 2026-11-13):
 | `sigtimedwait` | a signal, as above; its deadline |
 | a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
 | a splice or sendfile to an in-guest socket after its own `SHUT_WR` | a `wake_all` or its deadline (a known gap: Linux's is `EPIPE`) |
-| a receive on, or a poll of, a datagram socket with no channel yet (never sent from, or its channel lost) | none: its channel comes from a send, by another thread, which wakes nothing (a known gap) |
 
 A futex wait and a vfork parent name their key in their `Run`
 (`Parked`); every other wait names its keys as it looks: a pipe's or
 an in-guest socket's sides, an eventfd, a host channel (a stream's
-connect and receive, a send's room, stdin), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
+connect and receive, a send's room, stdin), a datagram socket's
+channel still to come (`net::unsent`: its first send, another
+thread's, dials it), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
 switch to it), or past its deadline, it retries. Every wake but an
 epoll's also moves the wake count (`wake_count`), which only says
 whether anything happened: a yield's (below), an epoll edge's

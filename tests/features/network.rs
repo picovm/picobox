@@ -153,6 +153,43 @@ print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
     drop(serving.join().unwrap());
 }
 
+/// A thread receiving on, or polling, a datagram socket that has sent
+/// nothing yet (no host channel, so nothing to wait on) is woken by
+/// another thread's send from it, and gets the reply: on Linux the send
+/// binds the socket the receiver waits on. With no key for it, the
+/// receivers slept to their 5 s deadlines (an earlier audit).
+#[test]
+fn a_datagram_receiver_wakes_at_its_sockets_first_send() {
+    let echo = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let script = format!(
+        "import select, socket, threading, time
+def received(s): got.append(s.recvfrom(10)[0])
+def polled(s):
+    if select.select([s], [], [], 5)[0]: received(s)
+got = []
+a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+threads = [threading.Thread(target=received, args=(a,)), threading.Thread(target=polled, args=(b,))]
+for t in threads: t.start()
+time.sleep(0.1)
+start = time.monotonic()
+for s in (a, b): s.sendto(b'ping', ('127.0.0.1', {}))
+for t in threads: t.join()
+print(got, time.monotonic() - start < 1)",
+        echo.local_addr().unwrap().port()
+    );
+    let echoing = thread::spawn(move || {
+        let mut buf = [0; 10];
+        for _ in 0..2 {
+            let (n, from) = echo.recv_from(&mut buf).unwrap();
+            echo.send_to(&buf[..n], from).unwrap();
+        }
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    let want = "[b'ping', b'ping'] True\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) });
+    echoing.join().unwrap();
+}
+
 /// A sendmsg copies no more of its buffers than one send takes (what a
 /// call to the VMM carries, what a pipe has room for), whatever their
 /// size: a 64 MiB buffer sent whole, a sendmsg at a time, to a server on
