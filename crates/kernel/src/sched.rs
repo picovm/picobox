@@ -58,7 +58,9 @@ static SCHED: Global<Sched> = Global::new(Sched {
 /// match on.
 // A tag of its own: without it the compiler hides the variant in a
 // field's spare values (32 bytes, not 40), and decoding that in each of
-// the scheduler's matches cost fork 0.3% of its guest instructions.
+// the scheduler's matches cost fork 0.3% of its guest instructions. No
+// `PartialEq`, tested with `matches!`: a derived one, through `Key`, was
+// an out-of-line call at every syscall's end (find +1.5%).
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub(crate) enum Run {

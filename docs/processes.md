@@ -37,9 +37,24 @@ walk, or when a push would grow the list; so a syscall that never
 waits (a stat, a getdents) pays nothing for the lists at its end. A change no object is
 named for (`sched::wake_all`: a thread or process exiting, a connection
 waiting to be accepted, a signal sent) walks the table and wakes every
-blocked thread; a thread whose syscall named no key (`wait4`,
-`accept`, `pause`, a sleep) is woken only so, by its deadline, or by a
-signal. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
+blocked thread; a thread whose syscall named no key is woken only so,
+by its deadline, or by a signal, so every wait that names none has its
+event wake all (the audit, 2026-11-13):
+
+| Wait that names no key | What ends it |
+|---|---|
+| `wait4`, `waitid` (a child not yet exited) | the child's exit: `end_process`'s `wake_all` (and its SIGCHLD) |
+| `accept` on a Unix listener | a connect: `socket::connect_inside`'s `wake_all` |
+| `pause`, `rt_sigsuspend`, a wait's mask (ppoll's, pselect6's, epoll_pwait's) | a signal: `signal::send`'s queue and `wake_all` |
+| `sigtimedwait` | a signal, as above; its deadline |
+| a sleep (`clock_nanosleep`), a poll of nothing or of always-ready files' other events | its deadline |
+| a splice or sendfile to an in-guest socket after its own `SHUT_WR` | a `wake_all` or its deadline (a known gap: Linux's is `EPIPE`) |
+| a receive on, or a poll of, a datagram socket with no channel yet (never sent from, or its channel lost) | none: its channel comes from a send, by another thread, which wakes nothing (a known gap) |
+
+A futex wait and a vfork parent name their key in their `Run`
+(`Parked`); every other wait names its keys as it looks: a pipe's or
+an in-guest socket's sides, an eventfd, a host channel (a stream's
+connect and receive, a send's room, stdin), an epoll's set. Woken (a blocked `Run`'s `woken`: by a change it waits on, or a
 switch to it), or past its deadline, it retries. Every wake but an
 epoll's also moves the wake count (`wake_count`), which only says
 whether anything happened: a yield's (below), an epoll edge's
