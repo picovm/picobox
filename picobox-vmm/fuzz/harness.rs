@@ -1,8 +1,8 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
-//! fuzz target, picobox-vmm/fuzz) and replaying what it found (calls.rs's
-//! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
-//! (`picobox_vmm::live`) respond or refuse it (`Exit::Violation`), never a
-//! panic or the host's error.
+//! fuzz target `calls` beside it) and replaying what it found
+//! (picobox-vmm/tests/calls.rs's `found_by_fuzzing`): whatever the guest
+//! does, the VMM and a live host (`picobox_vmm::live`) respond or refuse it
+//! (`Exit::Violation`), never a panic or the host's error.
 
 use picobox_abi::*;
 use picobox_vmm::live::{HostIo, Input, Live};

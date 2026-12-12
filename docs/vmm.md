@@ -277,9 +277,10 @@ runs each, on the tree's pinned nightly): `vmm` is `hypercall` against
 a fake `Responder` giving any response, which never panics and writes
 no guest memory but the response area; and `calls` is bytes a guest
 hands the VMM and a live responder, with no KVM, each step responded to
-or Refused. What `calls` found is kept in `picobox-vmm/fuzz/found`,
-which `picobox-vmm/tests/calls.rs`'s `found_by_fuzzing` replays in the
-unit tier. Kani proves abi's `decode` for every request up to 64 bytes (its
+or Refused (`picobox-vmm/fuzz/harness.rs`). What `calls` found is kept in
+`picobox-vmm/fuzz/found`, which `picobox-vmm/tests/calls.rs`'s
+`found_by_fuzzing` replays in the unit tier.
+Kani proves abi's `decode` for every request up to 64 bytes (its
 `Hypercall`'s slices within the request, no panic for any op), that
 decoding what `encode` writes gives the call back, and that a fixed
 channel takes only its calls (`picobox-abi/src/proofs.rs`;

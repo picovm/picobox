@@ -11,7 +11,8 @@ use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-mod fuzz;
+#[path = "../fuzz/harness.rs"]
+mod harness;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
 /// reads counted, at time 7.
@@ -511,6 +512,6 @@ fn a_reset_before_the_connect_is_asked_again_keeps_the_bytes() {
 fn found_by_fuzzing() {
     let found = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/found")).unwrap();
     for input in found {
-        fuzz::steps(&std::fs::read(input.unwrap().path()).unwrap());
+        harness::steps(&std::fs::read(input.unwrap().path()).unwrap());
     }
 }
