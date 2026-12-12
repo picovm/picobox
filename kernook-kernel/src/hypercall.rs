@@ -2,7 +2,7 @@
 //! and HYPERCALL_PORT (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, log, net, phys, sched};
+use crate::{Global, Result, frame, net, phys, sched};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};

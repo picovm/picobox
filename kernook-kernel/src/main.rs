@@ -6,9 +6,9 @@
 //! command and its environment.
 //!
 //! Sections, in order:
+//! - The log macros, `log!` and `missing!`.
 //! - What the files share: `phys`, `Global`, `Late`, `copy_front`, `Result`,
-//!   `BLOCK`, `would_block`, and the macros `log!`, `missing!`, and
-//!   `unsupported!`.
+//!   `BLOCK`, `would_block`.
 //! - Boot and the syscalls: `kmain`, and the syscall table by subsystem.
 
 #![no_std]
@@ -25,6 +25,30 @@ extern crate alloc;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::ptrace::PTRACE_TRACEME;
+
+// ## The log macros (above the modules: a macro is in scope only below it)
+
+/// Kernel messages, which are not program output.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write as _;
+        if $crate::hypercall::PORT.get().logging {
+            let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
+        }
+    }};
+}
+
+/// `hypercall::missing`, formatting its line; given an errno first, what a
+/// call that isn't supported fails with, once the line is logged.
+macro_rules! missing {
+    ($what:literal $($rest:tt)*) => {
+        $crate::hypercall::missing(format_args!($what $($rest)*))
+    };
+    ($errno:expr, $($what:tt)*) => {{
+        $crate::hypercall::missing(format_args!($($what)*));
+        $errno
+    }};
+}
 
 mod arch;
 mod exec;
@@ -127,35 +151,6 @@ pub const BLOCK: u32 = u32::MAX;
 /// What a call that would block does: fail, or wait.
 pub fn would_block(nonblock: bool) -> u32 {
     if nonblock { EAGAIN } else { BLOCK }
-}
-
-/// Kernel messages, which are not program output.
-#[macro_export]
-macro_rules! log {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write as _;
-        if $crate::hypercall::PORT.get().logging {
-            let _ = writeln!($crate::hypercall::LogWriter, $($arg)*);
-        }
-    }};
-}
-
-/// `hypercall::missing`, formatting its line.
-#[macro_export]
-macro_rules! missing {
-    ($($what:tt)*) => {
-        $crate::hypercall::missing(format_args!($($what)*))
-    };
-}
-
-/// What a call that isn't supported fails with, `errno`, once its
-/// `hypercall::missing` line is logged.
-#[macro_export]
-macro_rules! unsupported {
-    ($errno:expr, $($what:tt)*) => {{
-        $crate::missing!($($what)*);
-        $errno
-    }};
 }
 
 // ## Boot and the syscalls
@@ -270,7 +265,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.
         __NR_ptrace if a0 == PTRACE_TRACEME as u64 => Ok(0),
-        __NR_ptrace => Err(unsupported!(EPERM, "ptrace {a0}")),
+        __NR_ptrace => Err(missing!(EPERM, "ptrace {a0}")),
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
@@ -354,7 +349,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_splice | __NR_copy_file_range => file::splice(a0, a1, a2, a3, a4),
         // Optional for a file system; callers fall back (Go's linker
         // ftruncates instead).
-        __NR_fallocate => Err(unsupported!(EOPNOTSUPP, "fallocate")),
+        __NR_fallocate => Err(missing!(EOPNOTSUPP, "fallocate")),
         // flock is always granted (one environment, few contenders), there
         // is nothing to persist, and advice is only advice.
         __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
@@ -459,6 +454,6 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getsockopt => socket::getsockopt(a0, a1, a2, a3, a4),
 
         // Programs often try one and fall back.
-        nr => Err(unsupported!(ENOSYS, "syscall {nr}")),
+        nr => Err(missing!(ENOSYS, "syscall {nr}")),
     }
 }

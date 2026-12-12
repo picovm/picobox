@@ -90,7 +90,7 @@ pub fn rt_sigaction(sig: u64, new: u64, old: u64) -> Result<u64> {
     if let Some(new) = &new
         && new.flags & (SA_NODEFER | SA_RESETHAND) as u64 != 0
     {
-        crate::missing!("SA_NODEFER and SA_RESETHAND (ignored)");
+        missing!("SA_NODEFER and SA_RESETHAND (ignored)");
     }
     let action = process().signals.actions.get(sig);
     user::write_unless_null(old, action)?;
@@ -191,7 +191,7 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
     let pids: Vec<u32> = match pid {
         1.. => find(pid as u32).map(|p| p.pid).into_iter().collect(),
         -1 => {
-            crate::missing!("kill(-1)");
+            missing!("kill(-1)");
             Vec::new()
         }
         _ => {
@@ -289,7 +289,7 @@ fn kills(pid: u32, sig: u32) -> bool {
         return false;
     }
     if matches!(sig, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) {
-        crate::missing!("signal {sig}'s stop (ignored)");
+        missing!("signal {sig}'s stop (ignored)");
         return false;
     }
     true

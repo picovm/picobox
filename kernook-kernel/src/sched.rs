@@ -457,7 +457,7 @@ fn idle(yielded: bool) -> bool {
         return false; // a channel is ready, or memory went back
     }
     let Some(when) = soonest else {
-        crate::log!("every thread is blocked for good: the run ends, killed");
+        log!("every thread is blocked for good: the run ends, killed");
         hypercall::exit(128 + SIGKILL as u64)
     };
     jump_to(when);
@@ -530,7 +530,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u6
     let cmd = op & FUTEX_CMD_MASK as u32;
     let bitset = bitset as u32;
     if matches!(cmd, FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET) && bitset != FUTEX_BITSET_MATCH_ANY {
-        crate::missing!("a futex bitset {bitset:#x} (taken as any)");
+        missing!("a futex bitset {bitset:#x} (taken as any)");
     }
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
@@ -557,7 +557,7 @@ pub fn futex(addr: u64, op: u64, val: u64, utime: u64, bitset: u64) -> Result<u6
             Err(BLOCK)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => Ok(futex_wake(futex_key(addr, op), val)),
-        _ => Err(crate::unsupported!(ENOSYS, "futex op {cmd}")),
+        _ => Err(missing!(ENOSYS, "futex op {cmd}")),
     }
 }
 
@@ -620,7 +620,7 @@ pub fn setitimer(which: u64, new: u64, old: u64) -> Result<u64> {
     user::write_unless_null(old, &[0, 0, left / SEC, left % SEC / 1000])?;
     if new != 0 {
         if timeval(new)? != Some(0) {
-            crate::missing!("setitimer's interval (fires once)");
+            missing!("setitimer's interval (fires once)");
         }
         set_alarm(timeval(new + size_of::<timeval>() as u64)?.unwrap());
     }

@@ -483,7 +483,7 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
         SEEK_SET => 0,
         SEEK_CUR => *pos as i64,
         SEEK_END => size,
-        _ => return Err(crate::unsupported!(EINVAL, "lseek's whence {whence}")),
+        _ => return Err(missing!(EINVAL, "lseek's whence {whence}")),
     };
     *pos = base.checked_add(off as i64).filter(|&p| p >= 0).ok_or(EINVAL)? as u64;
     if let Some(last_name) = last_name {
@@ -827,7 +827,7 @@ pub fn mknodat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
     let (ty, body) = match mode & S_IFMT {
         S_IFIFO => (S_IFIFO, Body::Fifo(crate::pipe::Pipe::new())),
         0 | S_IFREG => (S_IFREG, Body::File(fs::Pages::Upper(Vec::new()))),
-        _ => return Err(crate::unsupported!(EPERM, "mknod of a device or a socket")),
+        _ => return Err(missing!(EPERM, "mknod of a device or a socket")),
     };
     let mode = ty | mode & 0o7777 & !files().umask;
     walk(dirfd, path, |w| fs::create(w, mode, body))?;
@@ -876,7 +876,7 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
 /// renameat with flags: RENAME_NOREPLACE fails on an existing target.
 pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     if flags as u32 & !RENAME_NOREPLACE != 0 {
-        return Err(crate::unsupported!(EINVAL, "renameat2's flags {flags:#x}"));
+        return Err(missing!(EINVAL, "renameat2's flags {flags:#x}"));
     }
     let noreplace = flags as u32 & RENAME_NOREPLACE != 0;
     // A trailing slash on either name asks a directory of what moves.

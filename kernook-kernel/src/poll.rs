@@ -71,7 +71,7 @@ pub fn select(n: u64, sets: [u64; 3], timeout: Option<u64>, sigmask: u64) -> Res
     // Linux reads the sets up to its table's end, past FD_SETSIZE too.
     let past = |(fd, _): (usize, _)| fd >= FD_SETSIZE;
     if n as usize > FD_SETSIZE && fd::open_fds().any(past) {
-        return Err(crate::unsupported!(EINVAL, "select past fd {FD_SETSIZE}"));
+        return Err(missing!(EINVAL, "select past fd {FD_SETSIZE}"));
     }
     let n = (n as usize).min(FD_SETSIZE);
     let len = n.div_ceil(64) * 8;
@@ -183,7 +183,7 @@ impl Epoll {
         // Its set held by its own wait: this look came back to it, a loop.
         let Ok(set) = self.interests.try_borrow() else { return false };
         if depth > MAX_NESTS {
-            crate::missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
+            missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
             return false;
         }
         net::ask(set.values().filter_map(|i| i.file.upgrade()?.borrow().channel()));
@@ -319,7 +319,7 @@ pub struct EventFd {
 pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     let flags = flags as u32;
     if flags & EFD_SEMAPHORE != 0 {
-        crate::missing!("EFD_SEMAPHORE (a plain counter)");
+        missing!("EFD_SEMAPHORE (a plain counter)");
     }
     let number = file::object_ino();
     fd::install_target(

@@ -219,7 +219,7 @@ pub(crate) struct ChildExit {
 pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Result<u64> {
     let has = |flag: u32| flags as u32 & flag != 0;
     if has(CLONE_FILES) && !has(CLONE_THREAD) {
-        return Err(crate::unsupported!(EINVAL, "CLONE_FILES for a new process"));
+        return Err(missing!(EINVAL, "CLONE_FILES for a new process"));
     }
     // No namespaces, nor pidfds: EINVAL, as for CLONE_FILES.
     let not_here = CLONE_PIDFD
@@ -231,7 +231,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
         | CLONE_NEWPID
         | CLONE_NEWNET;
     if has(not_here) {
-        return Err(crate::unsupported!(EINVAL, "clone flags {:#x}", flags as u32 & not_here));
+        return Err(missing!(EINVAL, "clone flags {:#x}", flags as u32 & not_here));
     }
     // clone3's (glibc's posix_spawn): the handlers as exec leaves them; a
     // thread's are its process's, so Linux refuses it one.
@@ -245,7 +245,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     let exit_signal = flags as u32 & CSIGNAL;
     if !has(CLONE_THREAD) && exit_signal != SIGCHLD {
-        crate::missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
+        missing!("a child's exit signal {exit_signal} (SIGCHLD sent)");
     }
     // Before any borrow of the task table: forking the space reaches it
     // (`mm::mm`).
@@ -256,7 +256,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     let me = current();
     let process = if has(CLONE_THREAD) {
         if !has(CLONE_VM) || !has(CLONE_FILES) {
-            crate::missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");
+            missing!("a thread without CLONE_VM or CLONE_FILES (shares them)");
         }
         me.process.clone()
     } else {
@@ -325,14 +325,14 @@ pub fn clone3(regs: &Regs, args: u64, size: u64) -> Result<u64> {
     // glibc's size, the whole struct; Linux takes an older, smaller one too
     // (but none under 64 bytes).
     if size != size_of::<clone_args>() as u64 {
-        return Err(crate::unsupported!(EINVAL, "clone3 of {size} bytes"));
+        return Err(missing!(EINVAL, "clone3 of {size} bytes"));
     }
     let a: clone_args = user::read_struct(args)?;
     if a.set_tid | a.set_tid_size != 0 {
-        return Err(crate::unsupported!(EINVAL, "clone3's set_tid"));
+        return Err(missing!(EINVAL, "clone3's set_tid"));
     }
     if a.flags & !(CLONE_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND) != 0 {
-        return Err(crate::unsupported!(EINVAL, "clone3 flags {:#x}", a.flags));
+        return Err(missing!(EINVAL, "clone3 flags {:#x}", a.flags));
     }
     if (a.stack == 0) != (a.stack_size == 0) {
         return Err(EINVAL);
@@ -384,7 +384,7 @@ pub fn waitid(idtype: u64, id: u64, info: u64, options: u64, usage: u64) -> Resu
     let pid = match idtype as u32 {
         P_ALL => -1,
         P_PID => id as i32,
-        _ => return Err(crate::unsupported!(EINVAL, "waitid's idtype {idtype}")),
+        _ => return Err(missing!(EINVAL, "waitid's idtype {idtype}")),
     };
     let mut siginfo = [0u64; 4];
     if let Some(child) = wait_child(pid, options as u32)? {
@@ -524,7 +524,7 @@ pub fn getpgid(pid: u64) -> Result<u64> {
         return Ok(process().pgid as u64);
     }
     // Without the pid, so a run logs it once.
-    let missing = || crate::unsupported!(ESRCH, "getpgid of a pid not a process (or a thread)");
+    let missing = || missing!(ESRCH, "getpgid of a pid not a process (or a thread)");
     Ok(find(pid as u32).ok_or_else(missing)?.pgid as u64)
 }
 
@@ -599,7 +599,7 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
             user::write_struct(arg, &current().comm)?;
             user::write_struct(arg + COMM_LEN as u64, &0u8).map(|_| 0)
         }
-        _ => Err(crate::unsupported!(EINVAL, "prctl {option}")),
+        _ => Err(missing!(EINVAL, "prctl {option}")),
     }
 }
 
@@ -709,7 +709,7 @@ pub fn ucred() -> ucred {
 pub fn exec_ids(inode: &Inode) {
     let perm = inode.perm();
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
-        crate::missing!("set-group-ID exec (not taken)");
+        missing!("set-group-ID exec (not taken)");
     }
     let cred = &mut process().cred;
     if perm.mode & S_ISUID != 0 {

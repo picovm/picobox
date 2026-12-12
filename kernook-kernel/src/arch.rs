@@ -18,6 +18,7 @@
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
 use kernook_abi::*;
+use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 // ## Setup
@@ -488,12 +489,12 @@ pub fn arch_prctl(arch: &mut Context, code: u64, addr: u64) -> crate::Result<u64
     let base = match code as u32 {
         ARCH_SET_FS => &mut arch.fs_base,
         ARCH_SET_GS => &mut arch.gs_base,
-        _ => return Err(crate::unsupported!(linux_raw_sys::errno::EINVAL, "arch_prctl {code:#x}")),
+        _ => return Err(missing!(EINVAL, "arch_prctl {code:#x}")),
     };
     // Past the program's half, as Linux refuses it: a non-canonical base
     // would fault our wrmsr.
     if addr >= TASK_SIZE_MAX {
-        return Err(linux_raw_sys::errno::EPERM);
+        return Err(EPERM);
     }
     *base = addr;
     arch.write_bases();
@@ -625,7 +626,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
             BREAKPOINT => Some((SIGTRAP, SI_KERNEL, 0)),    // int3: Linux's code and address
             INVALID_OPCODE => {
                 // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.
-                crate::missing!("an undefined instruction (SIGILL)");
+                missing!("an undefined instruction (SIGILL)");
                 Some((SIGILL, ILL_ILLOPN, regs.rip))
             }
             STACK_SEGMENT => Some((SIGBUS, SI_KERNEL, 0)), // a stack pointer not canonical

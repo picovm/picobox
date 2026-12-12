@@ -150,7 +150,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
                 AF_NETLINK => EPROTONOSUPPORT,
                 _ => EAFNOSUPPORT,
             };
-            return Err(crate::unsupported!(e, "socket({family}, {ty}, {protocol})"));
+            return Err(missing!(e, "socket({family}, {ty}, {protocol})"));
         }
     };
     install(Rc::new(RefCell::new(s)), flags)
@@ -162,7 +162,7 @@ pub fn socketpair(domain: u64, type_and_flags: u64, sv: u64) -> Result<u64> {
     let flags = type_and_flags as u32;
     let ty = flags & TYPE_MASK;
     if domain as u32 != AF_UNIX || !matches!(ty, SOCK_STREAM | SOCK_SEQPACKET) {
-        return Err(crate::unsupported!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
+        return Err(missing!(EOPNOTSUPP, "socketpair({domain}, {ty})"));
     }
     for (i, end) in pair(ty).into_iter().enumerate() {
         let fd = install(Rc::new(RefCell::new(end)), flags)?;
@@ -193,7 +193,7 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
         // socket, on a port the host picks, so nothing sent to this
         // address arrives (UDP between processes: LMbench's lat_udp).
         if s.ty == SOCK_DGRAM {
-            crate::missing!("a datagram socket's bind (datagrams to it are lost)");
+            missing!("a datagram socket's bind (datagrams to it are lost)");
         }
         bind_port(&socket, &mut s, inet_addr(addr).ok_or(EAFNOSUPPORT)?)?;
     }
@@ -267,7 +267,7 @@ pub fn accept4(fd: u64, addr: u64, addr_len: u64, flags: u64) -> Result<u64> {
     }
     // With no fd for it, the connection is dropped, where Linux's stays
     // queued, readable again at once: a server's poll loop would spin.
-    let dropped = || crate::missing!("an accepted connection with no fd for it, dropped");
+    let dropped = || missing!("an accepted connection with no fd for it, dropped");
     install(conn, flags as u32).inspect_err(|_| dropped())
 }
 
@@ -385,7 +385,7 @@ pub fn getpeername(fd: u64, addr: u64, addr_len: u64) -> Result<u64> {
 pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<u64> {
     let (socket, _) = socket_of(fd, 0)?;
     if level as u32 == SOL_SOCKET && matches!(name as u32, SO_RCVTIMEO | SO_SNDTIMEO) {
-        crate::missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
+        missing!("a socket's timeouts (SO_RCVTIMEO, SO_SNDTIMEO: none taken)");
     }
     let mut s = socket.borrow_mut();
     if len >= 4 {
@@ -475,7 +475,7 @@ pub fn send(
             // Shut for writing: no SIGPIPE, as Linux's.
             ends.tx.as_ref().ok_or(EPIPE)?;
             if s.local.is_some() {
-                crate::missing!("a Unix datagram's sender (received as unnamed)");
+                missing!("a Unix datagram's sender (received as unnamed)");
             }
             // A receiver shut for reading is refused (Linux's EPIPE).
             let queue = unix_datagram(socket, ends, &to)?.ok_or(ECONNREFUSED)?;
@@ -1040,7 +1040,7 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
     let abstract_name = path.is_empty() && addr.len() > SUN_PATH + 1;
     if abstract_name {
-        crate::missing!("abstract Unix socket names");
+        missing!("abstract Unix socket names");
         return Err(ECONNREFUSED);
     }
     if path.is_empty() { Err(EINVAL) } else { Ok(path) }
@@ -1117,7 +1117,7 @@ fn route(sent: &[u8]) -> Vec<u8> {
         return Vec::new();
     }
     if sent.len() > len.next_multiple_of(4) {
-        crate::missing!("netlink messages after a send's first");
+        missing!("netlink messages after a send's first");
     }
     let request = &sent[..len];
     let ty = u16::from_le_bytes(request[NLMSG_TYPE].try_into().unwrap()) as u32;
@@ -1142,7 +1142,7 @@ fn route(sent: &[u8]) -> Vec<u8> {
     } else if let Some(one) = link(request).filter(|_| !dump && ty == RTM_GETLINK as u32) {
         one.to_vec()
     } else {
-        crate::missing!("netlink route request {ty}, flags {flags:#x}");
+        missing!("netlink route request {ty}, flags {flags:#x}");
         // struct nlmsghdr (no flags; the sequence and port set below), then
         // struct nlmsgerr: the error and the request echoed.
         let error = (-(EOPNOTSUPP as i32)).to_le_bytes();

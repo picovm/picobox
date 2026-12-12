@@ -282,7 +282,7 @@ pub fn munmap(addr: u64, len: u64) -> Result<u64> {
 pub fn mremap(old: u64, old_len: u64, new_len: u64, flags: u64) -> Result<u64> {
     let others = flags & !MREMAP_MAYMOVE as u64; // MREMAP_FIXED, MREMAP_DONTUNMAP
     if others != 0 {
-        return Err(crate::unsupported!(EINVAL, "mremap flags {others:#x}"));
+        return Err(missing!(EINVAL, "mremap flags {others:#x}"));
     }
     let (old_end, new_len) = (page_end(old, old_len)?, page_end(0, new_len)?);
     // A length of 0 copies a shared mapping on Linux; nothing needs it.

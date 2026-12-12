@@ -71,7 +71,7 @@ pub fn close(fd: u64) -> Result<u64> {
 /// the child's so). Its flags (CLOSE_RANGE_CLOEXEC, ...) aren't there.
 pub fn close_range(first: u64, last: u64, flags: u64) -> Result<u64> {
     if flags != 0 {
-        return Err(crate::unsupported!(EINVAL, "close_range's flags"));
+        return Err(missing!(EINVAL, "close_range's flags"));
     }
     if first > last {
         return Err(EINVAL);
@@ -256,7 +256,7 @@ pub fn fcntl(fd: u64, cmd: u64, arg: u64) -> Result<u64> {
             }
             access_for(&f.borrow(), l_type).map(|_| 0)
         }
-        _ => Err(crate::unsupported!(EINVAL, "fcntl {cmd}")),
+        _ => Err(missing!(EINVAL, "fcntl {cmd}")),
     }
 }
 
@@ -284,7 +284,7 @@ pub fn ioctl(fd: u64, req: u64, arg: u64) -> Result<u64> {
             // A socket's own requests (network devices, routes: Wine's
             // ipconfig asks a device's address so), none of them here.
             Target::Socket(_) if req as u32 >> 8 == SOCK_IOC_TYPE => {
-                Err(crate::unsupported!(ENOTTY, "ioctl {req:#x} on a socket"))
+                Err(missing!(ENOTTY, "ioctl {req:#x} on a socket"))
             }
             _ => Err(ENOTTY), // only pseudo-terminals are terminals
         },

@@ -247,7 +247,7 @@ fn extra_refs(frame: u64) -> &'static mut u32 {
 /// as Docker's OOM killer), not a panic. The limit is the VM's: a harness
 /// that needs more raises `-m`.
 pub fn out_of_memory() -> ! {
-    crate::log!("out of memory: the run ends, killed");
+    log!("out of memory: the run ends, killed");
     crate::hypercall::exit(128 + linux_raw_sys::general::SIGKILL as u64)
 }
 

@@ -218,7 +218,7 @@ pub fn absorbing(nr: u64, syscall: impl FnOnce() -> Result<u64>) -> Result<u64> 
     }
     // Its first page, so that a kernel bug's wild access shows; logged
     // here, as the fault may have come in the middle of a hypercall's copy.
-    crate::log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
+    log!("absorbed: syscall {nr}'s fault at {:#x}", seen().kept[0].0);
     put_all_back();
     frame::bytes(ABSORBED.get().scratch.unwrap()).fill(0);
     Err(EFAULT)

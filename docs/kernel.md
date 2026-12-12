@@ -8,7 +8,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 
 | File | Job | Document |
 |---|---|---|
-| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `Late`, `copy_front`, `Result`, `BLOCK`, `would_block`, `log!`, `missing!`, `unsupported!`) | here |
+| `main.rs` | `kmain`, and the syscall dispatch: a table of contents by subsystem (the machine and time, memory, processes, files, the network, as below), each group naming its files; what the files share (`phys`, `Global`, `Late`, `copy_front`, `Result`, `BLOCK`, `would_block`; above the modules, so that every file has them, the macros `log!` and `missing!`) | here |
 | **The machine** | depends on nothing above it but `main.rs`'s shared items, but where the CPU enters the kernel and where it reads the program's memory (below) | |
 | `arch.rs` | the x86-64 CPU: its setup (GDT, TSS, IDT with Linux's selectors, `syscall`, FPU and AVX state), and entering and leaving the kernel (syscalls, faults, the saved registers) | here, `processes.md` |
 | `paging.rs` | page tables | `memory.md` |
@@ -255,8 +255,8 @@ What a program asks for that isn't there fails as Linux would fail it
 ignored; either way it is logged once (`hypercall::missing`), so a run's log
 says what to add next. The log line names only what isn't there (`missing
 fcntl 9999`): the error the program gets is said once, in the code beside
-it (`unsupported!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
-(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` or `unsupported!` in the code is one): a syscall not there (`ENOSYS`); a path
+it (`missing!(EINVAL, ...)` logs and gives the errno); where nothing fails, a note says how the behavior differs
+(`(ignored)`, `(shares them)`). Logged, among others (each `missing!` in the code is one): a syscall not there (`ENOSYS`); a path
 under `/proc`, `/sys`, or `/dev` not there (`ENOENT`); `kill(-1)` (`ESRCH`);
 `arch_prctl` but setting fs's or gs's base or reading gs's (`EINVAL`, at any address); `faccessat2`'s flags but `AT_EACCESS` (ignored); a `prctl` option, `fcntl`
 command, `lseek` whence, or `renameat2` flag not there (`EINVAL`); a

@@ -142,7 +142,7 @@ fn new_channel<T>(open: impl FnOnce(Channel) -> Result<T>) -> Result<(Dialed, T)
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
     let Some(id) = (FIRST_DIALED..PAST_DIALED).find(free) else {
-        crate::missing!("more than {} host channels at once", PAST_DIALED - FIRST_DIALED);
+        missing!("more than {} host channels at once", PAST_DIALED - FIRST_DIALED);
         return Err(EADDRNOTAVAIL);
     };
     let channel = Channel::new(id).unwrap();
@@ -193,7 +193,7 @@ pub fn listen(port: u16) -> Result<Option<Dialed>> {
         Err(EMFILE) => Err(EMFILE),
         Err(EACCES) => Ok(None),
         Err(e) => {
-            crate::missing!("a listen on the host's port {port} (errno {e})");
+            missing!("a listen on the host's port {port} (errno {e})");
             Ok(None)
         }
     }

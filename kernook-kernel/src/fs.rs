@@ -347,7 +347,7 @@ pub fn change(inode: &InodeRef) -> RefMut<'_, Inode> {
     let mut n = inode.borrow_mut();
     if let Body::Object(_) = n.body {
         core::hint::cold_path();
-        crate::missing!("an object's mode, ids, or time (not kept)");
+        missing!("an object's mode, ids, or time (not kept)");
     }
     n.keep();
     n
@@ -561,7 +561,7 @@ impl Inode {
         // at most three times the slots) could take what is free.
         let may_take = (index as u64 + 1) * 3 * size_of::<u64>() as u64;
         if index >= frames.capacity() && may_take > frame::free_bytes() {
-            crate::missing!("a sparse file's page map past free RAM (ENOSPC)");
+            missing!("a sparse file's page map past free RAM (ENOSPC)");
             return None;
         }
         frames.resize(frames.len().max(index + 1), 0);
@@ -1036,7 +1036,7 @@ pub fn walk_at<T>(
     // The log asked first: ENOENT is the commonest answer (PATH, imports).
     let logged = || [&b"/proc/"[..], b"/sys/", b"/dev/"].iter().any(|dir| path.starts_with(dir));
     if crate::hypercall::PORT.get().logging && matches!(walked, Err(ENOENT)) && logged() {
-        crate::missing!("{}", path.escape_ascii());
+        missing!("{}", path.escape_ascii());
     }
     walked
 }

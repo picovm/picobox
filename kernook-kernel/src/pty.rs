@@ -143,7 +143,7 @@ impl End {
     /// its /dev/pts/N; a master's is /dev/ptmx's, a new terminal (not here).
     pub fn reopen(&self) -> Result<End> {
         if self.is_master() {
-            return Err(crate::unsupported!(ENXIO, "a terminal master's /proc/self/fd reopened"));
+            return Err(missing!(ENXIO, "a terminal master's /proc/self/fd reopened"));
         }
         Ok(open(&self.pty, self.rdev))
     }
@@ -251,7 +251,7 @@ pub fn ioctl(end: &End, req: u32, arg: u64) -> Result<u64> {
             let group: i32 = user::read_struct(arg)?;
             p.pgrp = Some(u32::try_from(group).map_err(|_| EINVAL)?).filter(|&g| g != 0);
         }
-        _ => return Err(crate::unsupported!(ENOTTY, "terminal ioctl {req:#x}")),
+        _ => return Err(missing!(ENOTTY, "terminal ioctl {req:#x}")),
     }
     Ok(0)
 }
