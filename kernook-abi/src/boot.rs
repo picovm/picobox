@@ -118,12 +118,6 @@ pub const MSR_FS_BASE: u32 = 0xc000_0100;
 pub const MSR_GS_BASE: u32 = 0xc000_0101;
 pub const GUEST_MSRS: [u32; 3] = [MSR_LSTAR, MSR_FS_BASE, MSR_GS_BASE];
 
-/// The kernel's release and version as programs see them (uname, and
-/// /proc/version, our layer's file: the CLI's `import::ETC`, checked
-/// against these): a Linux new enough for what they check.
-pub const UTS_RELEASE: &str = "6.8.0";
-pub const UTS_VERSION: &str = "#1 SMP";
-
 #[cfg(test)]
 mod tests {
     use super::*;

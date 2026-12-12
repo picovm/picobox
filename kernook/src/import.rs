@@ -23,9 +23,9 @@ const ETC: [(&str, &[u8], u32); 9] = [
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
     ("proc/cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n", 0o444),
-    // uname's release and version (`kernook_abi::UTS_RELEASE`,
-    // `UTS_VERSION`: a test checks it); LibreOffice's launcher takes /proc
-    // for not mounted without it.
+    // uname's release and version (the kernel's data/uname.bin: a test
+    // checks they agree); LibreOffice's launcher takes /proc for not
+    // mounted without it.
     ("proc/version", b"Linux version 6.8.0 #1 SMP\n", 0o444),
     // The kernel's two network devices (socket.rs's netlink dumps,
     // `LINKS`), their counters netlink's, as Linux writes them; ifconfig
@@ -194,7 +194,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 /// (`kernook_image::merge`), as their metadata has them.
 #[cfg(test)]
 mod tests {
-    use kernook_abi::{HUGE_PAGE_SIZE, UTS_RELEASE, UTS_VERSION};
+    use kernook_abi::HUGE_PAGE_SIZE;
     use kernook_image::tree::{Dentry, Dinode, ROOT, Tables, Tree, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
@@ -930,16 +930,15 @@ mod tests {
             bare.names(&["proc"]),
             ["cpuinfo", "filesystems", "mounts", "net", "self", "version"]
         );
-        let version = format!("Linux version {UTS_RELEASE} {UTS_VERSION}\n");
+        // /proc/version says what uname's canned answer does (the kernel's
+        // `pseudo::UNAME`: six fields of 65 bytes, each its text and NULs).
+        let uname = include_bytes!("../../kernook-kernel/data/uname.bin");
+        let field = |n: usize| {
+            let bytes = &uname[n * 65..(n + 1) * 65];
+            str::from_utf8(bytes).unwrap().trim_end_matches('\0')
+        };
+        let version = format!("Linux version {} {}\n", field(2), field(3));
         assert_eq!(bare.data(&["proc", "version"]), version.as_bytes());
-        // uname's canned answer says the same: six fields of 65 bytes, each
-        // its text and NULs (the kernel's `pseudo::UNAME`).
-        let fields = ["Linux", "kernook", UTS_RELEASE, UTS_VERSION, "x86_64", "(none)"];
-        let mut uname = vec![0; 6 * 65];
-        for (slot, text) in uname.chunks_mut(65).zip(fields) {
-            slot[..text.len()].copy_from_slice(text.as_bytes());
-        }
-        assert_eq!(uname, include_bytes!("../../kernook-kernel/data/uname.bin"));
         assert_eq!(bare.names(&["proc", "self"]), ["mountinfo", "mounts"]);
         assert_eq!(bare.data(&["proc", "mounts"]), b"self/mounts");
         let at = bare.lookup(&["dev", "null"]).at;

@@ -530,7 +530,7 @@ SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
 /proc for not mounted without it); both are constant, so our layer
 holds them as files (`import::ETC`; version's text uname's,
-`kernook_abi::UTS_RELEASE` and `UTS_VERSION`, as a test checks), their
+`data/uname.bin`'s release and version, as a test checks), their
 sizes their texts'. So is the mount table,
 constant as the kernel has no mounts: `/proc/self/mountinfo` and
 `/proc/self/mounts` (`/proc/mounts` a link to it, as Linux's) name one

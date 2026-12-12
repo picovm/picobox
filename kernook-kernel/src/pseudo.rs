@@ -288,8 +288,8 @@ fn fd_link(file: &OpenFileRef) -> InodeRef {
 // ## The system
 
 /// The system, as uname gives it (x86-64's struct new_utsname): Linux,
-/// host name kernook, the abi's `UTS_RELEASE` and `UTS_VERSION` (which
-/// /proc/version repeats), x86_64. Made by data/make.sh.
+/// host name kernook, a release and version (which /proc/version repeats,
+/// as import.rs's test checks), x86_64. Made by data/make.sh.
 const UNAME: &[u8; size_of::<new_utsname>()] = include_bytes!("../data/uname.bin");
 
 pub fn uname(buf: u64) -> Result<u64> {

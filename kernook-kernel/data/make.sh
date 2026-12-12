@@ -49,8 +49,8 @@ perl -e 'print pack "q<10 x40", 0x01021994, 4096, 1 << 20, 1 << 19, 1 << 19,
 
 # uname's answer (pseudo.rs's UNAME), x86-64's struct new_utsname: six
 # fields of 65 bytes, each its text and NULs: sysname, nodename, release
-# and version (kernook-abi's UTS_RELEASE and UTS_VERSION, which
-# /proc/version repeats: import.rs's test checks them), machine,
+# and version (a Linux new enough for what programs check, which
+# /proc/version repeats: import.rs's test checks they agree), machine,
 # domainname.
 perl -e 'print pack "a65 a65 a65 a65 a65 a65",
 	"Linux", "kernook", "6.8.0", "#1 SMP", "x86_64", "(none)"' > uname.bin
