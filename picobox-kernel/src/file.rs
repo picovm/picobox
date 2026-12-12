@@ -657,7 +657,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = last_name.take();
     let skip = if last.is_some() { 0 } else { pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(n.lower_dentries(), last.as_deref()).skip(skip);
+    let mut rest = names.list(n.lower_dirents(), last.as_deref()).skip(skip);
     let mut used = 0;
     let mut given = None;
     let full = loop {
@@ -674,7 +674,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
         if used + reclen > out.len() {
             break true;
         }
-        dirent(&mut out[used..used + reclen], ino, *pos + 1, ty, name);
+        put_dirent64(&mut out[used..used + reclen], ino, *pos + 1, ty, name);
         used += reclen;
         *pos += 1;
         if *pos > DOTS {
@@ -690,7 +690,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
 
 /// One getdents64 record (struct linux_dirent64) filling `rec`: `next` is
 /// the position after it, `ty` the file's mode's `S_IFMT` bits.
-fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
+fn put_dirent64(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
     let reclen = rec.len() as u16;
     rec.fill(0);
     rec[offset_of!(linux_dirent64, d_ino)..][..8].copy_from_slice(&ino.to_le_bytes());

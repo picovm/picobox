@@ -103,26 +103,26 @@ pub fn root(layers: &[Meta]) -> Merged {
 /// layer down to one that hides what is below it. `each` gets them in
 /// order of name.
 pub fn merge<'a>(layers: &[Meta<'a>], sources: &[At], mut each: impl FnMut(&'a [u8], Merged)) {
-    let dentries = |(layer, dir): At| {
+    let dirents = |(layer, dir): At| {
         let meta = layers[layer];
-        let dentries = meta.children(&meta.dinodes[dir as usize]).iter();
-        dentries.map(move |e| {
+        let dirents = meta.children(&meta.dinodes[dir as usize]).iter();
+        dirents.map(move |e| {
             let at = (layer, e.ino());
             (meta.name(e), Merged::new(at, mode(layers, at)))
         })
     };
     if let &[dir] = sources {
-        // Most directories are in one layer: its dentries, as they are.
-        for (name, m) in dentries(dir).filter(|(_, m)| !m.is_whiteout()) {
+        // Most directories are in one layer: its dirents, as they are.
+        for (name, m) in dirents(dir).filter(|(_, m)| !m.is_whiteout()) {
             each(name, m);
         }
         return;
     }
-    // Each layer's dentries are sorted: merged in one pass a layer, newest
+    // Each layer's dirents are sorted: merged in one pass a layer, newest
     // first, whiteouts kept until the end to hide names below them.
     let mut merged: Vec<(&[u8], Merged)> = Vec::new();
     for &dir in sources {
-        let mut older = dentries(dir).peekable();
+        let mut older = dirents(dir).peekable();
         let mut newer = core::mem::take(&mut merged).into_iter().peekable();
         merged.reserve(newer.len() + older.len());
         loop {
@@ -178,7 +178,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
             && let Some(&ino) = inodes.get(&b.id)
         {
             t.dinodes[ino as usize].stat.nlink += 1;
-            t.dentry(name, ino);
+            t.dirent(name, ino);
             continue;
         }
         let (ty, size, off) = match &node.kind {
@@ -204,7 +204,7 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
         if let Kind::File(b) = node.kind {
             inodes.insert(b.id, ino);
         }
-        t.dentry(name, ino);
+        t.dirent(name, ino);
     }
     t
 }
@@ -245,7 +245,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
     for (i, &(name, ref m)) in merged.iter().enumerate() {
         if let Some(&ino) = inodes.get(&m.at) {
             t.dinodes[ino as usize].stat.nlink += 1;
-            t.dentry(name, ino);
+            t.dirent(name, ino);
             continue;
         }
         let (own, shown) = (inode(&layers, m.at), inode(&layers, m.shown));
@@ -268,7 +268,7 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
         let stat = Stat { perm, nlink, mtime: shown.stat.mtime, size };
         t.inode(Dinode { stat, off, parent });
         inodes.insert(m.at, ino);
-        t.dentry(name, ino);
+        t.dirent(name, ino);
     }
     write_tables(&t, out)
 }

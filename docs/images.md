@@ -206,13 +206,13 @@ none either; GNU tar's `-S` does). The metadata is the layers' metadata merged, 
 first, with no whiteouts or flags, in the format
 `picobox-image/src/meta.rs` describes, which the kernel reads where it
 is mapped, each part a slice of `repr(C)` structs cast from the bytes,
-no field decoded: directory entries (dentries, `meta::Dentry`) apart
-from inodes, a dentry 16 bytes (a page holds 256), its name's first eight bytes as a number (`key`), then
+no field decoded: after a superblock of each part's length (`meta::Superblock`), directory entries (dirents, `meta::Dirent`) apart
+from inodes, a dirent 16 bytes (a page holds 256), its name's first eight bytes as a number (`key`), then
 one word of the name's place in the names (24 bits: no image's names
 table has come near 16 MiB, the store's largest 1.71 MB) and its length
 (8 bits, so a search reads no name of up to eight bytes), then one of
 its inode's place in the inodes (28 bits) and its type (the top 4, so a
-listing reads no inode; `Dentry::ino`, `ty`, `name_len` unpack them),
+listing reads no inode; `Dirent::ino`, `ty`, `name_len` unpack them),
 and an
 inode (32 bytes) its `Stat` (24 bytes, the one the kernel's inodes keep):
 its mode, uid, and gid as a place in the
@@ -222,11 +222,11 @@ seconds multiplied at import), and size; then where the data is (a device's
 number, `st_rdev`), and a directory's one parent (`parent`, since the
 kernel keeps no node of a directory's own to hold it; 0, no inode, for anything else, whose parent is the name it was found by:
 `files.md`); so a hard
-link is two dentries of one inode, its link count the names that show of
+link is two dirents of one inode, its link count the names that show of
 it (one a newer layer whites out is gone from it); an image past the
 metadata's `u32` counts and offsets fails its import (none has come near);
 and the names (and symlinks' targets) each stored once. A directory's
-children are contiguous and in order of name (each dentry holds its
+children are contiguous and in order of name (each dirent holds its
 name's first eight bytes, `key`), so the kernel finds one name by binary
 search, comparing those before the name, and lists a directory in the
 same order everywhere (`files.md`); a directory's link count is counted

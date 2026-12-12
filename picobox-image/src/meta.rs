@@ -4,10 +4,10 @@
 //! x86-64 (little-endian).
 //!
 //! ```text
-//! Header
-//! dentries  16 bytes each, names, each directory's children together
+//! Superblock
+//! dirents   16 bytes each, names, each directory's children together
 //!           (its dinode says where they start and how many)
-//! inodes    32 bytes each, what the dentries name, by their place, which
+//! inodes    32 bytes each, what the dirents name, by their place, which
 //!           is their inode number too: inode 0 is empty, as 0 is no
 //!           inode, and the root is inode 1 (`ROOT`)
 //! perms     12 bytes each, the distinct (mode, uid, gid) the inodes have
@@ -28,8 +28,8 @@ pub const MAX_SYMLINKS: u32 = 40;
 
 /// At the metadata's start (a page boundary, so every part is aligned).
 #[repr(C)]
-pub struct Header {
-    pub dentries: u32,
+pub struct Superblock {
+    pub dirents: u32,
     pub dinodes: u32,
     pub names: u32,
     pub perms: u32,
@@ -38,7 +38,7 @@ pub struct Header {
 /// A name in a directory: 16 bytes, so a page holds 256.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Dentry {
+pub struct Dirent {
     /// The name's first eight bytes, big-endian, zeros past its end
     /// (`key`): a search compares them before the name, which it reads
     /// only on a tie (bbtree's inline keys).
@@ -46,27 +46,27 @@ pub struct Dentry {
     /// The name: its place in the names (the low 24 bits) and its length
     /// (the top 8), so that a search reads no name of up to eight bytes.
     name: u32,
-    /// What it names, in the inodes (the low 28 bits: two dentries of one
+    /// What it names, in the inodes (the low 28 bits: two dirents of one
     /// inode are hard links), and its inode's type (the top 4, the mode's
     /// `S_IFMT` bits), so that a listing (getdents' `d_type`) reads
-    /// dentries and names alone.
+    /// dirents and names alone.
     ino_ty: u32,
 }
 
-/// The dentry's bits that hold its inode, and its name's place.
+/// The dirent's bits that hold its inode, and its name's place.
 const INO_BITS: u32 = 28;
 const NAME_BITS: u32 = 24;
 /// Where a mode's type (`S_IFMT`) starts, shifted down to fit `ino_ty`'s top.
 const TYPE_SHIFT: u32 = crate::S_IFMT.trailing_zeros();
 
-impl Dentry {
-    pub fn new(key: u64, name: u32, name_len: usize, ino: u32, ty: u32) -> Dentry {
+impl Dirent {
+    pub fn new(key: u64, name: u32, name_len: usize, ino: u32, ty: u32) -> Dirent {
         assert!(ino < 1 << INO_BITS, "an image of 2^28 inodes or more");
         assert!(name < 1 << NAME_BITS, "an image's names past 16 MiB");
         assert!(name_len < 256, "a name past 255 bytes");
         let name = name | ((name_len as u32) << NAME_BITS);
         let ino_ty = ino | ((ty >> TYPE_SHIFT) << INO_BITS);
-        Dentry { key, name, ino_ty }
+        Dirent { key, name, ino_ty }
     }
 
     pub fn name_len(&self) -> usize {
@@ -90,7 +90,7 @@ pub struct Dinode {
     /// What stat says of it, as the kernel's inodes keep it too.
     pub stat: Stat,
     /// A file's first page in the image's layers (a layer's: in the layer), a
-    /// symlink's target in the names, a directory's first child dentry, a
+    /// symlink's target in the names, a directory's first child dirent, a
     /// device's number (`st_rdev`).
     pub off: u32,
     /// A directory's one parent (the root's is itself), by its place in
@@ -126,11 +126,11 @@ pub struct Perm {
     pub gid: u32,
 }
 
-const _: () = assert!(size_of::<Dentry>() == 16 && size_of::<Dinode>() == 32);
+const _: () = assert!(size_of::<Dirent>() == 16 && size_of::<Dinode>() == 32);
 
 #[derive(Clone, Copy)]
 pub struct Meta<'a> {
-    pub dentries: &'a [Dentry],
+    pub dirents: &'a [Dirent],
     pub dinodes: &'a [Dinode],
     pub perms: &'a [Perm],
     names: &'a [u8],
@@ -138,11 +138,11 @@ pub struct Meta<'a> {
     len: usize,
 }
 
-impl Header {
+impl Superblock {
     /// The length of the metadata it heads.
     fn len(&self) -> usize {
-        size_of::<Header>()
-            + self.dentries as usize * size_of::<Dentry>()
+        size_of::<Superblock>()
+            + self.dirents as usize * size_of::<Dirent>()
             + self.dinodes as usize * size_of::<Dinode>()
             + self.perms as usize * size_of::<Perm>()
             + self.names as usize
@@ -152,17 +152,17 @@ impl Header {
 impl Meta<'static> {
     /// No files: the kernel's metadata until boot reads the image's.
     pub const EMPTY: Meta<'static> =
-        Meta { dentries: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
+        Meta { dirents: &[], dinodes: &[], perms: &[], names: &[], len: 0 };
 
     /// The metadata at `at`.
     ///
     /// # Safety
     /// Metadata is at `at`, from a page boundary, and stays there.
     pub unsafe fn at(at: *const u8) -> Meta<'static> {
-        // SAFETY: the metadata starts with its Header (integers alone), at a
+        // SAFETY: the metadata starts with its Superblock (integers alone), at a
         // page boundary, so aligned.
-        let len = unsafe { &*at.cast::<Header>() }.len();
-        // SAFETY: the metadata is the `len` bytes its Header says, and stays.
+        let len = unsafe { &*at.cast::<Superblock>() }.len();
+        // SAFETY: the metadata is the `len` bytes its Superblock says, and stays.
         Meta::new(unsafe { slice::from_raw_parts(at, len) })
     }
 }
@@ -171,12 +171,12 @@ impl<'a> Meta<'a> {
     /// The metadata that `bytes` start with (from a page boundary).
     pub fn new(bytes: &'a [u8]) -> Meta<'a> {
         let mut rest = bytes;
-        let h = &table::<Header>(&mut rest, 1)[0];
-        let dentries = table(&mut rest, h.dentries);
-        let dinodes = table(&mut rest, h.dinodes);
-        let perms = table(&mut rest, h.perms);
-        let names = table(&mut rest, h.names);
-        Meta { dentries, dinodes, perms, names, len: h.len() }
+        let sb = &table::<Superblock>(&mut rest, 1)[0];
+        let dirents = table(&mut rest, sb.dirents);
+        let dinodes = table(&mut rest, sb.dinodes);
+        let perms = table(&mut rest, sb.perms);
+        let names = table(&mut rest, sb.names);
+        Meta { dirents, dinodes, perms, names, len: sb.len() }
     }
 
     /// Its length to its last page's end.
@@ -184,7 +184,7 @@ impl<'a> Meta<'a> {
         self.len.next_multiple_of(crate::PAGE as usize)
     }
 
-    pub fn inode(&self, e: &Dentry) -> &'a Dinode {
+    pub fn inode(&self, e: &Dirent) -> &'a Dinode {
         &self.dinodes[e.ino() as usize]
     }
 
@@ -193,7 +193,7 @@ impl<'a> Meta<'a> {
     }
 
     #[inline]
-    pub fn name(&self, e: &Dentry) -> &'a [u8] {
+    pub fn name(&self, e: &Dirent) -> &'a [u8] {
         let at = e.name & ((1 << NAME_BITS) - 1);
         &self.names[at as usize..][..e.name_len()]
     }
@@ -204,20 +204,20 @@ impl<'a> Meta<'a> {
     }
 
     #[inline]
-    pub fn children(&self, dir: &Dinode) -> &'a [Dentry] {
+    pub fn children(&self, dir: &Dinode) -> &'a [Dirent] {
         self.children_at(dir.off, dir.stat.size)
     }
 
-    /// The `len` dentries from `first`: a directory's children (`children`,
+    /// The `len` dirents from `first`: a directory's children (`children`,
     /// and the kernel's directory inodes, which keep where theirs start).
     #[inline]
-    pub fn children_at(&self, first: u32, len: u64) -> &'a [Dentry] {
-        &self.dentries[first as usize..][..len as usize]
+    pub fn children_at(&self, first: u32, len: u64) -> &'a [Dirent] {
+        &self.dirents[first as usize..][..len as usize]
     }
 
     /// Where `name` is among a directory's `children` (sorted by name), or
     /// would be, by binary search, comparing keys before names.
-    pub fn search(&self, children: &[Dentry], name: &[u8]) -> Result<usize, usize> {
+    pub fn search(&self, children: &[Dirent], name: &[u8]) -> Result<usize, usize> {
         // No children (as every directory a program made has): no key to
         // make (startup -1.6% of guest instructions).
         if children.is_empty() {
@@ -230,7 +230,7 @@ impl<'a> Meta<'a> {
     /// How `e` orders against `name`, whose `key` is `key`: two names of at
     /// most eight bytes with one key are the same, unread.
     #[inline]
-    pub fn order(&self, e: &Dentry, key: u64, name: &[u8]) -> Ordering {
+    pub fn order(&self, e: &Dirent, key: u64, name: &[u8]) -> Ordering {
         e.key.cmp(&key).then_with(|| {
             let both_in_key = name.len() <= 8 && e.name_len() <= 8;
             if both_in_key { Ordering::Equal } else { self.name(e).cmp(name) }
@@ -293,7 +293,7 @@ fn table<'a, T>(bytes: &mut &'a [u8], n: u32) -> &'a [T] {
     *bytes = rest;
     assert!(part.as_ptr().cast::<T>().is_aligned());
     // SAFETY: `part` is `n` `T`s' bytes, aligned, and borrowed as long; `T`
-    // is a header, dentry, dinode, perm, or byte, integers alone, so any bytes
+    // is a superblock, dirent, dinode, perm, or byte, integers alone, so any bytes
     // are one.
     unsafe { slice::from_raw_parts(part.as_ptr().cast(), n as usize) }
 }
@@ -317,7 +317,7 @@ pub fn key(name: &[u8]) -> u64 {
 #[cfg(feature = "std")]
 #[derive(Default)]
 pub struct Tables<'a> {
-    pub dentries: std::vec::Vec<Dentry>,
+    pub dirents: std::vec::Vec<Dirent>,
     pub dinodes: std::vec::Vec<Dinode>,
     pub perms: std::vec::Vec<Perm>,
     perm_of: std::collections::HashMap<Perm, u32>,
@@ -342,12 +342,12 @@ impl<'a> Tables<'a> {
         })
     }
 
-    /// A dentry `name` for inode `ino`, which is added first: its type
+    /// A dirent `name` for inode `ino`, which is added first: its type
     /// comes from it.
-    pub fn dentry(&mut self, name: &'a [u8], ino: u32) {
+    pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
         let ty = self.perms[self.dinodes[ino as usize].stat.perm as usize].mode & crate::S_IFMT;
-        self.dentries.push(Dentry::new(key(name), at, name.len(), ino, ty));
+        self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
     }
 
     /// Where `perm` is in the perms, added if new.
@@ -368,7 +368,7 @@ impl<'a> Tables<'a> {
     /// mapped, so no length).
     pub fn meta(&self) -> Meta<'_> {
         Meta {
-            dentries: &self.dentries,
+            dirents: &self.dirents,
             dinodes: &self.dinodes,
             perms: &self.perms,
             names: &self.names,
@@ -377,14 +377,14 @@ impl<'a> Tables<'a> {
     }
 
     pub fn write(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        let header = Header {
-            dentries: fits(self.dentries.len()),
+        let superblock = Superblock {
+            dirents: fits(self.dirents.len()),
             dinodes: fits(self.dinodes.len()),
             names: fits(self.names.len()),
             perms: fits(self.perms.len()),
         };
-        out.write_all(as_bytes(slice::from_ref(&header)))?;
-        out.write_all(as_bytes(&self.dentries))?;
+        out.write_all(as_bytes(slice::from_ref(&superblock)))?;
+        out.write_all(as_bytes(&self.dirents))?;
         out.write_all(as_bytes(&self.dinodes))?;
         out.write_all(as_bytes(&self.perms))?;
         out.write_all(&self.names)
@@ -444,8 +444,8 @@ mod tests {
             inos.push((name, t.inode(inode)));
         }
         let sh = t.inode(node(file, 0, 0, 0));
-        inos.iter().for_each(|&(name, ino)| t.dentry(name, ino));
-        t.dentry(b"sh", sh);
+        inos.iter().for_each(|&(name, ino)| t.dirent(name, ino));
+        t.dirent(b"sh", sh);
         let meta = t.meta();
         let bin = inos[1].1;
         let walk = |dir, path: &str| meta.walk(dir, path.as_bytes());

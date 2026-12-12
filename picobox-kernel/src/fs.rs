@@ -36,7 +36,7 @@ use core::num::NonZeroU64;
 use core::ops::{Bound, Range};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
-use picobox_image::meta::{Dentry, Dinode, MAX_SYMLINKS, Meta, Perm, Stat, key};
+use picobox_image::meta::{Dinode, Dirent, MAX_SYMLINKS, Meta, Perm, Stat, key};
 
 // ## The tree's types
 
@@ -95,34 +95,34 @@ impl Body {
 }
 
 /// Where an inode's name is: the root's; or in a directory, its parent
-/// (`dir`), and the metadata's dentry it was first found by: UNSEARCHED
+/// (`dir`), and the metadata's dirent it was first found by: UNSEARCHED
 /// for none yet (an ancestor's, a ".."'s, a name the program gave, until
 /// its first print looks among the parent's image names: `push_name`),
-/// NO_DENTRY once that found none; or none (never named: an object's,
+/// NO_DIRENT once that found none; or none (never named: an object's,
 /// /proc's, shared anonymous memory's). A directory's parent is exact; a
 /// file's is one directory that names it, for printing its path
 /// (a known difference from Linux). Held, so that a directory freed when nothing holds it
-/// is never a parent gone. While the dentry is one of the parent's names
+/// is never a parent gone. While the dirent is one of the parent's names
 /// and not gone, it is the inode's name, so its path (`path_of`) needs no
 /// walk of the parent's names.
 enum Name {
     Root,
-    In { dir: InodeRef, dentry: Cell<u32> },
+    In { dir: InodeRef, dirent: Cell<u32> },
     None,
 }
 
-/// `Name::In`'s dentry not looked for yet: no image name's (the root's).
+/// `Name::In`'s dirent not looked for yet: no image name's (the root's).
 const UNSEARCHED: u32 = 0;
-/// `Name::In`'s dentry once looked for and not found: no image name's.
-const NO_DENTRY: u32 = u32::MAX;
+/// `Name::In`'s dirent once looked for and not found: no image name's.
+const NO_DIRENT: u32 = u32::MAX;
 
 /// A directory: its children in the metadata (sorted by name, read in
-/// place: `Inode::lower_dentries`; their inodes, once made, are `Fs.inodes`'), and the
+/// place: `Inode::lower_dirents`; their inodes, once made, are `Fs.inodes`'), and the
 /// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
 #[derive(Default)]
 pub struct Dir {
-    /// Its first child's dentry in the metadata (its count is its size).
+    /// Its first child's dirent in the metadata (its count is its size).
     first: u32,
     /// The image name last looked up, by position: looked up again first.
     hint: u32,
@@ -134,7 +134,7 @@ struct Changes {
     /// The image's names removed, by position.
     gone: Vec<bool>,
     /// The names it added, each with its key (`meta::key`), ordered as
-    /// the metadata's dentries are: an image name here is gone from the
+    /// the metadata's dirents are: an image name here is gone from the
     /// image's, and names another inode.
     added: BTreeMap<(u64, Box<[u8]>), InodeRef>,
 }
@@ -202,7 +202,7 @@ impl Dir {
     }
 
     /// Its children in the metadata, `stat` its inode's.
-    fn lower_dentries(&self, stat: &Stat) -> &'static [Dentry] {
+    fn lower_dirents(&self, stat: &Stat) -> &'static [Dirent] {
         FS.get().lower.children_at(self.first, stat.size)
     }
 
@@ -219,14 +219,14 @@ impl Dir {
 
     /// Its names in order, after `after` (`image` its inode's): each one's
     /// name, inode, and type, mode's `S_IFMT` bits (an image name's from
-    /// its dentry, making no inode).
+    /// its dirent, making no inode).
     pub fn list<'a>(
         &'a self,
-        image: &'static [Dentry],
+        image: &'static [Dirent],
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let meta: &'static Meta = &FS.get().lower;
-        let of_image = move |e: &'static Dentry| (meta.name(e), e.ino() as u64, e.ty());
+        let of_image = move |e: &'static Dirent| (meta.name(e), e.ino() as u64, e.ty());
         // The image's names past `after`: from the one after it, or from
         // where it would be if it isn't one of them.
         let skip = match after.map(|name| meta.search(image, name)) {
@@ -415,11 +415,11 @@ impl Inode {
         }
     }
 
-    /// A directory's children in the metadata (`Dir::lower_dentries`); none for
+    /// A directory's children in the metadata (`Dir::lower_dirents`); none for
     /// anything else.
-    pub fn lower_dentries(&self) -> &'static [Dentry] {
+    pub fn lower_dirents(&self) -> &'static [Dirent] {
         let Body::Dir(dir) = &self.body else { return &[] };
-        dir.lower_dentries(&self.stat)
+        dir.lower_dirents(&self.stat)
     }
 
     /// A directory's names in order, after `after` (`Dir::list`).
@@ -428,7 +428,7 @@ impl Inode {
         after: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a>> {
         let Body::Dir(dir) = &self.body else { return Err(ENOTDIR) };
-        Ok(dir.list(self.lower_dentries(), after))
+        Ok(dir.list(self.lower_dirents(), after))
     }
 }
 
@@ -693,14 +693,14 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 // ## Lookup
 
 /// What a name names: an inode, or an image file none holds, by its dinode
-/// and the dentry it was found by, made into an inode only for a call that
+/// and the dirent it was found by, made into an inode only for a call that
 /// needs one; stat, statx, access, and readlink read its dinode (`dinode`),
 /// and a walk passes through a directory none holds by its dinode. Its
-/// type is its dentry's (`ty`), so a walk reads no dinode's permissions.
+/// type is its dirent's (`ty`), so a walk reads no dinode's permissions.
 #[derive(Clone)]
 pub enum Found {
     Inode(InodeRef),
-    Lower { ino: u32, dentry: u32, ty: u32 },
+    Lower { ino: u32, dirent: u32, ty: u32 },
 }
 
 impl Found {
@@ -724,9 +724,9 @@ impl Found {
     fn made(self, parent: impl FnOnce() -> InodeRef) -> InodeRef {
         match self {
             Found::Inode(inode) => inode,
-            Found::Lower { ino, dentry, .. } => match FS.get().inodes[ino as usize] {
+            Found::Lower { ino, dirent, .. } => match FS.get().inodes[ino as usize] {
                 Some(p) => alive(p),
-                None => from_lower(ino, Name::In { dir: parent(), dentry: Cell::new(dentry) }),
+                None => from_lower(ino, Name::In { dir: parent(), dirent: Cell::new(dirent) }),
             },
         }
     }
@@ -846,7 +846,7 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
             if let Some(inode) = added {
                 return Some((Spot::Upper, Some(Found::Inode(inode.clone()))));
             }
-            let children = d.lower_dentries(stat);
+            let children = d.lower_dirents(stat);
             let Dir { first, hint, changes } = d;
             (*first, children, changes.as_deref(), hint)
         }
@@ -875,12 +875,12 @@ fn lookup_one(dir: &Found, name: &[u8]) -> Option<(Spot, Option<Found>)> {
     Some((spot, Some(found_dinode(e.ino(), first + at as u32, e.ty()))))
 }
 
-/// The metadata's dinode `ino`, of type `ty`, found by `dentry` (or
+/// The metadata's dinode `ino`, of type `ty`, found by `dirent` (or
 /// UNSEARCHED): its inode if one lives, else itself.
-fn found_dinode(ino: u32, dentry: u32, ty: u32) -> Found {
+fn found_dinode(ino: u32, dirent: u32, ty: u32) -> Found {
     match FS.get().inodes[ino as usize] {
         Some(p) => Found::Inode(alive(p)),
-        None => Found::Lower { ino, dentry, ty },
+        None => Found::Lower { ino, dirent, ty },
     }
 }
 
@@ -888,7 +888,7 @@ fn found_dinode(ino: u32, dentry: u32, ty: u32) -> Found {
 /// parent now (a file's: the directory that last named it), its count of
 /// names one more for a directory's "..", its time now.
 fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
-    inode.borrow_mut().name = Name::In { dir: dir.clone(), dentry: Cell::new(UNSEARCHED) };
+    inode.borrow_mut().name = Name::In { dir: dir.clone(), dirent: Cell::new(UNSEARCHED) };
     // A change, so an image directory's kept (`change`).
     let mut n = change(dir);
     n.stat.mtime = crate::time::realtime_ns();
@@ -900,7 +900,7 @@ fn name_it(dir: &InodeRef, bytes: &[u8], spot: Spot, inode: InodeRef) {
     match spot {
         // Its own image name (renamed away and back): there again, its
         // inode still in `Fs.inodes`, as an inode with no names left isn't linked.
-        Spot::Lower(at) if d.lower_dentries(stat)[at as usize].ino() as u64 == ino => {
+        Spot::Lower(at) if d.lower_dirents(stat)[at as usize].ino() as u64 == ino => {
             d.set_gone(stat.size as usize, at as usize, false)
         }
         _ => {
@@ -1533,21 +1533,21 @@ pub fn path_of(inode: &InodeRef) -> Vec<u8> {
 /// elsewhere).
 fn push_name(path: &mut Vec<u8>, inode: &InodeRef) {
     let n = inode.borrow();
-    let Name::In { dir, dentry } = &n.name else { unreachable!("named: it has a parent") };
+    let Name::In { dir, dirent } = &n.name else { unreachable!("named: it has a parent") };
     let p = dir.borrow();
     let Body::Dir(d) = &p.body else { unreachable!("a parent is a directory") };
-    let lower = d.lower_dentries(&p.stat);
-    // Found by no dentry yet (an ancestor made by `Found::into_dir`, a
+    let lower = d.lower_dirents(&p.stat);
+    // Found by no dirent yet (an ancestor made by `Found::into_dir`, a
     // "..", a name the program gave): its image name here, by one scan,
-    // kept as its dentry, or NO_DENTRY for none, so each is scanned for
+    // kept as its dirent, or NO_DIRENT for none, so each is scanned for
     // once, at its first print. A `Cell`: the walk below borrows
     // the parent's inodes, this one among them if it was renamed there.
     let scan = || lower.iter().position(|e| e.ino() as u64 == n.ino);
-    if dentry.get() == UNSEARCHED {
-        dentry.set(scan().map_or(NO_DENTRY, |at| d.first + at as u32));
+    if dirent.get() == UNSEARCHED {
+        dirent.set(scan().map_or(NO_DIRENT, |at| d.first + at as u32));
     }
-    // Where its dentry is among the image names here.
-    let at = (dentry.get() != NO_DENTRY).then(|| (dentry.get() - d.first) as usize);
+    // Where its dirent is among the image names here.
+    let at = (dirent.get() != NO_DIRENT).then(|| (dirent.get() - d.first) as usize);
     let gone = match (at, &d.changes) {
         (Some(at), Some(changes)) => changes.is_gone(at),
         _ => false,

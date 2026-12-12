@@ -53,6 +53,7 @@
 extern crate std;
 
 pub mod meta;
+pub use meta::{Dirent, Superblock};
 
 #[cfg(feature = "std")]
 mod builder;

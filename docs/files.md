@@ -54,7 +54,7 @@ metadata, which stay as the metadata has them: none for a directory the
 program made), so stat reads one `Stat` whatever made it (`file::stat`).
 The rest of a dinode is the body's where it needs it: a lower file's
 first page in the image (`Pages::Lower`), a directory's first child
-dentry (`Dir`), a device's number (`Body::Dev`; a terminal's comes
+dirent (`Dir`), a device's number (`Body::Dev`; a terminal's comes
 from its pty, `pty::rdev`). A dinode's `parent` stays in the metadata: an
 inode's parent is its `Name` (below), and a directory nobody holds is as
 the image has it, never moved (one moved is held by its new parent's
@@ -67,7 +67,7 @@ an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10
 metadata's triples first, copied at boot, then each one a chmod, chown,
 or new inode makes that isn't there, appended (`fs::perm_index`, a scan;
 `Inode::perm`, `set_perm`), so a lower dinode and an upper one are one
-type. A walk takes an unheld lower name's type from its dentry
+type. A walk takes an unheld lower name's type from its dirent
 (`Found::Lower`'s `ty`; a parent's is a directory), not through its
 record and the table: that read cost startup +0.86% and rm conda
 +1.80%. A
@@ -149,7 +149,7 @@ the names it added, to their inodes; an image name there is one removed
 and named again, to another inode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
 number (`meta::key`), and the map compares those first, as the metadata
-compares its dentries, so two names of up to eight bytes never compare
+compares its dirents, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name); a lookup borrows the
 name it looks up, copying nothing (`fs::Named`). The inodes made of the
@@ -176,7 +176,7 @@ a path that forgot is caught. The last 16 image directories made are held
 a while (`fs::Lookup.recent`): fts (rm -rf, find) opens each directory it reads
 twice, closing the first fd before the second, and each was made twice
 (rm conda about +4%). An inode holds where its name is (`fs::Name`: the
-root's; `In` a directory, its parent, strong, and the dentry it was found by;
+root's; `In` a directory, its parent, strong, and the dirent it was found by;
 or none, an object's, /proc's, shared anonymous memory's, which nothing
 can link or name), so a directory freed is never a parent gone; the
 parents an inode alone held go as it does, in a loop, not each inside its
@@ -185,16 +185,16 @@ the kernel's stack: `deepdirs`). A lookup tries the added names, then
 binary-searches the metadata's children (the last position found first:
 a held directory's `hint`, and one none holds the slot of its dinode's
 place modulo 256 in `fs::Lookup.hints`, its dinode and the position; with no
-hint for those, git status was +1.8%), comparing each dentry's first eight name bytes (`meta::key`,
-kept in the dentry, bbtree's inline keys) before the name, and goes from
-the dentry's dinode to its inode in the table, if one lives (made there
+hint for those, git status was +1.8%), comparing each dirent's first eight name bytes (`meta::key`,
+kept in the dirent, bbtree's inline keys) before the name, and goes from
+the dirent's dinode to its inode in the table, if one lives (made there
 by the call that wants it, if not; an image symlink's target borrowed
 from the metadata, not copied, and one on the way read from its dinode,
 its inode not made). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 metadata's children with the map (one with no changes lists the
 metadata's alone, no merge: `Dir::list`), giving inode and type from the metadata's
-dentry for an image name (reading no dinode, making no inode), and goes on
+dirent for an image name (reading no dinode, making no inode), and goes on
 after the last name it gave (`Target::Dir`'s `last_name`; from the start, counting, once
 lseek moves it, not a read that failed), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
@@ -711,7 +711,7 @@ The shape the layers keep: an upper layer over the lower one.
 Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
 metadata's `Dinode` names by `off` and `size` (a file's extent, a
-directory's range of dentries, a symlink's target), empty for an inode
+directory's range of dirents, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
 whole on its first change: it is then all upper), a directory's changed
 names, a symlink's new target. An inode is one `Inode`, and names are only
@@ -741,7 +741,7 @@ Three kinds of state, by where they live:
 
 | | What | In a commit | In a checkpoint |
 |---|---|---|---|
-| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
+| **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dirent's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
 | **Upper** | the run's file-system content, copied up from the lower or created: the 32-byte record's `Stat` copied once, whole (its perm, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
 | **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, `fs::Lookup`, `fs::Fs.inodes`) | no | yes |
 
@@ -751,7 +751,7 @@ An in-memory inode must exist when its file has upper state or is
 held, and may exist as a cache (one of the last 16 directories made). Its place's parent is exact for a directory (its one parent: `..`,
 getcwd, rename's loop check); for a file it is the directory it was made
 in, first looked up in (an image file's), or last linked or renamed
-into (`fs::name_it`, which gives every name, its dentry then 0, and `from_lower`),
+into (`fs::name_it`, which gives every name, its dirent then 0, and `from_lower`),
 and unlink leaves it, used only to print an open or mapped file's path (a known difference from Linux:
 a hard-linked file may print by another of its names, or as deleted
 once that directory's name for it is gone though another names it). A
@@ -760,17 +760,17 @@ path is printed (`fs::path_of`) parent by parent, in a loop up them
 gives it, where Linux's is ENAMETOOLONG) that keeps each inode, then each name
 appended into the path once from the root down (each a `Vec` joined a
 byte at a time cost maps +12%), each inode's name in
-its parent being the metadata's dentry it was first found by
-(the place's `dentry`, set as the inode is made) while that dentry is
+its parent being the metadata's dirent it was first found by
+(the place's `dirent`, set as the inode is made) while that dirent is
 the parent's and not removed, else whichever of the parent's names has
 its inode number, found by walking them (a file named by the program, or
 renamed): so an image file's own name, /proc/self/maps' commonest, costs
 no walk (Chrome's libraries' 593-name directory had made it half the
 kernel's instructions at Chrome's start). An inode
-found by no dentry (an image directory made as another's ancestor by
+found by no dirent (an image directory made as another's ancestor by
 `Found::into_dir` or by a "..", or a name the program gave) has its
 first print look for it among the parent's image names, by one scan for
-its inode number, and keep the dentry found, or `NO_DENTRY` for none
+its inode number, and keep the dirent found, or `NO_DIRENT` for none
 (a `Cell`, as the walk of the parent may borrow the inode again), read
 under the same rule: so it is scanned once, and only if printed
 (scanned as each ancestor was made instead, rm pycache had cost +0.23%). A rename or link gives it `UNSEARCHED` again.

@@ -225,7 +225,7 @@ pub fn ours(out: &mut File) -> io::Result<Changeset> {
 #[cfg(test)]
 mod tests {
     use picobox_abi::HUGE_PAGE_SIZE;
-    use picobox_image::meta::{Dentry, Dinode, Meta, ROOT, Tables, key};
+    use picobox_image::meta::{Dinode, Dirent, Meta, ROOT, Tables, key};
     use picobox_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -238,7 +238,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `dir`'s child `name` in `meta`, which must be there.
-    fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
+    fn child<'a>(meta: &Meta<'a>, dir: &Dinode, name: &[u8]) -> &'a Dirent {
         let children = meta.children(dir);
         &children[meta.search(children, name).unwrap()]
     }
@@ -443,7 +443,7 @@ mod tests {
         fn check_inodes(&self) {
             for (i, meta) in self.layers().into_iter().chain([self.meta()]).enumerate() {
                 assert!(meta.dinodes[0] == Dinode::default(), "{i}'s inode 0 is empty");
-                assert!(meta.dentries.iter().all(|e| e.ino() != 0), "{i} names inode 0");
+                assert!(meta.dirents.iter().all(|e| e.ino() != 0), "{i} names inode 0");
             }
             for meta in self.layers() {
                 assert!(meta.dinodes.iter().all(|d| d.parent == 0), "a layer's parent");
