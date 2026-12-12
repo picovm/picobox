@@ -520,7 +520,10 @@ is the object's fstat; a channel's (`/dev/stdout`) opens the channel
 again, a pipe end's a new end of its pipe as the open asks (a write end's
 to read too, as Linux's); a socket's doesn't (`ENXIO`, as Linux's), nor
 an eventfd's or an epoll's (`EACCES`, as Linux's
-anonymous inode).
+anonymous inode). A file a call is using (its open file or socket held:
+a Unix socket's connect to its own /proc/self/fd/N)
+is `ELOOP` there, not read again inside that call (`file::unheld`,
+a known difference from Linux).
 Where a walk ends without following it (`lstat`, `readlink`), it is a
 link, as Linux's, to the file's path (by `fs::path_of`) or, for a
 nameless one, its kind and inode (`pipe:[ino]`, `socket:[ino]`,

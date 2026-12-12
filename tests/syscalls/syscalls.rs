@@ -1045,6 +1045,17 @@ fn a_deep_chain_of_passed_sockets_drops() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
+/// A walk through /proc/self/fd/N to a file a call is using is ELOOP
+/// (40), not a second borrow of it: see fdloop.rs.
+#[test]
+fn a_walk_to_a_file_in_use_is_eloop() {
+    let out = run_in_vm(&program("fdloop"));
+    let expected = "connect to itself: -40\nbind under itself: -40\n\
+        datagram write to itself: -40\ndatagram sendto itself: -40\n\
+        read dropping a master: 1\nshutdown freeing a master: 0\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
+}
+
 /// At most 40 symlinks in a path: against fixed text, not the host's
 /// (see symlinks.rs).
 #[test]

@@ -340,6 +340,19 @@ pub fn as_inode(file: &OpenFileRef) -> InodeRef {
     fs::object_inode(ino, stat, file.clone())
 }
 
+/// Whether `file`, and its socket if it is one, are free to borrow: not
+/// while a call holds one, as a socket's connect walking to its own
+/// /proc/self/fd/N does, or a read whose dropped file's `Pty::drop` walks
+/// there (`pseudo::proc_child`). No call walks holding a pipe or a
+/// terminal.
+pub fn unheld(file: &OpenFileRef) -> bool {
+    let Ok(f) = file.try_borrow() else { return false };
+    match &f.target {
+        Target::Socket(socket) => socket.try_borrow().is_ok(),
+        _ => true,
+    }
+}
+
 // ## Opening
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.

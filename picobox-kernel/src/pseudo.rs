@@ -4,7 +4,7 @@
 //! and a write to it or to /dev/random mixes into that.
 //! /dev and /proc are Linux's pseudo file systems.
 
-use crate::file::{OpenFileRef, Target, as_inode};
+use crate::file::{OpenFileRef, Target, as_inode, unheld};
 use crate::fs::{self, Body, Dir, Inode, InodeRef, new_inode};
 use crate::time::{GOLDEN, xorshift};
 use crate::{Global, Result, fd, frame, mm, process, time, user};
@@ -180,6 +180,10 @@ pub fn proc_child(dir: &InodeRef, name: &[u8], link: bool) -> Result<InodeRef> {
         ProcNode::Fd => {
             let fd = text.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
+            // Held by the call that walked here: a loop (a known difference from Linux).
+            if !unheld(&file) {
+                return Err(ELOOP);
+            }
             Ok(if link { fd_link(&file) } else { as_inode(&file) })
         }
         _ => {
