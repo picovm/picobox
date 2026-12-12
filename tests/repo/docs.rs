@@ -1,7 +1,8 @@
 //! The docs (README.md, docs/*.md) name only what exists: every
 //! path they put in backticks is a file or directory, every Rust item
 //! (`a::b`) is defined, and every source file is named by some doc. What
-//! they say about it is for review to check.
+//! they say about it is for review to check. Archived documents are not read: it
+//! is history, and names what is gone.
 
 use kernook_tests::root;
 use std::fs;
