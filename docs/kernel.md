@@ -323,7 +323,7 @@ buffer over a gap would grow the record until RAM ran out, or go out
 as zeros without end. So do `/dev/zero`'s read and `getrandom`'s (a
 page at a time), a file's read (`fs::read_pages`, a page; a hole of a
 TiB too) and write (`fs::write`, a page), and a write to stdout or
-stderr (a WRITE_OUTPUT, `MAX_SEND`); a pipe's or a socket's write, and every read
+stderr (a SEND on STDOUT or STDERR, `MAX_SEND`); a pipe's or a socket's write, and every read
 but those, copy at most a buffer's or a SEND's worth, bounded already.
 A syscall about to act for good on what it read fails first:
 `read_struct`, `read_bytes`, and `cstr` are `EFAULT` once a fault was
@@ -343,12 +343,12 @@ syscall too (`user::write_if_mapped`, `read_if_mapped`): each fault is
 put back at once and the access fails, so no syscall around them fails
 for it. A page no mapping gives (a shared mapping's far past its
 file's end, SIGBUS's) so kills the process or is skipped, not a panic. It reaches the
-VMM through `hypercall.rs`: a guest makes hypercalls, of sixteen kinds, each written by abi's `encode`,
+VMM through `hypercall.rs`: a guest makes hypercalls, of fourteen kinds, each written by abi's `encode`,
 through the port, one per VM exit, a request and its response
 (`hypercall::call`), and over them output, the run's end, the kernel's log,
 frames given back, waits (`hypercall::wait`), and stdin, which
-`hypercall::stdin_read` keeps ahead of the reads (a live environment's READ_STDIN finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
-VM wait in the READ_STDIN); the network's calls are `net.rs`'s (`network.md`).
+`hypercall::stdin_read` keeps ahead of the reads (a live environment's RECV on STDIN finds none yet (-EAGAIN) and the reader waits in a WAIT, other threads running; only `nook run -i` has the
+VM wait in the RECV on STDIN); the network's calls are `net.rs`'s (`network.md`).
 
 `write_struct` copies a value's bytes, padding too, which Rust leaves
 unspecified (a zeroed struct's as well), so a program could read bytes

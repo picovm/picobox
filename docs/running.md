@@ -125,7 +125,7 @@ python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
 the next one, the guest runs on: its read of stdin finds no
-command yet (the READ_STDIN's -EAGAIN) and waits as a host socket's read does,
+command yet (the stdin RECV's -EAGAIN) and waits as a host socket's read does,
 the idle wait's WAIT awaiting STDIN (the server's listening socket) and
 taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
@@ -237,7 +237,7 @@ to the process that made it, so the copy makes its own KVM VM over that
 RAM and a vCPU in the original's state (`Frozen::resume`): registers,
 segment and control registers, the `xsave` area, XCR0, and the syscall
 MSRs. They are read after one more `KVM_RUN` with
-`immediate_exit`, which first completes the `out` of the READ_STDIN just responded to.
+`immediate_exit`, which first completes the `out` of the RECV on STDIN just responded to.
 
 What lives outside the VM is the copy's to sort out. Host sockets stay
 the original's, since a connection can't be in two places: the copy's

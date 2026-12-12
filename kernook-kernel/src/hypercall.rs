@@ -20,7 +20,7 @@ pub struct Port {
     /// WAIT takes nothing from the heap once it has room for its pairs.
     interests: Vec<[u8; 8]> = Vec::new(),
     /// Stdin that came and isn't read yet: a shell's `read` takes a byte
-    /// at a time (it must not take past the line), and a READ_STDIN each
+    /// at a time (it must not take past the line), and a RECV on STDIN each
     /// cost 17 µs a byte of a live environment's command.
     stdin_ahead: VecDeque<u8> = VecDeque::new(),
     /// Whether the kernel logs (the boot block's `log`).
@@ -86,7 +86,7 @@ pub fn wait(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> (u64, &
     (waited.unwrap() as u64, &response.as_chunks::<4>().0[..interests.len()])
 }
 
-/// Bytes out on STDOUT, STDERR, or LOG, all taken, a WRITE_OUTPUT per
+/// Bytes out on STDOUT, STDERR, or LOG, all taken, a SEND per
 /// request area full.
 pub fn output(stream: Stream, bytes: &[u8]) {
     for bytes in bytes.chunks(MAX_SEND) {
@@ -103,7 +103,7 @@ pub fn give_back(pages: &[[u8; 8]]) {
 
 // ## Stdin
 
-/// Read stdin into `buf`: 0 at its end. With nothing ahead, the READ_STDIN
+/// Read stdin into `buf`: 0 at its end. With nothing ahead, the RECV on STDIN
 /// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
 /// does, the idle wait's WAIT awaiting STDIN (`net::wait`), other threads
 /// running meanwhile. O_NONBLOCK is ignored: a poll says stdin is always

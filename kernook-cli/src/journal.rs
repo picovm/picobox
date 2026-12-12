@@ -268,11 +268,11 @@ pub fn show(journal: &[u8], verbose: bool) -> Result<String, Box<dyn Error>> {
             continue;
         }
         let line = match (op, channel) {
-            (READ_STDIN, _) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
-            (READ_STDIN, _) if result == -libc::EAGAIN as i64 => {
+            (RECV, STDIN) if result > 0 => format!("stdin {:?}", String::from_utf8_lossy(data)),
+            (RECV, STDIN) if result == -libc::EAGAIN as i64 => {
                 "stdin none yet (a stop, or a wait)".into()
             }
-            (READ_STDIN, _) if result == 0 => "stdin closed".into(),
+            (RECV, STDIN) if result == 0 => "stdin closed".into(),
             (CONNECT | DATAGRAM | LISTEN, _) => {
                 format!("{} on {channel}: {result}", OP_NAMES[op as usize])
             }
@@ -728,8 +728,7 @@ mod tests {
         ask(&mut replay, 64).unwrap();
         let wait = Hypercall::Wait { timeout: 0, freed: 0, interests: &[] };
         let err = replay.respond(wait, &mut [0; 64]).unwrap_err();
-        let want =
-            "position 1: the run asked WAIT on 0, the recording's response was READ_STDIN on 0";
+        let want = "position 1: the run asked WAIT on 0, the recording's response was RECV on 0";
         assert!(err.to_string().ends_with(want), "{err}");
     }
 
@@ -759,13 +758,13 @@ mod tests {
         let s = 1_000_000_000;
         let journal = [
             header_record(&header(), None),
-            response(READ_STDIN, STDIN, 3, s, b"ls\n"),
+            response(RECV, STDIN, 3, s, b"ls\n"),
             response(CONNECT, 4, 0, 0, b""),
             response(WAIT, 0, 0, 2 * s, &[1, 0, 0, 0]),
             response(RECV, 4, 5, 2 * s, b"hello"),
             response(RECV, 4, 2, 3 * s, b"!!"),
-            response(READ_STDIN, STDIN, -libc::EAGAIN as i64, 0, b""),
-            response(READ_STDIN, STDIN, 0, 0, b""),
+            response(RECV, STDIN, -libc::EAGAIN as i64, 0, b""),
+            response(RECV, STDIN, 0, 0, b""),
         ]
         .concat();
         let shown = "       0  stdin \"ls\\n\"

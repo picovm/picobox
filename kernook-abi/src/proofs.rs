@@ -127,8 +127,7 @@ macro_rules! per_op {
         use super::*;
         per_op!(@ $n, $unwind, connect = CONNECT, connect_status = CONNECT_STATUS,
             datagram = DATAGRAM, listen = LISTEN, accept = ACCEPT,
-            read_stdin = READ_STDIN, recv = RECV, send = SEND, send_to = SEND_TO,
-            write_output = WRITE_OUTPUT, shutdown = SHUTDOWN, close = CLOSE,
+            recv = RECV, send = SEND, send_to = SEND_TO, shutdown = SHUTDOWN, close = CLOSE,
             wait = WAIT, release = RELEASE, exit = EXIT, panic = PANIC,
             unknown = kani::any_where(|&op: &u32| op == 0 || op > PANIC));
     };

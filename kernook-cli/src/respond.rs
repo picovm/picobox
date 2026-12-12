@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 /// The host's time, in ns since 1970: what responses that bring something
-/// from outside carry (a READ_STDIN's by `Source::now`), and what
+/// from outside carry (a read of stdin's by `Source::now`), and what
 /// a live environment's or a run's clock catches up to when input comes
 /// (see the kernel's sched.rs, its clocks).
 fn host_time() -> u64 {
@@ -33,8 +33,8 @@ fn host_time() -> u64 {
 pub trait Source {
     /// What the guest sends out on `stream` (`Host::output`).
     fn output(&mut self, stream: Stream, bytes: &[u8]) -> io::Result<()>;
-    /// Read stdin, at most `buf`'s length (the READ_STDIN's `most`), for
-    /// a READ_STDIN: 0 at its end (at once for a run with none). A source with an
+    /// Read stdin, at most `buf`'s length (the RECV's `most`), for
+    /// a RECV on STDIN: 0 at its end (at once for a run with none). A source with an
     /// `stdin_fd` responds at once, `WouldBlock` for nothing yet, which the
     /// guest then awaits in a WAIT; one without blocks (the VM waits).
     /// `None` is nothing yet too, and the VM stops once that response is given
@@ -105,7 +105,7 @@ impl<S: Source> Host for Live<S> {
         self.source.output(stream, bytes)
     }
 
-    /// A READ_STDIN, read by `stdin` (which may stop the VM), with the
+    /// A RECV on STDIN, read by `stdin` (which may stop the VM), with the
     /// time from `now`; the rest from `net`, a WAIT polling `stdin_fd` for
     /// STDIN, cut short to `give_back` once at least `KEEP` frames were
     /// freed: if nothing came by then, the guest gives back; after a

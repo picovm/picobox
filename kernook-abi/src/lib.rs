@@ -1,7 +1,7 @@
 //! The interface between the VMM and the guest kernel. Both depend on this
 //! crate, so they can't disagree about it.
 //!
-//! The guest and the host exchange bytes on numbered channels, by sixteen
+//! The guest and the host exchange bytes on numbered channels, by fourteen
 //! calls (docs/vmm.md), each synchronous: the guest's request in
 //! `Shared::request`, a `Request` head (op, channel, arg, flags: four u32s)
 //! then the op's data; the response in `Shared::response`, which the VMM
@@ -67,7 +67,7 @@ pub const HYPERCALL_PORT: u16 = 0x10;
 macro_rules! operations {
     ($($name:ident = $number:literal,)*) => {
         $(pub const $name: u32 = $number;)*
-        pub const OP_NAMES: [&str; 17] = ["?", $(stringify!($name)),*];
+        pub const OP_NAMES: &[&str] = &["?", $(stringify!($name)),*];
         // Numbered in order from 1, so that OP_NAMES[op] is op's name.
         const _: () = { let mut n = 0; $(n += 1; assert!($number == n);)* };
     };
@@ -79,17 +79,15 @@ operations! {
     DATAGRAM = 3,
     LISTEN = 4,
     ACCEPT = 5,
-    READ_STDIN = 6,
-    RECV = 7,
-    SEND = 8,
-    SEND_TO = 9,
-    WRITE_OUTPUT = 10,
-    SHUTDOWN = 11,
-    CLOSE = 12,
-    WAIT = 13,
-    RELEASE = 14,
-    EXIT = 15,
-    PANIC = 16,
+    RECV = 6,
+    SEND = 7,
+    SEND_TO = 8,
+    SHUTDOWN = 9,
+    CLOSE = 10,
+    WAIT = 11,
+    RELEASE = 12,
+    EXIT = 13,
+    PANIC = 14,
 }
 
 /// WAIT's timeout for none: until a channel has an event.
@@ -155,7 +153,7 @@ pub enum Protocol {
     Icmp,
 }
 
-/// Where output goes, by its channel's number.
+/// The channels output goes out on, by number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stream {
     Stdout = STDOUT as isize,
@@ -188,7 +186,9 @@ enum Fixed {
 /// connection on a channel of the guest's choice; a `Wait` lists (channel,
 /// events) pairs, u32s, each channel once, and the frames `freed` since the
 /// last give-back (the host's policy's); `Release` gives back 2 MiB pages,
-/// by address.
+/// by address. A read or write on a channel from boot is RECV or SEND by
+/// its number, with that channel's rules: `ReadStdin` reads STDIN (no
+/// peek), and `WriteOutput` writes a `Stream`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hypercall<'a> {
     Connect { channel: Channel, to: SocketAddr },
@@ -249,7 +249,7 @@ impl Hypercall<'_> {
             }
             Listen { channel, port } => (LISTEN, channel.0, port.into(), 0, Fixed::None, none),
             Accept { listener, into } => (ACCEPT, listener.0, into.0, 0, Fixed::None, none),
-            ReadStdin { most } => (READ_STDIN, STDIN, most as u32, 0, Fixed::None, none),
+            ReadStdin { most } => (RECV, STDIN, most as u32, 0, Fixed::None, none),
             Recv { channel, most, peek } => {
                 (RECV, channel.0, most as u32, peek as u32, Fixed::None, none)
             }
@@ -258,9 +258,7 @@ impl Hypercall<'_> {
                 let len = if to.is_ipv4() { SOCKADDR_IN_SIZE } else { SOCKADDR_IN6_SIZE };
                 (SEND_TO, channel.0, len as u32, 0, Fixed::Address(to), bytes)
             }
-            WriteOutput { stream, bytes } => {
-                (WRITE_OUTPUT, stream as u32, 0, 0, Fixed::None, bytes)
-            }
+            WriteOutput { stream, bytes } => (SEND, stream as u32, 0, 0, Fixed::None, bytes),
             Shutdown { channel, how } => (SHUTDOWN, channel.0, 0, how as u32, Fixed::None, none),
             Close { channel } => (CLOSE, channel.0, 0, 0, Fixed::None, none),
             Wait { timeout, freed, interests } => {
@@ -301,21 +299,18 @@ impl Hypercall<'_> {
                 }
                 LISTEN => Listen { channel: channel?, port: arg.try_into().ok()? },
                 ACCEPT => Accept { listener: channel?, into: Channel::new(arg)? },
-                READ_STDIN if number == STDIN => ReadStdin { most: most? },
+                // Stdin's reads: no peek.
+                RECV if number == STDIN && flags == 0 => ReadStdin { most: most? },
                 RECV => Recv { channel: channel?, most: most?, peek: flag(flags)? },
-                SEND => Send { channel: channel?, bytes: data },
+                SEND => match number {
+                    STDOUT => WriteOutput { stream: Stream::Stdout, bytes: data },
+                    STDERR => WriteOutput { stream: Stream::Stderr, bytes: data },
+                    LOG => WriteOutput { stream: Stream::Log, bytes: data },
+                    _ => Send { channel: channel?, bytes: data },
+                },
                 SEND_TO => {
                     let (to, bytes) = data.split_at_checked(arg as usize)?;
                     SendTo { channel: channel?, to: inet_addr_exactly(to)?, bytes }
-                }
-                WRITE_OUTPUT => {
-                    let stream = match number {
-                        STDOUT => Stream::Stdout,
-                        STDERR => Stream::Stderr,
-                        LOG => Stream::Log,
-                        _ => return None,
-                    };
-                    WriteOutput { stream, bytes: data }
                 }
                 SHUTDOWN => {
                     let how = *[How::Read, How::Write, How::Both].get(flags as usize)?;
@@ -715,8 +710,8 @@ mod tests {
         assert!(request(DATAGRAM, d, 2, 0, &[]) && request(DATAGRAM, d, 0, 2, &[]));
         assert!(request(SHUTDOWN, d, 0, 3, &[]) && request(RECV, d, 0, 2, &[]));
         assert!(request(LISTEN, d, 1 << 16, 0, &[]) && request(ACCEPT, d, STDIN, 0, &[]));
-        assert!(request(READ_STDIN, d, 0, 0, &[]));
-        assert!(request(WRITE_OUTPUT, STDIN, 0, 0, b"x") && request(WRITE_OUTPUT, d, 0, 0, b"x"));
+        assert!(request(RECV, STDIN, 0, 1, &[]) && request(RECV, STDOUT, 0, 0, &[]));
+        assert!(request(SEND, STDIN, 0, 0, b"x"));
         assert!(request(SEND_TO, d, 17, 0, &[0; 16]));
     }
 
@@ -738,10 +733,7 @@ mod tests {
         let want = [words(&[WAIT, 0, 3, 0, 7, 0, STDIN, 1])].concat();
         assert_eq!(&buf[..len], &want[..]);
         let len = WriteOutput { stream: Stream::Stderr, bytes: b"e" }.encode(&mut buf);
-        assert_eq!(
-            &buf[..len],
-            &[words(&[WRITE_OUTPUT, STDERR, 0, 0]), b"e".to_vec()].concat()[..]
-        );
+        assert_eq!(&buf[..len], &[words(&[SEND, STDERR, 0, 0]), b"e".to_vec()].concat()[..]);
     }
 }
 

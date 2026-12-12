@@ -197,5 +197,5 @@ the guest got it: a peek (`MSG_PEEK`) and the read after it both count,
 and a datagram's 28-byte sender before its bytes does too. `-v` shows
 them apart: every response on its own line (a peek is one, the read after
 it another), with its position, seconds since the first host time (`-`
-for none), its call, its result (a datagram's bytes alone) and its
+for none), its call (its op and channel: a read of stdin is "RECV on 0"), its result (a datagram's bytes alone) and its
 length (with the sender), and its first 32 bytes escaped.

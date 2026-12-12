@@ -42,7 +42,7 @@ virtual. The boot time starts at the image's creation (its config's `created`, b
 the future and a run with no network repeats exactly. Every response
 that brings something from outside carries the host's time
 (`Response::time`, only on a call that brings input: abi's `Response::to`): a WAIT's (the network's, a look that doesn't wait
-too) and a READ_STDIN's (below) or a RECV's of a connection's bytes or its
+too) and a stdin RECV's (below) or a RECV's of a connection's bytes or its
 end, or an ACCEPT's connection; the rest carry 0 (a CONNECT's, SEND's, SHUTDOWN's, a read's -errno). So the wall clock catches up to real time whenever the
 network is waited on or read (journaled with the response, so a replay
 sees the same), and the boot time moves forward (never
@@ -51,7 +51,7 @@ connect waits in the VMM, whose CONNECT response carries no time, so no
 virtual time passes over it: a test timing one reads near zero. What comes from outside has real dates (TLS certificates'
 validity, signed package lists, tokens, servers checking our clock), and
 by the time any of it is checked, the first DNS answer has set the clock.
-Input brings it too: a READ_STDIN on a host that keeps real time
+Input brings it too: a RECV on STDIN on a host that keeps real time
 (`nook run -i`, a live environment's commands) carries the host's time,
 so between an agent's commands the clock moves on as real time did
 (seconds of the model's thinking), and file times, `date`, and Python's
