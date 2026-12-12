@@ -234,8 +234,7 @@ fn bucket(key: Key) -> usize {
         Key::Futex(FutexKey::Shared(physical)) => physical,
         Key::Futex(FutexKey::Private { pid, addr }) => addr ^ pid as u64,
         Key::Vfork { child: id } | Key::Channel(id) | Key::Process(id) => id as u64,
-        Key::Object(number) | Key::PipeRoom(number) | Key::Epoll(number) => number,
-        Key::Locks(ino) => ino,
+        Key::Object(n) | Key::PipeRoom(n) | Key::Epoll(n) | Key::Locks(n) => n,
     }) as usize
 }
 
