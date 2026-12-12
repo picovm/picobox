@@ -154,7 +154,9 @@ file too, one no directory holds (as Linux's shmem; `/dev/zero
 (deleted)` in `/proc/self/maps`), so a process and its forks share it
 (Python's `mmap.mmap(-1, n)` before `os.fork`); its pages are RAM's, as every file's new
 pages are. Pages are allocated on first touch, in
-the page fault handler:
+the page fault handler, which walks the page tables once, to its page's
+leaf table, and reads and sets the entries there (its page's, and
+fault-around's beside it):
 
 - anonymous: a zeroed frame;
 - a shared file mapping's: the file's page, made then (zeroed) if the

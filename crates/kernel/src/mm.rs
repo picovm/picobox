@@ -220,7 +220,9 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
     if v.prot & permits(write) == 0 {
         return false;
     }
-    if let Some(frame) = paging::translate(space.pml4, page) {
+    let leaf = paging::leaf_entries(space.pml4, page);
+    let e = paging::entry_in(leaf, page);
+    if let Some(frame) = paging::mapped(*e) {
         // Already mapped, so a write to a read-only page: copy-on-write
         // (after fork, or from the image), or a page to make writable (a
         // shared mapping's, or one no longer shared).
@@ -228,11 +230,11 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             return false;
         }
         if v.shared() || !frame::needs_copy(frame) {
-            paging::protect(space.pml4, page, v.prot);
+            paging::set(e, page, frame, v.prot);
         } else {
             let copy = frame::alloc();
             frame::bytes(copy).copy_from_slice(frame::bytes(frame));
-            paging::map(space.pml4, page, copy, v.prot);
+            paging::set(e, page, copy, v.prot);
             frame::release(frame);
         }
         return true;
@@ -243,11 +245,11 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         if f.shared {
             let frame = file.frame(at / PAGE).unwrap_or_else(|| frame::out_of_memory());
             frame::share(frame);
-            paging::map(space.pml4, page, frame, v.prot);
+            paging::set(e, page, frame, v.prot);
         } else if write || file.page(at / PAGE).is_none() {
             let frame = frame::alloc();
             file.read(at, frame::bytes(frame));
-            paging::map(space.pml4, page, frame, v.prot);
+            paging::set(e, page, frame, v.prot);
             return true;
         }
         // A read maps the file's page in place, with those around it the
@@ -259,16 +261,18 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
             let pages = around.max(v.start)..(around + FAULT_AROUND).min(v.end);
             let page_of = file.pages();
             for p in pages.step_by(PAGE as usize) {
-                if let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
-                    && paging::map_new(space.pml4, p, frame, v.prot & !PROT_WRITE)
+                let e = paging::entry_in(leaf, p);
+                if paging::mapped(*e).is_none()
+                    && let Some(frame) = page_of((f.offset + p - v.start) / PAGE)
                 {
+                    paging::set(e, p, frame, v.prot & !PROT_WRITE);
                     frame::share(frame);
                 }
             }
         }
         return true;
     }
-    paging::map(space.pml4, page, frame::alloc(), v.prot);
+    paging::set(e, page, frame::alloc(), v.prot);
     true
 }
 

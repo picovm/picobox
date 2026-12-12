@@ -86,22 +86,33 @@ fn flags(prot: u32) -> u64 {
 }
 
 pub fn map(pml4: u64, addr: u64, frame: u64, prot: u32) {
-    let e = entry(pml4, addr, true).unwrap();
+    set(entry(pml4, addr, true).unwrap(), addr, frame, prot);
+}
+
+/// The leaf table holding `addr`'s entry, made if missing: a page fault
+/// works on its page's entry and those around it (`entry_in`) after one
+/// walk, not one per page.
+pub fn leaf_entries(pml4: u64, addr: u64) -> &'static mut [u64; ENTRIES] {
+    table(leaf_table(pml4, addr, true).unwrap())
+}
+
+/// `addr`'s entry in its leaf table.
+pub fn entry_in(leaf: &mut [u64; ENTRIES], addr: u64) -> &mut u64 {
+    &mut leaf[index(addr, 0)]
+}
+
+/// The frame an entry maps, if any.
+pub fn mapped(e: u64) -> Option<u64> {
+    (e & PRESENT != 0).then_some(e & ADDR_MASK)
+}
+
+/// Map `frame` with `prot` in `e`, the entry of `addr`.
+pub fn set(e: &mut u64, addr: u64, frame: u64, prot: u32) {
     let old = core::mem::replace(e, frame | flags(prot));
     // The TLB holds only what was mapped.
     if old & PRESENT != 0 {
         unsafe { asm!("invlpg [{}]", in(reg) addr) };
     }
-}
-
-/// Map `frame` at `addr` if nothing is mapped there; whether it was.
-pub fn map_new(pml4: u64, addr: u64, frame: u64, prot: u32) -> bool {
-    let e = entry(pml4, addr, true).unwrap();
-    let new = *e & PRESENT == 0;
-    if new {
-        *e = frame | flags(prot);
-    }
-    new
 }
 
 /// Map the `count` pages from `addr` in the kernel's half, for the kernel
@@ -197,10 +208,4 @@ pub fn free_tables(pml4: u64) {
         }
     }
     free_level(pml4, TOP);
-}
-
-pub fn protect(pml4: u64, addr: u64, prot: u32) {
-    let e = entry(pml4, addr, false).unwrap();
-    *e = *e & ADDR_MASK | flags(prot);
-    unsafe { asm!("invlpg [{}]", in(reg) addr) };
 }
