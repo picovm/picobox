@@ -1,12 +1,12 @@
 //! Bytes as all a guest hands the VMM, with no KVM, for fuzzing (the
 //! fuzz target, picobox-vmm/fuzz) and replaying what it found (calls.rs's
 //! `found_by_fuzzing`): whatever the guest does, the VMM and a live host
-//! (`picobox_vmm::respond`)
+//! (`picobox_vmm::live`)
 //! respond or refuse it (`Exit::Refused`), never a panic or the host's
 //! error.
 
 use picobox_abi::*;
-use picobox_vmm::respond::{Input, Live, Source};
+use picobox_vmm::live::{Input, Live, Source};
 use picobox_vmm::{Memory, Mmap, Ran, hypercall};
 use std::io::{self, Write};
 use std::mem::offset_of;
@@ -39,7 +39,7 @@ fn peers() -> &'static (TcpListener, UdpSocket, u16) {
     static PEERS: OnceLock<(TcpListener, UdpSocket, u16)> = OnceLock::new();
     PEERS.get_or_init(|| {
         // The soft fd limit at the hard one, as `pbox` raises it: a POLL's
-        // pollfds past it are the host's error (respond.rs's `wait`).
+        // pollfds past it are the host's error (live.rs's `wait`).
         let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
         limit.rlim_cur = limit.rlim_max;

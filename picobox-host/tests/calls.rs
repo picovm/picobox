@@ -12,7 +12,7 @@ use std::mem::offset_of;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 
-use picobox_vmm::respond;
+use picobox_vmm::live;
 mod fuzz;
 
 /// Stdin a chunk at a time (as much of it as a read has room for), its
@@ -23,12 +23,12 @@ impl Source for Input {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<live::Input> {
         let chunk = self.0.remove(0);
         let n = chunk.len().min(buf.len());
         buf[..n].copy_from_slice(&chunk[..n]);
         self.1 += 1;
-        Ok(respond::Input::Read(n))
+        Ok(live::Input::Read(n))
     }
     fn now(&mut self) -> io::Result<u64> {
         Ok(7)
@@ -85,13 +85,13 @@ impl Source for Piped {
     fn output(&mut self, _: Channel, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
-    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<respond::Input> {
+    fn stdin(&mut self, buf: &mut [u8]) -> io::Result<live::Input> {
         let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
         if n >= 0 {
-            return Ok(respond::Input::Read(n as usize));
+            return Ok(live::Input::Read(n as usize));
         }
         let e = io::Error::last_os_error();
-        if e.kind() == io::ErrorKind::WouldBlock { Ok(respond::Input::NoneYet) } else { Err(e) }
+        if e.kind() == io::ErrorKind::WouldBlock { Ok(live::Input::NoneYet) } else { Err(e) }
     }
     fn stdin_fd(&self) -> Option<i32> {
         Some(self.0)
@@ -442,7 +442,7 @@ fn at_most_64_listeners() {
     let address = std::net::Ipv4Addr::new(127, 0, 9, 11);
     host.net.listen_at = Some(address);
     let mut listen = |n| call(&mut host, Hypercall::Listen { channel: ch(n), port: 0 }).0;
-    let past = FIRST_DIALED + respond::MAX_LISTENERS as u32;
+    let past = FIRST_DIALED + live::MAX_LISTENERS as u32;
     assert!((FIRST_DIALED..past).all(|channel| listen(channel) == 0));
     assert_eq!(listen(past), -libc::EMFILE as i64);
     assert_eq!(

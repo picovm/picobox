@@ -12,7 +12,7 @@ use crate::record::Record;
 use crate::stat::Count;
 use picobox_abi::Channel;
 use picobox_init::{HEAD, SIGNAL, STDIN};
-use picobox_vmm::respond::{Input, Live, Net, Source, epoll_of};
+use picobox_vmm::live::{Input, Live, Net, Source, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use serde_json::{Value, json};
 use std::error::Error;

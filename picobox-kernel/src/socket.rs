@@ -415,7 +415,7 @@ pub fn setsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     let (socket, _) = socket_of(fd, 0)?;
     let key = (level as u32, name as u32);
     match key {
-        // Harmless: Nagle is off on the host's streams always (respond.rs),
+        // Harmless: Nagle is off on the host's streams always (live.rs),
         // a binding is the guest's own whatever SO_REUSEADDR and V6ONLY
         // say (SO_REUSEPORT's shared port isn't there: logged), the host's
         // buffers size themselves, IP_TOS only marks, and SO_PASSCRED is

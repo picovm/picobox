@@ -29,7 +29,7 @@
 # Once the images are pulled (into data/), nothing here reaches beyond this
 # host; the internet's cases (DNS upstream, PyPI) run with
 # `cargo test --release --test network -- --ignored`, before a push that
-# touches socket.rs, net.rs, or picobox-vmm's respond.rs.
+# touches socket.rs, net.rs, or picobox-vmm's live.rs.
 set -e
 cd "$(dirname "$0")"
 # Each test binary runs under timeout (cargo's runner: not the builds), so

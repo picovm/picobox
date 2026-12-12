@@ -11,7 +11,7 @@ one on the host too, at its environment's own loopback address,
 as `docker run -p 127.x.y.z:P:P` would make it for each port; with
 `--no-publish`, none.
 
-## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/respond.rs`)
+## How it works (`socket.rs`, `net.rs`; the VMM's `picobox-vmm/src/live.rs`)
 
 A socket is in one of six states (`socket.rs`'s `Link`), and each socket
 call matches on it:
@@ -200,7 +200,7 @@ find, and its poll reports them as the host's socket does (`POLLERR`,
 `POLLHUP`): a refused connect's is `POLLOUT|POLLERR|POLLHUP`, as Linux's,
 which Rust's `connect_timeout` takes as the sign to ask `SO_ERROR`.
 Every stream the host dials or accepts has Nagle off (`TCP_NODELAY`,
-`respond.rs`'s `NODELAY`), as nearly every client sets it: with it on,
+`live.rs`'s `NODELAY`), as nearly every client sets it: with it on,
 the second of a request's two writes waited 40 ms for the first's
 delayed ACK, and a program's own options never reach
 the host's socket.
@@ -317,7 +317,7 @@ onto the channel past those dialed (`net::PAST_DIALED`, never waited
 on) and hung up at once. Out of the host's own fds, the accept fails
 (`EMFILE`): with no fd for the connection, before taking it, which stays
 queued on the host, the listener readable, as Linux's at ENFILE; with
-one for it but none for its edges' epoll (respond.rs's `watch`), after,
+one for it but none for its edges' epoll (live.rs's `watch`), after,
 the connection dropped (its peer reads the end). The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the

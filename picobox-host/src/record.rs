@@ -1,6 +1,6 @@
 use crate::journal::{Header, branch_header, header_frame};
 use picobox_abi::*;
-use picobox_vmm::respond::timed_out;
+use picobox_vmm::live::timed_out;
 use picobox_vmm::{Host, Then};
 use std::io::{self, IoSlice, Write};
 

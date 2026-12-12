@@ -10,7 +10,7 @@ use crate::journal::{
 };
 use crate::record::Record;
 use picobox_abi::*;
-use picobox_vmm::respond::Source;
+use picobox_vmm::live::Source;
 use picobox_vmm::{Host, Then, check_response};
 use std::borrow::Cow;
 use std::error::Error;

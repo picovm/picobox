@@ -15,7 +15,7 @@
 // (docs/vmm.md, "unsafe").
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-pub mod respond;
+pub mod live;
 
 use kvm_bindings::*;
 use kvm_ioctls::{Kvm, MsrFilterDefaultAction, MsrFilterRange, MsrFilterRangeFlags};
@@ -96,7 +96,7 @@ pub trait Host {
     /// (CONSOLE), or init's messages (CONTROL).
     fn output(&mut self, channel: Channel, bytes: &[u8]) -> io::Result<()>;
     /// A call whose response comes from outside the VM (all but output
-    /// and the end): a live host's (the picobox-host crate's `respond`),
+    /// and the end): a live host's (`live::Live`),
     /// or a replay's from its journal. The response's data goes in
     /// `data`; returns its head (`Response::to`'s), the data's length, and
     /// whether the VM stops after it. The VMM checks it (`check_response`) and

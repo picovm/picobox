@@ -156,7 +156,7 @@ enum Fixed {
 /// again (a stream's says how its connect goes, as the repeated
 /// connect(2)); `Listen` makes a listener at
 /// `port` on the host, at the environment's own loopback address (a free one or `--publish`'s;
-/// EACCES with `--no-publish`: the VMM's `respond.rs`), whose `Accept`s take each
+/// EACCES with `--no-publish`: the VMM's `live.rs`), whose `Accept`s take each
 /// connection on a channel of the guest's choice; a `Send` goes to its
 /// channel's peer, or `to` (a datagram's), as write(2) and sendto(2); a
 /// `Hangup` ends a direction or the channel; a `Poll` lists its channels,
@@ -317,7 +317,7 @@ impl Hypercall<'_> {
     /// The time rule: whether its response may bring input from outside
     /// (stdin, the network), the only responses that may carry the host's
     /// time, -errno or not (a live host gives an -errno none, nor a POLL's
-    /// own timeout: respond.rs's `timed_out`). `Response::to` keeps a time
+    /// own timeout: live.rs's `timed_out`). `Response::to` keeps a time
     /// by it, and `check_response` tests one.
     pub fn brings_input(&self) -> bool {
         matches!(self, Recv { .. } | Accept { .. } | Poll { .. })

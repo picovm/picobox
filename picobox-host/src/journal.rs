@@ -340,7 +340,7 @@ mod tests {
     use super::*;
     use crate::record::Record;
     use crate::replay::Replay;
-    use picobox_vmm::respond::{Input, Live, Source};
+    use picobox_vmm::live::{Input, Live, Source};
     use picobox_vmm::{Exit, Host, Ran, Then};
     use std::fs::File;
     use std::io::Write;

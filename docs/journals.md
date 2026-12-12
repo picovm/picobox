@@ -26,7 +26,7 @@ where nothing came, `time.md`). A POLL's own timeout (it waited out
 its timeout, or a zero one looked, and nothing was ready) brings nothing
 from outside: the guest could predict it, so its response carries no
 host time and its event holds only the count of channels it awaited,
-a u32, shorter than any response's head (`respond::timed_out`,
+a u32, shorter than any response's head (`live::timed_out`,
 `journal::timeout_channels`); a replay, at a POLL, makes that
 response again (the timeout passed, nothing ready on that many
 channels), and a POLL awaiting another count fails there as a response

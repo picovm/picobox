@@ -13,7 +13,7 @@ use crate::replay::Replay;
 use crate::store;
 use crate::{Frozen, Layer};
 use picobox_abi::{Channel, HUGE_PAGE_SIZE};
-use picobox_vmm::respond::{Live, Source};
+use picobox_vmm::live::{Live, Source};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;
 use std::fs::{self, File};

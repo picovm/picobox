@@ -422,7 +422,7 @@ loopback address (none with `--no-publish`).
 | `processes.md` | threads, scheduling at syscalls, blocking, signals, ids | `process.rs`, `sched.rs`, `signal.rs`, `arch.rs` |
 | `files.md` | the file tree over the image, fds, pipes, polling | `fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`, `pty.rs`, `poll.rs` |
 | `time.md` | virtual time; real time from the network | `time.rs` |
-| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox-vmm/src/respond.rs` |
+| `network.md` | sockets at the VMM, loopback, the host's addresses, DNS | `socket.rs`, `net.rs`, `picobox-vmm/src/live.rs` |
 | `images.md` | pulling, converting layers, the image format | `picobox-image`, `picobox-host/src/{store,import}.rs` |
 | `journals.md` | record and replay | `picobox-host/src/{journal,record,replay}.rs` |
 | `debugging.md` | tracing a run's syscalls, a panic's report, call chains once | `picobox-host/src/profile.rs`, `picobox-host/src/symbols.rs` |
@@ -513,7 +513,7 @@ Decided, and not reopened without a new reason:
   the guest; journals record placeholders.
 - **A guest's network is the host's, unfiltered**: the VMM dials every address a guest
   names as it is, on the host's own sockets, as pbox's user. What the
-  host does for a guest is those socket calls (the VMM's `respond.rs`,
+  host does for a guest is those socket calls (the VMM's `live.rs`,
   behind its checks), its stdin and output, and its
   clock; never a file or a command of the host's. So a guest reaches the
   internet; the host's services on its addresses other than loopback
