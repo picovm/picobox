@@ -1,5 +1,6 @@
-//! A tiny guest "OS": runs one static Linux program from the file system
-//! image in user mode, and implements its syscalls. Architecture-specific
+//! A tiny guest "OS": runs Linux programs from the file system image in
+//! user mode (static or dynamically linked; processes and threads), and
+//! implements their syscalls. Architecture-specific
 //! code (entry, traps, entering user mode) is in arch/; the VMM enters
 //! `_start` there. The VMM's boot information (see worldline-abi) gives the
 //! command and its environment.

@@ -13,7 +13,8 @@ for the host, but a program that took over the kernel could break
 determinism, e.g. by reading the real time stamp counter.
 
 Before the guest starts, the host gives it the kernel binary, the boot
-block (argv, envp, cwd, flags), and the image. The image is the only host
+block (the image's length, flags, argv, envp, cwd, and an
+`/etc/resolv.conf`), and the image. The image is the only host
 data the guest reads, by design: no host mounts or shared directories. A
 program's files are the image plus what it writes, all in guest memory, so
 nothing on the host changes under it and a fork of the VM forks its files.
@@ -29,15 +30,17 @@ VM exit:
 | `LOG` | kernel messages, the same way; `wl` shows them on stderr only with `WL_LOG=1`, so a program's output is its own, as under docker |
 | `READ` | read stdin: at most the u64 written; the VMM puts the count (u64, 0 at the end) and the bytes in `IO_BUF` |
 | `NET` | a network request (connect, send, receive, shut down, close, wait) of the u64 written bytes in `IO_BUF`; the VMM puts the answer there |
-| `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why) |
+| `EXIT` | the VM is done: the u64 written is the program's exit code, or 256 if the kernel panicked (after logging why; `wl` then exits 255) |
 
 Any other exit (another address, port I/O, a read) ends the VM with an
 error. The VMM's state is one struct, `Vm` (`crates/vmm/src/lib.rs`): the
 vCPU, the KVM VM, guest RAM, and the image it maps; everything else (the
-file tree, processes, time, even `IO_BUF`) is in guest RAM. `Vm::run`
-turns the exits into calls on a `Host` (console, log, read, net): the
-terminal for `wl run`, a buffer in tests, a journal wrapping either. CPUID is the host's, minus RDRAND, RDSEED, and KVM's paravirtual
-leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
+file tree, processes, time, even `IO_BUF`) is in guest RAM, but for the
+host sockets of a run with the network (`Net`, which the `Host` holds).
+`Vm::run` turns the exits into calls on a `Host` (console, log, read,
+net): the terminal for `wl run`, a buffer in tests, a journal wrapping
+either. CPUID is the host's, minus RDRAND, RDSEED, the hypervisor bit,
+and KVM's paravirtual leaves (on AMD, RDRAND still works; see the README's risks). As on Linux,
 the kernel enables the extended state the CPU has (`CR4.OSXSAVE`; XCR0:
 x87, SSE, AVX, AVX-512), so programs can use AVX and read XCR0 with
 `xgetbv`, which numpy does at start-up.
@@ -311,7 +314,8 @@ network, and its `/etc/resolv.conf`), then a record per read of stdin (`I`), per
 (`O`), and per network request (`N`: the request, then its answer), each
 a tag and then a u32 length and bytes, and at the end `E` and the exit
 (u16; 256 for a kernel panic). It wraps the `Host`, so it sees exactly
-what crosses the boundary. `wl replay FILE` boots the same image and
+what crosses the boundary, but for kernel messages (`LOG`), which it
+neither keeps nor checks. `wl replay FILE` boots the same image and
 command, answers reads and network requests from the journal (so it runs
 offline), and checks every write and request against the journal and the
 exit against `E`: the guest is deterministic, so

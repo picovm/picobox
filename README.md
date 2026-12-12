@@ -46,14 +46,15 @@ little memory, fast startup.
   boundary. The network goes through it at the socket level, so there is no
   TCP/IP stack in the guest and no emulated network card.
 - **The journal records answers, not requests.** Replay makes the guest ask
-  the same questions in the same order, so the journal is just the VMM's
+  the same questions in the same order, so replay needs only the VMM's
   answers in order (a command, the bytes a `recv` got, whether a poll found
-  data), after a header: image digest, kernel and VMM version, random seed.
-  No timestamps; asynchronous arrival becomes "the Nth poll returned data".
-  Large data (downloads, image layers) goes to content-addressed storage
-  and is referenced by hash, so rollouts fetching the same packages store
-  them once. The journal is append-only and streamed, so a crashed
-  environment still leaves a complete journal.
+  data), after a header naming the image and command. No timestamps;
+  asynchronous arrival becomes "the Nth poll returned data". (Today's
+  journal also keeps the requests and outputs, to check a replay. Planned:
+  kernel and VMM versions and a random seed in the header; large data,
+  downloads and image layers, in content-addressed storage referenced by
+  hash, so rollouts fetching the same packages store them once; and
+  streaming, so a crashed environment still leaves its journal.)
 - **State = F(image, kernel and VMM, journal).** All three are pinned.
   The journal also records the outputs, which replay doesn't need but
   checks, so a diverging replay stops at its first differing output.
@@ -80,10 +81,12 @@ How it works in detail: `docs/design.md`.
 
 - `crates/vmm`: maps a file system image read-only into the guest,
   copies the kernel and the command into guest RAM, and runs one vCPU.
-  Its only devices are four MMIO registers: console, exit, panic, log.
+  Its only devices are five MMIO registers: console, log, stdin, network,
+  exit.
   The kernel is embedded in it.
-- `crates/wl`: the `wl` command, pulling images (skopeo) and flattening
-  them into our format.
+- `crates/wl`: the `wl` command: pulling images (skopeo) and flattening
+  them into our format, running them, live environments (`run -d`,
+  `exec`), and journals and replay.
 - `crates/image`: our read-only image format, written by the importer on
   the host and read in place by the kernel.
 - `crates/kernel`: `no_std` Rust, the Linux syscalls programs need:

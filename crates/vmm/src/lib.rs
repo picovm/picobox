@@ -116,7 +116,8 @@ impl Drop for Mmap {
 }
 
 /// A VM: guest RAM, the image mapped read-only, and one vCPU. With no
-/// devices or interrupts, this and guest RAM are all of its state.
+/// devices or interrupts, this and guest RAM are all of its state (but for
+/// a run's host sockets, which its `Host` holds).
 pub struct Vm<'a> {
     // Dropped in this order: the vCPU and the VM before the memory they map.
     vcpu: VcpuFd,
