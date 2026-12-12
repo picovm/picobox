@@ -117,14 +117,26 @@ impl Channel {
 
     /// A connection the host's listener on this channel accepted, on a new
     /// channel, and its peer; EAGAIN (awaiting one) if none waits.
+    /// With no channel free for it (`new_channel` logs it), it is dropped,
+    /// ENFILE, as one with no fd for it is (`socket::accept4`): left
+    /// queued, the listener would be readable again at once, and a
+    /// server's poll loop spin.
     pub fn accept(&self) -> Result<(Channel, SocketAddr)> {
-        new_channel(|id| {
+        let take = |id| {
             let (accepted, from) = vmm::call(RECV, self.id, id, 0, &[]);
             if accepted == Err(EAGAIN) {
                 awaits(self.id, POLLIN);
             }
             accepted.map(|_| socket::inet_addr(from).unwrap())
-        })
+        };
+        match new_channel(take) {
+            Err(EADDRNOTAVAIL) => {
+                take(PAST_DIALED)?;
+                let _ = vmm::call(HANGUP, PAST_DIALED, 0, HANGUP_CLOSE, &[]);
+                Err(ENFILE)
+            }
+            accepted => accepted,
+        }
     }
 
     /// Whether a connection waits on this listening channel (its answer to
@@ -154,13 +166,17 @@ fn dial(kind: u32, to: &[u8]) -> Result<Channel> {
     new_channel(|id| vmm::call(DIAL, id, 0, kind, &[to]).0).map(|(channel, _)| channel)
 }
 
+/// The first channel past those dialed (STDIN's is one of a WAIT's
+/// places): never waited on, so an accept with none free takes its
+/// connection here only to drop it.
+const PAST_DIALED: u32 = FIRST_DIALED + vmm::WAIT_ROOM as u32 - 1;
+
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
 fn new_channel<T>(open: impl FnOnce(u32) -> Result<T>) -> Result<(Channel, T)> {
     let channels = CHANNELS.get();
     let free = |id: &u32| channels.get(*id as usize).is_none_or(Option::is_none);
-    // STDIN's is one of the places.
-    let Some(id) = (FIRST_DIALED..).take(vmm::WAIT_ROOM - 1).find(free) else {
+    let Some(id) = (FIRST_DIALED..PAST_DIALED).find(free) else {
         crate::missing!("more than {} host channels at once", vmm::WAIT_ROOM);
         return Err(EADDRNOTAVAIL);
     };

@@ -232,9 +232,12 @@ Linux gives it. An accept with no fd left (`EMFILE`, which it returns)
 drops the connection it took from the host (its peer reads the end),
 logged as missing, where Linux's stays queued: the listener isn't
 readable again at once, so a server's poll loop doesn't spin
-(a known difference from Linux). Out of host channels, or of the host's own fds, the
-accept fails before taking it: the connection stays queued on the host,
-the listener readable, as Linux's at ENFILE. The listener's readiness is its queue's or its
+(a known difference from Linux). Out of host channels, it is dropped the same way,
+`ENFILE` (Linux's for a system out of files), logged as missing: taken
+onto the channel past those dialed (`net::PAST_DIALED`, never waited
+on) and hung up at once. Out of the host's own fds, the accept fails
+before taking it: the connection stays queued on the host, the listener
+readable, as Linux's at ENFILE. The listener's readiness is its queue's or its
 channel's POLLIN (the host's poll of a listening socket), its EPOLLET
 events the queue's count and the channel's edges, and its close the
 channel's HANGUP_CLOSE, which closes the host's socket. An accept's

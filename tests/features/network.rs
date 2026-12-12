@@ -1011,6 +1011,56 @@ a.sendall(b'accepted')"
     assert!(missing.iter().any(|m| m.contains("no fd")), "{missing:?}");
 }
 
+/// An accept with no host channel left for the connection (every one a
+/// connected datagram socket's: the 8,189th connect EADDRNOTAVAIL) drops
+/// it as when no fd is left, logged, ENFILE (Linux's for a system out of
+/// files; never EADDRNOTAVAIL), so the listener isn't readable again at
+/// once; with a channel free, the next connection is accepted.
+#[test]
+fn an_accept_with_no_channel_left_drops_that_connection() {
+    let port = free_port();
+    let go = TcpListener::bind("127.0.0.1:0").unwrap();
+    let go_port = go.local_addr().unwrap().port();
+    let server = format!(
+        "import resource, select, socket
+resource.setrlimit(resource.RLIMIT_NOFILE, (10000, 10000))
+l = socket.create_server(('', {port}))
+held = []
+try:
+    while True:
+        held.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        held[-1].connect(('192.0.2.1', 9))
+except OSError as e: print(e.strerror)
+select.select([l], [], [], 30)
+try: l.accept()
+except OSError as e: print(e.strerror)
+print(select.select([l], [], [], 0)[0] == [])
+held.pop(0).close()
+socket.create_connection(('127.0.0.1', {go_port})).close()
+select.select([l], [], [], 30)
+a, _ = l.accept()
+a.sendall(b'accepted')"
+    );
+    let clients = thread::spawn(move || {
+        let mut first = connect_to_guest(port);
+        let mut dropped = Vec::new();
+        first.read_to_end(&mut dropped).unwrap(); // closed by the guest
+        drop(go.accept().unwrap());
+        let mut second = connect_to_guest(port);
+        let mut accepted = String::new();
+        second.read_to_string(&mut accepted).unwrap();
+        accepted
+    });
+    let env = [&format!("PATH={}", host::store::DEFAULT_PATH)[..]];
+    let python = image(&reference("python"));
+    let (got, log) = kernook_tests::vm_log(python, &["python3", "-c", &server], &env, "/", None);
+    assert_eq!(clients.join().unwrap(), "accepted");
+    let want = "Cannot assign requested address\nToo many open files in system\nTrue\n";
+    assert_eq!(got, Outcome { output: want.into(), exit: Exit::Code(0) }, "{log}");
+    let missing = kernook_tests::missing(&log);
+    assert!(missing.iter().any(|m| m.contains("host channels at once")), "{missing:?}");
+}
+
 /// Past 64 host listeners in a VM (the VMM's cap) a guest's listen fails
 /// with EMFILE, as when out of fds, rather than taking host ports without
 /// end; closing them makes room. (Some of the guest's ports may be taken
