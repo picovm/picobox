@@ -16,15 +16,22 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
-/// A guest's host sockets, by the channel the guest dialed, each with an
-/// epoll of it alone, edge-triggered: readable once something came since
-/// a WAIT last answered EDGE for it (a poll, level-triggered, can't see
-/// more bytes come to a socket readable already), and whether it is a
-/// datagram socket, whose RECVs bring the sender. They reach wherever the
-/// host's do.
+/// A guest's host sockets, by the channel the guest dialed. They reach
+/// wherever the host's do.
 #[derive(Default)]
 pub struct Net {
-    channels: BTreeMap<u32, (OwnedFd, OwnedFd, bool)>,
+    channels: BTreeMap<u32, Dialed>,
+}
+
+/// A dialed channel: its socket; an epoll of it alone, edge-triggered,
+/// readable once something came since a WAIT last answered EDGE for it
+/// (a poll, level-triggered, can't see more bytes come to a socket
+/// readable already); and whether it is a datagram socket, whose RECVs
+/// bring the sender.
+struct Dialed {
+    socket: OwnedFd,
+    edges: OwnedFd,
+    datagram: bool,
 }
 
 /// A syscall's return value, or its error as an answer's result.
@@ -79,7 +86,7 @@ impl Net {
         let both = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLET) as u32;
         let mut event = libc::epoll_event { events: both, u64: 0 };
         os(unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) })?;
-        self.channels.insert(channel, (socket, edges, datagram));
+        self.channels.insert(channel, Dialed { socket, edges, datagram });
         Ok(())
     }
 
@@ -122,7 +129,7 @@ impl Net {
 
     /// `channel`'s socket and whether it is a datagram one, if dialed.
     fn dialed(&self, channel: u32) -> Option<(i32, bool)> {
-        self.channels.get(&channel).map(|(socket, _, datagram)| (socket.as_raw_fd(), *datagram))
+        self.channels.get(&channel).map(|dialed| (dialed.socket.as_raw_fd(), dialed.datagram))
     }
 
     /// Wait until one of the channels listed has an event it awaits, or the
@@ -138,9 +145,8 @@ impl Net {
                 let (socket, edges) = if channel == STDIN {
                     (stdin, -1) // no edges
                 } else {
-                    let fds = |(socket, edges, _): &(OwnedFd, OwnedFd, bool)| {
-                        (socket.as_raw_fd(), edges.as_raw_fd())
-                    };
+                    let fds =
+                        |dialed: &Dialed| (dialed.socket.as_raw_fd(), dialed.edges.as_raw_fd());
                     self.channels.get(&channel).map_or((-1, -1), fds)
                 };
                 // Awaiting only an edge, its socket's hangup is no answer.
