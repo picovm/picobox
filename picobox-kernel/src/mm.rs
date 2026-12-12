@@ -137,17 +137,9 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
 impl Mm {
     /// Map [start, end), joined to the VMAs beside it where `can_join` says.
     fn insert(&mut self, start: u64, end: u64, prot: u32, map: Map) {
-        let vma = Vma { start, end, prot, map };
-        let vmas = &mut self.vmas;
-        let at = vmas.partition_point(|other| other.start < start);
-        let below = at > 0 && can_join(&vmas[at - 1], &vma);
-        let above = vmas.get(at).is_some_and(|next| can_join(&vma, next));
-        match (below, above) {
-            (true, true) => vmas[at - 1].end = vmas.remove(at).end,
-            (true, false) => vmas[at - 1].end = end,
-            (false, true) => vmas[at].start = start,
-            (false, false) => vmas.insert(at, vma),
-        }
+        let at = self.vmas.partition_point(|other| other.start < start);
+        self.vmas.insert(at, Vma { start, end, prot, map });
+        self.join(at..at + 1);
     }
 
     /// Join each VMA in `range` to its neighbours where `can_join` says, once

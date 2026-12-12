@@ -185,11 +185,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_getpid => Ok(task::process().pid as u64),
         __NR_gettid => Ok(task::current().tid as u64),
         __NR_getppid => Ok(task::process().ppid as u64),
-        __NR_getpgid => task::getpgid(a0),
-        __NR_getpgrp => task::getpgid(0),
         // Only one session is kept (see setsid), so the process group stands
         // in for it.
-        __NR_getsid => task::getpgid(a0),
+        __NR_getpgid | __NR_getsid => task::getpgid(a0),
+        __NR_getpgrp => task::getpgid(0),
         __NR_setpgid => task::setpgid(a0, a1),
         __NR_setsid => task::setsid(),
         __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
@@ -265,14 +264,17 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_writev => file::vectored(a0, a1, a2, None, file::write),
         __NR_pread64 => file::read(a0, a1, a2, Some(file::offset(a3)?)),
         __NR_pwrite64 => file::write(a0, a1, a2, Some(file::offset(a3)?)),
-        __NR_preadv => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read),
-        __NR_pwritev => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write),
-        // With flags or at the file's position (offset -1), not needed yet.
+        // preadv2 and pwritev2 with flags or at the file's position (offset
+        // -1), not needed yet.
         __NR_preadv2 | __NR_pwritev2 if a5 != 0 || a3 as i64 == -1 => {
             Err(missing!(ENOSYS, "preadv2 or pwritev2 flags {a5:#x} or position -1"))
         }
-        __NR_preadv2 => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read),
-        __NR_pwritev2 => file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write),
+        __NR_preadv | __NR_preadv2 => {
+            file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::read)
+        }
+        __NR_pwritev | __NR_pwritev2 => {
+            file::vectored(a0, a1, a2, Some(file::offset(a3)?), file::write)
+        }
         __NR_lseek => file::lseek(a0, a1, a2),
         __NR_ftruncate => file::ftruncate(a0, a1),
         __NR_truncate => file::truncate(a0, a1),

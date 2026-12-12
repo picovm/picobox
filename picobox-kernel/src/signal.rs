@@ -250,14 +250,12 @@ pub fn kill(pid: u64, sig: u64) -> Result<u64> {
 /// process).
 pub fn kill_group(group: u32, sig: u64) -> Result<u64> {
     let live = processes().filter(|p| matches!(p.state, State::Live { .. }) && p.pgid == group);
-    let mut live = live.peekable();
-    if live.peek().is_none() {
-        return Err(ESRCH);
-    }
+    let mut found = false;
     for p in live {
         signal_to(p.pid, sig, None)?;
+        found = true;
     }
-    Ok(0)
+    if found { Ok(0) } else { Err(ESRCH) }
 }
 
 /// tgkill and tkill: a signal for one thread (glibc's raise and abort).

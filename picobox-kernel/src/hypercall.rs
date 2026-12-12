@@ -108,13 +108,6 @@ pub fn poll(timeout: u64, channels: impl Iterator<Item = (u32, u32)>) -> &'stati
     &words[..pairs.len()]
 }
 
-/// Write all of `bytes` to the console, one SEND per request area's worth.
-fn console(bytes: &[u8]) {
-    for bytes in bytes.chunks(MAX_SEND) {
-        let _ = call(&Hypercall::Send { channel: Channel::CONSOLE, to: None, bytes });
-    }
-}
-
 // ## The end of the run
 
 /// The run's end, `code` the program's exit status (a byte, as a shell
@@ -172,7 +165,10 @@ pub struct LogWriter;
 
 impl Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        console(s.as_bytes());
+        // One SEND per request area's worth.
+        for bytes in s.as_bytes().chunks(MAX_SEND) {
+            let _ = call(&Hypercall::Send { channel: Channel::CONSOLE, to: None, bytes });
+        }
         Ok(())
     }
 }

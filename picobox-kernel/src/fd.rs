@@ -198,9 +198,7 @@ pub fn chdir(path: u64) -> Result<u64> {
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    // An anon file is no directory.
-    let vnode = file(fd)?.borrow().vnode().cloned().ok_or(ENOTDIR)?;
-    files().cwd = fs::as_dir(vnode)?;
+    files().cwd = fs::as_dir(fs::vnode_of_fd(fd)?)?;
     Ok(0)
 }
 

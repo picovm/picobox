@@ -105,7 +105,8 @@ const fn boot_tables() -> [[u64; ENTRIES]; 3] {
 /// A new top-level page table: the kernel's half from the boot page
 /// tables, the lower half empty.
 pub fn new_page_table() -> u64 {
-    let pml4 = crate::frame::alloc(crate::frame::Lifetime::Program, true);
+    let pml4 = crate::frame::try_alloc(crate::frame::Lifetime::Program, true);
+    let pml4 = pml4.unwrap_or_else(|| crate::frame::out_of_memory());
     let boot = table(BOOT_PAGE_TABLES.0);
     table(pml4)[USER_ENTRIES..].copy_from_slice(&boot[USER_ENTRIES..]);
     pml4
@@ -120,7 +121,7 @@ pub fn activate(pml4: u64) {
 /// Free the program's half of an inactive space: its pages and tables,
 /// in one walk. Its entries are left as they are: every table is freed
 /// (the top one by the caller), and no freed frame is read before it is
-/// zeroed or written whole (`frame::alloc`).
+/// zeroed or written whole (`frame::try_alloc`).
 pub fn free_user_half(pml4: u64) {
     fn free_level(entries: &[u64], level: u32) {
         // Most entries are empty (0), so eight of them, a cache line, are

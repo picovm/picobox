@@ -219,12 +219,6 @@ pub fn free_bytes() -> u64 {
     (frames.len() - allocated) as u64 * PAGE_SIZE
 }
 
-/// A frame for `lifetime`, zeroed if `zero`; a caller that writes it whole
-/// (copy-on-write's copy) passes false, so one reused isn't zeroed first.
-pub fn alloc(lifetime: Lifetime, zero: bool) -> u64 {
-    try_alloc(lifetime, zero).unwrap_or_else(|| out_of_memory())
-}
-
 /// A frame from `lifetime`'s end, zeroed if `zero`: one freed there, else an
 /// untouched one, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
