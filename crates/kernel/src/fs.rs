@@ -61,9 +61,6 @@ pub struct Inode {
 // heap's 128-byte class: an inode is made per file looked up.
 const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Inode>>() <= 128);
 
-/// A tag of its own: in the niche of `Pages`'s Vec, each match on a kind
-/// compared that Vec's capacity (an `rm -rf` of conda's packages +0.43%).
-#[repr(u8)]
 pub enum Kind {
     File(Pages),
     /// Its target: an image symlink's borrowed from the metadata, not copied.
