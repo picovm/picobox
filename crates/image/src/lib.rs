@@ -17,10 +17,11 @@
 //! pages can be mapped in place.
 //!
 //! Entry fields (little-endian): mode (type and permissions), uid, gid,
-//! parent index, name offset and length, mtime, size, and `off`. For a file
-//! or symlink, `size` bytes of data (the contents or the target) start at
-//! offset `off`; for a directory, its `size` children are entries `off..`,
-//! sorted by name, so lookup is a binary search.
+//! parent index, name offset and length, link count, mtime, size, `off`,
+//! and inode. For a file or symlink, `size` bytes of data (the contents or
+//! the target) start at offset `off`; for a directory, its `size` children
+//! are entries `off..`, sorted by name, so lookup is a binary search. Hard
+//! links are entries with the same inode: the index of the first of them.
 
 #![no_std]
 
@@ -32,8 +33,8 @@ mod builder;
 #[cfg(feature = "std")]
 pub use builder::{Blob, Builder, Kind, Node};
 
-pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x02";
-const ENTRY: usize = 56;
+pub const MAGIC: [u8; 8] = *b"WLIMG\0\0\x03";
+const ENTRY: usize = 64;
 
 pub const S_IFMT: u32 = 0o170000;
 pub const S_IFDIR: u32 = 0o040000;
@@ -52,9 +53,13 @@ pub struct Entry {
     pub parent: u32,
     name_off: u64,
     name_len: u32,
+    /// Names (entries) of this inode; directories leave it to the reader.
+    pub nlink: u32,
     pub mtime: i64,
     pub size: u64,
     off: u64,
+    /// The index of the inode's first entry: hard links share it.
+    pub ino: u32,
 }
 
 impl Entry {
@@ -98,9 +103,11 @@ impl<'a> Image<'a> {
             parent: self.u32_at(o + 12),
             name_off: self.u64_at(o + 16),
             name_len: self.u32_at(o + 24),
+            nlink: self.u32_at(o + 28),
             mtime: self.u64_at(o + 32) as i64,
             size: self.u64_at(o + 40),
             off: self.u64_at(o + 48),
+            ino: self.u32_at(o + 56),
         }
     }
 

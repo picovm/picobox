@@ -14,11 +14,13 @@ use std::vec::Vec;
 const HEADER: u64 = 24;
 const PAGE: u64 = 4096;
 
-/// File contents, already written: hard links share them.
+/// File contents, already written. Hard links share one: `id` tells them
+/// from other files (empty ones may have the same `off`).
 #[derive(Clone, Copy)]
 pub struct Blob {
     off: u64,
     len: u64,
+    id: u32,
 }
 
 #[derive(Clone)]
@@ -64,6 +66,7 @@ pub struct Builder<W: Write + Seek> {
     nodes: BTreeMap<String, Node>,
     out: W,
     end: u64,
+    files: u32,
 }
 
 /// "./usr//bin/" -> "usr/bin"
@@ -88,6 +91,7 @@ impl<W: Write + Seek> Builder<W> {
             nodes,
             out,
             end: HEADER,
+            files: 0,
         })
     }
 
@@ -106,7 +110,12 @@ impl<W: Write + Seek> Builder<W> {
         self.out.write_all(&head)?;
         let len = head.len() as u64 + io::copy(&mut data, &mut self.out)?;
         self.end += len;
-        Ok(Kind::File(Blob { off, len }))
+        self.files += 1;
+        Ok(Kind::File(Blob {
+            off,
+            len,
+            id: self.files,
+        }))
     }
 
     pub fn get(&self, path: &str) -> Option<&Node> {
@@ -173,6 +182,7 @@ impl<W: Write + Seek> Builder<W> {
             nodes,
             mut out,
             mut end,
+            ..
         } = self;
 
         // Lay out entries breadth-first, so that each directory's children
@@ -196,6 +206,14 @@ impl<W: Write + Seek> Builder<W> {
             i += 1;
         }
 
+        // Hard links: each file's first entry (its inode) and link count.
+        let mut inodes: HashMap<u32, (u32, u32)> = HashMap::new();
+        for (i, path) in order.iter().enumerate() {
+            if let Kind::File(b) = nodes[*path].kind {
+                inodes.entry(b.id).or_insert((i as u32, 0)).1 += 1;
+            }
+        }
+
         // Names and symlink targets, identical ones stored once.
         let mut stored = HashMap::new();
         let mut push = |bytes| push(&mut stored, &mut out, &mut end, bytes);
@@ -204,6 +222,10 @@ impl<W: Write + Seek> Builder<W> {
             let node = &nodes[*path];
             let name = &path[path.rfind('/').map_or(0, |j| j + 1)..];
             let name_off = push(name.as_bytes())?;
+            let (ino, nlink) = match &node.kind {
+                Kind::File(b) => inodes[&b.id],
+                _ => (i as u32, 1),
+            };
             let (ty, size, off) = match &node.kind {
                 Kind::File(b) => (S_IFREG, b.len, b.off),
                 Kind::Symlink(t) => (S_IFLNK, t.len() as u64, push(t)?),
@@ -218,10 +240,12 @@ impl<W: Write + Seek> Builder<W> {
             entries.extend(parents[i].to_le_bytes());
             entries.extend(name_off.to_le_bytes());
             entries.extend((name.len() as u32).to_le_bytes());
-            entries.extend(0u32.to_le_bytes());
+            entries.extend(nlink.to_le_bytes());
             entries.extend(node.mtime.to_le_bytes());
             entries.extend(size.to_le_bytes());
             entries.extend(off.to_le_bytes());
+            entries.extend(ino.to_le_bytes());
+            entries.extend(0u32.to_le_bytes());
         }
         drop(push);
         let table = end;

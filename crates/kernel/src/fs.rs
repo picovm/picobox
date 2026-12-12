@@ -18,6 +18,8 @@ pub type NodeRef = Rc<RefCell<Node>>;
 
 pub struct Node {
     pub ino: u64,
+    /// Names of a file or symlink (hard links); directories count theirs.
+    pub nlink: u32,
     /// File type and permissions, as in `st_mode`.
     pub mode: u32,
     pub uid: u32,
@@ -87,6 +89,8 @@ pub fn image() -> Image<'static> {
 
 static ROOT: Global<Option<NodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
+/// Image files with hard links, by inode: their names share one node.
+static LINKED: Global<BTreeMap<u32, Weak<RefCell<Node>>>> = Global::new(BTreeMap::new());
 
 pub fn root() -> NodeRef {
     ROOT.get().clone().unwrap()
@@ -104,6 +108,10 @@ pub fn init() {
 }
 
 fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> NodeRef {
+    let linked = e.nlink > 1 && !e.is_dir();
+    if linked && let Some(node) = LINKED.get().get(&e.ino).and_then(Weak::upgrade) {
+        return node;
+    }
     let kind = match e.mode & S_IFMT {
         S_IFDIR => Kind::Dir {
             entries: BTreeMap::new(),
@@ -112,15 +120,20 @@ fn from_image(img: &Image<'static>, e: Entry, parent: Weak<RefCell<Node>>) -> No
         S_IFLNK => Kind::Symlink(Data::Image(img.data(&e))),
         _ => Kind::File(Data::Image(img.data(&e))),
     };
-    Rc::new(RefCell::new(Node {
-        ino: e.index as u64 + 1,
+    let node = Rc::new(RefCell::new(Node {
+        ino: e.ino as u64 + 1,
+        nlink: e.nlink,
         mode: e.mode,
         uid: e.uid,
         gid: e.gid,
         mtime: e.mtime,
         parent,
         kind,
-    }))
+    }));
+    if linked {
+        LINKED.get().insert(e.ino, Rc::downgrade(&node));
+    }
+    node
 }
 
 pub fn empty_dir() -> Kind {
@@ -136,6 +149,7 @@ pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
     let ino = *NEXT_INO.get();
     Rc::new(RefCell::new(Node {
         ino,
+        nlink: 1,
         mode,
         uid: 0,
         gid: 0,
@@ -258,6 +272,8 @@ pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
         _ => {}
     }
     entries(dir)?.remove(name);
+    let mut n = node.borrow_mut();
+    n.nlink = n.nlink.saturating_sub(1);
     Ok(())
 }
 
@@ -318,7 +334,7 @@ pub fn stat(node: &NodeRef) -> stat {
             st.st_size = d.bytes().len() as _;
         }
     }
-    (st.st_dev, st.st_nlink, st.st_blksize) = (1, 1, 4096);
+    (st.st_dev, st.st_nlink, st.st_blksize) = (1, node.borrow().nlink as _, 4096);
     if is_dir(node) {
         (st.st_size, st.st_nlink) = (4096, 2 + subdirs(node) as u64);
     }
