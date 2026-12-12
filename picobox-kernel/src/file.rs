@@ -256,24 +256,24 @@ impl OpenFile {
     /// ready. A host socket's readiness comes from its poll's
     /// `net::poll_ready`.
     pub fn ready(&self) -> u32 {
-        let ((read, write), extra) = match &self.backing {
+        let ready = match &self.backing {
             Backing::Pipe(ends) | Backing::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
             Backing::Socket(socket) => socket::ready(socket),
-            Backing::EventFd(eventfd) => (eventfd.ready(), 0),
-            Backing::Epoll(epoll) => ((epoll.ready(0), false), 0),
-            Backing::Inotify => ((false, false), 0),
-            _ => ((true, true), 0),
+            Backing::EventFd(eventfd) => eventfd.ready(),
+            Backing::Epoll(epoll) => epoll.ready(0),
+            Backing::Inotify => 0,
+            _ => POLLIN | POLLOUT,
         };
-        let readable = if read && self.readable() { POLLIN } else { 0 };
-        let writable = if write && self.writable() { POLLOUT } else { 0 };
-        readable | writable | extra
+        let unreadable = if self.readable() { 0 } else { POLLIN };
+        let unwritable = if self.writable() { 0 } else { POLLOUT };
+        ready & !(unreadable | unwritable)
     }
 
     /// What a pipe's ends are ready for, with POLLERR for a write end with
     /// no reader left. That is how asyncio, watching the end for EPOLLIN
     /// alone, learns that a child's stdin closed (python-chess waits for
     /// that after its engine quits).
-    fn ends_ready(&self, ends: &PipeEnds) -> ((bool, bool), u32) {
+    fn ends_ready(&self, ends: &PipeEnds) -> u32 {
         let broken = self.writable() && ends.room() == Err(EPIPE);
         // A read end with no writer left polls POLLHUP, and POLLIN only
         // while bytes are left, as on Linux: subprocess and asyncio
@@ -281,7 +281,7 @@ impl OpenFile {
         let ended = ends.ended() && self.readable();
         let error = if broken { POLLERR } else { 0 };
         let hangup = if ended { POLLHUP } else { 0 };
-        (ends.ready(), error | hangup)
+        ends.ready() | error | hangup
     }
 
     /// The events that ever came to it (bytes, room, a connection, a

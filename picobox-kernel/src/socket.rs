@@ -619,24 +619,24 @@ pub fn room(socket: &SocketRef) -> Result<usize> {
     }
 }
 
-/// Whether `socket` can be read (or accepted from), and written, now; and
-/// POLLHUP for a stream never connected, which is then writable, as on
+/// Whether `socket` can be read (or accepted from), and written, now, as
+/// POLL bits; and POLLHUP for a stream never connected, which is then writable, as on
 /// Linux (its receive is ENOTCONN, and a host stream's send EPIPE), or a
 /// host socket's error or hangup. A listener whose host channel is lost
 /// lets the channel go.
-pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
+pub fn ready(socket: &SocketRef) -> u32 {
     let s = &mut *socket.borrow_mut();
     match &mut s.state {
         // Writable always, sending into others' pipes (not as Linux's,
         // which asks the connected peer's).
-        State::Datagram { ends, .. } => ((ends.ready().0, true), 0),
+        State::Datagram { ends, .. } => (ends.ready() & POLLIN) | POLLOUT,
         // Once its peer's writing is shut, it reads to the end: POLLIN and
         // POLLRDHUP; shut both ways, POLLHUP too, as on Linux.
         State::Connected { ends, .. } => {
             let ended = ends.ended();
             let rdhup = if ended { POLLIN | POLLRDHUP } else { 0 };
             let hup = if ended && ends.room() == Err(EPIPE) { POLLHUP } else { 0 };
-            (ends.ready(), rdhup | hup)
+            ends.ready() | rdhup | hup
         }
         State::Listening { queue, host, .. } => {
             wait::wait_on(wait::Key::Ino(s.ino)); // a connect wakes it
@@ -646,12 +646,12 @@ pub fn ready(socket: &SocketRef) -> ((bool, bool), u32) {
                 *host = None;
             }
             let waiting = !queue.is_empty() || host.as_ref().is_some_and(HostChannel::can_accept);
-            ((waiting, false), 0)
+            if waiting { POLLIN } else { 0 }
         }
-        State::Unconnected | State::Host(Inet::Unconnected) => ((false, true), POLLHUP),
+        State::Unconnected | State::Host(Inet::Unconnected) => POLLOUT | POLLHUP,
         State::Host(host) => host.ready(s.ino),
-        State::Fixed(Channel::CONTROL) => ((net::control_ready(), true), 0),
-        State::Fixed(_) => ((false, true), 0),
+        State::Fixed(Channel::CONTROL) if net::control_ready() => POLLIN | POLLOUT,
+        State::Fixed(_) => POLLOUT,
     }
 }
 

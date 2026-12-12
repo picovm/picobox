@@ -495,14 +495,14 @@ impl Inet {
         hypercall::call(&Hypercall::Hangup { channel, how }).0.map(drop)
     }
 
-    /// Whether it can be read, and written, now (its channel's response to
-    /// the poll's `poll_ready`, which awaits what it isn't), and its error or
-    /// hangup.
-    pub fn ready(&mut self, ino: u64) -> ((bool, bool), u32) {
+    /// Whether it can be read, and written, now, and its error or hangup, as
+    /// POLL bits (its channel's response to the poll's `poll_ready`, which
+    /// awaits what it isn't).
+    pub fn ready(&mut self, ino: u64) -> u32 {
         // A datagram socket's before it sends (a stream's is `socket::ready`'s).
         let Some(channel) = self.channel() else {
             self.awaits_channel(ino);
-            return ((false, true), 0);
+            return POLLOUT;
         };
         let events = readiness(channel.id).ready;
         // Here the program is told its connect is done (`advance_connect` asks
@@ -511,7 +511,7 @@ impl Inet {
         if matches!(self, Inet::Connecting(..)) && established(events) {
             let _ = self.advance_connect();
         }
-        ((events & POLLIN != 0, events & POLLOUT != 0), events & (POLLERR | POLLHUP))
+        events & (POLLIN | POLLOUT | POLLERR | POLLHUP)
     }
 }
 
@@ -577,7 +577,7 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
         readiness(id).asked |= wanted(events) | edge;
     }
     // None asked (a poll of files alone): none to await, nor walk again.
-    if poll_channels(0, false).is_none() {
+    if let Waited::NothingAwaited = poll_channels(0, false) {
         return;
     }
     // Walked again, each fd read anew, so a program changing its pollfds
@@ -591,7 +591,7 @@ pub fn poll_ready(channels: impl Iterator<Item = (Channel, u32)> + Clone) {
     }
 }
 
-/// What a `poll_host` came to.
+/// What a POLL came to (`poll_channels`).
 pub enum Waited {
     /// A channel was ready: look again, for the time left.
     Ready,
@@ -614,23 +614,21 @@ pub fn poll_host(timeout: Option<u64>, awaited: impl Iterator<Item = Await>) -> 
             channel.asked |= events;
         }
     }
-    let Some(ready) = poll_channels(timeout.unwrap_or(FOREVER), true) else {
-        return Waited::NothingAwaited;
-    };
-    if ready { Waited::Ready } else { Waited::TimedOut }
+    poll_channels(timeout.unwrap_or(FOREVER), true)
 }
 
 /// Make one POLL for the channels asked about, each for the events asked,
 /// and keep their responses; if `wake`, wake the ready ones' waiters (and
-/// an edge's waiters, whatever the edge is). Returns whether any was
-/// ready, or None if none was asked about (no POLL made).
-fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
+/// an edge's waiters, whatever the edge is).
+fn poll_channels(timeout: u64, wake: bool) -> Waited {
     let asked = || {
         let numbered = CHANNELS.get().iter_mut().zip(0..);
         let held = numbered.filter_map(|(c, id)| Some((id, c.as_mut()?)));
         held.filter(|(_, c)| c.asked != 0)
     };
-    asked().next()?;
+    if asked().next().is_none() {
+        return Waited::NothingAwaited;
+    }
     let responses = hypercall::poll(timeout, asked().map(|(id, c)| (id, c.asked)));
     let mut ready = false;
     for ((id, channel), response) in asked().zip(responses) {
@@ -652,7 +650,7 @@ fn poll_channels(timeout: u64, wake: bool) -> Option<bool> {
         }
         ready |= events != 0;
     }
-    Some(ready)
+    if ready { Waited::Ready } else { Waited::TimedOut }
 }
 
 /// Channel `id`'s last edge's number: an EPOLLET entry on its socket

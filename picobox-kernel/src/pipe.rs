@@ -387,16 +387,20 @@ impl PipeEnds {
         writes + self.tx.as_ref().map_or(0, |p| p.borrow().reads)
     }
 
-    /// Whether a read would find bytes, and a write would go ahead, now.
+    /// Whether a read would find bytes (POLLIN), and a write would go ahead
+    /// (POLLOUT), now.
     /// Each side is waited on whatever it finds, as an EPOLLET entry that
     /// reported it waits for its next write (or for room). The end of a
     /// read is told apart, by `ended` (poll's hangup).
-    pub fn ready(&self) -> (bool, bool) {
+    pub fn ready(&self) -> u32 {
         let read = self.rx.as_ref().is_some_and(|p| {
             wait::wait_on(p.borrow().read_side());
             !p.borrow().buf.is_empty()
         });
-        (read, self.room().map_or(true, |room| room >= PIPE_BUF)) // EPIPE: a write fails
+        let write = self.room().map_or(true, |room| room >= PIPE_BUF); // EPIPE: a write fails
+        let read = if read { POLLIN } else { 0 };
+        let write = if write { POLLOUT } else { 0 };
+        read | write
     }
 
     /// Whether what this reads has no writer left, or it reads nothing

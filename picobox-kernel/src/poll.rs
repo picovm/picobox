@@ -240,19 +240,19 @@ impl Interest {
 }
 
 impl Epoll {
-    /// Whether any of its live entries is ready for what it asks, when this
+    /// POLLIN if any of its live entries is ready for what it asks, when this
     /// epoll is `depth` epolls below the poll or wait that asked (an EPOLLET
     /// entry counts as a level one). This is how an epoll in
     /// an epoll, or in a poll, is readable (Electron's embed thread waits on
     /// libuv's). A change to its set also wakes the waiters of this look.
-    pub fn ready(&self, depth: usize) -> bool {
+    pub fn ready(&self, depth: usize) -> u32 {
         wait::wait_on(Key::Ino(self.ino));
         // If its own wait already holds its set, this look has looped back
         // to it.
-        let Ok(set) = self.interests.try_borrow() else { return false };
+        let Ok(set) = self.interests.try_borrow() else { return 0 };
         if depth > MAX_NESTS {
             missing!("an epoll in epolls past {MAX_NESTS} deep (Linux's ELOOP)");
-            return false;
+            return 0;
         }
         // Both events are asked, because a look inside another poll or wait
         // answers its channels again, and a narrower answer there would lose
@@ -264,13 +264,12 @@ impl Epoll {
             let Some(f) = interest.file.upgrade() else { continue };
             let f = f.borrow();
             let ready = match &f.backing {
-                Backing::Epoll(inner) if inner.ready(depth + 1) => POLLIN,
-                Backing::Epoll(_) => 0,
+                Backing::Epoll(inner) => inner.ready(depth + 1),
                 _ => f.ready(),
             };
             any |= ready & interest.events != 0;
         }
-        any
+        if any { POLLIN } else { 0 }
     }
 }
 
@@ -443,12 +442,14 @@ impl EventFd {
         Ok(bytes.len())
     }
 
-    /// Whether a read, and a write, would go ahead now. The eventfd is
-    /// waited on even when readable, because an EPOLLET entry that reported
-    /// it waits for its next write (mio's waker, which is never read).
-    pub fn ready(&self) -> (bool, bool) {
+    /// Whether a read (POLLIN) would go ahead now; a write (POLLOUT) always
+    /// would. The eventfd is waited on even when readable, because an
+    /// EPOLLET entry that reported it waits for its next write (mio's waker,
+    /// which is never read).
+    pub fn ready(&self) -> u32 {
         wait::wait_on(Key::Ino(self.ino));
-        (self.count.get() > 0, true)
+        let read = if self.count.get() > 0 { POLLIN } else { 0 };
+        read | POLLOUT
     }
 }
 
