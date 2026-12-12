@@ -388,10 +388,12 @@ pub struct Mmap {
 }
 
 /// Guest memory and RAM's size: the mapping's first `ram` bytes are RAM,
-/// the image past them (`new`).
+/// the image past them (`new`). Its fields are private, so every Memory
+/// passes `over`'s check that RAM is within the mapping, which RELEASE's
+/// madvise, `ram_mut`, and the KVM slots rely on.
 pub struct Memory {
-    pub map: Mmap,
-    pub ram: u64,
+    map: Mmap,
+    ram: u64,
 }
 
 /// An image as a VM maps it into its disk: each of its files (its layers,
@@ -480,18 +482,28 @@ impl Memory {
             unsafe { libc::madvise(to, len, libc::MADV_HUGEPAGE) };
             at += len;
         }
-        Ok(Memory { map: m, ram })
+        Ok(Memory::over(m, ram))
+    }
+
+    /// `map` as guest memory, its first `ram` bytes RAM: `new`'s, or a
+    /// fuzz target's mapping of RAM alone. The one way to make a Memory.
+    pub fn over(map: Mmap, ram: u64) -> Self {
+        assert!(ram as usize <= map.len, "RAM is in the mapping");
+        Memory { map, ram }
+    }
+
+    /// RAM, to read.
+    pub fn ram(&self) -> &[u8] {
+        &self.map[..self.ram as usize]
     }
 
     /// RAM, to write: the image past it is read-only, so no `&mut`
     /// reaches it.
     pub fn ram_mut(&mut self) -> &mut [u8] {
-        let ram = self.ram as usize;
-        assert!(ram <= self.map.len, "RAM is in the mapping");
-        // SAFETY: the mapping's first `ram` bytes live as long as self and
-        // `&mut` borrows them alone; RAM is mapped read-write (`new`'s, or
-        // a caller's of `Mmap::new` with PROT_WRITE).
-        unsafe { slice::from_raw_parts_mut(self.map.ptr, ram) }
+        // SAFETY: the mapping's first `ram` bytes (within it: `over`) live
+        // as long as self and `&mut` borrows them alone; RAM is mapped
+        // read-write (`new`'s, or a caller's of `Mmap::new` with PROT_WRITE).
+        unsafe { slice::from_raw_parts_mut(self.map.ptr, self.ram as usize) }
     }
 }
 
@@ -792,6 +804,16 @@ const DR6_BREAKPOINTS: u64 = 0xf;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No Memory has RAM past its mapping: RELEASE's madvise would reach
+    /// beyond it.
+    #[test]
+    #[should_panic(expected = "RAM is in the mapping")]
+    fn ram_past_the_mapping_is_refused() {
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let map = Mmap::new(PAGE_SIZE as usize, rw, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1);
+        Memory::over(map.unwrap(), 2 * PAGE_SIZE);
+    }
 
     /// A response is handed to the guest only if it fits its call: a
     /// read's count at most what it asked, an accept's channel the one it

@@ -67,7 +67,7 @@ pub fn steps(mut bytes: &[u8]) {
     let (rw, private) =
         (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
     let map = Mmap::new(RAM + PAGE_SIZE as usize, rw, private, -1).unwrap();
-    let mut memory = Memory { map, ram: RAM as u64 };
+    let mut memory = Memory::over(map, RAM as u64);
     let guard = memory.ram_mut().as_mut_ptr_range().end;
     assert_eq!(unsafe { libc::mprotect(guard.cast(), PAGE_SIZE as usize, libc::PROT_NONE) }, 0);
     let mut host = Live::new(Stdin(0));

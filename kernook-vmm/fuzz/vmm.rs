@@ -50,7 +50,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let rw = libc::PROT_READ | libc::PROT_WRITE;
     let private = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let map = Mmap::new(RAM, rw, private, -1).unwrap();
-    let mut memory = Memory { map, ram: RAM as u64 };
+    let mut memory = Memory::over(map, RAM as u64);
     let area = HYPERCALL_AREA.0 as usize;
     let response_start = area + offset_of!(Shared, response);
     let response = response_start..area + size_of::<Shared>();
@@ -65,9 +65,9 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         let request = len.ok().map(|len| len as usize).filter(|len| {
             (REQUEST_HEAD..=REQUEST_HEAD + MAX_WRITE).contains(len)
         });
-        let request = request.map(|len| memory.map[area..][..len].to_vec());
+        let request = request.map(|len| memory.ram()[area..][..len].to_vec());
         let call = request.as_deref().map(Hypercall::decode);
-        let before = memory.map.to_vec();
+        let before = memory.ram().to_vec();
         let mut host = Fake { bytes, given: None };
         let ran = hypercall(&mut memory, &mut host, &port);
         bytes = host.bytes;
@@ -75,7 +75,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
         // back, which may read as zeros).
         let released = matches!(call, Some(Ok(Hypercall::Release { .. })));
         let outside = |m: &[u8]| [m[..response.start].to_vec(), m[response.end..].to_vec()];
-        let unchanged = outside(&memory.map) == outside(&before);
+        let unchanged = outside(memory.ram()) == outside(&before);
         assert!(released || unchanged, "a write outside the response");
         let Some(Ok(call)) = call else {
             assert!(matches!(ran, Ok(Some(Ran::Exited(Exit::Refused(_))))), "not refused");
@@ -92,7 +92,7 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
                 assert_eq!(ran.is_ok(), fits, "a response the guest got, or one refused, wrongly");
                 let Ok(ran) = ran else { return };
                 assert!(matches!(ran, None | Some(Ran::Stopped)), "{ran:?}");
-                let written = Response::read(&memory.map[response.clone()]);
+                let written = Response::read(&memory.ram()[response.clone()]);
                 assert_eq!(written, head, "the response's head as the host gave it");
                 // What the guest was handed, judged apart from `check_response`: a
                 // read's count within what it asked, an accept's the channel

@@ -351,11 +351,12 @@ never asks for (`network.md`; `design.md`'s Limits says what a guest
 reaches).
 
 The VMM's state is one struct, `Vm` (`kernook-vmm/src/lib.rs`): the vCPU,
-the KVM VM, and guest memory (RAM and the image, with RAM's size: `Memory`); a
-hypercall is a function of the memory alone (`hypercall`), so the fuzzer
-drives one with no vCPU (the guest's dialed channels are a live host's,
-below). Everything else (the file tree, processes, time, even
-the call area) is
+the KVM VM, and guest memory (RAM and the image, with RAM's size:
+`Memory`, its fields private, so `Memory::over` checks once that RAM is
+within the mapping); a hypercall is a function of the memory alone
+(`hypercall`), so the fuzzer drives one with no vCPU (the guest's dialed
+channels are a live host's, below). Everything else (the file tree,
+processes, time, even the call area) is
 in guest RAM. `Vm::run` hands a hypercall's exit to `hypercall`,
 which turns it into calls on a `Host`: a WRITE on CONTROL, STDOUT, STDERR, or LOG goes to its `output`, with the channel
 (the terminal for `nook run`, a live environment's server, a buffer in

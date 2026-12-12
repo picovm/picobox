@@ -43,7 +43,7 @@ pub(crate) fn write(
     journal: &Parent,
     snapshot: &Frozen,
 ) -> io::Result<()> {
-    let ram = &snapshot.memory.map[..snapshot.memory.ram as usize];
+    let ram = snapshot.memory.ram();
     let extents = extents(ram)?;
     let mut out = io::BufWriter::new(out);
     out.write_all(&journal::header_record(header, Some(journal)))?;
