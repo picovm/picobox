@@ -195,15 +195,27 @@ impl Registry {
             return Ok(Registry { agent, base, token: None });
         }
         let scope = format!("repository:{repository}:pull");
-        let mut request = (agent.get("https://auth.docker.io/token"))
-            .query("service", "registry.docker.io")
-            .query("scope", &scope);
+        let token_for = |login: Option<&str>| {
+            let mut request = (agent.get("https://auth.docker.io/token"))
+                .query("service", "registry.docker.io")
+                .query("scope", &scope);
+            if let Some(login) = login {
+                request = request.header("Authorization", format!("Basic {login}"));
+            }
+            request.call()
+        };
         // A login lifts the limit on anonymous pulls (429s in SWE-bench runs).
         let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-        if let Some(login) = docker_hub_login(&home.join(".docker/config.json")) {
-            request = request.header("Authorization", format!("Basic {login}"));
-        }
-        let mut response = request.call()?;
+        let login = docker_hub_login(&home.join(".docker/config.json"));
+        let mut response = match token_for(login.as_deref()) {
+            Err(ureq::Error::StatusCode(401)) if login.is_some() => {
+                eprintln!(
+                    "wl: Docker Hub rejected the login in ~/.docker/config.json; pulling anonymously"
+                );
+                token_for(None)?
+            }
+            answer => answer?,
+        };
         let answer: Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
         let token = answer["token"].as_str().ok_or("Docker Hub gave no token")?.to_owned();
         let base = format!("https://registry-1.docker.io/v2/{repository}");

@@ -42,9 +42,11 @@ its `auths` entry for `https://index.docker.io/v1/`, whose `auth` is
 base64 `user:token` (with a Docker Hub access token), sent as is as basic
 auth. Without docker, write that file by hand:
 `{"auths": {"https://index.docker.io/v1/": {"auth": "<base64 of user:token>"}}}`
-(`printf user:token | base64 -w0`). A login a credential helper keeps
-(`credsStore`, `credHelpers`) isn't read: the pull is anonymous. The
-login is never logged or stored.
+(`printf user:token | base64 -w0`). A login kept by a credential helper
+(`credsStore`, `credHelpers`), or saved by `podman login` (in its own
+`auth.json`), isn't read: the pull is anonymous. One Docker Hub rejects (revoked, expired)
+is said once on stderr, and the pull goes on anonymously. `wl` never
+logs or stores the login.
 
 Flattening (`import.rs`) applies the layers in order, streaming, honoring
 whiteouts (which delete from lower layers only), into a `Builder`
