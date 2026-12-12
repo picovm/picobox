@@ -188,11 +188,29 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Node
     match lookup(dirfd, path, flags & O_NOFOLLOW == 0) {
         Ok(_) if create && flags & O_EXCL != 0 => Err(EEXIST),
         Err(ENOENT) if create => {
-            let (dir, name) = fs::resolve_parent(&start(dirfd)?, path)?;
             let mode = S_IFREG | mode & 0o7777 & !files().umask;
-            fs::insert(&dir, name, mode, Kind::File(Data::default()))
+            create_file(&start(dirfd)?, path, mode, flags & O_EXCL == 0, 0)
         }
         found => found,
+    }
+}
+
+/// A new empty file at `path`, or where it is a dangling symlink, if
+/// `follow`, at its target (Django's FileSystemStorage saves through one,
+/// retrying for as long as it gets EEXIST: django-16493).
+fn create_file(
+    start: &NodeRef,
+    path: &[u8],
+    mode: u32,
+    follow: bool,
+    depth: u32,
+) -> Result<NodeRef> {
+    let (dir, name) = fs::resolve_parent(start, path)?;
+    let target = fs::child(&dir, name).ok().and_then(|n| fs::link_target(&n));
+    match target {
+        Some(_) if follow && depth == fs::MAX_SYMLINKS => Err(ELOOP),
+        Some(target) if follow => create_file(&dir, &target, mode, follow, depth + 1),
+        _ => fs::insert(&dir, name, mode, Kind::File(Data::default())),
     }
 }
 

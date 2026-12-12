@@ -56,6 +56,21 @@ fn main() -> u64 {
     guest::close(fd);
     show(c"data/w/a.txt");
     println!("excl: {}", -(new(c"data/w/a.txt", O_CREAT | O_EXCL | O_WRONLY) as i64));
+    // O_CREAT through a dangling symlink makes its target (Django's
+    // FileSystemStorage saves so, retrying while EEXIST: django-16493);
+    // with O_EXCL the link's name is taken.
+    let symlink = |target: &core::ffi::CStr, path: &core::ffi::CStr| {
+        syscall3(__NR_symlinkat, target.as_ptr() as u64, AT_FDCWD as u64, path.as_ptr() as u64)
+    };
+    symlink(c"target.txt", c"data/w/dangling");
+    let excl = new(c"data/w/dangling", O_CREAT | O_EXCL | O_WRONLY) as i64;
+    println!("excl through a dangling symlink: EEXIST {}", -excl == EEXIST as i64);
+    let fd = new(c"data/w/dangling", O_CREAT | O_WRONLY);
+    println!("through a dangling symlink: write {}", guest::write(fd, b"made"));
+    guest::close(fd);
+    show(c"data/w/target.txt");
+    at(__NR_unlinkat, c"data/w/dangling", 0);
+    at(__NR_unlinkat, c"data/w/target.txt", 0);
     // creat: open with O_CREAT | O_WRONLY | O_TRUNC (GNU tar makes its
     // archive so), here over a.txt, emptying it.
     let fd = syscall3(__NR_creat, c"data/w/a.txt".as_ptr() as u64, 0o644, 0);
