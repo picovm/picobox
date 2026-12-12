@@ -2,23 +2,24 @@
 
 What Worldline is, how it differs from what exists, and the ideas that
 make it work. Each part has its own document, below; the README has how
-to use it; the rest is left for later; `use-cases.md` has what it is for
-beyond benchmarks, and the direction.
+to use it; the rest is left for later; `use-cases.md` has what it is for.
 
 ## The problem
 
-Agent benchmarks and agent RL run an agent's commands in a container: a
-SWE-bench task is a Docker image, a repository, and a test command. Three
-things that work needs, containers don't give:
+Agents run their commands in sandboxes: personal-assistant agents, the
+main motivation, in VMs with a shell, files, and a browser; agent
+benchmarks and RL, a second one, in containers (a SWE-bench task is a
+Docker image, a repository, and a test command). Three things that work
+needs, containers don't give:
 
 - **The same result every time.** Test outcomes depend on scheduling,
   clocks, and random seeds, so an episode's reward is noisy, and a failure
   seen once may never come back.
 - **A record of what happened** that can be rerun and checked, offline,
   long after the network that answered is gone.
-- **Branching.** Best-of-N, tree search, and RL rollouts want to copy an
-  environment between two steps and try different actions from the same
-  state, cheaply and many times.
+- **Branching.** An assistant's undo, best-of-N, tree search, and RL
+  rollouts want to copy an environment between two steps and try
+  different actions from the same state, cheaply and many times.
 
 And it has to run the images and harnesses as they are: SWE-bench's
 images, mini-swe-agent's `docker run -d` and `docker exec`.
@@ -231,7 +232,7 @@ that runs untrusted code firewalls what it must).
 | `journals.md` | record and replay | `crates/host/src/journal.rs` |
 | `running.md` | `wl run`, live environments, fork | `crates/host` |
 | `rl.md` | Worldline as an RL environment: reset, step, branch, density, best-of-N search | |
-| `use-cases.md` | what it is for, beyond benchmarks | |
+| `use-cases.md` | what it is for: assistants' sandboxes, RL and evaluation, and beyond | |
 
 ## Limits
 
