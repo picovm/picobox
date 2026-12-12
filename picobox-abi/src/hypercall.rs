@@ -62,7 +62,7 @@ pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 const RESPONSE_AREA: usize = MAX_SEND - REQUEST_HEAD;
 
 /// The fixed channels, there from boot; dialed ones are numbered from
-/// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
+/// FIRST_DIALED, at most MAX_CHANNELS of them with CONTROL (as many as one POLL
 /// lists, after its timeout). CONTROL: our init's fd 0, both ways: the
 /// exec protocol's messages, the host's in and init's out (a command's
 /// exit), out of band, as no other process can reach it (picobox-init's).
@@ -74,8 +74,8 @@ pub const FIRST_DIALED: u32 = 4;
 /// A number of its own, not what a request holds: a guest's channels
 /// (net.rs's `PAST_DIALED`) and the syscalls tier's count of refusals
 /// (`manychannels`) follow from it, not from MAX_SEND.
-pub const POLL_ROOM: usize = 8191;
-const _: () = assert!(size_of::<u64>() + POLL_ROOM * PAIR_SIZE <= MAX_SEND);
+pub const MAX_CHANNELS: usize = 8191;
+const _: () = assert!(size_of::<u64>() + MAX_CHANNELS * PAIR_SIZE <= MAX_SEND);
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
@@ -89,13 +89,13 @@ pub struct CallArea {
 }
 
 /// A channel's number, a fixed one or a dialed one (FIRST_DIALED to
-/// FIRST_DIALED + POLL_ROOM), made only by `new`.
+/// FIRST_DIALED + MAX_CHANNELS), made only by `new`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Channel(u32);
 
 impl Channel {
     pub fn new(number: u32) -> Option<Channel> {
-        (number < FIRST_DIALED + POLL_ROOM as u32).then_some(Channel(number))
+        (number < FIRST_DIALED + MAX_CHANNELS as u32).then_some(Channel(number))
     }
     pub fn number(self) -> u32 {
         self.0
@@ -293,7 +293,7 @@ impl Hypercall<'_> {
                         known && events & !AWAITABLE == 0
                     };
                     // As many as our kernel lists: the host allocates for each.
-                    let in_room = (1..=POLL_ROOM).contains(&channels.len());
+                    let in_room = (1..=MAX_CHANNELS).contains(&channels.len());
                     if !in_room || !channels.iter().all(awaitable) {
                         return None;
                     }
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn hypercalls_round_trip() {
         let channel = Channel::new(FIRST_DIALED).unwrap();
-        let last = Channel::new(FIRST_DIALED + POLL_ROOM as u32 - 1).unwrap();
+        let last = Channel::new(FIRST_DIALED + MAX_CHANNELS as u32 - 1).unwrap();
         let to: SocketAddr = "127.0.0.1:80".parse().unwrap();
         let v6: SocketAddr = "[::1]:443".parse().unwrap();
         let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [5, 0, 0, 0, 4, 0, 1, 0]];
@@ -483,7 +483,7 @@ mod tests {
         };
         let forever = FOREVER.to_le_bytes();
         assert!(request(HANGUP, STDOUT, 0, 3, &[]));
-        assert!(request(HANGUP, FIRST_DIALED + POLL_ROOM as u32, 0, 3, &[]));
+        assert!(request(HANGUP, FIRST_DIALED + MAX_CHANNELS as u32, 0, 3, &[]));
         assert!(request(RECV, FIRST_DIALED, MAX_RECV as u32 + 1, 0, &[]));
         assert!(request(EXIT, 0, KERNEL_PANIC + 1, 0, &[]));
         assert!(request(POLL, 0, 0, 0, &forever));

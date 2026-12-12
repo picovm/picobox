@@ -170,7 +170,7 @@ fn request(op: u32, channel: u32, arg: u32, flags: u32, data: &[u8]) -> Vec<u8> 
     request
 }
 
-/// A POLL of POLL_ROOM pairs, the most our kernel lists, every one the
+/// A POLL of MAX_CHANNELS pairs, the most our kernel lists, every one the
 /// same channel the host doesn't know (each answered ready at once), is
 /// answered within the response area: a word a pair (with the soft fd
 /// limit at the hard one, as `pbox` raises it). Under a soft limit below
@@ -206,13 +206,13 @@ fn the_largest_poll() {
         let response = Response::read(&memory.writable()[area + offset_of!(CallArea, response)..]);
         (ran, response)
     };
-    let (ran, response) = poll_under(POLL_ROOM, limit.rlim_max);
+    let (ran, response) = poll_under(MAX_CHANNELS, limit.rlim_max);
     assert!(matches!(ran, Ok(None)), "{ran:?}");
     assert!(response.op == POLL && response.result >= 0, "{response:?}");
-    let (ran, _) = poll_under(POLL_ROOM, 1024); // systemd's
+    let (ran, _) = poll_under(MAX_CHANNELS, 1024); // systemd's
     assert!(ran.as_ref().is_err_and(|e| e.contains("result: -22")), "{ran:?}");
     let most = (MAX_SEND - size_of::<u64>()) / size_of::<[u8; 8]>();
-    for n in [POLL_ROOM + 1, most] {
+    for n in [MAX_CHANNELS + 1, most] {
         let (ran, _) = poll_under(n, 1024);
         let Ok(Some(Ran::Exited(Exit::Violation(why)))) = ran else { panic!("{n} pairs answered") };
         assert!(why.contains("never makes"), "{n} pairs: {why:.100}");

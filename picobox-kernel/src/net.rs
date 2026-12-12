@@ -26,7 +26,7 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 use picobox_abi::{Channel, EDGE, FIRST_DIALED, FOREVER, How, Hypercall, MAX_RECV, MAX_SEND};
-use picobox_abi::{DialKind, POLL_ROOM, SOCKADDR_IN6_SIZE, inet_addr};
+use picobox_abi::{DialKind, MAX_CHANNELS, SOCKADDR_IN6_SIZE, inet_addr};
 use picobox_abi::{FAMILY_LEN, is_own_addr};
 
 // ## Channels
@@ -175,7 +175,7 @@ impl Drop for HostChannel {
 
 /// Dial on a new channel, the lowest free one, as `call` asks (a stream's
 /// connect goes on); an error dials nothing. No more, CONTROL's among them,
-/// than one POLL carries (`POLL_ROOM`): one past them could never be waited
+/// than one POLL carries (`MAX_CHANNELS`): one past them could never be waited
 /// on (CONTROL's reader awaits CONTROL beside them). Refused as a connect is
 /// when Linux's local ports run out.
 fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel> {
@@ -185,7 +185,7 @@ fn dial(call: impl FnOnce(Channel) -> Hypercall<'static>) -> Result<HostChannel>
 /// The first channel past those dialed (CONTROL's is one of a POLL's
 /// places): never waited on, so an accept with none free takes its
 /// connection here only to drop it.
-const PAST_DIALED: u32 = FIRST_DIALED + POLL_ROOM as u32 - 1;
+const PAST_DIALED: u32 = FIRST_DIALED + MAX_CHANNELS as u32 - 1;
 
 /// The lowest channel free, once `open` (a dial or an accept on it) made
 /// it the VMM's, and what `open` brought; an error opens none.
