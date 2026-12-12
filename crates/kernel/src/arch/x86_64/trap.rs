@@ -116,6 +116,7 @@ pub fn translate(nr: u32, a: [u64; 6]) -> (u32, [u64; 6]) {
 pub fn syscall(nr: u32, a: [u64; 6]) -> Option<crate::Result<u64>> {
     match nr {
         __NR_arch_prctl => Some(arch_prctl(a[0], a[1])),
+        __NR_time => Some(crate::sys::time(a[0])),
         _ => None,
     }
 }
