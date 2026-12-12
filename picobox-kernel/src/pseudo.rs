@@ -116,7 +116,7 @@ const SELF_NAMES: [&[u8]; 8] =
 
 /// The inode numbers of /proc and /proc/self, our layer's
 /// (compared, as a getdents or a missed name asks).
-static PROC: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
+static PROC_INOS: OneCpu<Cell<[u64; 2]>> = OneCpu(Cell::new([0, 0]));
 
 /// /proc's and /proc/self's numbers, found in the image's `meta` (an
 /// inode's number is its place there): boot makes nothing for /proc.
@@ -126,12 +126,12 @@ pub fn init_proc(meta: &Meta) {
         children[meta.search(children, name).unwrap()].ino()
     };
     let proc = child(picobox_image::meta::ROOT, b"proc");
-    PROC.set([proc as u64, child(proc, b"self") as u64]);
+    PROC_INOS.set([proc as u64, child(proc, b"self") as u64]);
 }
 
 /// Whether inode number `ino` is /proc (0) or /proc/self (1).
 pub fn proc_which(ino: u64) -> Option<usize> {
-    PROC.get().iter().position(|&proc| proc == ino)
+    PROC_INOS.get().iter().position(|&proc| proc == ino)
 }
 
 /// What the listing of /proc (`which` 0) or /proc/self (1) adds to its
