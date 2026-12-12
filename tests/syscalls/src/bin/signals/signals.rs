@@ -2,14 +2,9 @@
 //! handlers while a thread waits in a futex (tokio), faults a handler skips
 //! (the JVM's null checks), kill, threads, timers, and EINTR or restart.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::{EAGAIN, EINTR, EINVAL, EPERM, EPIPE, ESRCH};
 use guest::linux::*;
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 static mut GOT: [i64; 4] = [0; 4];
 static mut CODE: i32 = 0;
@@ -197,7 +192,7 @@ fn mask(how: u32, set: u64) -> u64 {
     old
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let stack = [&raw const ALT as u64, 0, 16384]; // stack_t: sp, flags, size
     syscall6(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0, 0, 0, 0);
     guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO | SA_ONSTACK);

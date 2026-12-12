@@ -1,13 +1,8 @@
 //! A wait whose mask blocks SIGALRM isn't ended by the alarm; the handler
 //! runs once the wait times out and the thread's mask is back.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall4, syscall6};
-
-guest::entry!(main);
 
 static mut ALARMS: u32 = 0;
 
@@ -26,7 +21,7 @@ fn during(f: impl FnOnce(u64) -> i64) -> (i64, u32) {
     (r, unsafe { ALARMS } - before)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGALRM, alarm as *const () as u64, 0);
     let (r, _w) = guest::pipe(0);
     // 50 ms, one each: Linux writes what is left back.

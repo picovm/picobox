@@ -2,14 +2,9 @@
 //! the ignored one is dropped and the handler runs before the call
 //! returns, in sigprocmask and in rt_sigsuspend.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, Ordering};
 use guest::linux::*;
 use guest::{println, sigaction, syscall3, syscall4};
-
-guest::entry!(main);
 
 static CAUGHT: AtomicU32 = AtomicU32::new(0);
 
@@ -33,7 +28,7 @@ fn both_pending() -> u64 {
     both
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     sigaction(SIGUSR1, SIG_IGN, 0);
     sigaction(SIGUSR2, caught as *const () as u64, 0);
     let both = both_pending();

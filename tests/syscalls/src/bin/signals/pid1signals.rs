@@ -2,15 +2,10 @@
 //! runs or while blocked and then unblocked, as Linux spares a namespace's
 //! init; a fault still ends it. Runs only in the VM, where it is pid 1.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall6};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
     syscall6(__NR_kill, me, SIGTERM as u64, 0, 0, 0, 0);
     println!("pid {me}: spared SIGTERM");

@@ -2,14 +2,9 @@
 //! whichever thread lets it in first (the dedicated-signal-thread
 //! pattern), outliving a thread's exit and an exec.
 
-#![no_std]
-#![no_main]
-
 use core::ptr::null;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
@@ -57,13 +52,14 @@ extern "C" fn waits() {
 }
 
 extern "C" fn execs() {
-    let argv = [c"/proc/self/exe".as_ptr(), c"after".as_ptr(), null()];
+    // argv[0] its own name, which picks this case again.
+    let argv = [guest::args().next().unwrap().as_ptr(), c"after".as_ptr(), null()];
     let envp = [null::<u8>()];
-    let exe = argv[0] as u64;
+    let exe = c"/proc/self/exe".as_ptr() as u64;
     syscall3(__NR_execve, exe, argv.as_ptr() as u64, envp.as_ptr() as u64);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     if guest::args().nth(1).is_some() {
         let ts = [0u64; 2];
         let set = USR1;

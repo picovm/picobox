@@ -2,13 +2,8 @@
 //! leaves the thread's own mask back, not the wait's. Its retry's error
 //! (EBADF, EFAULT) differs from Linux's results.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 static mut STACKS: [[u64; 2048]; 3] = [[0; 2048]; 3];
 static mut EPOLL: u64 = 0;
@@ -59,7 +54,7 @@ fn mask_after(wait: &str) {
     println!("the mask after {wait}: {mask:#x}");
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (r, w) = guest::pipe(0);
     guest::write(w, b"x");
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;

@@ -23,16 +23,6 @@ doctest = false
 programs = []
 
 [[bin]]
-name = "alarmdue"
-path = "src/bin/alarmdue.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "alarmmax"
-path = "src/bin/alarmmax.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "allblocked"
 path = "src/bin/allblocked.rs"
 required-features = ["programs"]
@@ -70,11 +60,6 @@ required-features = ["programs"]
 [[bin]]
 name = "chargeonce"
 path = "src/bin/chargeonce.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "childinfo"
-path = "src/bin/childinfo.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -138,11 +123,6 @@ path = "src/bin/exec.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "faultctx"
-path = "src/bin/faultctx.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "fdloop"
 path = "src/bin/fdloop.rs"
 required-features = ["programs"]
@@ -193,11 +173,6 @@ path = "src/bin/int3.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "killmany"
-path = "src/bin/killmany.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "layerdirs"
 path = "src/bin/layerdirs.rs"
 required-features = ["programs"]
@@ -220,11 +195,6 @@ required-features = ["programs"]
 [[bin]]
 name = "manychannels"
 path = "src/bin/manychannels.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "maskretry"
-path = "src/bin/maskretry.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -280,11 +250,6 @@ required-features = ["programs"]
 [[bin]]
 name = "pid1orphan"
 path = "src/bin/pid1orphan.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "pid1signals"
-path = "src/bin/pid1signals.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -388,33 +353,13 @@ path = "src/bin/select.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "sentsiginfo"
-path = "src/bin/sentsiginfo.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "sharedmap"
 path = "src/bin/sharedmap.rs"
 required-features = ["programs"]
 
 [[bin]]
 name = "signals"
-path = "src/bin/signals.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "sigshared"
-path = "src/bin/sigshared.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "sigthread"
-path = "src/bin/sigthread.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "sigunblock"
-path = "src/bin/sigunblock.rs"
+path = "src/bin/signals/main.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -495,16 +440,6 @@ required-features = ["programs"]
 [[bin]]
 name = "unix"
 path = "src/bin/unix.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "vforksig"
-path = "src/bin/vforksig.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "waitmask"
-path = "src/bin/waitmask.rs"
 required-features = ["programs"]
 
 [[bin]]

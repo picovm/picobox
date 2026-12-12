@@ -2,14 +2,9 @@
 //! SI_TKILL with the sender's pid and uid (glibc's pthread_cancel acts
 //! only on SI_TKILL from its own pid).
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static CODE: AtomicI32 = AtomicI32::new(1);
 static PID: AtomicU32 = AtomicU32::new(0);
@@ -33,7 +28,7 @@ fn show(name: &str, pid: u32, uid: u32) {
     println!("{name}: si_code {code}, its pid {}, its uid {}", from == pid, by == uid);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let pid = syscall3(__NR_getpid, 0, 0, 0) as u32;
     let tid = syscall3(__NR_gettid, 0, 0, 0) as u64;
     let uid = syscall3(__NR_getuid, 0, 0, 0) as u32;

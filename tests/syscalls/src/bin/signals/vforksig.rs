@@ -1,14 +1,9 @@
 //! A signal sent to a vfork parent while its child runs waits for the
 //! child's exit: the clone returns once, then the handler runs.
 
-#![no_std]
-#![no_main]
-
 use core::ptr::null_mut;
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut CHILDREN: u32 = 0;
@@ -26,7 +21,7 @@ extern "C" fn child() {
     syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGUSR1, handler as *const () as u64, 0);
     let flags = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64;
     let top = unsafe { (&raw mut STACK).add(1) } as u64;

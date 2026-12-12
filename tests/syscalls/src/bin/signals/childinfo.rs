@@ -2,20 +2,15 @@
 //! handler's siginfo does: si_code CLD_EXITED, the child's pid, and its
 //! exit code as si_status.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall4};
-
-guest::entry!(main);
 
 /// siginfo's si_code, si_pid and si_status, in its 32-bit words.
 const SI_CODE: usize = 2;
 const SI_PID: usize = 4;
 const SI_STATUS: usize = 6;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let set = 1u64 << (SIGCHLD - 1);
     syscall4(__NR_rt_sigprocmask, SIG_BLOCK as u64, (&raw const set) as u64, 0, 8);
     let child = guest::fork();

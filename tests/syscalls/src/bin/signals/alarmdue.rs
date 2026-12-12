@@ -2,13 +2,8 @@
 //! past it, not when the slice is up: the handler's getpid marks it in
 //! the trace.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 static mut FIRED: bool = false;
 
@@ -17,7 +12,7 @@ extern "C" fn fired(_sig: i32) {
     unsafe { FIRED = true };
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGALRM, fired as *const () as u64, 0);
     syscall6(__NR_getppid, 0, 0, 0, 0, 0, 0); // the test's mark
     let hundred_us = [0u64, 0, 0, 100]; // it_interval, it_value: timevals

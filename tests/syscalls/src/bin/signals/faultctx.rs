@@ -2,13 +2,8 @@
 //! cr2), as Wine, JVMs and Go read it: without them Wine reports an
 //! illegal instruction, not an access violation.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 const PAGE: u64 = 4096;
 /// mcontext's err, trapno, and cr2, in the ucontext's words.
@@ -59,7 +54,7 @@ fn map(prot: u32) -> u64 {
     syscall6(__NR_mmap, 0, PAGE, prot as u64, flags, u64::MAX, 0) as u64
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     guest::sigaction(SIGSEGV, segv as *const () as u64, SA_SIGINFO);
     let read_only = map(PROT_READ);
     let gone = map(PROT_READ | PROT_WRITE);

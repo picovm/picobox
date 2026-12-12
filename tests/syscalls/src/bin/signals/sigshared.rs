@@ -2,14 +2,9 @@
 //! thread doesn't block it, or unblocks it later, takes it, and one that
 //! is running takes it before a sleeping one.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::EINTR;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut STACK2: [u64; 2048] = [0; 2048];
@@ -119,7 +114,7 @@ fn bound() {
     syscall3(__NR_alarm, 10, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     bound();
     guest::sigaction(SIGUSR1, on_usr1 as *const () as u64, 0);
     if guest::fork() == 0 {

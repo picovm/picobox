@@ -2,17 +2,12 @@
 //! SIGKILL before any runs again: each ends as it is switched to, one
 //! after another, and the parent reaps them all.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3};
 
-guest::entry!(main);
-
 const CHILDREN: usize = 1000;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let mut pids = [0i64; CHILDREN];
     for pid in &mut pids {
         *pid = guest::fork();
