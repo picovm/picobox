@@ -1,8 +1,10 @@
 //! A futex wait with a timeout, through signals it ignores: a thread
 //! waits 100 ms on a word nobody changes while the main thread, which
 //! blocks SIGCHLD, so that its children's go to the waiter, forks one
-//! every 60 ms. The wait times out at its time, not each signal's 100 ms
-//! later.
+//! every 60 ms. The wait times out at its time: not each signal's 100 ms
+//! later (a fresh timeout at each retry), nor at a signal: like Linux,
+//! which restarts it through restart_syscall with the deadline it set at
+//! the start.
 
 #![no_std]
 #![no_main]
@@ -40,6 +42,7 @@ fn main() -> u64 {
     }
     let (got, waited) =
         unsafe { ((&raw const GOT).read_volatile(), (&raw const WAITED).read_volatile()) };
-    println!("timed out: {}, at its time: {}", -got == ETIMEDOUT as i64, waited < 200_000_000);
+    let at_its_time = (100_000_000..200_000_000).contains(&waited);
+    println!("timed out: {}, at its time: {at_its_time}", -got == ETIMEDOUT as i64);
     0
 }
