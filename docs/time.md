@@ -11,7 +11,10 @@ too. Randomness is seeded. Why it is done this way, and what it costs:
 Time since boot (`CLOCK_MONOTONIC` and the other boot clocks) is a
 counter that advances 1 µs per read (`clock_gettime`, `gettimeofday`,
 `time`, `sysinfo`, emulated `rdtsc` and `rdtscp`, and every file time
-set), so loops waiting for time to pass still end. `rdtsc` (and `rdtscp`)
+set), so loops waiting for time to pass still end. `clock_getres` says
+every clock reads to the nanosecond: asyncio fires each timer due within
+the resolution, so a wrong one fires every timeout at once (a garbage
+resolution made Terminal-Bench's chess-best-move time out). `rdtsc` (and `rdtscp`)
 adds seeded noise to it (see Randomness below). Sleeping
 (`nanosleep`, `clock_nanosleep`) and every wait with a timeout let other
 threads run, and when none can, the counter jumps to the earliest

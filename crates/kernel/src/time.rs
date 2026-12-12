@@ -124,9 +124,10 @@ pub fn time(t: u64) -> Result<u64> {
     Ok(secs)
 }
 
-/// Every clock reads to the nanosecond.
+/// Every clock reads to the nanosecond. (asyncio fires every timer due
+/// within the resolution: a wrong one fires every timeout at once.)
 pub fn clock_getres(res: u64) -> Result<u64> {
-    user::write_unless_null(res, &[0, 1])?;
+    user::write_unless_null(res, &timespec { tv_sec: 0, tv_nsec: 1 })?;
     Ok(0)
 }
 
