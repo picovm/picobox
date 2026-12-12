@@ -12,18 +12,25 @@ use linux_raw_sys::general::{
 global_asm!(
     r#"
     .section .boot, "ax"        // placed first, at KERNEL_ADDR (see build.rs)
+    // The VMM starts the vCPU here, with no stack. The kernel's one stack is
+    // the RAM below its image (down toward the boot page tables), so rsp
+    // starts at the image's first byte; stacks grow down.
     .global _start
 _start:
-    lea     rsp, [rip + _start] // kernel stack grows down from our image
-    call    kmain
+    lea     rsp, [rip + _start]
+    call    kmain               // main.rs
 
     .text
-    // syscall: rcx = the program's rip, r11 = its rflags, rsp still its
-    // stack. One CPU and one kernel stack, so no swapgs: switch stacks
-    // through a fixed location. Save all the program's registers as a
-    // TrapFrame, which is all of a process's state (switching processes
-    // swaps it), laid out as an exception's: the CPU's frame (ss, rsp,
-    // rflags, cs, rip), a vector and error code (0 here), the registers.
+    // A program's `syscall` lands here (LSTAR, cpu.rs) in kernel mode, but
+    // the CPU does little else: rcx = the program's rip, r11 = its rflags,
+    // and rsp still its stack (an exception would have switched to TSS
+    // rsp0 and pushed the frame itself). One CPU and one kernel stack, so
+    // no swapgs (Linux's way of reaching per-CPU data): switch stacks
+    // through a fixed location, user_rsp. Save all the program's registers
+    // as a TrapFrame, which is all of a process's state (switching
+    // processes swaps it), laid out as an exception's, so that one return
+    // path serves both: the CPU's frame (ss, rsp, rflags, cs, rip), a
+    // vector and error code (0 here), the registers.
     .global syscall_entry
 syscall_entry:
     mov     [rip + user_rsp], rsp
@@ -38,12 +45,18 @@ syscall_entry:
     .irp    r, r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
     push    \r
     .endr
-    mov     rdi, rsp            // 22 words on a 16-byte aligned stack
+    // The frame's address is handle_syscall's argument (rdi, the C ABI's
+    // first). 22 words is 176 bytes, a multiple of 16, so rsp is 16-byte
+    // aligned at the call, as the ABI requires (SSE spills assume it).
+    mov     rdi, rsp
     call    handle_syscall
     // Return to the program the TrapFrame at rsp describes: by sysret,
-    // which loads rip from rcx and rflags from r11, unless those must keep
-    // other values (back from a signal handler), as Linux decides; then by
-    // iret, as from an exception. The CPU's frame: rip, cs, rflags, rsp, ss.
+    // which is fast but loads rip from rcx and rflags from r11, so only
+    // when the frame's rcx and r11 hold them (after a plain syscall they
+    // do: the syscall instruction put them there); else (back from a
+    // signal handler, or a new program) by iret, which pops rip, cs,
+    // rflags, rsp, and ss from the stack, as from an exception. Linux
+    // decides so too.
     .global syscall_return
 syscall_return:
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
@@ -57,11 +70,16 @@ syscall_return:
     mov     rsp, [rsp + {rsp} - {rip}]
     sysretq
 
-    // One 16-byte stub per CPU exception: push an error code if the CPU
+    // One 16-byte stub per CPU exception (vector n at exception_stubs +
+    // 16n, which cpu.rs puts in the IDT): push an error code if the CPU
     // didn't, and the vector number. Then save the registers as a
     // TrapFrame and handle it; if that returns (a page fault was
     // resolved), resume. A fault in user mode switches to the kernel stack
-    // (TSS rsp0).
+    // (TSS rsp0). Only some exceptions come with an error code: double
+    // fault (8), the segment and protection faults (10-14: invalid TSS,
+    // segment not present, stack, general protection, page fault),
+    // alignment check (17), control protection (21), and AMD's 29 and 30;
+    // the stubs push a 0 for the rest, so every frame has the same layout.
     .balign 16
     .global exception_stubs
 exception_stubs:
@@ -82,11 +100,13 @@ exception:
     .irp    r, rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
     pop     \r
     .endr
-    add     rsp, {rip} - {vector}
+    add     rsp, {rip} - {vector}  // past the vector and error code
 by_iret:
     iretq
 
     .bss
+    // The program's rsp while syscall_entry switches stacks: one CPU, so
+    // one slot (Linux keeps it per CPU).
 user_rsp:
     .quad   0
 "#,
@@ -240,7 +260,8 @@ pub struct FpuState {
 /// ZF, AF, PF, CF, RF.
 const FIX_EFLAGS: u64 = 0x50dd5;
 
-/// MXCSR's offset in the xsave area, and its value at reset.
+/// MXCSR, SSE's control and status register: its offset in the xsave area,
+/// and its value at reset (every float exception masked, round to nearest).
 const MXCSR: usize = 24;
 const MXCSR_DEFAULT: u32 = 0x1f80;
 
@@ -255,6 +276,8 @@ impl Default for FpuState {
 }
 
 impl FpuState {
+    // xsave and xrstor take a mask of register sets in edx:eax: all ones,
+    // every set XCR0 has on. The area must be 64-byte aligned (`align(64)`).
     pub fn save(&mut self) {
         let p = self.xsave.as_mut_ptr();
         unsafe { asm!("xsave64 [{}]", in(reg) p, in("eax") -1, in("edx") -1) };
@@ -269,6 +292,8 @@ impl FpuState {
 
 /// A rip the program set: if not canonical, 0, where the program faults
 /// (sysret and iret would fault in the kernel, sysret on the user's stack).
+/// Canonical: x86-64 uses 48 address bits, and bits 63-48 must copy bit 47
+/// (the shifts sign-extend it).
 fn canonical(rip: u64) -> u64 {
     if (rip as i64) << 16 >> 16 == rip as i64 { rip } else { 0 }
 }
@@ -294,6 +319,9 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
     // rdtsc and rdtscp in user mode fault (CR4.TSD); they read virtual
     // time instead. glibc's ld.so uses rdtsc at startup.
     if frame.vector == GENERAL_PROTECTION && frame.in_user_mode() {
+        // The faulting instruction's bytes: 0f 31 is rdtsc, 0f 01 f9 rdtscp
+        // (which also gives the CPU's number in ecx). Either answers in
+        // edx:eax, and the program goes on after it.
         let code = crate::user::bytes(frame.rip, 3).unwrap_or_default();
         let len = match code {
             [0x0f, 0x31, _] => 2,
