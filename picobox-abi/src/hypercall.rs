@@ -3,7 +3,7 @@
 use core::mem::offset_of;
 use core::net::SocketAddr;
 
-use crate::{SOCKADDR_IN6_SIZE, inet_addr, inet_addr_exactly, sockaddr};
+use crate::{SOCKADDR_IN6_SIZE, sockaddr, split_sockaddr};
 
 // ## The calls
 
@@ -252,10 +252,14 @@ impl Hypercall<'_> {
             Some(match op {
                 DIAL => {
                     let v6 = flags & IPV6 != 0;
+                    let exactly = |to| match split_sockaddr(to)? {
+                        (at, []) => Some(at),
+                        _ => None,
+                    };
                     let kind = match (flags & !IPV6, data) {
-                        (TCP, to) if !v6 => DialKind::Tcp { to: inet_addr_exactly(to)? },
+                        (TCP, to) if !v6 => DialKind::Tcp { to: exactly(to)? },
                         (UDP, []) => DialKind::Udp { v6, to: None },
-                        (UDP, to) => DialKind::Udp { v6, to: Some(inet_addr_exactly(to)?) },
+                        (UDP, to) => DialKind::Udp { v6, to: Some(exactly(to)?) },
                         (ICMP, _) => DialKind::Icmp { v6 },
                         _ => return None,
                     };
@@ -273,9 +277,7 @@ impl Hypercall<'_> {
                 SEND => match flags {
                     0 => Send { channel: channel?, to: None, bytes: data },
                     TO => {
-                        let to = inet_addr(data)?;
-                        let (at, len) = sockaddr(to);
-                        let bytes = data.strip_prefix(&at[..len])?;
+                        let (to, bytes) = split_sockaddr(data)?;
                         Send { channel: dialed(number)?, to: Some(to), bytes }
                     }
                     _ => return None,

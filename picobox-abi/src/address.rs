@@ -26,13 +26,12 @@ pub fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
-/// `sa` as `sockaddr` writes it, or None: the only addresses a request holds.
-pub(crate) fn inet_addr_exactly(sa: &[u8]) -> Option<SocketAddr> {
-    let written = |at: &SocketAddr| {
-        let (bytes, len) = sockaddr(*at);
-        bytes[..len] == *sa
-    };
-    inet_addr(sa).filter(written)
+/// The internet address at `data`'s start, as `sockaddr` writes it (the
+/// only form a request holds), and the bytes after it.
+pub(crate) fn split_sockaddr(data: &[u8]) -> Option<(SocketAddr, &[u8])> {
+    let at = inet_addr(data)?;
+    let (sa, len) = sockaddr(at);
+    Some((at, data.strip_prefix(&sa[..len])?))
 }
 
 /// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0), in the
