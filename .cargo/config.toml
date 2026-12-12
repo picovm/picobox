@@ -1,0 +1,15 @@
+# Link host programs (the VMM and build scripts) with clang and lld, not gcc.
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+# The kernel (the only crate built for this target). Our layout: it lives at
+# 0x100000, starting with `_start` (the .boot section), so the first byte of
+# the image is the entry point.
+[target.aarch64-unknown-none-softfloat]
+rustflags = [
+    "-C", "link-arg=--image-base=0x100000",
+    "-C", "link-arg=--section-start=.boot=0x100000",
+    "-C", "link-arg=-zmax-page-size=4096", # no 64 KiB gaps between sections
+    "-C", "link-arg=--oformat=binary",     # a flat binary is what the VMM loads
+]
