@@ -1,15 +1,10 @@
 //! An inotify fd, as Gradle's file watching uses it. In the VM a watch is
 //! refused as if out of watches, so callers fall back to polling.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4, syscall6};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let fd = syscall3(__NR_inotify_init1, (IN_NONBLOCK | IN_CLOEXEC) as u64, 0, 0) as u64;
     let fl = syscall3(__NR_fcntl, fd, F_GETFL as u64, 0) as u32;
     let fdfl = syscall3(__NR_fcntl, fd, F_GETFD as u64, 0);

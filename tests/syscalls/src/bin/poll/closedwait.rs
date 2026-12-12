@@ -3,14 +3,9 @@
 //! runs to its timeout (Python polls so). epoll_wait's return isn't
 //! compared: Linux's returns 0, ours looks the fd up again.
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 /// The fd the waiter waits on.
@@ -73,7 +68,7 @@ fn result() -> i64 {
 
 static mut STACK2: [u64; 2048] = [0; 2048];
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     // A poll of an eventfd closed meanwhile; a new eventfd written.
     let efd = syscall3(__NR_eventfd2, 0, 0, 0);
     FD.store(efd, SeqCst);

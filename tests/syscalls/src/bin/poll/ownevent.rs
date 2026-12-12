@@ -2,15 +2,10 @@
 //! accept on two listeners don't run again for child or thread exits or
 //! signals, only for the connects (checked in the trace).
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::net::{AF_UNIX, SOCK_STREAM};
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static mut STACKS: [[u64; 2048]; 3] = [[0; 2048]; 3];
 static mut LISTENERS: [u64; 2] = [0; 2];
@@ -55,7 +50,7 @@ fn done(i: usize, result: i64) {
     guest::futex(&never, FUTEX_WAIT, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let paths: [&[u8]; 2] = [b"data/polled", b"data/accepted"];
     let names = paths.map(address);
     for (i, (name, len)) in names.iter().enumerate() {

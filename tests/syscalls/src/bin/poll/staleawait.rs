@@ -3,13 +3,8 @@
 //! must not wake); a poll of E and C, ready at once; a poll of F, which
 //! E's write must not wake. The test counts the waits in the trace.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut FDS: [u64; 4] = [0; 4]; // the epoll, C, E, F
@@ -44,7 +39,7 @@ extern "C" fn waiter() {
     guest::futex(&never, FUTEX_WAIT, 0, 0); // an exit would wake it
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let yield_ = || syscall3(__NR_sched_yield, 0, 0, 0);
     let [(a, a_tx), (c, c_tx), (e, e_tx), (f, f_tx)] = [(); 4].map(|_| guest::pipe(0));
     let ep = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;

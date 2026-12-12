@@ -3,20 +3,15 @@
 //! 8,189 a send is EADDRNOTAVAIL. All then poll for no events (so stray
 //! datagrams don't count) to their timeout; once they exit, sends dial again.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::EADDRNOTAVAIL;
 use guest::linux::*;
 use guest::net::{AF_INET, SOCK_DGRAM};
 use guest::{println, syscall3, syscall4, syscall6};
 
-guest::entry!(main);
-
 const PROCESSES: usize = 9;
 const SOCKETS: usize = 1000;
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (go, go_tx) = guest::pipe(0);
     let (dialed, dialed_tx) = guest::pipe(0);
     // 192.0.2.1 (an address for documentation), port 0: a send to it sends

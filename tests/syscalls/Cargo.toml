@@ -63,11 +63,6 @@ path = "src/bin/cloneparent.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "closedwait"
-path = "src/bin/closedwait.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "copyup"
 path = "src/bin/copyup.rs"
 required-features = ["programs"]
@@ -90,16 +85,6 @@ required-features = ["programs"]
 [[bin]]
 name = "elfbounds"
 path = "src/bin/elfbounds.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "epoll"
-path = "src/bin/epoll.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "epollnest"
-path = "src/bin/epollnest.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -143,11 +128,6 @@ path = "src/bin/inet.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "inotify"
-path = "src/bin/inotify.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "layerdirs"
 path = "src/bin/layerdirs.rs"
 required-features = ["programs"]
@@ -165,11 +145,6 @@ required-features = ["programs"]
 [[bin]]
 name = "loneyield"
 path = "src/bin/loneyield.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "manychannels"
-path = "src/bin/manychannels.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -205,11 +180,6 @@ required-features = ["programs"]
 [[bin]]
 name = "openat2"
 path = "src/bin/openat2.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "ownevent"
-path = "src/bin/ownevent.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -253,8 +223,8 @@ path = "src/bin/pipewake.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "pollhandoff"
-path = "src/bin/pollhandoff.rs"
+name = "poll"
+path = "src/bin/poll/main.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -288,11 +258,6 @@ path = "src/bin/scmmax.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "select"
-path = "src/bin/select.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "sharedmap"
 path = "src/bin/sharedmap.rs"
 required-features = ["programs"]
@@ -313,11 +278,6 @@ path = "src/bin/slotreuse.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "spinsleeper"
-path = "src/bin/spinsleeper.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "splicekeeps"
 path = "src/bin/splicekeeps.rs"
 required-features = ["programs"]
@@ -325,16 +285,6 @@ required-features = ["programs"]
 [[bin]]
 name = "splicepart"
 path = "src/bin/splicepart.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "staleawait"
-path = "src/bin/staleawait.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "stdinpoll"
-path = "src/bin/stdinpoll.rs"
 required-features = ["programs"]
 
 [[bin]]
@@ -363,11 +313,6 @@ path = "src/bin/threads.rs"
 required-features = ["programs"]
 
 [[bin]]
-name = "timeoutonce"
-path = "src/bin/timeoutonce.rs"
-required-features = ["programs"]
-
-[[bin]]
 name = "unix"
 path = "src/bin/unix.rs"
 required-features = ["programs"]
@@ -375,11 +320,6 @@ required-features = ["programs"]
 [[bin]]
 name = "writes"
 path = "src/bin/writes.rs"
-required-features = ["programs"]
-
-[[bin]]
-name = "zeroread"
-path = "src/bin/zeroread.rs"
 required-features = ["programs"]
 
 [[test]]

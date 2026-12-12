@@ -1,15 +1,10 @@
 //! A spinner beside a sleeper, tox's shape: a zero-timeout select loop
 //! must let a child sleeping 1 ms get its turn.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall6};
 
-guest::entry!(main);
-
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (r, w) = guest::pipe(0);
     if guest::fork() == 0 {
         let one_ms = [0u64, 1_000_000];

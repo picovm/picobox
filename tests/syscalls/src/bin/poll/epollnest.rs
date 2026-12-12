@@ -2,14 +2,9 @@
 //! readable while a wait on it would report something. Given an argument,
 //! what Linux refuses (ELOOP): `past`.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 fn epoll() -> u64 {
     syscall3(__NR_epoll_create1, 0, 0, 0) as u64
@@ -45,7 +40,7 @@ fn sleep_ms(ms: u64) {
     syscall3(__NR_nanosleep, time.as_ptr() as u64, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (inner, outer) = (epoll(), epoll());
     let (r, w) = guest::pipe(0);
     ctl(inner, EPOLL_CTL_ADD, r, EPOLLIN);

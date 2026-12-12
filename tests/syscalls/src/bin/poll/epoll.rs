@@ -2,9 +2,6 @@
 //! by another thread's epoll_ctl), eventfds, socketpairs, and Unix sockets.
 //! The argument is a host server's port.
 
-#![no_std]
-#![no_main]
-
 use guest::errno::*;
 use guest::linux::*;
 use guest::net::{
@@ -13,8 +10,6 @@ use guest::net::{
     SOL_SOCKET, TCP_NODELAY,
 };
 use guest::{println, syscall3, syscall4};
-
-guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 /// The other thread's round (u32::MAX: done), and what it does in it.
@@ -101,7 +96,7 @@ fn add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
     syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (r, w) = guest::pipe(O_NONBLOCK);
     let mut buf = [0u8; 8];
     println!("empty read: {}", -guest::read(r, &mut buf) == EAGAIN as i64);

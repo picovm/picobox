@@ -2,14 +2,9 @@
 //! ends once and runs no more (checked in the trace, between two getppid
 //! markers).
 
-#![no_std]
-#![no_main]
-
 use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use guest::linux::*;
 use guest::{println, syscall3};
-
-guest::entry!(main);
 
 static mut STACKS: [[u64; 2048]; 2] = [[0; 2048]; 2];
 static mut EMPTY: u64 = 0;
@@ -38,7 +33,7 @@ fn done(i: usize, result: i64) {
     guest::futex(&never, FUTEX_WAIT, 0, 0);
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (empty, _writer) = guest::pipe(0);
     unsafe { EMPTY = empty };
     guest::thread(unsafe { &raw mut STACKS[0] }, poller);

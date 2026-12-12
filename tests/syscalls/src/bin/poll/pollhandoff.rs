@@ -2,13 +2,8 @@
 //! LMbench's benchmp does, and prints the most empty polls a handoff took;
 //! first the parent alone times 100 empty polls.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{exit, fork, monotonic, pipe, println, read, syscall6, wait, write};
-
-guest::entry!(main);
 
 const ROUNDS: usize = 20;
 
@@ -21,7 +16,7 @@ fn is_ready(fd: u64) -> bool {
     n == 1
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (ping_read, ping_write) = pipe(0);
     let (pong_read, pong_write) = pipe(0);
     let start = monotonic();

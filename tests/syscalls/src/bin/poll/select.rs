@@ -1,13 +1,8 @@
 //! select and pselect6 on a pipe: ready, not ready, timeouts, a wait for
 //! a child, n far past the fd table, and fds past the sets' first word.
 
-#![no_std]
-#![no_main]
-
 use guest::linux::*;
 use guest::{println, syscall6};
-
-guest::entry!(main);
 
 /// An fd_set holding `fd`.
 fn set(fd: u64) -> [u64; 16] {
@@ -21,7 +16,7 @@ fn pselect6(n: u64, read: &mut [u64; 16], timeout: Option<[u64; 2]>) -> i64 {
     syscall6(__NR_pselect6, n, read.as_mut_ptr() as u64, 0, 0, ts, 0)
 }
 
-fn main() -> u64 {
+pub fn run() -> u64 {
     let (r, w) = guest::pipe(0);
 
     // x86-64's select, with a timeval: only the write end is ready.
