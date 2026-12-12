@@ -189,26 +189,6 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
-/// Once `nook run` has exited, its output is at its end: the VM's teardown,
-/// which goes on after it, holds no copy of it (a harness reads output
-/// until it closes, and would wait out the teardown).
-#[test]
-fn output_ends_with_nook() {
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
-    let mut child = nook_command()
-        .args(["run", &pinned("busybox"), "echo", "hi"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    let mut out = child.stdout.take().unwrap();
-    unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-    let mut all = Vec::new();
-    let read = out.read_to_end(&mut all);
-    assert_eq!((read.ok(), &all[..]), (Some(3), &b"hi\n"[..]), "output still open");
-}
-
 /// A command stuck for good (a thread waiting on a lock it holds, nothing
 /// else to run) ends the environment, as killed (the client sees it gone:
 /// exit code 1): every thread blocked for good ends the VM, by decision

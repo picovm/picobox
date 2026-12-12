@@ -46,5 +46,5 @@ done
 if on features; then
 	echo "== features"
 	cargo test --release --test images --test environment --test fork --test memory --test network
-	cargo test --release -p kernook-host --test cli
+	cargo test --release -p kernook-host --test cli --test output
 fi
