@@ -230,7 +230,12 @@ fn mmio_write(reg: *mut u8, bytes: &[u8]) {
 }
 
 fn console_write(bytes: &[u8]) {
-    mmio_write(CONSOLE, bytes);
+    for chunk in bytes.chunks(worldline_abi::CONSOLE_BUF_SIZE) {
+        unsafe {
+            phys(worldline_abi::CONSOLE_BUF).copy_from_nonoverlapping(chunk.as_ptr(), chunk.len());
+            CONSOLE.cast::<u64>().write_volatile(chunk.len() as u64);
+        }
+    }
 }
 
 /// After a write to EXIT or PANIC the VMM stops the VM; this never runs.

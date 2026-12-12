@@ -8,7 +8,8 @@
 //!   0x0000_1000  x86-64: the boot page tables, written by the VMM
 //!   0x0010_0000  kernel, a flat binary; its stack grows down from here
 //!   0x0080_0000  BOOT: boot information, written by the VMM
-//! 0x4000_0000    CONSOLE: bytes written here (1-8 per write) are output
+//!   0x00f0_0000  CONSOLE_BUF: output on its way out, CONSOLE_BUF_SIZE bytes
+//! 0x4000_0000    CONSOLE: the length written here (u64) of CONSOLE_BUF is output
 //! 0x4000_0008    EXIT: the program exited; the byte written is its exit code
 //! 0x4000_0010    PANIC: the kernel panicked (after logging why)
 //! 0x4000_0018    LOG: kernel messages, like CONSOLE but not program output
@@ -32,6 +33,9 @@ pub const PAGE_TABLES: u64 = 0x1000;
 /// The kernel's link address (see crates/kernel/build.rs).
 pub const KERNEL_ADDR: u64 = 0x10_0000;
 pub const BOOT: u64 = 0x80_0000;
+/// Output goes through memory: a VM exit per write, not per 8 bytes.
+pub const CONSOLE_BUF: u64 = 0xf0_0000;
+pub const CONSOLE_BUF_SIZE: usize = 64 << 10;
 
 /// At 1 GiB, so that page tables can map RAM and MMIO with one entry each.
 pub const CONSOLE: u64 = 0x4000_0000;

@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
-use worldline_abi::{BOOT, CONSOLE, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE};
+use worldline_abi::{BOOT, CONSOLE, CONSOLE_BUF, EXIT, IMAGE, KERNEL_ADDR, LOG, PANIC, RAM_SIZE};
 
 mod import;
 pub use import::import;
@@ -146,7 +146,11 @@ pub fn run(
     let mut vcpu = arch::create_vcpu(&kvm, &vm, ram, KERNEL_ADDR)?;
     loop {
         match vcpu.run()? {
-            VcpuExit::MmioWrite(CONSOLE, data) => console.write_all(data)?,
+            VcpuExit::MmioWrite(CONSOLE, data) => {
+                let len = u64::from_le_bytes(data.try_into()?) as usize;
+                let len = len.min(worldline_abi::CONSOLE_BUF_SIZE);
+                console.write_all(&ram[CONSOLE_BUF as usize..][..len])?
+            }
             VcpuExit::MmioWrite(LOG, data) => eprint!("{}", String::from_utf8_lossy(data)),
             VcpuExit::MmioWrite(EXIT, data) => return Ok(Exit::Code(data[0])),
             VcpuExit::MmioWrite(PANIC, _) => return Ok(Exit::KernelPanic),
