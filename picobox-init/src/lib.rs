@@ -62,3 +62,71 @@ pub fn command(payload: &[u8]) -> (usize, usize, &[u8]) {
 /// The PATH init sets when the entrypoint's variables leave it out,
 /// Docker's.
 pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The stream of files `/pbox-init dump` writes and `load` reads, and the
+/// host's side reads and writes: an entry is its head (`Head`, `ENTRY`
+/// bytes), its path (from the dump's root, no leading `/`), then its
+/// data, `Head::len` bytes: a file's bytes, a symlink's target, a hard
+/// link's first name (an earlier entry's path); a directory's or an
+/// `OTHER`'s none.
+/// A head of kind `END` ends the stream.
+pub struct Head {
+    pub kind: u8,
+    /// Its permission bits (`& 0o7777`).
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// In seconds; one before 1970 as 1970.
+    pub mtime: u64,
+    pub path_len: u32,
+    pub len: u64,
+}
+
+/// A head's bytes: its kind, then each field in its order, little-endian.
+pub const ENTRY: usize = 33;
+/// The stream's end, a head of zeros.
+pub const END: u8 = 0;
+pub const FILE: u8 = b'f';
+pub const DIR: u8 = b'd';
+pub const SYMLINK: u8 = b'l';
+pub const LINK: u8 = b'h';
+/// A device or a fifo: its path alone, which no reader copies (an image's
+/// /dev is ours).
+pub const OTHER: u8 = b'o';
+
+impl Head {
+    pub fn bytes(&self) -> [u8; ENTRY] {
+        let mut bytes = [0; ENTRY];
+        bytes[0] = self.kind;
+        let (mode, uid, gid) =
+            (self.mode.to_le_bytes(), self.uid.to_le_bytes(), self.gid.to_le_bytes());
+        let (mtime, path_len, len) =
+            (self.mtime.to_le_bytes(), self.path_len.to_le_bytes(), self.len.to_le_bytes());
+        let mut at = 1;
+        for field in [&mode[..], &uid, &gid, &mtime, &path_len, &len] {
+            bytes[at..at + field.len()].copy_from_slice(field);
+            at += field.len();
+        }
+        bytes
+    }
+
+    pub fn of(bytes: &[u8; ENTRY]) -> Head {
+        let mut at = 1;
+        let mut field = |n: usize| {
+            let mut v = [0; 8];
+            v[..n].copy_from_slice(&bytes[at..at + n]);
+            at += n;
+            u64::from_le_bytes(v)
+        };
+        // A struct's fields are evaluated in the order written: the stream's.
+        Head {
+            kind: bytes[0],
+            mode: field(4) as u32,
+            uid: field(4) as u32,
+            gid: field(4) as u32,
+            mtime: field(8),
+            path_len: field(4) as u32,
+            len: field(8),
+        }
+    }
+}

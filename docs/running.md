@@ -139,7 +139,8 @@ export, and the helpers they share: `name_of`, `doing_of`, `readable`,
 (the server and its forked copies, snapshots, and checkpoints),
 `start.rs` (starting one: booted, replayed, or restored), `client.rs`
 (`Env` and `Snapshot`), `list.rs` (the records, and `pbox ps`), and
-`dump.rs` (an environment's files out: `Env::image`, `Env::cp`).
+`dump.rs` (an environment's files out and in by init's tools: `Env::image`,
+`Env::read`, `Env::write`, `Env::upload`, `Env::download`).
 
 Agent harnesses start a container and run many commands in it, as
 `docker run -d` and `docker exec` do, so `pbox` takes the same arguments
@@ -184,8 +185,8 @@ environment.
 
 Our init serves the commands (`picobox-init`: `main.rs` its
 start, `serve.rs` the background's loop, `spawn.rs` a command's
-process and the default variables, `sys.rs` its syscalls, `dump.rs`
-its tool mode, below in "An image of an environment"): a small static
+process and the default variables, `sys.rs` its syscalls, `dump.rs` and
+`load.rs` its tool modes, below in "Files in and out"): a small static
 program of ours (`picobox_host::INIT`, built for the bare-metal target as
 the kernel is), a file of our layer over every image, `/pbox-init`
 (`images.md`; an image's own is hidden), which the kernel boots as pid
@@ -795,8 +796,9 @@ environments with the client `pbox` is, no protocol of its own:
   served guest-only; the reason is not printed, only in its record's
   `unreachable`, as `picobox.list()` shows), `.branches(n) -> list[Env]`
   (`pbox branch --copies`), `.snapshot() -> Snapshot`,
-  `.checkpoint(name) -> path`, `.cp(path, dest)` (`pbox cp
-  <name>:<path> <dest>`: a file or a tree copied out), `.stop()`, and
+  `.checkpoint(name) -> path`, `.read(path) -> bytes`, `.write(path,
+  data, mode=0o644, user=None)`, `.upload(local, path, user=None)` and
+  `.download(path, local)` (below, "Files in and out"), `.stop()`, and
   `with ... as env:`, which stops it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it (above);
@@ -819,7 +821,8 @@ environments with the client `pbox` is, no protocol of its own:
   (`pbox`'s error), an environment not there or ended ("no such
   environment", "the command ended unfinished"), and `picobox.Timeout`
   (an `Error`); `OSError`, with its errno, for the rest of the socket's
-  and files' errors, but `cp`'s and `gc`'s, which are `Error`s. From `exec`, an `Error` (a `Timeout` too) carries
+  and files' errors, but `read`'s, `write`'s, `upload`'s, `download`'s and
+  `gc`'s, which are `Error`s (a copy's with init's message). From `exec`, an `Error` (a `Timeout` too) carries
   `stdout` and `stderr`, bytes, as far as the command's had come: what
   an agent reads next.
 
@@ -853,47 +856,86 @@ features tier) builds the module as an artifact of the test and runs
 each call against live environments, and a killed Python process's
 end of its environments.
 
-## Files in and out
+## Files in and out (`Env::read`, `Env::write`, `Env::upload`, `Env::download`, `pbox cp`: `picobox-host/src/env/dump.rs`)
 
 An assistant's uploads and results go over the command channel, with no
-host mount, as commands: a file in is `cat > path` with the bytes as its
-stdin (`pbox exec -i`), and out, `cat path`; a directory, `tar -x` and
-`tar -c`. The command reads its
-stdin straight from the VM's, in large pieces (with the sh command
-server, an argument went through the shell's `read`, a byte at a time,
-17 us a byte, so 300 KB as `printf` arguments took 19 s, and 12 ms as
-stdin; 50 MB, 1 s in and 0.3 s out). What a command left of its stdin
-is dropped, so the next request is read where it starts. A missing path fails with the shell's message on
-stderr. What goes in is input, so the journal keeps it (a large upload,
-a large journal); what comes out is output, not kept.
+host mount, as commands of our init's own binary, its tool modes
+(`picobox-init/src/dump.rs` and `load.rs`: init sees its arguments,
+where as pid 1 it has its name alone), so an image without sh, cat or
+tar takes them (`files_in_and_out_without_the_image_s_tools`): `dump
+<path>` writes the path's files to its stdout, `load <dir>` reads them
+from its stdin into the directory, each an ordinary EXEC, its
+cancellation and errors an exec's. What goes in is a command's stdin,
+so the journal keeps it (a large upload, a large journal); what comes
+out is output, not kept. The command reads its stdin straight from the
+VM's, in large pieces (50 MB, 1 s in and 0.3 s out with cat). A 4 KiB
+file in, `write`, takes 104 us in python:3-slim and 108 us in
+busybox, where `sh -c 'cat > "$1"'` took 390 and 372 (medians of 300
+interleaved rounds).
 
-## An image of an environment, and copies out (`Env::image`, `pbox image`; `Env::cp`, `pbox cp`: `picobox-host/src/env/dump.rs`)
+Both speak the file stream (`picobox_init::Head`, which init and the host
+share), our own format, as nothing but our code reads it: an entry is a
+head of 33 bytes (its kind, a byte: `f` a file, `d` a directory, `l` a
+symlink, `h` a hard link, `o` a device or fifo, its path alone; its mode's
+permission bits, uid and gid, u32s; its mtime in seconds, a u64, one
+before 1970 as 1970; its path's length, a u32; its data's, a u64; all
+little-endian), its path (no leading `/`), then its data: a file's
+bytes, a symlink's target, a hard link's first name (an earlier entry's
+path); a directory's or an `o`'s none. A head of zeros (kind 0) ends it
+(`dump_writes_the_stream`).
 
-Both run our init's tool mode, `/pbox-init dump [--changed] <path>`,
-as an ordinary command (an EXEC), which writes a tar of the path on its
-stdout (`picobox-init/src/dump.rs`: init sees its arguments, where as
-pid 1 it has its name alone). Without `--changed`, everything; with it,
-only what lacks statx's NODUMP, what the run made or changed
-(`files.md`). Its entries are named by their paths without the leading
-`/`, a directory's with a trailing one (`dump /d` gives `d/`, `d/a`,
-...; `/` itself is no entry), parents first, with mode, uid, gid and
-mtime (seconds; one before 1970 as 1970): files, directories, symlinks,
-devices, fifos, and an inode's later names as hard links to its first
-(by inode, in the walk's order); sockets, xattrs and holes are left out
-(a hole is zeros). Each is a ustar header, after a pax header (`x`) when
-its name or link passes ustar's 100 bytes or a number its octal (a size
-of 8 GiB, a uid past 2,097,151). /proc, /dev and /sys, the kernel's,
-are skipped. GNU tar and Python's tarfile read it (`dump_writes_a_tar`).
-With `--changed`, each changed directory's names go to stderr, for the
-host's deletions and renames: its path from `/`, then a record an
-entry, `<inode> <d or -> <name>` (`d` for NODUMP, the image's
+`dump [--changed] <path>` writes the entries under the path, parents
+first, named by their paths without the leading `/` (`dump /d` gives
+`d`, `d/a`, ...; `/` itself is no entry): without `--changed`,
+everything; with it, only what lacks statx's NODUMP, what the run made or
+changed (`files.md`). Files, directories, symlinks, devices and fifos (their
+paths alone: no reader copies one, and `pbox image`'s layer, as a pulled
+one's, has none), and an inode's later names as hard links to its first (by inode, in the
+walk's order); sockets, xattrs and holes are left out (a hole is zeros).
+/proc, /dev and /sys, the kernel's, are skipped. With `--changed`, each
+changed directory's names go to stderr, for the host's deletions and
+renames: its path from `/`, then a record an entry, `<inode> <d or -> <name>` (`d` for NODUMP, the image's
 unchanged; the inode in decimal), every name in it (the root's proc,
 dev and sys too); each record NUL-ended (a name may hold a newline),
 and nothing else written there; a deleted name is in no record
-(`dump_changed_writes_the_changes`). Any error (a path that vanished,
-one past 4,096 bytes, a write that fails) ends the dump, `dump: <path>:
-errno <e>` on stderr and exit code 1, its tar cut short; a bad usage,
-code 2. The output goes in 64 KiB writes.
+(`dump_changed_writes_the_changes`). The output goes in 64 KiB writes.
+
+`load <dir>` makes the directory and its missing parents (as `mkdir
+-p`), then each entry under it: a file or a symlink replaces what is at
+its path, a directory there keeps what is in it and takes the entry's
+mode; each of its entry's mode (whole, past the umask) and mtime, owned
+by whoever runs it, so root's unless the exec names a user (a name or
+`uid:gid`, found in the image's /etc/passwd as a USER is). Any other
+kind fails it. Either tool's error (a path that vanished, one past
+4,096 bytes, a stream cut short, a write that fails) ends it,
+`/pbox-init: <path>: errno <e>` on stderr and exit code 1; a bad usage,
+code 2.
+
+On the host, as docker cp copies but with no rule of its own for a
+destination that is a directory: `Env::read(path)` is a file's bytes
+(`dump <path>`'s one entry, which must be a file); `Env::write(path,
+data, mode, user)` writes one (an entry of the file, `load` of its
+directory); `Env::upload(local, path, user)` copies the host's file to
+the file `path`, or a directory's contents into the directory `path`
+(each entry's mode and mtime the host's, a symlink as a link, never
+followed; a directory's own entry sent twice, first writable, so a user
+who isn't root fills even a read-only one, then of its mode and mtime);
+`Env::download(path, local)` the environment's file to the file
+`local`, or a directory's contents into the directory `local`, made if
+missing (a `path` ending in `/.` follows a symlink there to its directory) (`unpack`: modes and mtimes the entries', a directory's set once
+all in it is written, so one without write permission is filled first;
+symlinks and hard links as links; nothing goes outside `local`: an
+entry through a symlink the stream made, or with `..`, fails the copy).
+The dumps and loads run as root (uid 0, so an image with no
+/etc/passwd takes them) unless a user is named. A device or fifo is
+skipped either way (on upload a socket too), an error naming it once the
+rest is copied; a socket in the environment is left out of the dump, as
+any is; a host's hard link is uploaded as a copy.
+`pbox cp <name>:<path> <dest>` is `download`, into `<dest>` under the
+path's own name if `<dest>` is a directory (but a `<path>/.`'s contents
+into it), as `docker cp` out of a container.
+
+## An image of an environment (`Env::image`, `pbox image`)
 
 `pbox image <name> <image>` is as `docker commit`: it names `<image>` an
 image of the environment's files, its image with one layer more, of
@@ -909,14 +951,6 @@ put at a new path (a renamed inode keeps NODUMP, so the dump has none of
 it): a file's data, or a directory and all the image has in it. The base
 image is the one the environment's record names (`pbox ps`'s), resolved
 when the image is made.
-
-`pbox cp <name>:<path> <dest>` is as `docker cp` out of a container: it
-runs `dump <path>` in the environment and unpacks the tar on the host
-(`unpack`): a file to `<dest>`, or into it under its own name if it is
-a directory; a directory as a tree at `<dest>`, or under its own name
-in it. A directory's mode is set once all in it is written; nothing goes
-outside `<dest>` (an entry through a symlink the tar made, or with `..`,
-fails the copy).
 
 ## Building an image (`pbox build`, `picobox-host/src/build.rs`)
 

@@ -22,6 +22,7 @@
 #![no_main]
 
 mod dump;
+mod load;
 mod serve;
 mod spawn;
 mod sys;
@@ -113,13 +114,7 @@ extern "C" fn main(sp: *const usize) -> ! {
     let dir = cstr(cwd);
     let mut cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
     if cd == -(ENOENT as isize) {
-        let mut parent = [0u8; 4096];
-        for i in (1..dir.len().min(parent.len())).filter(|&i| dir[i] == b'/') {
-            parent[..i].copy_from_slice(&dir[..i]);
-            parent[i] = 0;
-            syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
-        }
-        syscall(__NR_mkdir, [cwd as usize, 0o755, 0, 0, 0, 0]);
+        make_dirs(dir);
         cd = syscall(__NR_chdir, [cwd as usize, 0, 0, 0, 0, 0]);
     }
     if cd < 0 {

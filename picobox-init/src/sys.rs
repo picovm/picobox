@@ -101,3 +101,15 @@ unsafe extern "C" {
     pub fn clone(flags: usize, stack: usize, f: usize, arg: usize) -> isize;
     pub fn restorer();
 }
+
+/// The directory `dir` (a C string's bytes: its NUL follows) made, and
+/// each parent it lacks first, as `mkdir -p`; one there already is left.
+pub fn make_dirs(dir: &[u8]) {
+    let mut parent = [0u8; 4096];
+    for i in (1..dir.len().min(parent.len())).filter(|&i| dir[i] == b'/') {
+        parent[..i].copy_from_slice(&dir[..i]);
+        parent[i] = 0;
+        syscall(__NR_mkdir, [parent.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+    }
+    syscall(__NR_mkdir, [dir.as_ptr() as usize, 0o755, 0, 0, 0, 0]);
+}

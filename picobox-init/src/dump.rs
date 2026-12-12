@@ -1,27 +1,25 @@
-//! Init's tool mode: `/pbox-init dump [--changed] <path>`, run
-//! as a command, writes a POSIX tar of what is under the path to stdout:
+//! Init's tool modes, run as a command: `/pbox-init dump [--changed]
+//! <path>` writes what is under the path to stdout as the file stream
+//! (`picobox_init::Head`), and `load <dir>` reads one into a directory
+//! (load.rs). The dump:
 //! everything, or with `--changed` only what lacks statx's NODUMP (what
 //! the run made or changed), and then each changed directory's names on
-//! stderr, for the host's deletions and renames (docs/running.md, "An
-//! image of an environment").
-//! Entries are named by their paths without the leading `/` (a
-//! directory's with a trailing one; the root none); /proc, /dev and /sys
-//! are skipped. Each is a ustar header, after a pax header when
-//! a name, a link, or a number doesn't fit in it: files, directories,
-//! symlinks, devices, fifos, and an inode's later names as hard links;
-//! sockets are left out. An error ends the dump, its path and errno on
-//! stderr, exit code 1.
+//! stderr, for the host's deletions and renames (docs/running.md, "Files in
+//! and out").
+//! Entries are named by their paths without the leading `/` (the root
+//! none); /proc, /dev and /sys are skipped: files, directories, symlinks,
+//! devices, fifos, and an inode's later names as hard links; sockets are
+//! left out. An error ends the tool, its path and errno on stderr, exit
+//! code 1.
 
 use crate::sys::*;
 use core::mem::offset_of;
 use core::ops::Range;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+use picobox_init::*;
 
-const BLOCK: usize = 512;
-const PATH_MAX: usize = 4096;
-/// Room for a header's pax records: a path and a link, and numbers.
-const PAX: usize = 2 * PATH_MAX + 256;
+pub const PATH_MAX: usize = 4096;
 /// Room for the first names of inodes with more than one, each its inode
 /// (8 bytes), its name's length (2) and its name; mapped as it is used.
 const LINKS: usize = 64 << 20;
@@ -33,9 +31,7 @@ struct Dump {
     only_changed: bool,
     /// The entry's path, NUL-ended.
     path: [u8; PATH_MAX + 1],
-    /// Stdout's bytes not yet written.
-    out: [u8; 1 << 16],
-    used: usize,
+    out: Out,
     links: &'static mut [u8],
     linked: usize,
 }
@@ -43,8 +39,10 @@ struct Dump {
 /// `args`: init's after its name.
 pub fn tool(args: &[*const u8]) -> ! {
     let mut args = args.iter().map(|&arg| cstr(arg));
-    if !matches!(args.next(), Some(b"dump")) {
-        usage()
+    match args.next() {
+        Some(b"dump") => {}
+        Some(b"load") => crate::load::load(args),
+        _ => usage(),
     }
     let mut path = args.next();
     let changed = matches!(path, Some(b"--changed"));
@@ -63,8 +61,7 @@ pub fn tool(args: &[*const u8]) -> ! {
     let mut dump = Dump {
         only_changed: changed,
         path: [0; PATH_MAX + 1],
-        out: [0; 1 << 16],
-        used: 0,
+        out: Out { bytes: [0; 1 << 16], used: 0 },
         links,
         linked: 0,
     };
@@ -73,14 +70,13 @@ pub fn tool(args: &[*const u8]) -> ! {
     }
     dump.path[..path.len()].copy_from_slice(path);
     dump.entry(path.len());
-    // The archive's end: two blocks of zeros.
-    dump.put(&[0; 2 * BLOCK]);
-    dump.flush();
+    dump.out.put(&[END; ENTRY]);
+    dump.out.flush();
     exit(0)
 }
 
-fn usage() -> ! {
-    write_all(2, b"usage: /pbox-init dump [--changed] <path>\n");
+pub fn usage() -> ! {
+    write_all(2, b"usage: /pbox-init dump [--changed] <path> | load <dir>\n");
     exit(2)
 }
 
@@ -147,7 +143,7 @@ impl Dump {
     /// entry (its inode in decimal, `d` if it has NODUMP or else `-`, and
     /// its name, apart by spaces); each record NUL-ended.
     fn list(&mut self, end: usize) {
-        write_or_fail(2, &self.path[..=end]);
+        write_or_fail(2, b"stderr", &self.path[..=end]);
         self.each(end, Dump::name);
     }
 
@@ -158,12 +154,12 @@ impl Dump {
         let flag = if nodump { b" d " } else { b" - " };
         let at = self.path[..end].iter().rposition(|&c| c == b'/').unwrap() + 1;
         for part in [decimal(x.stx_ino, &mut digits), flag, &self.path[at..=end]] {
-            write_or_fail(2, part);
+            write_or_fail(2, b"stderr", part);
         }
     }
 
-    /// The tar entry of the file at `path[..end]`, its header and content.
-    // Not inlined: its buffers stay off the walk's stack, a frame each level.
+    /// The entry of the file at `path[..end]`: its head, its path, its data.
+    // Not inlined: its buffer stays off the walk's stack, a frame each level.
     #[inline(never)]
     fn write(&mut self, x: &statx, end: usize) {
         let kind = x.stx_mode as u32 & S_IFMT;
@@ -171,56 +167,38 @@ impl Dump {
         if start == end {
             return; // the root: no entry
         }
-        let mut h = Header { block: [0; BLOCK], pax: [0; PAX], len: 0 };
-        // A directory's name ends in a `/`, put for now where the path's NUL is.
-        let slash = kind == S_IFDIR && self.path[end - 1] != b'/';
-        let name_end = if slash { end + 1 } else { end };
-        self.path[end] = b'/';
-        h.text(0, 100, b"path", &self.path[start..name_end]);
-        self.path[end] = 0;
-        octal(&mut h.block, 100, 8, (x.stx_mode & 0o7777) as u64);
-        h.number(108, 8, b"uid", x.stx_uid as u64);
-        h.number(116, 8, b"gid", x.stx_gid as u64);
-        h.number(136, 12, b"mtime", x.stx_mtime.tv_sec.max(0) as u64); // before 1970: 1970
-        octal(&mut h.block, 329, 8, x.stx_rdev_major as u64);
-        octal(&mut h.block, 337, 8, x.stx_rdev_minor as u64);
         let first = if kind == S_IFREG && x.stx_nlink > 1 {
             self.first_name(x.stx_ino, start..end)
         } else {
             None
         };
         let mut target = [0u8; PATH_MAX];
-        let (flag, size) = match (kind, first) {
-            (_, Some(first)) => {
-                h.text(157, 100, b"linkpath", &self.links[first]);
-                (b'1', 0)
-            }
-            (S_IFREG, _) => (b'0', x.stx_size),
+        let (kind, data): (u8, &[u8]) = match (kind, first) {
+            (_, Some(first)) => (LINK, &self.links[first]),
+            (S_IFREG, _) => (FILE, &[]),
             (S_IFLNK, _) => {
                 let len = self.at(end, __NR_readlinkat, target.as_mut_ptr() as usize, PATH_MAX);
-                h.text(157, 100, b"linkpath", &target[..len as usize]);
-                (b'2', 0)
+                (SYMLINK, &target[..len as usize])
             }
-            (S_IFCHR, _) => (b'3', 0),
-            (S_IFBLK, _) => (b'4', 0),
-            (S_IFDIR, _) => (b'5', 0),
-            (S_IFIFO, _) => (b'6', 0),
+            (S_IFDIR, _) => (DIR, &[]),
+            (S_IFCHR | S_IFBLK | S_IFIFO, _) => (OTHER, &[]),
             _ => return, // a socket
         };
-        h.number(124, 12, b"size", size);
-        h.block[156] = flag;
-        if h.len > 0 {
-            let mut pax = [0; BLOCK];
-            pax[..14].copy_from_slice(b"././@PaxHeader");
-            octal(&mut pax, 124, 12, h.len as u64);
-            pax[156] = b'x';
-            self.put(seal(&mut pax));
-            self.put(&h.pax[..h.len]);
-            self.pad(h.len as u64);
-        }
-        self.put(seal(&mut h.block));
-        if flag == b'0' {
-            self.copy(end, size);
+        let len = if kind == FILE { x.stx_size } else { data.len() as u64 };
+        let head = Head {
+            kind,
+            mode: x.stx_mode as u32 & 0o7777,
+            uid: x.stx_uid,
+            gid: x.stx_gid,
+            mtime: x.stx_mtime.tv_sec.max(0) as u64,
+            path_len: (end - start) as u32,
+            len,
+        };
+        self.out.put(&head.bytes());
+        self.out.put(&self.path[start..end]);
+        self.out.put(data);
+        if kind == FILE {
+            self.copy(end, len);
         }
     }
 
@@ -247,32 +225,31 @@ impl Dump {
         None
     }
 
-    /// A file's `size` bytes (zeros for any it lost since its statx),
-    /// padded to a block.
+    /// A file's `size` bytes (zeros for any it lost since its statx).
     fn copy(&mut self, end: usize, size: u64) {
         // Not blocking: a fifo put in the file's place meanwhile reads as zeros.
         let flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
         let fd = self.at(end, __NR_openat, flags as usize, 0) as usize;
         let mut left = size;
         while left > 0 {
-            if self.used == self.out.len() {
-                self.flush();
+            let out = &mut self.out;
+            if out.used == out.bytes.len() {
+                out.flush();
             }
-            let room = left.min((self.out.len() - self.used) as u64) as usize;
-            let at = self.used;
-            let got = syscall(__NR_read, [fd, self.out[at..].as_mut_ptr() as usize, room, 0, 0, 0]);
-            let got = match self.check(end, got) {
+            let room = left.min((out.bytes.len() - out.used) as u64) as usize;
+            let at = out.used;
+            let into = out.bytes[at..].as_mut_ptr() as usize;
+            let got = match self.check(end, syscall(__NR_read, [fd, into, room, 0, 0, 0])) {
                 0 => {
-                    self.out[at..at + room].fill(0);
+                    self.out.bytes[at..at + room].fill(0);
                     room
                 }
                 got => got as usize,
             };
-            self.used += got;
+            self.out.used += got;
             left -= got as u64;
         }
         close(fd);
-        self.pad(size);
     }
 
     fn statx(&self, end: usize) -> statx {
@@ -294,122 +271,46 @@ impl Dump {
         self.check(end, syscall(nr, [AT_FDCWD as usize, path, a, b, 0, 0]))
     }
 
-    /// `got`, unless an error, which ends the dump.
     fn check(&self, end: usize, got: isize) -> isize {
-        if got < 0 {
-            fail(&self.path[..end], -got as u32)
-        }
-        got
+        check(&self.path[..end], got)
     }
+}
 
+/// Stdout's bytes not yet written.
+struct Out {
+    bytes: [u8; 1 << 16],
+    used: usize,
+}
+
+impl Out {
     fn put(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
-            if self.used == self.out.len() {
+            if self.used == self.bytes.len() {
                 self.flush();
             }
-            let n = bytes.len().min(self.out.len() - self.used);
-            self.out[self.used..][..n].copy_from_slice(&bytes[..n]);
+            let n = bytes.len().min(self.bytes.len() - self.used);
+            self.bytes[self.used..][..n].copy_from_slice(&bytes[..n]);
             self.used += n;
             bytes = &bytes[n..];
         }
     }
 
-    /// Zeros from `len` bytes to the next block.
-    fn pad(&mut self, len: u64) {
-        let rest = (BLOCK - (len % BLOCK as u64) as usize) % BLOCK;
-        self.put(&[0; BLOCK][..rest]);
-    }
-
-    /// The bytes kept, to stdout.
     fn flush(&mut self) {
-        write_or_fail(1, &self.out[..self.used]);
+        write_or_fail(1, b"stdout", &self.bytes[..self.used]);
         self.used = 0;
     }
 }
 
-/// `bytes` to stdout or stderr: a write that fails ends the dump, so no
-/// tar or listing is cut short unsaid.
-fn write_or_fail(fd: usize, mut bytes: &[u8]) {
+/// `bytes` to `fd` (`name`): a write that fails ends the tool, so no
+/// stream or listing is cut short unsaid.
+pub fn write_or_fail(fd: usize, name: &[u8], mut bytes: &[u8]) {
     while !bytes.is_empty() {
         let n = syscall(__NR_write, [fd, bytes.as_ptr() as usize, bytes.len(), 0, 0, 0]);
         if n <= 0 {
-            let name: &[u8] = if fd == 1 { b"stdout" } else { b"stderr" };
             fail(name, n.unsigned_abs() as u32)
         }
         bytes = &bytes[n as usize..];
     }
-}
-
-/// An entry's ustar header block, and the pax records for what doesn't
-/// fit in it.
-struct Header {
-    block: [u8; BLOCK],
-    pax: [u8; PAX],
-    len: usize,
-}
-
-impl Header {
-    /// `value` in the field at `at` of `width` bytes, cut there, and whole
-    /// in a pax record `key` if it was.
-    fn text(&mut self, at: usize, width: usize, key: &[u8], value: &[u8]) {
-        let n = value.len().min(width);
-        self.block[at..at + n].copy_from_slice(&value[..n]);
-        if value.len() > width {
-            self.record(key, value);
-        }
-    }
-
-    /// `v` in octal in the field at `at`, or 0 there and `v` in a pax
-    /// record `key` if it doesn't fit.
-    fn number(&mut self, at: usize, width: usize, key: &[u8], v: u64) {
-        if !octal(&mut self.block, at, width, v) {
-            octal(&mut self.block, at, width, 0);
-            let mut digits = [0; 20];
-            self.record(key, decimal(v, &mut digits));
-        }
-    }
-
-    /// A pax record, "<length> <key>=<value>\n", the length counting its
-    /// own digits.
-    fn record(&mut self, key: &[u8], value: &[u8]) {
-        let base = key.len() + value.len() + 3;
-        let mut len = base + digits(base);
-        len += digits(len) - digits(base); // the length's digits carried one more
-        let mut d = [0; 20];
-        for part in [decimal(len as u64, &mut d), b" ", key, b"=", value, b"\n"] {
-            self.pax[self.len..][..part.len()].copy_from_slice(part);
-            self.len += part.len();
-        }
-    }
-}
-
-/// `v` in octal in the field at `at` of a header block, `width` bytes
-/// with its NUL: false, and nothing written, if it doesn't fit.
-fn octal(block: &mut [u8; BLOCK], at: usize, width: usize, mut v: u64) -> bool {
-    let digits = width - 1;
-    if v >> (3 * digits) != 0 {
-        return false;
-    }
-    for c in block[at..at + digits].iter_mut().rev() {
-        *c = b'0' + (v & 7) as u8;
-        v >>= 3;
-    }
-    block[at + digits] = 0;
-    true
-}
-
-/// A header block, with ustar's magic and its checksum: the sum of its
-/// bytes, the checksum's own counted as spaces.
-fn seal(block: &mut [u8; BLOCK]) -> &[u8] {
-    block[257..265].copy_from_slice(b"ustar\x0000");
-    block[148..156].fill(b' ');
-    let sum = block.iter().map(|&b| b as u64).sum();
-    octal(block, 148, 7, sum); // six digits and a NUL, then the space
-    block
-}
-
-fn digits(n: usize) -> usize {
-    n.checked_ilog10().unwrap_or(0) as usize + 1
 }
 
 fn decimal(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
@@ -424,11 +325,19 @@ fn decimal(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
     }
 }
 
-/// "dump: <path>: errno <e>" on stderr, and the end.
-fn fail(path: &[u8], e: u32) -> ! {
+/// "/pbox-init: <path>: errno <e>" on stderr, and the end.
+pub fn fail(path: &[u8], e: u32) -> ! {
     let mut digits = [0; 20];
-    for part in [&b"dump: "[..], path, b": errno ", decimal(e as u64, &mut digits), b"\n"] {
+    for part in [&b"/pbox-init: "[..], path, b": errno ", decimal(e as u64, &mut digits), b"\n"] {
         write_all(2, part);
     }
     exit(1)
+}
+
+/// `got`, unless an error, which ends the tool, `name` its path.
+pub fn check(name: &[u8], got: isize) -> isize {
+    if got < 0 {
+        fail(name, -got as u32)
+    }
+    got
 }

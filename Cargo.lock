@@ -265,7 +265,6 @@ dependencies = [
  "picobox-py",
  "picobox-syscall-programs",
  "serde_json",
- "tar",
 ]
 
 [[package]]

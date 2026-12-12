@@ -4,6 +4,7 @@
 //! made an image (`pbox image`), an image built from a Dockerfile
 //! (`pbox build`), and an image's USER.
 
+use picobox_host::env::{DIR, END, ENTRY, FILE, Head};
 use picobox_host::{Exit, Layer};
 use picobox_image::meta::{Meta, ROOT, Tables};
 use picobox_image::{layer, merge, root};
@@ -561,18 +562,15 @@ fn an_image_of_a_runs_changes_runs() {
             listing.extend(format!("{} d {name}\0", e.ino()).as_bytes());
         }
     }
-    let mut dump = tar::Builder::new(Vec::new());
-    let mut h = tar::Header::new_ustar();
-    h.set_mode(0o644);
-    h.set_uid(0);
-    h.set_gid(0);
-    h.set_mtime(1000);
-    h.set_size(6);
-    dump.append_data(&mut h, "hello", &b"hello\n"[..]).unwrap();
-    h.set_entry_type(tar::EntryType::Directory);
-    h.set_size(0);
-    dump.append_data(&mut h, "etc/", std::io::empty()).unwrap();
-    let dump = dump.into_inner().unwrap();
+    // The dump's stream (picobox_init::Head): a file, then the directory.
+    let mut dump = Vec::new();
+    for (kind, path, data) in [(FILE, "hello", &b"hello\n"[..]), (DIR, "etc", b"")] {
+        let (path_len, len) = (path.len() as u32, data.len() as u64);
+        dump.extend(Head { kind, mode: 0o644, uid: 0, gid: 0, mtime: 1000, path_len, len }.bytes());
+        dump.extend(path.as_bytes());
+        dump.extend(data);
+    }
+    dump.extend([END; ENTRY]);
 
     let base = picobox_host::oci::resolve(&data, &reference("busybox")).unwrap().unwrap();
     let name = "localhost/pbox-test-commit:images";
@@ -635,6 +633,9 @@ fn an_environment_round_trips_through_an_image() {
         a.iter().filter(|line| !b.contains(line)).cloned().collect()
     };
     assert_eq!((only(&env, &new), only(&new, &env)), (vec![], vec![]));
+    // A file into a directory there, under its own name, as docker cp.
+    pbox(&["cp", &format!("{id}:/new/file"), dir.to_str().unwrap()]);
+    assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "made\n");
     drop(owned);
     let data = picobox_host::store::data_dir();
     assert_eq!(picobox_host::oci::resolve(&data, &image).unwrap(), None, "the image not forgotten");

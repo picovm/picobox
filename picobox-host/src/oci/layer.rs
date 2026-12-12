@@ -1,20 +1,24 @@
 //! `pbox image`: an environment's changes as a layer over its
-//! image, from what init's `dump --changed /` writes (a tar of every
+//! image, from what init's `dump --changed /` writes (the file stream of every
 //! entry without NODUMP, and on stderr each changed directory's names,
 //! `listings`), and the new image named in the store.
 
 use super::{blob, complete, edit_names, lock_names, name, sha256_hex};
 use crate::Layer;
+use crate::env::{Entry, bytes, read_entry};
 use crate::store::{self, write_aside};
 use picobox_abi::HUGE_PAGE_SIZE;
 use picobox_image::meta::{Inode, Meta, Perm, ROOT};
 use picobox_image::{PAGE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use picobox_init::{DIR, FILE, LINK, SYMLINK};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -330,22 +334,32 @@ pub(crate) fn layer(
     while let Some((path, ino, below)) = w.todo.pop() {
         w.directory(&path, ino, below)?;
     }
-    for entry in tar::Archive::new(dump).entries()? {
-        let mut entry = entry?;
-        if entry.header().entry_type().is_pax_global_extensions() {
-            continue;
-        }
-        let path = entry.path()?.into_owned();
-        let mut header = entry.header().clone();
-        let kind = header.entry_type();
-        if kind.is_hard_link() || kind.is_symlink() {
-            let target = entry.link_name()?.ok_or("a link to nothing")?.into_owned();
-            header.set_size(0);
-            w.tar.append_link(&mut header, path, target)?;
-        } else {
-            // A pax header's size (past ustar's 8 GiB) in the header itself.
-            header.set_size(entry.size());
-            w.tar.append_data(&mut header, path, &mut entry)?;
+    let mut dump = io::BufReader::new(dump);
+    while let Some(Entry { head, path }) = read_entry(&mut dump)? {
+        let ty = match head.kind {
+            FILE => tar::EntryType::Regular,
+            DIR => tar::EntryType::Directory,
+            SYMLINK => tar::EntryType::Symlink,
+            LINK => tar::EntryType::Link,
+            _ => continue, // a device or fifo: our layer has /dev's (`import::layer`)
+        };
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(ty);
+        header.set_mode(head.mode);
+        header.set_uid(head.uid.into());
+        header.set_gid(head.gid.into());
+        header.set_mtime(head.mtime);
+        header.set_size(0);
+        match head.kind {
+            FILE => {
+                header.set_size(head.len);
+                w.tar.append_data(&mut header, path, (&mut dump).take(head.len))?;
+            }
+            DIR => w.tar.append_data(&mut header, path, io::empty())?,
+            _ => {
+                let target = OsString::from_vec(bytes(&mut dump, head.len)?);
+                w.tar.append_link(&mut header, path, target)?;
+            }
         }
     }
     for path in &w.whiteouts {
@@ -507,12 +521,14 @@ impl Write for Hashing {
     }
 }
 
-/// Images of fixtures, a dump's tar and listing as `dump --changed /`
+/// Images of fixtures, a dump's stream and listing as `dump --changed /`
 /// writes them, over a base image of `BASE`, read back from the store.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env;
     use crate::oci::sha256;
+    use picobox_init::{END, ENTRY, Head, OTHER};
     use std::path::PathBuf;
 
     /// The base image's one layer.
@@ -602,8 +618,8 @@ mod tests {
         }
 
         /// The image made of `dump` and `listing`, its files mapped.
-        fn image(&self, dump: tar::Builder<Vec<u8>>, listing: &[u8]) -> Image {
-            let dump = dump.into_inner().unwrap();
+        fn image(&self, dump: Dump, listing: &[u8]) -> Image {
+            let dump = dump.end();
             let layer = changes(&self.data, &self.base, &dump[..], listing).unwrap();
             let hex = layered(&self.data, &self.base, "layer-test", layer).unwrap();
             Image(store::layers(&self.data, &hex).unwrap())
@@ -651,13 +667,31 @@ mod tests {
         t.append_data(&mut h, path, data).unwrap();
     }
 
-    fn dir(t: &mut tar::Builder<Vec<u8>>, path: &str) {
-        let mut h = header(tar::EntryType::Directory, 0, 0o755);
-        t.append_data(&mut h, path, io::empty()).unwrap();
+    /// A stream as `dump --changed` writes it: each entry root's, of mtime 1000.
+    struct Dump(Vec<u8>);
+
+    impl Dump {
+        fn entry(&mut self, kind: u8, path: &str, mode: u32, data: &[u8]) {
+            let path = path.trim_end_matches('/').as_bytes();
+            env::dump::put(&mut self.0, kind, mode, 1000, path, data);
+        }
+
+        fn file(&mut self, path: &str, data: &[u8]) {
+            self.entry(FILE, path, 0o644, data);
+        }
+
+        fn dir(&mut self, path: &str) {
+            self.entry(DIR, path, 0o755, b"");
+        }
+
+        fn end(mut self) -> Vec<u8> {
+            self.0.extend([END; ENTRY]);
+            self.0
+        }
     }
 
-    fn dump() -> tar::Builder<Vec<u8>> {
-        tar::Builder::new(Vec::new())
+    fn dump() -> Dump {
+        Dump(Vec::new())
     }
 
     fn some(data: &[u8]) -> Option<Vec<u8>> {
@@ -671,7 +705,7 @@ mod tests {
         let mut listing = Vec::new();
         store.list(&mut listing, "", Some("/"), &[], &[("added", NEW, false)]);
         let mut tar = dump();
-        file(&mut tar, "added", b"new");
+        tar.file("added", b"new");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("added"), some(b"new"));
         assert_eq!(image.read("keep"), some(b"keep"));
@@ -682,7 +716,7 @@ mod tests {
     fn a_changed_file() {
         let store = Store::new("changed");
         let mut tar = dump();
-        file(&mut tar, "etc/passwd", b"root2");
+        tar.file("etc/passwd", b"root2");
         let image = store.image(tar, &[]);
         assert_eq!(image.read("etc/passwd"), some(b"root2"));
         assert_eq!(image.read("etc/gone"), some(b"x"));
@@ -695,7 +729,7 @@ mod tests {
         let mut listing = Vec::new();
         store.list(&mut listing, "etc", Some("etc"), &["gone"], &[]);
         let mut tar = dump();
-        dir(&mut tar, "etc/");
+        tar.dir("etc/");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("etc/gone"), None);
         assert_eq!(image.read("etc/passwd"), some(b"root"));
@@ -733,8 +767,8 @@ mod tests {
         store.list(&mut listing, "old", Some("old"), &["dir"], &[]);
         store.list(&mut listing, "new", None, &[], &[("dir", store.ino("old/dir"), true)]);
         let mut tar = dump();
-        dir(&mut tar, "new/");
-        dir(&mut tar, "old/");
+        tar.dir("new/");
+        tar.dir("old/");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("new/dir/a"), some(b"a"));
         assert_eq!(image.read("new/dir/sub/b"), some(b"b"));
@@ -752,9 +786,9 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &["old"], &[("dir", store.ino("old/dir"), true)]);
         store.list(&mut listing, "dir/sub", Some("old/dir/sub"), &["b"], &[("c", NEW, false)]);
         let mut tar = dump();
-        file(&mut tar, "dir/a", b"a2");
-        dir(&mut tar, "dir/sub/");
-        file(&mut tar, "dir/sub/c", b"c");
+        tar.file("dir/a", b"a2");
+        tar.dir("dir/sub/");
+        tar.file("dir/sub/c", b"c");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("dir/a"), some(b"a2"));
         assert_eq!(image.read("dir/sub/b"), None);
@@ -771,10 +805,37 @@ mod tests {
         let mut listing = Vec::new();
         store.list(&mut listing, "old/dir/sub", Some("old/dir/sub"), &["b"], &[]);
         let mut tar = dump();
-        dir(&mut tar, "old/dir/sub/");
+        tar.dir("old/dir/sub/");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("old/dir/sub/b"), None);
         assert_eq!(image.read("old/dir/sub/d"), some(b"d"));
+    }
+
+    /// What a tar's header can't hold whole reaches the layer, a name past
+    /// 100 bytes and a uid past 2,097,151; a device or fifo doesn't (our
+    /// layer has /dev's).
+    #[test]
+    fn a_long_name_and_a_large_uid() {
+        let store = Store::new("kinds");
+        let long = "l".repeat(120);
+        let mut listing = Vec::new();
+        let added = [("p", NEW, false), (long.as_str(), NEW, false)];
+        store.list(&mut listing, "", Some("/"), &[], &added);
+        let mut tar = dump();
+        tar.entry(OTHER, "p", 0o644, b"");
+        let (path_len, len) = (long.len() as u32, 1);
+        let head =
+            Head { kind: FILE, mode: 0o600, uid: 3_000_000, gid: 7, mtime: 1000, path_len, len };
+        tar.0.extend(head.bytes());
+        tar.0.extend(long.as_bytes());
+        tar.0.extend(b"x");
+        let image = store.image(tar, &listing);
+        assert_eq!(image.read(&long), some(b"x"));
+        let base = image.base();
+        let inode = |path: &str| &base.meta.inodes[image.ino(path).unwrap() as usize];
+        let perm = base.meta.perm(inode(&long));
+        assert_eq!((perm.uid, perm.gid), (3_000_000, 7));
+        assert_eq!(image.ino("p"), None);
     }
 
     /// A hard link to an image file changes its link count, so both names
@@ -787,9 +848,8 @@ mod tests {
         let hl = store.ino("hl");
         store.list(&mut listing, "", Some("/"), &["hl"], &[("hl", hl, false), ("hl2", hl, false)]);
         let mut tar = dump();
-        file(&mut tar, "hl", b"hl");
-        let mut h = header(tar::EntryType::Link, 0, 0o644);
-        tar.append_link(&mut h, "hl2", "hl").unwrap();
+        tar.file("hl", b"hl");
+        tar.entry(LINK, "hl2", 0o644, b"hl");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("hl2"), some(b"hl"));
         assert_eq!(image.ino("hl2"), image.ino("hl"));
@@ -804,8 +864,8 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &["tree"], &[("tree", NEW, false)]);
         store.list(&mut listing, "tree", None, &[], &[("x", NEW + 1, false)]);
         let mut tar = dump();
-        dir(&mut tar, "tree/");
-        file(&mut tar, "tree/x", b"again");
+        tar.dir("tree/");
+        tar.file("tree/x", b"again");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("tree/x"), some(b"again"));
         assert_eq!(image.ino("tree/z"), None);
@@ -821,7 +881,7 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &["tree"], &[("tree", moved, true)]);
         store.list(&mut listing, "old", Some("old"), &["dir"], &[]);
         let mut tar = dump();
-        dir(&mut tar, "old/");
+        tar.dir("old/");
         let image = store.image(tar, &listing);
         assert_eq!(image.read("tree/a"), some(b"a"));
         assert_eq!(image.read("tree/sub/b"), some(b"b"));
@@ -838,8 +898,8 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &["keep"], &[("added", NEW, false)]);
         let dump = || {
             let mut tar = dump();
-            file(&mut tar, "added", b"new");
-            tar.into_inner().unwrap()
+            tar.file("added", b"new");
+            tar.end()
         };
         let made = || {
             let layer = changes(&store.data, &store.base, &dump()[..], &listing).unwrap();
@@ -860,18 +920,23 @@ mod tests {
         store.list(&mut listing, "", Some("/"), &[], &[("src", NEW, false)]);
         let mut t = dump();
         // Its own mode, which the copy's top directory doesn't take.
-        let mut h = header(tar::EntryType::Directory, 0, 0o700);
-        t.append_data(&mut h, "src/", io::empty()).unwrap();
-        let mut h = header(tar::EntryType::Regular, 1, 0o640);
-        h.set_uid(1000);
-        h.set_gid(1000);
-        t.append_data(&mut h, "src/f", &b"f"[..]).unwrap();
-        let mut h = header(tar::EntryType::Link, 0, 0o640);
-        t.append_link(&mut h, "src/h", "src/f").unwrap();
-        let mut h = header(tar::EntryType::Symlink, 0, 0o777);
-        t.append_link(&mut h, "src/l", "f").unwrap();
-        dir(&mut t, "src/d/");
-        file(&mut t, "src/d/g", b"g");
+        t.entry(DIR, "src", 0o700, b"");
+        let f = Head {
+            kind: FILE,
+            mode: 0o640,
+            uid: 1000,
+            gid: 1000,
+            mtime: 1000,
+            path_len: 5,
+            len: 1,
+        };
+        t.0.extend(f.bytes());
+        t.0.extend(b"src/f");
+        t.0.extend(b"f");
+        t.entry(LINK, "src/h", 0o640, b"src/f");
+        t.entry(SYMLINK, "src/l", 0o777, b"f");
+        t.dir("src/d");
+        t.file("src/d/g", b"g");
         let source = store.image(t, &listing);
         let layer = store_tar(&store.data, |out| {
             let mut tar = tar::Builder::new(out);

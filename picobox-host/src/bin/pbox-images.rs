@@ -102,8 +102,14 @@ fn images() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         ["cp", from, dest] => {
-            let Some((name, path)) = from.split_once(':') else { usage() };
-            Env::open(data, name)?.cp(path, Path::new(dest))
+            let Some((env, path)) = from.split_once(':') else { usage() };
+            // As docker cp: into a directory there under the path's name, but
+            // a `dir/.`'s contents into it.
+            let file_name = Path::new(path).file_name().unwrap_or_default();
+            let dest = Path::new(dest);
+            let into = dest.is_dir() && !path.ends_with("/.");
+            let dest = if into { dest.join(file_name) } else { dest.to_owned() };
+            Env::open(data, env)?.download(path, &dest)
         }
         _ => usage(),
     }

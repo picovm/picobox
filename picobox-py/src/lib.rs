@@ -193,10 +193,50 @@ impl Env {
         Err(failed)
     }
 
-    /// `path` in the environment copied out to `dest` on the host, a file
-    /// or a tree (`pbox cp <name>:<path> <dest>`).
-    fn cp(&self, py: Python<'_>, path: &str, dest: PathBuf) -> PyResult<()> {
-        let copied = py.detach(|| self.env.cp(path, &dest).map_err(|e| e.to_string()));
+    /// The bytes of the environment's file `path`.
+    fn read(&self, py: Python<'_>, path: &str) -> PyResult<Py<PyBytes>> {
+        let read = py.detach(|| self.env.read(path).map_err(|e| e.to_string()));
+        Ok(PyBytes::new(py, &read.map_err(Error::new_err)?).unbind())
+    }
+
+    /// `data` as the environment's file `path`, of `mode`, owned by `user`
+    /// (a name or uid:gid, as `exec`'s; None, root).
+    #[pyo3(signature = (path, data, mode=0o644, user=None))]
+    fn write(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        data: Vec<u8>,
+        mode: u32,
+        user: Option<String>,
+    ) -> PyResult<()> {
+        let user = user.unwrap_or_default();
+        let wrote =
+            py.detach(|| self.env.write(path, &data, mode, &user).map_err(|e| e.to_string()));
+        wrote.map_err(Error::new_err)
+    }
+
+    /// The host's `local` copied into the environment at `path`, owned
+    /// by `user` (as `write`'s): a file as the file, a directory's
+    /// contents into the directory, made if missing.
+    #[pyo3(signature = (local, path, user=None))]
+    fn upload(
+        &self,
+        py: Python<'_>,
+        local: PathBuf,
+        path: &str,
+        user: Option<String>,
+    ) -> PyResult<()> {
+        let user = user.unwrap_or_default();
+        let copied = py.detach(|| self.env.upload(&local, path, &user).map_err(|e| e.to_string()));
+        copied.map_err(Error::new_err)
+    }
+
+    /// The environment's `path` copied out to the host's `local`: a file
+    /// as the file, a directory's contents into the directory, made if
+    /// missing.
+    fn download(&self, py: Python<'_>, path: &str, local: PathBuf) -> PyResult<()> {
+        let copied = py.detach(|| self.env.download(path, &local).map_err(|e| e.to_string()));
         copied.map_err(Error::new_err)
     }
 

@@ -87,7 +87,6 @@ libc = "0.2"
 picobox-syscall-programs = { path = "syscalls/programs", artifact = "bin", target = "x86_64-unknown-none" }
 
 [dev-dependencies]
-tar = { version = "0.4.46", default-features = false }
 # The Python binding, built as the module features/python.rs imports.
 picobox-py = { path = "../picobox-py", artifact = "cdylib" }
 
