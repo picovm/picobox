@@ -80,18 +80,19 @@ fn at_pts<T>(n: u32, last: impl FnOnce(fs::Walk) -> Result<T>) -> Result<T> {
 pub fn open_master() -> Result<End> {
     let n = *NEXT.get();
     *NEXT.get() += 1;
+    // The node first, for its number (`Pty::ino`); its terminal once made.
+    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Kind::Terminal(Weak::new())))?;
     let pty = Rc::new(RefCell::new(Pty {
         n,
-        ino: 0,
+        ino: node.borrow().ino,
         termios: NEW_TERMIOS,
         winsize: winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 },
         pgrp: None,
         input: Pipe::fifo(),
         output: Pipe::fifo(),
     }));
-    let node = at_pts(n, |w| fs::create(&w, S_IFCHR | 0o620, Kind::Terminal(Rc::downgrade(&pty))))?;
     node.borrow_mut().dinode.off = TERMINAL_RDEV | n;
-    pty.borrow_mut().ino = node.borrow().ino;
+    node.borrow_mut().kind = Kind::Terminal(Rc::downgrade(&pty));
     Ok(open(&pty, true, DEV_PTMX))
 }
 
