@@ -272,6 +272,11 @@ fn act_on(regs: &mut Regs, sig: u32, code: u32, addr: u64) {
     if !written {
         return killed(regs, SIGSEGV);
     }
+    // The handler starts with a fresh FPU, every exception masked, as
+    // Linux's (the program's is in the frame): else an exception the
+    // program unmasked would trap again in the handler's own float code.
+    t.arch.set_area(None);
+    t.arch.restore();
     regs.enter_handler(handler, sp, [sig as u64, info, uc]);
     t.sigmask |= bit(sig) | (mask & !UNBLOCKABLE);
 }

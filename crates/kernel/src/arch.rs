@@ -578,6 +578,10 @@ const INVALID_OPCODE: u64 = 6;
 const STACK_SEGMENT: u64 = 12;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
+/// x87 (#MF, with CR0.NE) and SSE (#XM, with CR4.OSXMMEXCPT) exceptions
+/// a program unmasked (feenableexcept).
+const X87_FPU: u64 = 16;
+const SIMD_FP: u64 = 19;
 /// A page fault's error code: the page was present (a protection fault);
 /// the access was a write.
 const PF_PROT: u64 = 1 << 0;
@@ -620,6 +624,9 @@ extern "C" fn handle_exception(regs: &mut Regs) {
     if regs.in_user_mode() {
         let fault = match regs.vector {
             DIVIDE_ERROR => Some((SIGFPE, FPE_INTDIV, regs.rip)),
+            // Linux's code names the first unmasked flag; "unknown" is enough
+            // for a program that unmasked one.
+            X87_FPU | SIMD_FP => Some((SIGFPE, FPE_FLTUNK, regs.rip)),
             DEBUG => Some((SIGTRAP, TRAP_TRACE, regs.rip)), // the trap flag (popf, sigreturn)
             INVALID_OPCODE => {
                 // Logged: RDRAND, which Intel's KVM traps, must not pass unnoticed.

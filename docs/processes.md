@@ -261,7 +261,10 @@ sigcontext's `fpstate`, glibc's `uc_mcontext.fpregs`, points to), or on
 the alternate stack (`sigaltstack`) if the handler asks (`SA_ONSTACK`:
 Go's do; a stack whose end is past the address space's is taken, its
 frame then unwritable: SIGSEGV; a forked child keeps its parent's, a new
-thread has none), and `rt_sigreturn` restores it all from the frame, as the
+thread has none). The handler starts with a fresh FPU, every exception
+masked, as Linux's, so an exception the program unmasked can't trap
+again in the handler's own float code; `rt_sigreturn` restores it all
+from the frame, as the
 handler may have changed it (an area xrstor would fault on ends the
 process, SIGSEGV, as on Linux; a misaligned one is taken, as Linux takes
 it; a null `fpstate` is the initial state).
@@ -283,7 +286,11 @@ map doesn't resolve is SIGSEGV with its address, `SEGV_MAPERR` for a page
 not present (a `PROT_NONE` one too: a known gap) and `SEGV_ACCERR` for one
 whose protection forbids the access; a general protection fault (`int3` too, as Chrome crashes)
 SIGSEGV with `SI_KERNEL`; a stack fault (a stack pointer not
-canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE; a step with the
+canonical, as a sigreturn may set it) SIGBUS with `SI_KERNEL`; a division by zero SIGFPE;
+an x87 or SSE exception the program unmasked (`feenableexcept`, or an
+MXCSR a sigreturn restores) SIGFPE with `FPE_FLTUNK` ("unknown", where
+Linux's code names the first unmasked flag: a deliberate difference,
+a known difference from Linux), at the faulting instruction (SSE) or the next x87 one; a step with the
 trap flag set (by `popf`, or a frame `rt_sigreturn` restores) SIGTRAP,
 `TRAP_TRACE`; an undefined instruction (`ud2`, a compiler's
 `__builtin_trap`) SIGILL, `ILL_ILLOPN`, logged with `vmm::missing`, as
