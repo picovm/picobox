@@ -1,7 +1,7 @@
 //! Event loops: a non-blocking pipe, epoll (level- and edge-triggered;
-//! the legacy epoll_create too),
-//! an eventfd, a socketpair, a poll timeout, a pipe whose reader has
-//! gone, and hundreds of fds watched, some closed.
+//! the legacy epoll_create too), an eventfd (a waker's write waking a
+//! blocked epoll_wait), a socketpair, a poll timeout, a pipe whose reader
+//! has gone, and hundreds of fds watched, some closed.
 
 #![no_std]
 #![no_main]
@@ -16,6 +16,17 @@ use guest::net::{
 use guest::{println, syscall3, syscall4};
 
 guest::entry!(main);
+
+static mut STACK: [u64; 2048] = [0; 2048];
+static mut WAKER: u64 = 0;
+static mut WOKEN: u32 = 0;
+
+/// mio's waker: a write to the eventfd, then a wait for the epoll_wait to
+/// have seen it (an exit would wake every blocked thread).
+extern "C" fn waker() {
+    guest::write(unsafe { WAKER }, &1u64.to_le_bytes());
+    guest::futex(&raw const WOKEN, FUTEX_WAIT, 0, 0);
+}
 
 /// epoll_wait with a zero timeout: how many events, and the first one's data.
 fn poll(ep: u64) -> (i64, u64) {
@@ -99,6 +110,19 @@ fn main() -> u64 {
     println!("waker, nothing new: {:?}", poll(ep3));
     guest::write(efd, &1u64.to_le_bytes());
     println!("waker, written again: {:?}", poll(ep3));
+    // And it wakes an epoll_wait blocked beside a file not ready: tokio's
+    // driver waits so, on its waker and its signal pipe (uv sat out its
+    // pool threads' 10 s timeouts for each wake, then hung).
+    let (idle, _idle_w) = guest::pipe(O_NONBLOCK);
+    add(ep3, idle, EPOLLIN, 6);
+    unsafe { WAKER = efd };
+    guest::thread(&raw mut STACK, waker);
+    let mut event = [0u8; 12];
+    let n = syscall4(__NR_epoll_pwait, ep3, event.as_mut_ptr() as u64, 1, u64::MAX);
+    let data = u64::from_le_bytes(event[4..].try_into().unwrap());
+    unsafe { (&raw mut WOKEN).write_volatile(1) };
+    guest::futex(&raw const WOKEN, FUTEX_WAKE, 1, 0);
+    println!("waker, from another thread while blocked: {n} {data}");
 
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;

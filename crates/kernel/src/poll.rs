@@ -230,12 +230,11 @@ impl EventFd {
         Ok(bytes.len())
     }
 
-    /// Whether a read, and a write, would go ahead now (a read that
-    /// wouldn't is waited on).
+    /// Whether a read, and a write, would go ahead now; waited on even when
+    /// readable, as an EPOLLET entry that reported it waits for its next
+    /// write (mio's waker, which is never read).
     pub fn ready(&self) -> (bool, bool) {
-        if self.0 == 0 {
-            sched::waits_on(self.wake_bit());
-        }
+        sched::waits_on(self.wake_bit());
         (self.0 > 0, true)
     }
 
