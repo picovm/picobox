@@ -270,8 +270,9 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
         .into_bytes(),
         b"status" => alloc::format!(
             "Name:\t{comm}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
-             Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n",
-            p.cred.euid, p.cred.egid
+             Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n\
+             CapBnd:\t{2:016x}\n",
+            p.cred.euid, p.cred.egid, process::CAPABILITIES
         )
         .into_bytes(),
         _ => return Err(ENOENT),

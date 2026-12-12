@@ -602,8 +602,9 @@ pub fn prctl(option: u64, arg: u64) -> Result<u64> {
 }
 
 /// A container's root's capabilities, Docker's defaults but CAP_NET_RAW
-/// (a raw socket is missing), effective and permitted.
-const CAPABILITIES: u32 = 0xa80405fb;
+/// (a raw socket is missing), effective and permitted, and the bounding
+/// set (/proc/<pid>/status's CapBnd).
+pub const CAPABILITIES: u32 = 0xa80405fb;
 
 /// capget: libcap's (iputils' ping asks before its ping socket), version
 /// 3's, two words a set; another version is EINVAL, the header then saying

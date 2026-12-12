@@ -532,7 +532,8 @@ ended by a NUL (`pgrep -f`); `comm`, its name and a newline;
 `stat`, Linux's 52 fields with its pid,
 name, state, parent, its group as group and session, tpgid -1, priority
 20, and its count of threads, the rest 0; and `status`'s Name, State,
-Tgid, Pid, PPid, Uid, Gid, and Threads (`pseudo::pid_file`). So a fork
+Tgid, Pid, PPid, Uid, Gid, Threads, and CapBnd, the capabilities
+`capget` gives (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
 process's is gone, and its number never names another (pids aren't
 reused); a file is the text of its lookup, and the directory itself
