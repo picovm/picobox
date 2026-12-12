@@ -1,0 +1,6 @@
+exit 0
+a file into a pipe with no reader: -32 1, then "hello world\n"
+a pipe into a pipe with no reader: -32 1, then "kept"
+a pipe into a socket shut for writing: -32 1, then "kept"
+a pipe into a socket whose peer closed: -32 1, then "kept"
+a pipe into a full pipe: -11 0, then "kept"

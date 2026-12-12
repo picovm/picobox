@@ -303,12 +303,13 @@ impl OpenFile {
     }
 
     /// How much a write may put in now: a pipe's or a socket's room, and
-    /// no limit for anything else.
-    fn room(&self) -> usize {
+    /// no limit for anything else; EPIPE if the write must fail so.
+    fn room(&self) -> Result<usize> {
         match &self.target {
-            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => ends.room(),
+            Target::Pipe(ends) if ends.broken() => Err(EPIPE),
+            Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => Ok(ends.room()),
             Target::Socket(socket) => socket::room(socket),
-            _ => usize::MAX,
+            _ => Ok(usize::MAX),
         }
     }
 
@@ -499,7 +500,8 @@ pub fn truncate(path: u64, len: u64) -> Result<u64> {
 /// Copy between fds, as read + write, with no pipe needed at either end,
 /// unlike Linux (GNU grep splices into /dev/null). An offset, if not NULL,
 /// stands for that file's position and moves on. A file's position moves
-/// by what was written; a pipe's bytes are gone even if the write fails.
+/// by what was written; a pipe's bytes are gone if a write to an out whose
+/// room has no limit still fails (a host socket's, a terminal's).
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
     if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
@@ -511,8 +513,12 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    // No more than a pipe out has room for: what was read would be lost.
-    let room = out.borrow().room();
+    // No more than a pipe out has room for, and nothing if its write must
+    // fail (EPIPE, and SIGPIPE, as a write's): what was read would be lost.
+    let room = match out.borrow().room() {
+        Ok(room) => room,
+        Err(e) => return crate::signal::sigpipe(Err(e)),
+    };
     if room == 0 {
         return Err(would_block(out.borrow().nonblock()));
     }

@@ -303,8 +303,10 @@ no other process's fds, so nothing but init reaches its CONTROL.
 between fds as a read and a write (GNU grep drains its input into
 `/dev/null` with `splice`): a file's position moves by what was written,
 and a read takes no more than a pipe or socket out has room for (with
-none, it waits as a write would, for its reader; a socket shut for
-writing has no limit, so the write fails, `EPIPE`). `readv`
+none, it waits as a write would, for its reader). One into a pipe with
+no reader, or a stream shut for writing or whose peer closed, is
+`EPIPE` and SIGPIPE before the read, its input left as it was, as
+Linux's (before even an empty input is waited for). `readv`
 and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 More buffers than UIO_MAXIOV (1,024) are `EINVAL` before any is read (a

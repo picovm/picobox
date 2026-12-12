@@ -595,15 +595,16 @@ pub fn unread(socket: &SocketRef) -> Option<usize> {
     }
 }
 
-/// How much a send may put in now (the in-guest stream's room).
-pub fn room(socket: &SocketRef) -> usize {
+/// How much a send may put in now: the in-guest stream's room, or EPIPE
+/// if its send must fail so (shut for writing, or no reader left); no
+/// limit for any other (a Unix datagram socket sends into others' pipes,
+/// not its own).
+pub fn room(socket: &SocketRef) -> Result<usize> {
     let s = socket.borrow();
     match &s.link {
-        // Shut for writing: no limit, as its send fails (EPIPE), where a
-        // splice waiting for room would wait for good. A Unix datagram
-        // socket sends into others' pipes, not its own.
-        Link::Connected { ends, .. } if ends.tx.is_some() => ends.room(),
-        _ => usize::MAX,
+        Link::Connected { ends, .. } if ends.tx.is_none() || ends.broken() => Err(EPIPE),
+        Link::Connected { ends, .. } => Ok(ends.room()),
+        _ => Ok(usize::MAX),
     }
 }
 
