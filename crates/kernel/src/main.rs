@@ -307,6 +307,12 @@ pub fn write_u64s(addr: u64, values: &[u64]) {
     }
 }
 
+/// Copy `value`, a C struct, to the program's memory at `addr`.
+fn write_struct<T>(addr: u64, value: &T) {
+    let bytes = unsafe { slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
+    user_bytes_mut(addr, bytes.len()).copy_from_slice(bytes);
+}
+
 /// A NUL-terminated path from the program. Reads only up to the NUL, since
 /// the bytes after it may not be mapped.
 fn user_cstr(addr: u64) -> Result<&'static [u8]> {

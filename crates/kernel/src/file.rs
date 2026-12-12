@@ -3,7 +3,9 @@
 
 use crate::fd::{cwd, file, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef};
-use crate::{BLOCK, CONSOLE, Global, Result, out, user_bytes, user_bytes_mut, user_cstr};
+use crate::{
+    BLOCK, CONSOLE, Global, Result, out, user_bytes, user_bytes_mut, user_cstr, write_struct,
+};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -241,10 +243,7 @@ pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
 }
 
 fn write_stat(buf: u64, node: &NodeRef) -> Result<u64> {
-    let st = fs::stat(node);
-    let bytes =
-        unsafe { core::slice::from_raw_parts(&st as *const stat as *const u8, size_of::<stat>()) };
-    user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
+    write_struct(buf, &fs::stat(node));
     Ok(0)
 }
 
@@ -449,10 +448,7 @@ pub fn statfs(buf: u64) -> Result<u64> {
     let mut st: statfs = unsafe { core::mem::zeroed() };
     (st.f_type, st.f_bsize, st.f_namelen, st.f_frsize) = (TMPFS_MAGIC as _, 4096, 255, 4096);
     (st.f_blocks, st.f_bfree, st.f_bavail) = (1 << 20, 1 << 19, 1 << 19);
-    let bytes = unsafe {
-        core::slice::from_raw_parts(&st as *const statfs as *const u8, size_of::<statfs>())
-    };
-    user_bytes_mut(buf, bytes.len()).copy_from_slice(bytes);
+    write_struct(buf, &st);
     Ok(0)
 }
 
