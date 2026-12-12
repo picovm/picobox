@@ -48,15 +48,15 @@ const TOP: usize = 1;
 
 /// RAM's frames and their counts, from the boot block (`init`).
 struct Frames {
-    /// The frames never handed out: from the bottom's next up to the
-    /// lowest the top has handed out (those past it are the top's).
-    unused: Range<u64> = 0..0,
-    ram: u64 = 0,
+    /// The frames never handed out, by index: from the bottom's next up
+    /// to the lowest the top has handed out (those from `unused.end` up
+    /// are the top's).
+    unused: Range<usize> = 0..0,
     free: FreeLists,
     /// How many hold each of RAM's frames, less one (`refs`): a file's
     /// frame counts the file (`fs::Pages`) and each mapping; a new one,
-    /// zero, as the host gave them. At abi's FRAME_REFS, with room for
-    /// every frame: none grows. A free frame's is its link in its free
+    /// zero, as the host gave them. At abi's FRAME_REFS, one for each of
+    /// RAM's frames: none grows. A free frame's is its link in its free
     /// list (`FreeLists`). The image's frames have none: never freed,
     /// their counts were only ever written (`hold`).
     refs: &'static mut [u32],
@@ -107,8 +107,8 @@ impl Frames {
     /// `frame` freed: to the list of the end it came from, the top's
     /// from the lowest frame the top handed out up.
     fn push(&mut self, frame: u64) {
-        let end = (frame >= self.unused.end) as usize;
         let index = ref_index(frame);
+        let end = (index >= self.unused.end) as usize;
         self.refs[index] = self.free.head[end];
         self.free.head[end] = index as u32;
         self.free.len[end] += 1;
@@ -133,7 +133,7 @@ impl Frames {
 /// its tables, zeroed as the host left them.
 pub fn init(ram: u64) {
     let pages = (ram / HUGE_PAGE_SIZE) as usize;
-    let all_counted = ((FRAME_REFS.1 - FRAME_REFS.0) / FRAME_REF_BYTES) as usize;
+    let frames = (ram / PAGE) as usize;
     // At fixed places with room for the limits; the host backs only the
     // pages that fill.
     // SAFETY: each table within its room in abi's layout, the kernel's
@@ -141,15 +141,14 @@ pub fn init(ram: u64) {
     // boot; zeros (as the host gave them) are values.
     let counts = unsafe { slice::from_raw_parts_mut(phys(HUGE_FREE.0).cast(), pages) };
     // SAFETY: as above.
-    let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), all_counted) };
+    let refs = unsafe { slice::from_raw_parts_mut(phys(FRAME_REFS.0).cast(), frames) };
     let free = FreeLists { counts, .. };
-    let unused = RAM_START..RAM_START + ram;
-    *FRAMES.get() = Frames { unused, ram, free, refs };
+    *FRAMES.get() = Frames { unused: 0..frames, free, refs };
 }
 
 /// RAM's size.
 pub fn ram() -> u64 {
-    FRAMES.get().ram
+    FRAMES.get().refs.len() as u64 * PAGE
 }
 
 /// Whether `frame` is the image's, which is never written (I1:
@@ -175,7 +174,7 @@ pub fn bytes(frame: u64) -> &'static mut [u8] {
 pub fn free_bytes() -> u64 {
     let Frames { unused, free, .. } = FRAMES.get();
     let listed = free.len[BOTTOM] + free.len[TOP];
-    unused.end - unused.start + listed as u64 * PAGE
+    (unused.len() + listed) as u64 * PAGE
 }
 
 /// A frame for `pool`, zeroed if `zero`; a caller that writes it whole
@@ -197,27 +196,16 @@ pub fn take(pool: Pool, zero: bool) -> Option<u64> {
     FRAMES.get().pop(end, zero).or_else(|| fresh(end, zero))
 }
 
-/// None freed at `end`: apart from `take`, so that the common case stays
-/// small where it is inlined.
+/// None freed at `end`: one never handed out, so still zero, as the host
+/// gave it, from `end`, else (the ends met) one freed at the other end.
+/// Apart from `take`, so that the common case stays small where it is
+/// inlined.
 #[inline(never)]
 fn fresh(end: usize, zero: bool) -> Option<u64> {
-    let other = || FRAMES.get().pop(1 - end, zero);
-    unused(end).or_else(other)
-}
-
-/// A frame never handed out, so still zero, as the host gave it, from
-/// `end`; none once the ends meet.
-fn unused(end: usize) -> Option<u64> {
-    let unused = &mut FRAMES.get().unused;
-    if unused.is_empty() {
-        return None;
-    }
-    if end == TOP {
-        unused.end -= PAGE;
-        return Some(unused.end);
-    }
-    unused.start += PAGE;
-    Some(unused.start - PAGE)
+    let frames = FRAMES.get();
+    let index = if end == TOP { frames.unused.next_back() } else { frames.unused.next() };
+    let Some(index) = index else { return frames.pop(1 - end, zero) };
+    Some(RAM_START + index as u64 * PAGE)
 }
 
 /// One more mapping of `frame`. The image's frames are never freed, so

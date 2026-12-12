@@ -485,10 +485,9 @@ pub fn page_fault(addr: u64, write: bool) -> Result<()> {
             paging::set_entry(e, page, frame, v.prot);
             return Ok(());
         }
-        // Unmapped as it is let go, so that a copy to RAM that fails (SIGBUS)
-        // leaves no entry to the page.
+        // A shared mapping's image frame, never released: unmapped, so
+        // that a copy to RAM that fails (SIGBUS) leaves no entry to the page.
         paging::clear_entry(e, page);
-        frame::release(frame);
     }
     if let Map::Private { offset, extent: Some((first_page, image_pages)), .. } = v.map {
         let image =

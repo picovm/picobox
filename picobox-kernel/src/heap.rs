@@ -17,9 +17,9 @@ struct KernelHeap {
     free: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// Each class's page being cut, as needed (threading a fresh page's
     /// blocks into the free list at once cost startup 3.3%): its next
-    /// block and its end.
-    cutting: [(Cell<*mut u8>, Cell<*mut u8>); CLASSES] =
-        [const { (Cell::new(ptr::null_mut()), Cell::new(ptr::null_mut())) }; CLASSES],
+    /// block, page-aligned (null at first) once the page is all cut: the
+    /// page is aligned (`fresh`) and its blocks a power of two up to it.
+    cutting: [Cell<*mut u8>; CLASSES] = [const { Cell::new(ptr::null_mut()) }; CLASSES],
     /// The room's first byte never handed out (a physical address).
     top: Cell<u64> = Cell::new(ROOM.0),
 }
@@ -71,10 +71,9 @@ unsafe impl GlobalAlloc for OneCpu<KernelHeap> {
         if class >= SMALL {
             return self.fresh(size);
         }
-        let (next, end) = &self.cutting[class];
-        if next.get() == end.get() {
+        let next = &self.cutting[class];
+        if next.get().addr().is_multiple_of(PAGE as usize) {
             next.set(self.fresh(PAGE));
-            end.set(next.get().wrapping_add(PAGE as usize));
         }
         let block = next.get();
         next.set(block.wrapping_add(size as usize));

@@ -575,6 +575,14 @@ print(os.waitpid(pid, 0)[1], m[:1])'";
     assert_eq!(in_128_mib(script), Outcome { output: expected.into(), exit: Exit::Code(0) });
 }
 
+/// RAM's size is `-m`'s, as /proc/meminfo's MemTotal shows it.
+#[test]
+fn mem_total_is_ram_s_size() {
+    let expected = "MemTotal:         131072 kB\n";
+    let out = in_128_mib("grep MemTotal /proc/meminfo");
+    assert_eq!(out, Outcome { output: expected.into(), exit: Exit::Code(0) });
+}
+
 /// `script` run by sh on the python image in 128 MiB, recorded and
 /// replayed: the replay must match, the same process killed.
 fn in_128_mib(script: &str) -> Outcome {
