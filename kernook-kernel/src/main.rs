@@ -165,7 +165,8 @@ extern "C" fn kmain() -> ! {
     let (start, end) = HYPERCALL_AREA;
     let block = unsafe { core::slice::from_raw_parts(phys(start), (end - start) as usize) };
     let (boot, strings) = read_boot(block);
-    time::init(boot.boot_time_ns, boot.seed);
+    time::init(boot.boot_time_ns);
+    pseudo::seed(boot.seed);
     let meta = unsafe { kernook_image::tree::Tree::at(phys(boot.ram + boot.meta)) };
     let frames = frame::init(boot.ram, boot.meta + meta.span() as u64, meta.dinodes.len());
     // The boot strings: argc arguments, envc environment entries, the cwd.
@@ -210,7 +211,7 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_gettimeofday => time::gettimeofday(a0),
         __NR_time => time::time(a0),
         __NR_clock_getres => time::clock_getres(a1),
-        __NR_getrandom => time::getrandom(a0, a1, a2),
+        __NR_getrandom => pseudo::getrandom(a0, a1, a2),
         __NR_uname => uname(a0),
         __NR_sysinfo => sysinfo(a0),
 

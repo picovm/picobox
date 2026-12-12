@@ -1,5 +1,5 @@
 //! Virtual time (the clocks programs read, and the deadlines of waits),
-//! and randomness: both the same every run. Two numbers make every clock,
+//! the same every run (randomness is pseudo.rs's). Two numbers make every clock,
 //! and both are virtual: time since boot (CLOCK_MONOTONIC), and when the
 //! guest booted on the wall clock; CLOCK_REALTIME is their sum. Real time
 //! comes in only through responses the journal records.
@@ -12,7 +12,7 @@ pub const SEC: u64 = 1_000_000_000;
 
 // ## Clocks
 
-/// The two numbers every clock is made of, in ns.
+/// The two numbers every clock is made of, in ns, and rdtsc's noise.
 #[repr(C)] // `monotonic` first: the host's trace reads it (kernook-cli/src/profile.rs)
 struct Clock {
     /// Time since boot: it advances 1 µs per read, so loops waiting for
@@ -27,15 +27,16 @@ struct Clock {
     /// from the future. Only those responses bring real time in, and they
     /// are journaled: runs stay reproducible.
     boot_time: u64 = 0,
+    /// rdtsc's noise's state (`pseudo::xorshift`'s), apart from the
+    /// random generator's, so that how often a program reads rdtsc doesn't
+    /// change what getrandom gives.
+    noise: u64 = 0x9e37_79b9_7f4a_7c15,
 }
 
 static CLOCK: Global<Clock> = Global::new(Clock { .. });
 
-pub fn init(boot_time: u64, seed: u32) {
+pub fn init(boot_time: u64) {
     CLOCK.get().boot_time = boot_time;
-    // A multiply by the golden ratio spreads nearby seeds over every bit;
-    // no u32 makes the state 0, where xorshift would stay.
-    RANDOM.get().state ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
 }
 
 pub fn clock_gettime(clock: u64, ts: u64) -> Result<u64> {
@@ -68,7 +69,7 @@ pub fn clock_getres(res: u64) -> Result<u64> {
 /// A response from outside came at `host_ns` (ns since 1970): the boot
 /// time moves on so that the wall clock reads it now, if behind.
 pub fn catch_up_boot_time(host_ns: u64) {
-    let Clock { monotonic, boot_time } = CLOCK.get();
+    let Clock { monotonic, boot_time, .. } = CLOCK.get();
     *boot_time = (*boot_time).max(host_ns.saturating_sub(*monotonic));
 }
 
@@ -93,7 +94,7 @@ pub fn read_clock() -> u64 {
 /// still only rises). A real TSC's steps vary, and aws-lc's jitter entropy
 /// (hf_xet's TLS, with no RDRAND) aborts on a timer whose steps don't.
 pub fn tsc() -> u64 {
-    read_clock() + xorshift(&mut RANDOM.get().noise) % 1000
+    read_clock() + crate::pseudo::xorshift(&mut CLOCK.get().noise) % 1000
 }
 
 /// The wall clock (CLOCK_REALTIME) now, in ns since 1970 (a file's times).
@@ -159,45 +160,4 @@ pub fn deadline(ns: Option<u64>, absolute: bool, clock: u32) -> Option<u64> {
     let when =
         if absolute { ns?.saturating_sub(offset(clock)) } else { monotonic().saturating_add(ns?) };
     (when < NEVER).then_some(when)
-}
-
-// ## Randomness
-
-/// The two generators' states (xorshift's).
-struct Random {
-    /// rdtsc's noise's own, so that how often a program reads rdtsc
-    /// doesn't change what getrandom gives.
-    noise: u64 = 0x9e37_79b9_7f4a_7c15,
-    /// `random`'s.
-    state: u64 = 0x2545_f491_4f6c_dd1d,
-}
-
-static RANDOM: Global<Random> = Global::new(Random { .. });
-
-pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
-    if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
-        return Err(EINVAL);
-    }
-    random(mm::bytes_mut(buf, len as usize)?);
-    Ok(len)
-}
-
-/// The same bytes every run of one seed (`init`), for getrandom,
-/// /dev/urandom, and AT_RANDOM. A page at a time: a program's buffer that
-/// runs into a gap stops there, its fault absorbed, not after a length the
-/// program may make huge.
-pub fn random(out: &mut [u8]) {
-    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed()) {
-        for b in page {
-            *b = xorshift(&mut RANDOM.get().state) as u8;
-        }
-    }
-}
-
-/// xorshift64's next state: cheap, and looks random.
-fn xorshift(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
 }

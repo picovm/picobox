@@ -1,9 +1,10 @@
 //! The kernel's files with no storage behind them, Linux's pseudo file
-//! systems: the devices, then /proc.
+//! systems: the devices, and the random generator, which /dev/urandom,
+//! getrandom and a new program's random bytes share; then /proc.
 
 use crate::file::{OpenFileRef, Target, as_inode};
 use crate::fs::{self, Body, Dir, InodeRef, Pages, new_inode};
-use crate::{Late, Result, fd, mm, process};
+use crate::{Global, Late, Result, fd, mm, process};
 use kernook_image::tree::Tree;
 use kernook_image::{DEV_NULL, DEV_RANDOM, DEV_URANDOM, DEV_ZERO};
 use linux_raw_sys::errno::*;
@@ -17,7 +18,7 @@ use linux_raw_sys::general::*;
 pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
     match number {
         DEV_NULL => return 0,
-        // A page at a time, as time::random: a buffer running into a gap
+        // A page at a time, as `random`: a buffer running into a gap
         // stops there, not after a length the program may make huge.
         DEV_ZERO => {
             for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed())
@@ -25,10 +26,50 @@ pub fn dev_read(number: u32, out: &mut [u8]) -> usize {
                 page.fill(0);
             }
         }
-        DEV_RANDOM | DEV_URANDOM => crate::time::random(out),
+        DEV_RANDOM | DEV_URANDOM => random(out),
         _ => unreachable!("device {number:#x}"),
     }
     out.len()
+}
+
+// ## The random generator
+
+/// The generator's state (rdtsc's noise has its own: `time::Clock`).
+static RANDOM: Global<u64> = Global::new(0x2545_f491_4f6c_dd1d);
+
+/// The boot block's seed, `random`'s start.
+pub fn seed(seed: u32) {
+    // A multiply by the golden ratio spreads nearby seeds over every bit;
+    // no u32 makes the state 0, where xorshift would stay.
+    *RANDOM.get() ^= (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+}
+
+pub fn getrandom(buf: u64, len: u64, flags: u64) -> Result<u64> {
+    if flags & !(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE) as u64 != 0 {
+        return Err(EINVAL);
+    }
+    random(mm::bytes_mut(buf, len as usize)?);
+    Ok(len)
+}
+
+/// The same bytes every run of one seed (`seed`), for getrandom,
+/// /dev/urandom, and AT_RANDOM. A page at a time: a program's buffer that
+/// runs into a gap stops there, its fault absorbed, not after a length the
+/// program may make huge.
+pub fn random(out: &mut [u8]) {
+    for page in out.chunks_mut(crate::frame::PAGE as usize).take_while(|_| !mm::absorbed()) {
+        for b in page {
+            *b = xorshift(RANDOM.get()) as u8;
+        }
+    }
+}
+
+/// xorshift64's next state: cheap, and looks random.
+pub fn xorshift(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
 }
 
 // ## /proc

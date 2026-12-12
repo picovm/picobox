@@ -296,7 +296,7 @@ fn build_stack(
 ) -> u64 {
     let top = mm::STACK_TOP;
     let random = top - 16;
-    crate::time::random(mm::bytes_mut(random, 16).unwrap());
+    crate::pseudo::random(mm::bytes_mut(random, 16).unwrap());
     // A string, NUL-terminated, at `at` on the stack just mapped (writable).
     let put = |at: u64, s: &[u8]| {
         let mem = mm::bytes_mut(at, s.len() + 1).unwrap();

@@ -73,7 +73,7 @@ Every source a program can draw on gives the same values every run of
 one seed:
 
 - `getrandom`, `/dev/random`, and `/dev/urandom`: an xorshift64
-  (`time::random`) from a fixed state XORed with the boot block's seed
+  (`pseudo::random`, beside the devices it answers) from a fixed state XORed with the boot block's seed
   (`nook run --seed N`, a u32, 0 by default) times the golden ratio, so
   nearby seeds give unrelated streams and none gives xorshift's stuck
   state 0. The journal's header records the seed, so a replay draws the

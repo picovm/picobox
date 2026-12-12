@@ -14,7 +14,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `paging.rs` | page tables | `memory.md` |
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `hypercall.rs` | the VMM as the kernel reaches it: the calls, output and stdin (fds 0 to 2: `file::Target::Stdio`), the end, the log | here, `vmm.md` |
-| `time.rs` | virtual clocks, and the random source | `time.md` |
+| `time.rs` | virtual clocks | `time.md` |
 | **Memory** | depends on the machine: frames, page tables, and the image's files (`fs.rs`) it maps | |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, in place, a fault at a bad address absorbed | `memory.md`, here |
 | **Processes** | depends on memory and the machine, and on files for exec and a process's fds | |
@@ -24,7 +24,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `signal.rs` | signals | `processes.md` |
 | **Files** | depends on processes (whose fds and cwd), memory (the program's buffers), and the machine | |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table) | `files.md` |
+| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, and the random generator behind /dev/urandom, getrandom, and AT_RANDOM (Linux's random.c), `/dev`'s (named by our layer over the image's); then `/proc`'s, every name made by the kernel at its lookup (our layer has only /proc, /proc/self, and their constant files: cpuinfo, version, net/dev and net/route, filesystems, and the mount table) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
@@ -117,7 +117,8 @@ root, /proc's numbers) is a `Late`, set once, with no placeholder or
 | Pseudo-terminals | `pty.rs` | the next one's number | boot |
 | Sockets inside the guest | `socket.rs` | the sockets bound to ports (`BOUND`: by family and port; a Unix one's name holds it), the next ephemeral port | boot; an entry goes with its socket (`Drop`) |
 | Host channels | `net.rs` | each dialed channel's last edge; the last WAIT's channels and responses | a channel at its hangup; the WAIT's lists at each WAIT |
-| Clocks and randomness (`CLOCK`, `RANDOM`) | `time.rs` | `Clock`: time since boot, the boot time; `Random`: the two generators' states | boot; they only move on |
+| Clocks (`CLOCK`) | `time.rs` | `Clock`: time since boot, the boot time, rdtsc's noise's generator | boot; they only move on |
+| The random generator (`RANDOM`) | `pseudo.rs` | its state | boot; it only moves on |
 | The VMM's side (`PORT`) | `hypercall.rs` | `Port`: a WAIT's pairs (kept for their room), stdin read ahead, the log level, the hashes of what `missing` has logged | boot |
 | The CPU's tables | `arch.rs` | GDT, TSS, IDT | boot |
 | Debug counters | `frame.rs` | for the trace line and the tests: allocations, frames taken (read by `kernook-cli/src/profile.rs`) | boot |
