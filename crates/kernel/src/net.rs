@@ -76,17 +76,10 @@ impl Drop for Socket {
     }
 }
 
-static ENABLED: Global<bool> = Global::new(false);
 /// Every socket, for `wait`.
 static SOCKETS: Global<Vec<Weak<RefCell<Socket>>>> = Global::new(Vec::new());
 /// The guest's bound ports (a socket that is gone frees its port).
 static PORTS: Global<BTreeMap<u16, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
-
-/// With the network or not (a boot flag): without it, internet sockets
-/// reach only the guest's own loopback.
-pub fn init(enabled: bool) {
-    *ENABLED.get() = enabled;
-}
 
 /// A request to the VMM: the result, and the answer's data, in IO_BUF
 /// until the next request.
@@ -117,9 +110,12 @@ pub fn socket(domain: u64, ty: u64) -> Result<u64> {
     if !matches!(ty, SOCK_STREAM | SOCK_DGRAM) {
         return Err(EINVAL);
     }
-    let host = match *ENABLED.get() {
-        true => Some(call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0? as u32),
-        false => None,
+    // Without the network the VMM refuses, and the socket reaches only
+    // the guest's own loopback.
+    let host = match call(NET_SOCKET, ty, &[&family.to_le_bytes()]).0 {
+        Ok(host) => Some(host as u32),
+        Err(EAFNOSUPPORT) => None,
+        Err(e) => return Err(e),
     };
     let socket = Rc::new(RefCell::new(Socket::new(ty, family, host)));
     let sockets = SOCKETS.get();

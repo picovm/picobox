@@ -12,11 +12,11 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::{ptr, slice};
+pub use worldline_abi::BOOT_STDIN;
 use worldline_abi::{
     BOOT, CONSOLE, EXIT, EXIT_PANIC, IMAGE, IO_BUF, IO_BUF_SIZE, KERNEL_ADDR, LOG, NET, RAM_SIZE,
     READ,
 };
-pub use worldline_abi::{BOOT_NET, BOOT_STDIN};
 
 #[cfg_attr(target_arch = "x86_64", path = "arch/x86_64.rs")]
 #[cfg_attr(target_arch = "aarch64", path = "arch/aarch64.rs")]

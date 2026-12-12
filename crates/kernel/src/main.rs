@@ -86,7 +86,6 @@ extern "C" fn kmain() -> ! {
     fs::init();
     fd::init(flags & worldline_abi::BOOT_STDIN != 0);
     proc::init();
-    net::init(flags & worldline_abi::BOOT_NET != 0);
 
     // The boot strings: argc arguments, envc environment entries, the cwd,
     // and /etc/resolv.conf.

@@ -271,8 +271,9 @@ keeps what programs see: the fd, the addresses, and readiness: poll and
 epoll ask the VMM (a wait with no time to wait), and what a program found
 not ready (a poll, or a receive or send that would block) is what the VMM
 waits for when no thread can run. Options are accepted and ignored.
-Without `--net` the kernel asks for no host sockets, and the VMM opens
-none anyway, since a program could take over the kernel.
+Without `--net` the VMM opens no host socket (a program could take over
+the kernel, so the kernel can't be what decides): it refuses, and the
+kernel's socket then reaches only the guest's own loopback.
 
 Loopback stays in the guest, with or without `--net`, as a container's
 own localhost does: binding is to a loopback address or any address (port
