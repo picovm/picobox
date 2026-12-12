@@ -10,7 +10,15 @@
 //! Each syscall here takes its arguments, then matches on the socket's
 //! `State`; then sockets as files, connections inside the guest, the calls
 //! that take a struct msghdr, and the addresses' reading and writing.
-
+//!
+//! Sections, in order:
+//! - Sockets: `Socket` and its `State`.
+//! - The socket syscalls.
+//! - Sockets as files: send, receive, readiness.
+//! - Connections inside the guest: loopback, Unix sockets, socketpairs.
+//! - Messages: `sendmsg`, `sendmmsg`, `recvmsg`, and control messages.
+//! - Addresses: socket addresses read and written back.
+//! - Route netlink: the canned dumps.
 use crate::file::{OpenFileRef, Target};
 use crate::fs::{self, Body};
 use crate::net::{self, Channel, Outbound};
@@ -28,6 +36,8 @@ use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 use linux_raw_sys::net::*;
 use linux_raw_sys::netlink::*;
+
+// ## Sockets
 
 pub struct Socket {
     /// SOCK_STREAM, SOCK_DGRAM, or SOCK_SEQPACKET (a socketpair's).
@@ -117,6 +127,8 @@ impl Socket {
         }
     }
 }
+
+// ## The socket syscalls
 
 pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
     let family = domain as u32;
@@ -437,8 +449,34 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
     Ok(0)
 }
 
+/// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
+fn install(socket: SocketRef, flags: u32) -> Result<u64> {
+    fd::install_target(Target::Socket(socket), O_RDWR, flags)
+}
+
+/// An fd's socket, and whether a call on it that would block fails
+/// instead (O_NONBLOCK, or `flags`' MSG_DONTWAIT).
+fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
+    let file = fd::get(fd)?;
+    let open = file.borrow();
+    let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
+    let Target::Socket(socket) = &open.target else { return Err(ENOTSOCK) };
+    Ok((socket.clone(), nonblock))
+}
+
+// ## Sockets as files
+//
 // What the file calls (`file.rs`, `fd.rs`, `poll.rs`) use: sockets as
 // files.
+
+/// A receive's bytes (`len`, in the buffer given), who sent them, and
+/// what was passed with them.
+#[derive(Default)]
+pub struct Received {
+    pub len: u64,
+    pub(crate) from: Vec<u8>,
+    pub(crate) passed: crate::pipe::Passed,
+}
 
 /// A send, to `to` if not empty, or else to the peer, and SIGPIPE if the
 /// reader is gone, unless `flags` has MSG_NOSIGNAL.
@@ -504,15 +542,6 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, flags: u32) -> R
     };
     let (n, passed) = ends.recv(out, nonblock, flags, passcred)?;
     Ok(Received { len: n as u64, from, passed })
-}
-
-/// A receive's bytes (`len`, in the buffer given), who sent them, and
-/// what was passed with them.
-#[derive(Default)]
-pub struct Received {
-    pub len: u64,
-    pub(crate) from: Vec<u8>,
-    pub(crate) passed: crate::pipe::Passed,
 }
 
 /// What a read would get now (FIONREAD), from a socket connected inside
@@ -587,21 +616,8 @@ pub fn channel(socket: &SocketRef) -> Option<u32> {
     }
 }
 
-/// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
-fn install(socket: SocketRef, flags: u32) -> Result<u64> {
-    fd::install_target(Target::Socket(socket), O_RDWR, flags)
-}
-
-/// An fd's socket, and whether a call on it that would block fails
-/// instead (O_NONBLOCK, or `flags`' MSG_DONTWAIT).
-fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
-    let file = fd::get(fd)?;
-    let open = file.borrow();
-    let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
-    let Target::Socket(socket) = &open.target else { return Err(ENOTSOCK) };
-    Ok((socket.clone(), nonblock))
-}
-
+// ## Connections inside the guest
+//
 // Connections inside the guest, as a container's own localhost keeps
 // them: a socket bound to a loopback address (or any address) and
 // listening takes stream connections to that port at 127.0.0.1, ::1, or
@@ -776,46 +792,12 @@ fn pair(ty: u32) -> [Socket; 2] {
     })
 }
 
+// ## Messages
+//
 // Messages: sendmsg, sendmmsg, and recvmsg, whose struct msghdr gives the
 // buffers (iovecs), the address, and control messages (struct cmsghdr):
 // files passed (SCM_RIGHTS) and the sender's credentials
 // (SCM_CREDENTIALS).
-
-/// A send from a struct msghdr `m`: its iovecs, to its address, passing
-/// the files its control messages name (SCM_RIGHTS: on a Unix socket; a
-/// sender's own credentials go without being sent).
-fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
-    let control = mm::bytes(m.msg_control as u64, m.msg_controllen)?;
-    let mut files = Vec::new();
-    let mut at = 0;
-    // Each a struct cmsghdr, then its data.
-    while at + CMSG_HEAD <= control.len() {
-        let head: cmsghdr = mm::read_struct(m.msg_control as u64 + at as u64)?;
-        let len = head.cmsg_len;
-        if len < CMSG_HEAD || len > control.len() - at {
-            return Err(EINVAL);
-        }
-        if (head.cmsg_level as u32, head.cmsg_type as u32) == (SOL_SOCKET, SCM_RIGHTS) {
-            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<4>().0 {
-                files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
-            }
-        }
-        at += len.next_multiple_of(CMSG_ALIGN);
-    }
-    // Cut, not refused, as Linux's sendmsg does.
-    let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
-    let to = mm::read_bytes(m.msg_name as u64, len)?;
-    let mut bytes = Vec::new();
-    for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
-        let room = MOST_SENT - bytes.len();
-        if room == 0 {
-            break;
-        }
-        let iov = mm::bytes(v.iov_base as u64, v.iov_len as usize)?;
-        bytes.extend_from_slice(&iov[..iov.len().min(room)]);
-    }
-    send(socket, nonblock, &bytes, to, files, flags)
-}
 
 /// The most of its buffers a send gathers: what a pipe holds, and a byte
 /// more, so that a seqpacket message too large for it is still EMSGSIZE
@@ -921,6 +903,42 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     Ok(n)
 }
 
+/// A send from a struct msghdr `m`: its iovecs, to its address, passing
+/// the files its control messages name (SCM_RIGHTS: on a Unix socket; a
+/// sender's own credentials go without being sent).
+fn send_msghdr(socket: &SocketRef, nonblock: bool, m: &msghdr, flags: u64) -> Result<u64> {
+    let control = mm::bytes(m.msg_control as u64, m.msg_controllen)?;
+    let mut files = Vec::new();
+    let mut at = 0;
+    // Each a struct cmsghdr, then its data.
+    while at + CMSG_HEAD <= control.len() {
+        let head: cmsghdr = mm::read_struct(m.msg_control as u64 + at as u64)?;
+        let len = head.cmsg_len;
+        if len < CMSG_HEAD || len > control.len() - at {
+            return Err(EINVAL);
+        }
+        if (head.cmsg_level as u32, head.cmsg_type as u32) == (SOL_SOCKET, SCM_RIGHTS) {
+            for fd in control[at + CMSG_HEAD..at + len].as_chunks::<4>().0 {
+                files.push(fd::get(u32::from_le_bytes(*fd) as u64)?);
+            }
+        }
+        at += len.next_multiple_of(CMSG_ALIGN);
+    }
+    // Cut, not refused, as Linux's sendmsg does.
+    let len = (m.msg_namelen as u32 as usize).min(SOCKADDR_STORAGE);
+    let to = mm::read_bytes(m.msg_name as u64, len)?;
+    let mut bytes = Vec::new();
+    for v in mm::iovecs(m.msg_iov as u64, m.msg_iovlen, EMSGSIZE)? {
+        let room = MOST_SENT - bytes.len();
+        if room == 0 {
+            break;
+        }
+        let iov = mm::bytes(v.iov_base as u64, v.iov_len as usize)?;
+        bytes.extend_from_slice(&iov[..iov.len().min(room)]);
+    }
+    send(socket, nonblock, &bytes, to, files, flags)
+}
+
 /// A control message, at `used` in `control` if it fits (false if not).
 fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool {
     let len = CMSG_HEAD + data.len();
@@ -934,8 +952,37 @@ fn put_cmsg(control: &mut [u8], used: &mut usize, ty: u32, data: &[u8]) -> bool 
     true
 }
 
+// ## Addresses
+//
 // Socket addresses as programs give and get them: their family, any
 // address of one, an internet one's port and IP, a Unix one's path.
+
+/// A socket's own address, or its peer's, read once from the program's
+/// sockaddr: a Unix socket's path (empty: unnamed, a socketpair's ends'
+/// or an unbound client's), or an internet one (a sockaddr_in6's flow and
+/// scope read as 0: the guest's own addresses have none, and a link-local
+/// peer's scope is lost, a known gap).
+#[derive(Clone, PartialEq)]
+enum Addr {
+    Unix(Vec<u8>),
+    Inet(SocketAddr),
+    /// The kernel's, port id 0: a netlink socket's peer, and its own name.
+    Netlink,
+}
+
+impl Addr {
+    /// As a sockaddr: a sockaddr_un (the family alone, unnamed), a
+    /// sockaddr_in, or a sockaddr_in6.
+    fn bytes(&self) -> Vec<u8> {
+        match self {
+            Addr::Unix(path) if path.is_empty() => UNNAMED_UNIX.to_vec(),
+            Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
+            Addr::Inet(at) => sockaddr(*at),
+            // struct sockaddr_nl: family, padding, port id, groups.
+            Addr::Netlink => [&(AF_NETLINK as u16).to_le_bytes()[..], &[0; 10]].concat(),
+        }
+    }
+}
 
 /// The longest sockaddr Linux takes (a struct sockaddr_storage).
 const SOCKADDR_STORAGE: usize = 128;
@@ -971,33 +1018,6 @@ pub(crate) fn inet_addr(sa: &[u8]) -> Option<SocketAddr> {
         _ => return None,
     };
     Some(SocketAddr::new(ip, port))
-}
-
-/// A socket's own address, or its peer's, read once from the program's
-/// sockaddr: a Unix socket's path (empty: unnamed, a socketpair's ends'
-/// or an unbound client's), or an internet one (a sockaddr_in6's flow and
-/// scope read as 0: the guest's own addresses have none, and a link-local
-/// peer's scope is lost, a known gap).
-#[derive(Clone, PartialEq)]
-enum Addr {
-    Unix(Vec<u8>),
-    Inet(SocketAddr),
-    /// The kernel's, port id 0: a netlink socket's peer, and its own name.
-    Netlink,
-}
-
-impl Addr {
-    /// As a sockaddr: a sockaddr_un (the family alone, unnamed), a
-    /// sockaddr_in, or a sockaddr_in6.
-    fn bytes(&self) -> Vec<u8> {
-        match self {
-            Addr::Unix(path) if path.is_empty() => UNNAMED_UNIX.to_vec(),
-            Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
-            Addr::Inet(at) => sockaddr(*at),
-            // struct sockaddr_nl: family, padding, port id, groups.
-            Addr::Netlink => [&(AF_NETLINK as u16).to_le_bytes()[..], &[0; 10]].concat(),
-        }
-    }
 }
 
 /// `at` as a sockaddr_in or a sockaddr_in6 (flow and scope 0).
@@ -1080,6 +1100,8 @@ fn unix_path(addr: &[u8]) -> Result<&[u8]> {
 /// The guest's own address beside loopback: a container's on Docker's
 /// network, its eth0's.
 const GUEST_IP: Ipv4Addr = Ipv4Addr::new(172, 17, 0, 2);
+
+// ## Route netlink
 
 /// A route netlink socket's dumps, as a container on Docker's network has
 /// them (Docker 29, Linux 7.0, on 2026-11-12): lo (127.0.0.1/8, index 1) and eth0
