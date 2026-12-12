@@ -388,10 +388,18 @@ pub fn unlinkat(dirfd: u64, path: u64, flags: u64) -> Result<u64> {
     Ok(0)
 }
 
-pub fn renameat(olddirfd: u64, old: u64, newdirfd: u64, new: u64) -> Result<u64> {
+/// renameat with flags: RENAME_NOREPLACE fails on an existing target,
+/// RENAME_EXCHANGE swaps the two names.
+pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let (from, old) = parent_of(olddirfd, old)?;
     let (to, new) = parent_of(newdirfd, new)?;
-    fs::rename(&from, &old, &to, &new)?;
+    match flags as u32 {
+        0 => fs::rename(&from, &old, &to, &new)?,
+        RENAME_NOREPLACE if fs::entries(&to)?.contains_key(&new) => return Err(EEXIST),
+        RENAME_NOREPLACE => fs::rename(&from, &old, &to, &new)?,
+        RENAME_EXCHANGE => fs::exchange(&from, &old, &to, &new)?,
+        _ => return Err(EINVAL),
+    }
     Ok(0)
 }
 

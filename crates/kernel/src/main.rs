@@ -162,7 +162,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_symlinkat => file::symlinkat(a0, a1, a2),
             __NR_unlinkat => file::unlinkat(a0, a1, a2),
             __NR_linkat => file::linkat(a0, a1, a2, a3, a4),
-            __NR_renameat => file::renameat(a0, a1, a2, a3),
+            __NR_renameat => file::renameat2(a0, a1, a2, a3, 0),
+            __NR_renameat2 => file::renameat2(a0, a1, a2, a3, a4),
             __NR_fchmodat => file::fchmodat(a0, a1, a2),
             __NR_statx => file::statx(a0, a1, a2, a4),
             __NR_fchmod => file::fchmod(a0, a1),
@@ -185,7 +186,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_fcntl => fd::fcntl(a0, a1, a2),
             __NR_dup => fd::dup(a0),
             __NR_dup3 => fd::dup3(a0, a1, a2),
-            __NR_fsync | __NR_fdatasync => Ok(0), // nothing to persist
+            __NR_fsync | __NR_fdatasync | __NR_sync_file_range => Ok(0), // nothing to persist
             __NR_brk => mm::brk(a0),
             __NR_mmap => mm::mmap(a0, a1, a2, a3, a4, a5),
             __NR_munmap => mm::munmap(a0, a1),
@@ -266,7 +267,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_symlink => file::symlinkat(a0, CWD, a1),
             __NR_unlink => file::unlinkat(CWD, a0, 0),
             __NR_rmdir => file::unlinkat(CWD, a0, AT_REMOVEDIR as u64),
-            __NR_rename => file::renameat(CWD, a0, CWD, a1),
+            __NR_rename => file::renameat2(CWD, a0, CWD, a1, 0),
             __NR_link => file::linkat(CWD, a0, CWD, a1, 0),
             __NR_chmod => file::fchmodat(CWD, a0, a1),
             __NR_chown => file::fchownat(CWD, a0, a1, a2, 0),

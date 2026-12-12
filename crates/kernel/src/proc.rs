@@ -159,6 +159,11 @@ pub fn event() {
     PROCS.get().events += 1;
 }
 
+/// How many events there have been: what has happened since a count.
+pub fn events() -> u64 {
+    PROCS.get().events
+}
+
 pub fn getpid() -> Result<u64> {
     Ok(cur().pid as u64)
 }

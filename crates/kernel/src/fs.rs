@@ -412,8 +412,24 @@ pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `node` is `dir` or one of its parents: a directory can't move
+/// there, under itself (EINVAL, as on Linux; the tree would get a cycle).
+fn under(dir: &NodeRef, node: &NodeRef) -> bool {
+    let mut d = dir.clone();
+    loop {
+        let p = parent(&d);
+        if Rc::ptr_eq(&d, node) || Rc::ptr_eq(&p, &d) {
+            return Rc::ptr_eq(&d, node);
+        }
+        d = p;
+    }
+}
+
 pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
     let node = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
+    if is_dir(&node) && under(to, &node) {
+        return Err(EINVAL);
+    }
     let existing = entries(to)?.get(new).cloned(); // not in the `if let`: that would keep `to` borrowed
     if let Some(existing) = existing {
         if Rc::ptr_eq(&existing, &node) {
@@ -424,6 +440,21 @@ pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()
     entries(from)?.remove(old);
     node.borrow_mut().parent = Rc::downgrade(to);
     entries(to)?.insert(new.to_vec(), node);
+    Ok(())
+}
+
+/// Swap the nodes named `old` in `from` and `new` in `to` (renameat2's
+/// RENAME_EXCHANGE); both must exist.
+pub fn exchange(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
+    let a = entries(from)?.get(old).cloned().ok_or(ENOENT)?;
+    let b = entries(to)?.get(new).cloned().ok_or(ENOENT)?;
+    if is_dir(&a) && under(to, &a) || is_dir(&b) && under(from, &b) {
+        return Err(EINVAL);
+    }
+    entries(from)?.insert(old.to_vec(), b.clone());
+    entries(to)?.insert(new.to_vec(), a.clone());
+    a.borrow_mut().parent = Rc::downgrade(to);
+    b.borrow_mut().parent = Rc::downgrade(from);
     Ok(())
 }
 

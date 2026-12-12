@@ -1,6 +1,10 @@
 //! Waiting for files to be ready: poll, select, epoll, and eventfd. Readiness is
-//! level-triggered except for epoll's EPOLLET entries, which report only
-//! what became ready since their last report.
+//! level-triggered except for epoll's EPOLLET entries, which report what
+//! became ready since their last look, or all that is ready if an event
+//! (a write, data arriving) came since: as Linux, where each new event is
+//! an edge, even on a file already ready (mio's waker, an eventfd it never
+//! reads, counts on it). Events are counted for all files, so a report may
+//! come without one for this file, which edge-triggered users allow.
 
 use crate::fd;
 use crate::file::{self, FileRef, OpenFile};
@@ -111,8 +115,9 @@ struct Interest {
     file: Weak<RefCell<OpenFile>>,
     events: u32,
     data: u64,
-    /// Reported at the last epoll_wait, for EPOLLET.
+    /// Ready at the last epoll_wait, and the event count then, for EPOLLET.
     reported: u32,
+    seen: u64,
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
@@ -154,6 +159,7 @@ pub fn epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> Result<u64> {
                     events,
                     data,
                     reported: 0,
+                    seen: 0,
                 },
             );
         }
@@ -178,11 +184,13 @@ pub fn epoll_pwait(epfd: u64, events: u64, max: u64, timeout: u64) -> Result<u64
             continue; // closed
         };
         let now = ready(&f.borrow()) & (interest.events | EPOLLERR | EPOLLHUP);
+        let fresh = proc::events() != interest.seen;
         let report = match interest.events & EPOLLET {
             0 => now,
+            _ if fresh => now,
             _ => now & !interest.reported,
         };
-        interest.reported = now;
+        (interest.reported, interest.seen) = (now, proc::events());
         if report != 0 {
             out[n * 12..][..4].copy_from_slice(&report.to_le_bytes());
             out[n * 12 + 4..][..8].copy_from_slice(&interest.data.to_le_bytes());

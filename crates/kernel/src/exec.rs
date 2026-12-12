@@ -62,7 +62,13 @@ pub fn exec(
     };
     let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
     let sp = build_stack(&argv, &envp, &program, interp_base);
-    Ok((entry, sp, found))
+    // /proc/self/exe: the path absolute, as Linux gives it (glibc's ld.so
+    // asserts it starts with '/'); Linux would resolve a symlink in it too.
+    let exe = match found.starts_with(b"/") {
+        true => found,
+        false => [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat(),
+    };
+    Ok((entry, sp, exe))
 }
 
 fn bytes(node: &NodeRef) -> &'static [u8] {

@@ -72,6 +72,16 @@ fn main() -> u64 {
     guest::read(efd, &mut buf);
     println!("eventfd sum: {}", u64::from_le_bytes(buf));
 
+    // Edge-triggered reports each new event, even on a file that was
+    // already ready: a waker (mio's) writes to an eventfd it never reads.
+    let ep3 = syscall3(__NR_epoll_create1, 0, 0, 0) as u64;
+    add(ep3, efd, EPOLLIN | EPOLLET, 5);
+    guest::write(efd, &1u64.to_le_bytes());
+    println!("waker, first: {:?}", poll(ep3));
+    println!("waker, nothing new: {:?}", poll(ep3));
+    guest::write(efd, &1u64.to_le_bytes());
+    println!("waker, written again: {:?}", poll(ep3));
+
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
     let pair = sys(

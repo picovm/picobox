@@ -6,6 +6,7 @@
 #![no_std]
 #![no_main]
 
+use guest::errno::*;
 use guest::linux::*;
 use guest::{println, syscall3, syscall4};
 
@@ -85,6 +86,37 @@ fn main() -> u64 {
     println!("rename: {rename}");
     println!("old name: {}", -guest::open(c"data/w/a.txt", O_RDONLY));
     show(c"data/w/b.txt");
+
+    // renameat2: RENAME_NOREPLACE keeps an existing target (uv installs
+    // so), RENAME_EXCHANGE swaps two names.
+    let fd = new(c"data/w/x.txt", O_CREAT | O_WRONLY);
+    guest::write(fd, b"x");
+    guest::close(fd);
+    let rename2 = |old: &core::ffi::CStr, new: &core::ffi::CStr, flags: u32| {
+        let (at, o, n) = (AT_FDCWD as u64, old.as_ptr() as u64, new.as_ptr() as u64);
+        guest::syscall6(__NR_renameat2, at, o, at, n, flags as u64, 0)
+    };
+    let kept = rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_NOREPLACE);
+    println!("noreplace: EEXIST {}", -kept == EEXIST as i64);
+    println!(
+        "exchange: {}",
+        rename2(c"data/w/x.txt", c"data/w/b.txt", RENAME_EXCHANGE)
+    );
+    show(c"data/w/x.txt");
+    show(c"data/w/b.txt");
+    at(__NR_unlinkat, c"data/w/x.txt", 0);
+    // A directory can't move under itself.
+    at(__NR_mkdirat, c"data/w/d", 0o755);
+    at(__NR_mkdirat, c"data/w/d/e", 0o755);
+    let under = rename2(c"data/w/d", c"data/w/d/e/f", 0);
+    let swap = rename2(c"data/w/d", c"data/w/d/e", RENAME_EXCHANGE);
+    println!(
+        "under itself: EINVAL {} {}",
+        -under == EINVAL as i64,
+        -swap == EINVAL as i64
+    );
+    at(__NR_unlinkat, c"data/w/d/e", AT_REMOVEDIR as u64);
+    at(__NR_unlinkat, c"data/w/d", AT_REMOVEDIR as u64);
 
     // A hard link: two names, one file.
     let link = guest::syscall6(

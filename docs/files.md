@@ -54,7 +54,10 @@ effective, and saved, and supplementary groups (root at first, copied by
 `clone`); the set*id calls follow Linux's rules, so a process that drops
 root can switch back only while an id it kept is 0 (apt drops to `_apt`
 and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
-program's file, the only file in `/proc` so far.
+program's file, by the path exec found it at, made absolute, the only
+file in `/proc` so far. `renameat2` takes `RENAME_NOREPLACE` and
+`RENAME_EXCHANGE`; neither it nor `rename` moves a directory under
+itself (EINVAL).
 
 `poll.rs` has readiness: a pipe's or socketpair's end is readable with
 data or no writers left and writable with readers left, an eventfd (a
@@ -62,6 +65,10 @@ counter) readable with a count, an internet socket as the network section
 says, everything else always. `ppoll`, `poll` (x86-64's, with a timeout
 in ms), `pselect6`, `select` (x86-64's, with a timeval; neither writes back
 the time left), and `epoll_pwait` report it, and wait (blocking, with a timeout in
-virtual time) when nothing is ready; epoll's `EPOLLET` entries report only
-what became ready since their last report, and `EPOLLONESHOT` ones report
-once.
+virtual time) when nothing is ready; epoll's `EPOLLET` entries report
+what became ready since their last look, or all that is ready if anything
+that may unblock a thread happened since (`proc::event`). On Linux each
+new event is an edge, even on a file already ready (mio's waker writes an
+eventfd it never reads, and tokio programs slept through it to their
+timeouts); this reports more edges than Linux, never fewer.
+`EPOLLONESHOT` entries report once.
