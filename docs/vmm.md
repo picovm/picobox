@@ -200,7 +200,10 @@ thresholds by CPUID, and OpenSSL, numpy, and OpenBLAS their kernels, so
 on another CPU a run could take other paths, and its journal diverge.
 The table is a Haswell's (GenuineIntel, family 6, model 0x3f) with its
 user features: x86-64-v3 (AVX2, FMA, BMI1/2, MOVBE, F16C, LZCNT), AES,
-PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's, unshared; 48
+PCLMULQDQ, ERMS, and XSAVEOPT; its caches are Haswell's, unshared,
+listed in leaf 4 and, but for L3, by descriptor in leaf 2 too (glibc's
+twelve cache queries then walk leaf 4 only for L3 and L4: 41 CPUID exits
+a glibc exec, not 57, the measurements); 48
 virtual and 39 physical address bits (the fewest such a CPU has, and
 enough for `MEMORY_MAX`, 512 GiB, the most RAM and the image take together). Hosts are assumed at least that recent, Intel's Core since Haswell
 or AMD's since Zen 3, which have all of it; nothing checks: on an older
