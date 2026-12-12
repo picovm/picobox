@@ -128,15 +128,18 @@ fn replay_log() {
 /// the replay as it did in the run, unasked, since its log takes its heap
 /// (each missing path kept, to log it once) and so moves where a run runs
 /// out of memory; replayed without it, this one printed more lines before
-/// its end, and diverged (Harbor's runs are logged).
+/// its end (120, not 103), and diverged (Harbor's runs are logged). The
+/// paths are long, so that few (500 a line, each a line of the log) take
+/// that much heap.
 #[test]
 fn a_logged_run_replays_unlogged() {
     let journal = concat!(env!("CARGO_TARGET_TMPDIR"), "/logged.nook");
     let program = "import sys
 held = []
+long = 'x' * 200
 for line in sys.stdin:
-    for i in range(5000):
-        try: open('/proc/nothing-%s-%d' % (line.strip(), i))
+    for i in range(500):
+        try: open('/proc/%s-%s-%d' % (long, line.strip(), i))
         except OSError: pass
     held.append(b'x' * (1 << 20))
     print(len(held), flush=True)";
@@ -146,16 +149,18 @@ for line in sys.stdin:
         .args(args)
         .arg(program)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let lines: String = (0..1000).map(|i| format!("{i}\n")).collect();
     let _ = run.stdin.take().unwrap().write_all(lines.as_bytes()); // it may end first
-    assert_eq!(run.wait().unwrap().code(), Some(137), "out of memory");
+    let run = run.wait_with_output().unwrap();
+    assert_eq!(run.status.code(), Some(137), "out of memory");
     let replay = nook_command().args(["replay", journal]).output().unwrap();
     let stderr = String::from_utf8_lossy(&replay.stderr);
     assert_eq!(replay.status.code(), Some(137), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&replay.stdout), String::from_utf8_lossy(&run.stdout));
 }
 
 /// A step that never ends (a harness gave up on it) doesn't take the
