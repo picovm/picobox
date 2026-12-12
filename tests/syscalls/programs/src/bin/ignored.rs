@@ -9,19 +9,13 @@
 
 use guest::errno::ETIMEDOUT;
 use guest::linux::*;
-use guest::{futex, println, syscall3};
+use guest::{futex, monotonic, println, syscall3};
 
 guest::entry!(main);
 
 static mut STACK: [u64; 2048] = [0; 2048];
 static mut GOT: i64 = 1;
 static mut WAITED: u64 = 0;
-
-fn monotonic() -> u64 {
-    let mut ts = [0u64; 2];
-    syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
-    ts[0] * 1_000_000_000 + ts[1]
-}
 
 extern "C" fn waiter() {
     let word = 0u32;

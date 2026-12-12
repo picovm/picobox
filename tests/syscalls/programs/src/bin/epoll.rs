@@ -13,19 +13,14 @@ use guest::net::{
     SHUT_WR, SO_PASSCRED, SO_REUSEADDR, SO_TYPE, SOCK_SEQPACKET, SOCK_STREAM, SOL_SOCKET,
     TCP_NODELAY,
 };
-use guest::{println, syscall3};
+use guest::{println, syscall3, syscall4};
 
 guest::entry!(main);
-
-/// The rest of the six arguments zero (epoll_pwait's sigmask).
-fn sys(nr: u32, a: u64, b: u64, c: u64, d: u64) -> i64 {
-    guest::syscall6(nr, a, b, c, d, 0, 0)
-}
 
 /// epoll_wait with a zero timeout: how many events, and the first one's data.
 fn poll(ep: u64) -> (i64, u64) {
     let mut events = [0u8; 24]; // two packed struct epoll_event
-    let n = sys(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
+    let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
     (n, u64::from_le_bytes(events[4..12].try_into().unwrap()))
 }
 
@@ -33,7 +28,7 @@ fn add(ep: u64, fd: u64, events: u32, data: u64) -> i64 {
     let mut event = [0u8; 12];
     event[..4].copy_from_slice(&events.to_le_bytes());
     event[4..].copy_from_slice(&data.to_le_bytes());
-    sys(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
+    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_ADD as u64, fd, event.as_ptr() as u64)
 }
 
 fn main() -> u64 {
@@ -60,7 +55,7 @@ fn main() -> u64 {
     // is Linux's ready list's).
     add(ep, w, EPOLLOUT, 8);
     let mut events = [0u8; 24];
-    let n = sys(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
+    let n = syscall4(__NR_epoll_pwait, ep, events.as_mut_ptr() as u64, 2, 0);
     let mut got = [0, 1].map(|i| {
         let e = &events[i * 12..][..12];
         let data = u64::from_le_bytes(e[4..].try_into().unwrap());
@@ -68,7 +63,7 @@ fn main() -> u64 {
     });
     got.sort_unstable();
     println!("two ready: {n}, {got:?}");
-    sys(__NR_epoll_ctl, ep, EPOLL_CTL_DEL as u64, w, 0);
+    syscall4(__NR_epoll_ctl, ep, EPOLL_CTL_DEL as u64, w, 0);
 
     // The legacy epoll_create (glibc's nginx): a size, only a hint but
     // positive, and no flags (so not close-on-exec).
@@ -108,7 +103,7 @@ fn main() -> u64 {
     // Each end of a socketpair reads what the other writes.
     let ty = (SOCK_STREAM | O_NONBLOCK) as u64;
     let mut fds = [0u32; 2];
-    let pair = sys(__NR_socketpair, AF_UNIX as u64, ty, 0, fds.as_mut_ptr() as u64);
+    let pair = syscall4(__NR_socketpair, AF_UNIX as u64, ty, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     guest::write(a, b"ab");
     guest::write(b, b"ba");
@@ -144,18 +139,18 @@ fn main() -> u64 {
     let one = 1u32;
     let (level, name) = (SOL_SOCKET as u64, SO_PASSCRED as u64);
     let set = guest::syscall6(__NR_setsockopt, a, level, name, &raw const one as u64, 4, 0);
-    let shut = sys(__NR_shutdown, b, SHUT_WR as u64, 0, 0);
+    let shut = syscall4(__NR_shutdown, b, SHUT_WR as u64, 0, 0);
     println!("SO_PASSCRED {set}; shutdown {shut}, then a reads {}", guest::read(a, &mut buf));
     guest::close(b);
     println!("a after b closed: {}", guest::read(a, &mut buf));
     // Shut for reading, an end reads its end and its peer's sends fail;
     // shut both ways, neither end reads or sends.
-    let send = |fd: u64| -sys(__NR_sendto, fd, b"x".as_ptr() as u64, 1, MSG_NOSIGNAL as u64);
+    let send = |fd: u64| -syscall4(__NR_sendto, fd, b"x".as_ptr() as u64, 1, MSG_NOSIGNAL as u64);
     let nonblocking = (SOCK_STREAM | O_NONBLOCK) as u64;
     for how in [SHUT_RD, SHUT_RDWR] {
-        sys(__NR_socketpair, AF_UNIX as u64, nonblocking, 0, fds.as_mut_ptr() as u64);
+        syscall4(__NR_socketpair, AF_UNIX as u64, nonblocking, 0, fds.as_mut_ptr() as u64);
         let (a, b) = (fds[0] as u64, fds[1] as u64);
-        let shut = sys(__NR_shutdown, a, how as u64, 0, 0);
+        let shut = syscall4(__NR_shutdown, a, how as u64, 0, 0);
         let a_reads = guest::read(a, &mut buf);
         let b_sends = send(b) == EPIPE as i64;
         let (a_sends, b_reads) = (send(a), guest::read(b, &mut buf));
@@ -167,19 +162,19 @@ fn main() -> u64 {
     // A seqpacket pair (Rust's spawning uses one), through sendmsg and
     // recvmsg (struct msghdr: name, its length, iovecs, how many, control,
     // its length, flags); MSG_DONTWAIT on a blocking end fails at once.
-    sys(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds.as_mut_ptr() as u64);
+    syscall4(__NR_socketpair, AF_UNIX as u64, SOCK_SEQPACKET as u64, 0, fds.as_mut_ptr() as u64);
     let (a, b) = (fds[0] as u64, fds[1] as u64);
     let (h, i) = (*b"h", *b"i");
     let iov = [h.as_ptr() as u64, 1, i.as_ptr() as u64, 1];
     let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
-    let sent = sys(__NR_sendmsg, a, msg.as_ptr() as u64, 0, 0);
+    let sent = syscall4(__NR_sendmsg, a, msg.as_ptr() as u64, 0, 0);
     // Received over two iovecs, a byte in the first.
     let mut got = [0u8; 8];
     let iov = [got.as_mut_ptr() as u64, 1, got[4..].as_mut_ptr() as u64, 4];
     let msg = [0, 0, iov.as_ptr() as u64, 2, 0, 0, 0];
-    let n = sys(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0);
+    let n = syscall4(__NR_recvmsg, b, msg.as_ptr() as u64, 0, 0);
     println!("seqpacket: sent {sent}, got {n}: {:?}", core::str::from_utf8(&got));
-    let empty = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
+    let empty = syscall4(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_DONTWAIT as u64);
     println!("MSG_DONTWAIT: EAGAIN {}", -empty == EAGAIN as i64);
     // Its type, what waits (FIONREAD: both messages), a peek
     // that leaves the message for the read, and the unnamed sender's
@@ -187,11 +182,11 @@ fn main() -> u64 {
     let (mut ty, mut ty_len) = (0u32, 4u32);
     let (tp, lp) = (&raw mut ty as u64, &raw mut ty_len as u64);
     guest::syscall6(__NR_getsockopt, b, SOL_SOCKET as u64, SO_TYPE as u64, tp, lp, 0);
-    sys(__NR_sendto, a, b"xyz".as_ptr() as u64, 3, 0);
-    sys(__NR_sendto, a, b"w".as_ptr() as u64, 1, 0);
+    syscall4(__NR_sendto, a, b"xyz".as_ptr() as u64, 3, 0);
+    syscall4(__NR_sendto, a, b"w".as_ptr() as u64, 1, 0);
     let mut waiting = 0u32;
-    sys(__NR_ioctl, b, guest::ioctl::FIONREAD as u64, &raw mut waiting as u64, 0);
-    let peeked = sys(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_PEEK as u64);
+    syscall4(__NR_ioctl, b, guest::ioctl::FIONREAD as u64, &raw mut waiting as u64, 0);
+    let peeked = syscall4(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, MSG_PEEK as u64);
     let (mut from, mut from_len) = ([0u8; 16], 16u32);
     let (fp, flp) = (from.as_mut_ptr() as u64, &raw mut from_len as u64);
     let n = guest::syscall6(__NR_recvfrom, b, got.as_mut_ptr() as u64, 8, 0, fp, flp);
@@ -226,7 +221,7 @@ fn main() -> u64 {
     pollfd[..4].copy_from_slice(&(efd as i32).to_le_bytes());
     pollfd[4..6].copy_from_slice(&(POLLIN as u16).to_le_bytes());
     let timeout = [0u64, 10_000_000];
-    let n = sys(__NR_ppoll, pollfd.as_ptr() as u64, 1, timeout.as_ptr() as u64, 0);
+    let n = syscall4(__NR_ppoll, pollfd.as_ptr() as u64, 1, timeout.as_ptr() as u64, 0);
     println!("timed out: {}, in time: {}", n == 0, now() - start < 500_000_000);
     guest::close(stop_w);
     guest::wait(-1);
@@ -247,12 +242,12 @@ fn main() -> u64 {
     let mut name = [0u8; 110];
     name[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
     name[2..11].copy_from_slice(b"data/sock");
-    let unix = || sys(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    let unix = || syscall4(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0, 0) as u64;
     let (server, client) = (unix(), unix());
     let (addr, len) = (name.as_ptr() as u64, 2 + 10);
-    let bound = sys(__NR_bind, server, addr, len, 0);
+    let bound = syscall4(__NR_bind, server, addr, len, 0);
     let is_socket = guest::stat(c"data/sock", 0).is_ok_and(|st| st.st_mode & S_IFMT == S_IFSOCK);
-    sys(__NR_listen, server, 8, 0, 0);
+    syscall4(__NR_listen, server, 8, 0, 0);
     // A listener is readable once a connection waits (servers' event loops
     // poll it so).
     let waiting = || {
@@ -260,14 +255,14 @@ fn main() -> u64 {
         syscall3(__NR_poll, &raw const pfd as u64, 1, 0)
     };
     let before = waiting();
-    let connected = sys(__NR_connect, client, addr, len, 0);
+    let connected = syscall4(__NR_connect, client, addr, len, 0);
     let after = waiting();
-    let conn = sys(__NR_accept4, server, 0, 0, 0) as u64;
+    let conn = syscall4(__NR_accept4, server, 0, 0, 0) as u64;
     // Connected, it connects or listens no more; listening, it connects no
     // more.
-    let reconnect = sys(__NR_connect, client, addr, len, 0);
-    let relisten = sys(__NR_listen, client, 8, 0, 0);
-    let listener_connects = sys(__NR_connect, server, addr, len, 0);
+    let reconnect = syscall4(__NR_connect, client, addr, len, 0);
+    let relisten = syscall4(__NR_listen, client, 8, 0, 0);
+    let listener_connects = syscall4(__NR_connect, server, addr, len, 0);
     println!(
         "listener readable: {before} before a connection, {after} after; connect again: \
          EISCONN {}; listen once connected: EINVAL {}; a listener's connect: EINVAL {}",
@@ -284,14 +279,14 @@ fn main() -> u64 {
         core::str::from_utf8(&buf[..(n + m) as usize])
     );
     name[2..13].copy_from_slice(b"data/nosock");
-    let missing = sys(__NR_connect, unix(), name.as_ptr() as u64, 2 + 12, 0);
+    let missing = syscall4(__NR_connect, unix(), name.as_ptr() as u64, 2 + 12, 0);
     println!("no such socket: ENOENT {}", -missing == ENOENT as i64);
     // Bound, not listening, connecting to its own path; bound again.
     name[2..13].copy_from_slice(b"data/sock2\0");
     let lone = unix();
-    sys(__NR_bind, lone, name.as_ptr() as u64, 2 + 11, 0);
-    let own = sys(__NR_connect, lone, name.as_ptr() as u64, 2 + 11, 0);
-    let again = sys(__NR_bind, unix(), name.as_ptr() as u64, 2 + 11, 0);
+    syscall4(__NR_bind, lone, name.as_ptr() as u64, 2 + 11, 0);
+    let own = syscall4(__NR_connect, lone, name.as_ptr() as u64, 2 + 11, 0);
+    let again = syscall4(__NR_bind, unix(), name.as_ptr() as u64, 2 + 11, 0);
     println!(
         "to itself: ECONNREFUSED {}; bound again: EADDRINUSE {}",
         -own == ECONNREFUSED as i64,
@@ -302,7 +297,7 @@ fn main() -> u64 {
 
     // A client bound to any address connects from the one it reaches
     // (Redis lets only loopback peers in).
-    let inet = || sys(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
+    let inet = || syscall4(__NR_socket, AF_INET as u64, SOCK_STREAM as u64, 0, 0) as u64;
     let sockaddr = |ip: [u8; 4]| {
         let mut a = [0u8; 16];
         a[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
@@ -311,15 +306,15 @@ fn main() -> u64 {
     };
     let (server, client) = (inet(), inet());
     let mut at = sockaddr([127, 0, 0, 1]);
-    sys(__NR_bind, server, at.as_ptr() as u64, 16, 0);
-    sys(__NR_listen, server, 8, 0, 0);
+    syscall4(__NR_bind, server, at.as_ptr() as u64, 16, 0);
+    syscall4(__NR_listen, server, 8, 0, 0);
     let mut len = 16u32;
-    sys(__NR_getsockname, server, at.as_mut_ptr() as u64, &raw mut len as u64, 0);
+    syscall4(__NR_getsockname, server, at.as_mut_ptr() as u64, &raw mut len as u64, 0);
     let any = sockaddr([0, 0, 0, 0]);
-    sys(__NR_bind, client, any.as_ptr() as u64, 16, 0);
-    sys(__NR_connect, client, at.as_ptr() as u64, 16, 0);
+    syscall4(__NR_bind, client, any.as_ptr() as u64, 16, 0);
+    syscall4(__NR_connect, client, at.as_ptr() as u64, 16, 0);
     let mut peer = [0u8; 16];
-    let conn = sys(__NR_accept4, server, peer.as_mut_ptr() as u64, &raw mut len as u64, 0);
+    let conn = syscall4(__NR_accept4, server, peer.as_mut_ptr() as u64, &raw mut len as u64, 0);
     println!("accepted {}, from {:?}", conn >= 0, &peer[4..8]);
     // An option set reads back as set (gRPC checks TCP_NODELAY so).
     let one = 1u32;
@@ -367,7 +362,7 @@ fn main() -> u64 {
     println!("write end, reader open: {:?}", poll(ep4));
     guest::close(r);
     let mut event = [0u8; 12];
-    let n = sys(__NR_epoll_pwait, ep4, event.as_mut_ptr() as u64, 1, 0);
+    let n = syscall4(__NR_epoll_pwait, ep4, event.as_mut_ptr() as u64, 1, 0);
     let got = u32::from_le_bytes(event[..4].try_into().unwrap());
     println!("write end, reader gone: {n}, EPOLLERR {}", got & EPOLLERR != 0);
 
@@ -387,15 +382,15 @@ fn main() -> u64 {
     let (r, _) = guest::pipe(0);
     let reused = pipes[0].0;
     syscall3(__NR_dup2, r, reused, 0);
-    let modify = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_MOD as u64, reused, event.as_ptr() as u64);
-    let delete = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, reused, 0);
+    let modify = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_MOD as u64, reused, event.as_ptr() as u64);
+    let delete = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, reused, 0);
     let added = add(ep5, reused, EPOLLIN, 0);
     let again = add(ep5, reused, EPOLLIN, 0);
     println!("its fd reused: MOD {modify}, DEL {delete}, ADD {added}, again {again}");
-    let closed = sys(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, pipes[3].1, 0);
+    let closed = syscall4(__NR_epoll_ctl, ep5, EPOLL_CTL_DEL as u64, pipes[3].1, 0);
     println!("a closed fd's DEL: {closed}");
     let mut events = [0u8; 12 * 300];
-    let n = sys(__NR_epoll_pwait, ep5, events.as_mut_ptr() as u64, 300, 0);
+    let n = syscall4(__NR_epoll_pwait, ep5, events.as_mut_ptr() as u64, 300, 0);
     let data = |e: &[u8]| u64::from_le_bytes(e[4..12].try_into().unwrap());
     let sum: u64 = events.chunks(12).take(n as usize).map(data).sum();
     println!("150 pipes, 50 closed: {n} ready, their data summing to {sum}");

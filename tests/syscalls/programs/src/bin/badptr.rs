@@ -62,8 +62,7 @@ fn main() -> u64 {
     // SIGUSR1's frame below a stack pointer no mapping covers.
     let pid = guest::fork();
     if pid == 0 {
-        let act = [ignore as *const () as u64, SA_RESTORER as u64, restorer as *const () as u64, 0];
-        syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+        guest::sigaction(SIGUSR1, ignore as *const () as u64, 0);
         let me = syscall3(__NR_getpid, 0, 0, 0);
         unsafe {
             core::arch::asm!(
@@ -83,8 +82,7 @@ fn main() -> u64 {
     // frame has nowhere to go either.
     let pid = guest::fork();
     if pid == 0 {
-        let act = [ignore as *const () as u64, SA_RESTORER as u64, restorer as *const () as u64, 0];
-        syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+        guest::sigaction(SIGSEGV, ignore as *const () as u64, 0);
         let stack = BAD_STACK;
         unsafe {
             core::arch::asm!("mov rsp, {}", "push rax", "ud2", in(reg) stack, options(noreturn))
@@ -115,8 +113,3 @@ fn main() -> u64 {
 const BAD_STACK: u64 = 1 << 20;
 
 extern "C" fn ignore(_sig: i32) {}
-
-core::arch::global_asm!(".global restorer", "restorer:", "mov eax, 15", "syscall");
-unsafe extern "C" {
-    fn restorer();
-}

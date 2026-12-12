@@ -76,12 +76,6 @@ extern "C" fn dropper(_: i32, _: *const u64, uc: *mut u64) {
     unsafe { *uc.add(UC_FPREGS) = 0 };
 }
 
-// Where the handler returns: rt_sigreturn.
-core::arch::global_asm!(".global restorer", "restorer:", "mov eax, 15", "syscall");
-unsafe extern "C" {
-    fn restorer();
-}
-
 fn main() -> u64 {
     let xcr0: u64;
     unsafe {
@@ -122,13 +116,7 @@ fn main() -> u64 {
         );
     }
     guest::println!("ymm0 survives a syscall and a fork: {}", after == ours);
-    let act = [
-        changer as *const () as u64,
-        (SA_SIGINFO | SA_RESTORER) as u64,
-        restorer as *const () as u64,
-        0,
-    ];
-    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGUSR1, changer as *const () as u64, SA_SIGINFO);
     unsafe {
         core::arch::asm!(
             "vmovdqu ymm0, [{ours}]",
@@ -151,13 +139,7 @@ fn main() -> u64 {
 
     // fpregs null: the registers' initial state (ymm0 zero, MXCSR's reset
     // value).
-    let act = [
-        dropper as *const () as u64,
-        (SA_SIGINFO | SA_RESTORER) as u64,
-        restorer as *const () as u64,
-        0,
-    ];
-    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGUSR1, dropper as *const () as u64, SA_SIGINFO);
     let mut mxcsr = 0u32;
     let daz = 0x1fc0u32; // MXCSR's reset value and denormals-are-zero
     unsafe {
@@ -186,13 +168,7 @@ fn main() -> u64 {
         unsafe { SPOIL = i };
         let pid = guest::fork();
         if pid == 0 {
-            let act = [
-                spoiler as *const () as u64,
-                (SA_SIGINFO | SA_RESTORER) as u64,
-                restorer as *const () as u64,
-                0,
-            ];
-            syscall6(__NR_rt_sigaction, SIGUSR2 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+            guest::sigaction(SIGUSR2, spoiler as *const () as u64, SA_SIGINFO);
             let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
             syscall6(__NR_kill, me, SIGUSR2 as u64, 0, 0, 0, 0);
             guest::exit(1);

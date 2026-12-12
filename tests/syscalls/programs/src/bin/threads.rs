@@ -21,7 +21,7 @@
 
 use guest::errno::*;
 use guest::linux::*;
-use guest::{futex, println};
+use guest::{futex, monotonic, println};
 
 guest::entry!(main);
 
@@ -41,12 +41,6 @@ static mut WOKE_FROM_FOREVER: u32 = 0;
 /// What the waiter's first futex wait, and the timed waiter's, returned.
 static mut WAKE_RET: i64 = 1;
 static mut TIMED_RET: i64 = 1;
-
-fn monotonic() -> u64 {
-    let mut ts = [0u64; 2];
-    guest::syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
-    ts[0] * 1_000_000_000 + ts[1]
-}
 
 extern "C" fn sleeper() {
     let one_ms = [0u64, 1_000_000];

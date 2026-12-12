@@ -113,12 +113,6 @@ extern "C" fn sleeper() {
     syscall6(__NR_exit_group, 9, 0, 0, 0, 0, 0);
 }
 
-// Where the handler returns: rt_sigreturn.
-core::arch::global_asm!(".global restorer", "restorer:", "mov eax, 15", "syscall");
-unsafe extern "C" {
-    fn restorer();
-}
-
 static mut READY: u32 = 0;
 /// The thread `by_thread` ran on.
 static mut BY: i64 = 0;
@@ -131,8 +125,7 @@ extern "C" fn by_thread(_: i32) {
 // handler and the group for both, lets SIGUSR1 in, and waits for it; then
 // ends the process, 3 if the handler ran here.
 extern "C" fn unblocker() {
-    let act = [by_thread as *const () as u64, SA_RESTORER as u64, restorer as *const () as u64, 0];
-    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGUSR1, by_thread as *const () as u64, 0);
     syscall6(__NR_setpgid, 0, 0, 0, 0, 0, 0);
     mask(SIG_UNBLOCK, 1 << (SIGUSR1 - 1));
     unsafe { (&raw mut READY).write_volatile(1) };
@@ -158,11 +151,9 @@ fn mask(how: u32, set: u64) -> u64 {
 }
 
 fn main() -> u64 {
-    let (handler, restorer) = (handler as *const () as u64, restorer as *const () as u64);
-    let act = [handler, (SA_SIGINFO | SA_ONSTACK | SA_RESTORER) as u64, restorer, 0];
     let stack = [&raw const ALT as u64, 0, 16384]; // stack_t: sp, flags, size
     syscall6(__NR_sigaltstack, stack.as_ptr() as u64, 0, 0, 0, 0, 0);
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO | SA_ONSTACK);
     // Blocked until we wait for it, so it can't come too early.
     let chld = 1u64 << (SIGCHLD - 1);
     mask(SIG_BLOCK, chld);
@@ -181,8 +172,7 @@ fn main() -> u64 {
     // Another thread waits on the pipe while this one waits in a futex
     // (tokio's runtime): SIGCHLD comes here, and its handler must run.
     unsafe { PIPE = guest::pipe(0) };
-    let act = [wake as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, wake as *const () as u64, 0);
     mask(SIG_UNBLOCK, chld);
     guest::thread(&raw mut STACK, reader);
     if guest::fork() == 0 {
@@ -195,8 +185,7 @@ fn main() -> u64 {
 
     // Woken from a futex wait with a signal waiting: the handler's first
     // syscall, rt_sigreturn here (Go's handlers), is its own.
-    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, count as *const () as u64, 0);
     let top = unsafe { (&raw mut STACK2).cast::<u64>().add(2048) } as u64;
     let flags = guest::THREAD | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
     unsafe { guest::spawn(flags as u64, top, &raw mut TID, &raw mut TID, waker) };
@@ -212,11 +201,9 @@ fn main() -> u64 {
     }
     println!("handler ran, after the wake: {}", unsafe { CAUGHT });
 
-    let act = [segv as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGSEGV, segv as *const () as u64, SA_SIGINFO);
     // While a SIGCHLD waits, blocked: it keeps its own siginfo.
-    let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO);
     mask(SIG_BLOCK, chld);
     let pid = guest::fork();
     if pid == 0 {
@@ -231,21 +218,18 @@ fn main() -> u64 {
     println!("then SIGCHLD: signal {sig}, from the child: {}, status {status}", from == pid);
     // A signal sent after the fault has its own si_code, SI_USER, not the
     // fault's.
-    let act = [code_of as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGUSR1, code_of as *const () as u64, SA_SIGINFO);
     let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
     syscall6(__NR_kill, me, SIGUSR1 as u64, 0, 0, 0, 0);
     println!("then SIGUSR1: code {}", unsafe { FAULT[0] });
 
     // kill: a sleeping child, by default, ends; one with a handler runs it.
-    let act = [0, 0, 0, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, 0, 0);
     let child = |handle: bool| {
         let pid = guest::fork();
         if pid == 0 {
             if handle {
-                let act = [usr1 as *const () as u64, SA_RESTORER as u64, restorer, 0];
-                syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+                guest::sigaction(SIGUSR1, usr1 as *const () as u64, 0);
             }
             let ten = [10u64, 0];
             syscall6(__NR_nanosleep, ten.as_ptr() as u64, 0, 0, 0, 0, 0);
@@ -300,8 +284,7 @@ fn main() -> u64 {
     let crash = |code: fn()| {
         let pid = guest::fork();
         if pid == 0 {
-            let act = [0u64, 0, 0, 0]; // the default, as a new program has
-            syscall6(__NR_rt_sigaction, SIGSEGV as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+            guest::sigaction(SIGSEGV, 0, 0); // the default, as a new program has
             code();
             guest::exit(0);
         }
@@ -323,8 +306,7 @@ fn main() -> u64 {
     println!("crashed in a second thread: signal {}", crash(in_thread));
 
     // A child killed: SIGCHLD's siginfo says so, with the signal.
-    let act = [handler as *const () as u64, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO);
     let pid = child(false);
     syscall6(__NR_kill, pid, SIGTERM as u64, 0, 0, 0, 0);
     while syscall6(__NR_wait4, pid, 0, 0, 0, 0, 0) < 0 {}
@@ -333,15 +315,13 @@ fn main() -> u64 {
 
     // A write to a pipe no one reads: SIGPIPE, which ends the writer by
     // default (`... | head`); ignored, the write is EPIPE.
-    let act = [0u64, 0, 0, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, 0, 0);
     let broken = |ignore: bool| {
         let (r, w) = guest::pipe(0);
         guest::close(r);
         let pid = guest::fork();
         if pid == 0 {
-            let act = [ignore as u64, 0, 0, 0]; // SIG_IGN or SIG_DFL
-            syscall6(__NR_rt_sigaction, SIGPIPE as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+            guest::sigaction(SIGPIPE, ignore as u64, 0); // SIG_IGN or SIG_DFL
             let r = guest::write(w, b"x");
             guest::exit((-r == EPIPE as i64) as u64);
         }
@@ -352,8 +332,7 @@ fn main() -> u64 {
 
     // pselect6 and ppoll wait with the mask they're given: GNU make blocks
     // SIGCHLD but in its wait for a job, which a child's exit ends.
-    let act = [handler, (SA_SIGINFO | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, handler as *const () as u64, SA_SIGINFO);
     mask(SIG_BLOCK, chld);
     let (r, _) = guest::pipe(0);
     let empty = 0u64;
@@ -380,8 +359,7 @@ fn main() -> u64 {
 
     // Timers: setitimer's SIGALRM ends pause; alarm says what was left;
     // with no handler, an alarm ends its process.
-    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGALRM as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGALRM, count as *const () as u64, 0);
     unsafe { CAUGHT = 0 };
     let ten_ms = [0u64, 0, 0, 10_000]; // it_interval, it_value: timevals
     syscall6(__NR_setitimer, ITIMER_REAL as u64, ten_ms.as_ptr() as u64, 0, 0, 0, 0);
@@ -390,8 +368,7 @@ fn main() -> u64 {
     let left = syscall6(__NR_alarm, 0, 0, 0, 0, 0, 0);
     let pid = guest::fork();
     if pid == 0 {
-        let act = [0u64, 0, 0, 0];
-        syscall6(__NR_rt_sigaction, SIGALRM as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+        guest::sigaction(SIGALRM, 0, 0);
         syscall6(__NR_alarm, 1, 0, 0, 0, 0, 0);
         let five = [5u64, 0];
         syscall6(__NR_nanosleep, five.as_ptr() as u64, 0, 0, 0, 0, 0);
@@ -413,8 +390,7 @@ fn main() -> u64 {
     // A blocked syscall a handler interrupts: EINTR without SA_RESTART;
     // but a read the child's write made ready returns it, then the handler
     // runs.
-    let act = [count as *const () as u64, SA_RESTORER as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGCHLD as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGCHLD, count as *const () as u64, 0);
     mask(SIG_UNBLOCK, chld);
     let nap = || {
         let ten_ms = [0u64, 10_000_000];
@@ -455,8 +431,7 @@ fn main() -> u64 {
     // With SA_RESTART, a read the handler interrupted runs again, and
     // gets what is written after; a poll, a sleep, and a futex wait with a
     // timeout don't: EINTR (the timeout isn't started again).
-    let act = [count as *const () as u64, (SA_RESTART | SA_RESTORER) as u64, restorer, 0];
-    syscall6(__NR_rt_sigaction, SIGUSR1 as u64, act.as_ptr() as u64, 0, 8, 0, 0);
+    guest::sigaction(SIGUSR1, count as *const () as u64, SA_RESTART);
     let me = syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0) as u64;
     mask(SIG_BLOCK, chld); // the child's exit mustn't end the wait instead
     let restarted = |wait: &str| {

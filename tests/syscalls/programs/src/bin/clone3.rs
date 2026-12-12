@@ -26,11 +26,10 @@ const SIG_IGN: u64 = 1;
 
 extern "C" fn handler(_: i32) {}
 
-/// rt_sigaction: sets `sig`'s handler (if `new` isn't 0), and gives the old.
-fn sigaction(sig: u32, new: u64) -> u64 {
-    let (act, mut old) = ([new, 0, 0, 0], [0u64; 4]);
-    let act = if new == 0 { 0 } else { act.as_ptr() as u64 };
-    guest::syscall4(__NR_rt_sigaction, sig as u64, act, old.as_mut_ptr() as u64, 8);
+/// `sig`'s handler, from rt_sigaction.
+fn handler_of(sig: u32) -> u64 {
+    let mut old = [0u64; 4];
+    guest::syscall4(__NR_rt_sigaction, sig as u64, 0, old.as_mut_ptr() as u64, 8);
     old[0]
 }
 
@@ -66,22 +65,22 @@ fn main() -> u64 {
     }
     println!("a fork: exit {}", guest::wait(pid) >> 8);
 
-    sigaction(SIGUSR1, handler as *const () as u64);
-    sigaction(SIGUSR2, SIG_IGN);
+    guest::sigaction(SIGUSR1, handler as *const () as u64, 0);
+    guest::sigaction(SIGUSR2, SIG_IGN, 0);
     args.flags = CLONE_CLEAR_SIGHAND;
     let pid = syscall3(__NR_clone3, &raw const args as u64, size, 0);
     if pid == 0 {
-        let reset = sigaction(SIGUSR1, 0) == SIG_DFL;
-        let ignored = sigaction(SIGUSR2, 0) == SIG_IGN;
+        let reset = handler_of(SIGUSR1) == SIG_DFL;
+        let ignored = handler_of(SIGUSR2) == SIG_IGN;
         guest::exit(reset as u64 | (ignored as u64) << 1);
     }
-    let kept = sigaction(SIGUSR1, 0) == handler as *const () as u64;
+    let kept = handler_of(SIGUSR1) == handler as *const () as u64;
     let status = guest::wait(pid) >> 8;
     println!("CLONE_CLEAR_SIGHAND: reset and ignored {status:#b}, the parent's kept {kept}");
     // clone's flags are 32 bits: bit 32, CLONE_CLEAR_SIGHAND's, is not it.
     let pid = syscall3(__NR_clone, SIGCHLD as u64 | CLONE_CLEAR_SIGHAND, 0, 0);
     if pid == 0 {
-        guest::exit((sigaction(SIGUSR1, 0) == handler as *const () as u64) as u64);
+        guest::exit((handler_of(SIGUSR1) == handler as *const () as u64) as u64);
     }
     println!("clone with bit 32: the handler kept {}", guest::wait(pid) >> 8 == 1);
 

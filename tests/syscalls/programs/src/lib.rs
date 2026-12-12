@@ -16,14 +16,10 @@ pub use linux_raw_sys::general as linux;
 pub use linux_raw_sys::ioctl;
 pub use linux_raw_sys::net;
 
-/// A syscall; the result is a value or -errno, as the kernel returns it.
+/// A syscall, the rest of its six arguments zero (epoll_pwait's sigmask);
+/// the result is a value or -errno, as the kernel returns it.
 pub fn syscall4(nr: u32, a: u64, b: u64, c: u64, d: u64) -> i64 {
-    let ret: u64;
-    unsafe {
-        asm!("syscall", inlateout("rax") nr as u64 => ret, in("rdi") a, in("rsi") b, in("rdx") c,
-             in("r10") d, lateout("rcx") _, lateout("r11") _)
-    };
-    ret as i64
+    syscall6(nr, a, b, c, d, 0, 0)
 }
 
 pub fn syscall6(nr: u32, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
@@ -72,6 +68,12 @@ spawn3:
     syscall
 1:
     ret
+
+    // Where a handler `sigaction` sets returns: rt_sigreturn.
+    .global restorer
+restorer:
+    mov     eax, 15
+    syscall
 "#
 );
 
@@ -79,6 +81,21 @@ unsafe extern "C" {
     pub fn spawn(flags: u64, stack: u64, ptid: *mut u32, ctid: *mut u32, f: extern "C" fn())
     -> i64;
     pub fn spawn3(args: *const clone_args, size: u64, f: extern "C" fn()) -> i64;
+    fn restorer();
+}
+
+/// rt_sigaction: `sig`'s handler (a function's address, or SIG_DFL's 0
+/// and SIG_IGN's 1) with `flags`, returning through `restorer`.
+pub fn sigaction(sig: u32, handler: u64, flags: u32) -> i64 {
+    let act = [handler, (flags | SA_RESTORER) as u64, restorer as *const () as u64, 0];
+    syscall4(__NR_rt_sigaction, sig as u64, act.as_ptr() as u64, 0, 8)
+}
+
+/// CLOCK_MONOTONIC, in nanoseconds.
+pub fn monotonic() -> u64 {
+    let mut ts = [0u64; 2];
+    syscall3(__NR_clock_gettime, CLOCK_MONOTONIC as u64, ts.as_mut_ptr() as u64, 0);
+    ts[0] * 1_000_000_000 + ts[1]
 }
 
 pub fn syscall3(nr: u32, a: u64, b: u64, c: u64) -> i64 {
