@@ -6,8 +6,8 @@
 //! An open file's operations (`OpenFile`'s read_at, write_at, ready,
 //! unread, room) each match once on its `Target`, and what each does is
 //! with its type: a pipe's `PipeEnd` in pipe.rs, a socket's (the VMM's
-//! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's and
-//! an epoll's in poll.rs; a tree file's then on its inode's `Body`: a
+//! channels' too) in socket.rs, a terminal's in pty.rs, an eventfd's, an
+//! epoll's, and an inotify fd's in poll.rs; a tree file's then on its inode's `Body`: a
 //! regular file's `Inode` methods over its `Pages` in fs.rs, a device's
 //! `dev_read` and `dev_write` in pseudo.rs.
 //!
@@ -77,6 +77,9 @@ pub enum Target {
     Pty(PtyEnd),
     EventFd(EventFd),
     Epoll(Epoll),
+    /// An inotify fd: the watch descriptors it gave, from 1. It reports
+    /// no event, so is never ready (`poll::inotify_add_watch`).
+    Inotify(u64),
 }
 
 pub type OpenFileRef = Rc<RefCell<OpenFile>>;
@@ -128,8 +131,8 @@ impl OpenFile {
     /// An object's number, stat, and device number, as its fstat says them, made from its
     /// target: a pipe's end its pipe's; a socket its own (the VMM's
     /// channels' too: stdio is sockets); a terminal's end a character
-    /// device's; an eventfd or an epoll Linux's anonymous inode, one number
-    /// for them all. One name, no size, time 0. The numbers are
+    /// device's; an eventfd, an epoll, or an inotify fd Linux's anonymous
+    /// inode, one number for them all. One name, no size, time 0. The numbers are
     /// `object_ino`'s, or `u64::MAX` (the anonymous inode's), so none meets a
     /// tree file's.
     fn object_stat(&self) -> (u64, Stat, u32) {
@@ -141,8 +144,9 @@ impl OpenFile {
             Target::Socket(socket) => (socket.borrow().ino, S_IFSOCK | 0o777, 0),
             // A terminal's its /dev/pts/N's, a master's its pipe's (pty.rs).
             Target::Pty(end) => (end.ino(), S_IFCHR | 0o620, end.rdev),
-            Target::EventFd(_) | Target::Epoll(_) => (u64::MAX, S_IFREG | 0o600, 0),
             Target::File { .. } | Target::Dir { .. } => unreachable!("a file of the tree"),
+            // An eventfd, an epoll, or an inotify fd: the anonymous inode.
+            _ => (u64::MAX, S_IFREG | 0o600, 0),
         };
         // Root's, as its index in the perms.
         let perm = fs::perm_index(Perm { mode, uid: 0, gid: 0 });
@@ -178,6 +182,8 @@ impl OpenFile {
             Target::Socket(socket) => return Ok(socket::recv(socket, out, nonblock, 0)?.len),
             Target::Pty(end) => return Ok(end.read(out, nonblock)? as u64),
             Target::EventFd(eventfd) => return Ok(eventfd.read(out, nonblock)? as u64),
+            // No event ever comes: a blocking read waits for a signal.
+            Target::Inotify(_) => return Err(would_block(nonblock)),
             Target::Epoll(_) => return Err(EINVAL),
         };
         pseudo::make_maps(file)?;
@@ -221,7 +227,7 @@ impl OpenFile {
             Target::Pty(end) => return Ok((end.write(bytes, nonblock)? as u64, 0)),
             Target::EventFd(eventfd) => return Ok((eventfd.write(bytes)? as u64, 0)),
             // A directory isn't open to write (`openat`'s EISDIR).
-            Target::Dir { .. } | Target::Epoll(_) => return Err(EINVAL),
+            Target::Dir { .. } | Target::Epoll(_) | Target::Inotify(_) => return Err(EINVAL),
         };
         let start = at.unwrap_or(*pos);
         let inode = file.borrow();
@@ -242,14 +248,15 @@ impl OpenFile {
     }
 
     /// What the file is ready for, as POLL* bits (the same values as
-    /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, or
-    /// an epoll (`Epoll::ready`) is always ready. A host socket's comes from its poll's `net::ask`.
+    /// EPOLL*); anything but a pipe, a socket, a terminal, an eventfd, an
+    /// epoll (`Epoll::ready`), or an inotify fd (never) is always ready. A host socket's comes from its poll's `net::ask`.
     pub fn ready(&self) -> u32 {
         let ((read, write), extra) = match &self.target {
             Target::Pipe(ends) | Target::Pty(PtyEnd { pipes: ends, .. }) => self.ends_ready(ends),
             Target::Socket(socket) => socket::ready(socket),
             Target::EventFd(eventfd) => (eventfd.ready(), 0),
             Target::Epoll(epoll) => ((epoll.ready(0), false), 0),
+            Target::Inotify(_) => ((false, false), 0),
             _ => ((true, true), 0),
         };
         let readable = if read && self.readable() { POLLIN } else { 0 };
@@ -355,7 +362,8 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         // /proc/self/fd/N of an object: stdout's socket (/dev/stdout) opens
         // it again (`socket::reopens`), a pipe's end a new end of its pipe as the open asks (a
         // write end's to read too, as Linux's), a terminal's its terminal;
-        // another socket's, an eventfd's, or an epoll's doesn't, as Linux's.
+        // another socket's, an eventfd's, an epoll's, or an inotify fd's
+        // doesn't, as Linux's.
         Body::Object(file) => Some(match &file.borrow().target {
             Target::Pipe(ends) => Target::Pipe(crate::pipe::open_end(ends.pipe(), flags)),
             Target::Pty(end) => Target::Pty(end.reopen()?),

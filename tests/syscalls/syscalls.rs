@@ -1141,6 +1141,15 @@ macro_rules! same_as_host {
 
 same_as_host!(bounds busy sender childinfo wakeop regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink ifconf msgtrunc reused fpe int3 deepdirs sigthread reparented sigshared backlog procstat meminfo ptyecho anyaddr groups splicekeeps pidwrap);
 
+/// inotify.rs against the host; its watches never report an event, which
+/// the log says.
+#[test]
+fn inotify() {
+    assert_same_as_host(&program("inotify"));
+    let (_, log) = vm_console(image(&program("inotify")), &["/prog"], &[], "/", None);
+    assert!(log.contains("missing inotify's events (watches taken, none reported)\n"), "{log}");
+}
+
 /// epoll.rs, given a host server's port and where the host is
 /// (`host_address`, the same in the VM and natively: in the VM, 127.0.0.1
 /// is the guest's own): each connection answered once

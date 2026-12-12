@@ -337,6 +337,10 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_epoll_pwait => poll::unmasked(poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), a4)),
         __NR_epoll_wait => poll::epoll_pwait(a0, a1, a2, time::timeout_ms(a3), 0),
         __NR_eventfd2 => poll::eventfd2(a0, a1),
+        __NR_inotify_init1 => poll::inotify_init1(a0),
+        __NR_inotify_init => poll::inotify_init1(0),
+        __NR_inotify_add_watch => poll::inotify_add_watch(a0),
+        __NR_inotify_rm_watch => poll::inotify_rm_watch(a0, a1),
 
         // The network: socket.rs
         __NR_socket => socket::socket(a0, a1, a2),

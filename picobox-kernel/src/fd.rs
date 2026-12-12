@@ -140,8 +140,8 @@ pub fn install_pair<T>(at: u64, ends: [T; 2], install: impl Fn(T) -> Result<u64>
 
 /// An fd for a new open file of `target`, opened for `access`; `flags` may
 /// have O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
-/// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, and
-/// epoll_create1's EPOLL_CLOEXEC.
+/// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, inotify_init1's
+/// IN_NONBLOCK and IN_CLOEXEC, and epoll_create1's EPOLL_CLOEXEC.
 pub fn install_target(target: Target, access: u32, flags: u32) -> Result<u64> {
     install(open_file(target, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }

@@ -244,16 +244,16 @@ the one thing every kind has) and a `Target`: a file of the tree (its
 inode and position, `Target::File`), a directory
 (its inode, position, and listing's last name, `Target::Dir`; the kind
 fixed at the open), or an object no path names, which has no inode, no
-dinode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, or an
-epoll, each kind's state its own. An object's fstat is made from its kind, as
+dinode, and no inode number of the tree's: a pipe's end, a socket, a pseudo-terminal's end, an eventfd, an
+epoll, or an inotify fd, each kind's state its own. An object's fstat is made from its kind, as
 Linux's anonymous inode answers (`OpenFile::object_stat`): a pipe's end its
 pipe's (`S_IFIFO` 0600, one number for both its ends, as Linux's: given
 from a counter of its own as the pipe is made, `file::object_ino`, from
 2^32 up, not its address, so a run's numbers don't depend on the heap's
 layout and no kernel address shows), a socket its own (`S_IFSOCK` 0777,
 counted too, its link `socket:[N]`; the VMM's channels too, below), a terminal's master the pipe it
-reads's, an eventfd
-or an epoll `S_IFREG` 0600, one name, no size, time 0, and one number for them all
+reads's, an eventfd,
+an epoll, or an inotify fd `S_IFREG` 0600, one name, no size, time 0, and one number for them all
 (Linux's one inode), past any tree file's. A change of its mode, ids,
 or time (`fchmod`, `fchown`, `futimens`, or the same through its
 /proc/self/fd/N) succeeds and keeps nothing (logged, a known difference from Linux: GNU
@@ -603,7 +603,8 @@ KiB of room or no readers left (`EPIPE`; a pipe's write end then also
 reports `POLLERR`, as Linux's does: asyncio learns
 from it that a child closed its stdin; a socket's doesn't, as on Linux),
 a stream socket never connected hung up (`POLLHUP`) and writable, as
-Linux's, an eventfd (a counter) readable with a count, a host socket as
+Linux's, an eventfd (a counter) readable with a count, an inotify fd never
+(it reports no event: a known difference from Linux), a host socket as
 `network.md` says, everything else always. As on Linux, poll and epoll
 report `POLLERR` and `POLLHUP` whether asked for or not (a one-shot
 epoll entry only until it reports), and select counts either as
