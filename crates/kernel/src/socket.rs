@@ -525,10 +525,9 @@ pub fn room(socket: &SocketRef) -> usize {
     let s = socket.borrow();
     match &s.state {
         // Shut for writing: no limit, as its send fails (EPIPE), where a
-        // splice waiting for room would wait for good.
-        State::Connected { ends, .. } if ends.tx.is_none() => usize::MAX,
-        // A Unix datagram socket sends into others' pipes, not its own.
-        State::Connected { ends, .. } | State::Netlink(ends) => ends.room(),
+        // splice waiting for room would wait for good. A Unix datagram
+        // socket sends into others' pipes, not its own.
+        State::Connected { ends, .. } | State::Netlink(ends) if ends.tx.is_some() => ends.room(),
         _ => usize::MAX,
     }
 }
