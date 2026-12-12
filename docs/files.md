@@ -176,10 +176,9 @@ fd 0 is the VMM's channel `STDIN` (`FIONREAD` on it is `ENOTTY`), at
 its end at once for a run with none (`nook run` without `-i`:
 a known difference from Linux): a read that
 finds nothing ahead is a RECV of stdin, the guest asking for its next
-input, and the whole VM waits for its answer, so nothing runs meanwhile
-(a background job or a daemon's timer would otherwise keep a live
-environment's next command out) and the run doesn't depend on when
-input comes (poll says it is always readable). The RECV brings what
+input; with none yet (-EAGAIN) the reader waits on STDIN as on a host
+socket, other threads running (`running.md`), O_NONBLOCK ignored
+since poll says stdin is always readable. The RECV brings what
 the host read, up to 64 KiB, and the kernel keeps what the read didn't
 take for the next (`vmm::stdin_read`): a shell's `read` takes a byte at
 a time, and a call each cost a live environment's command 17 us a byte

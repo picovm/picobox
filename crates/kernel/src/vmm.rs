@@ -2,12 +2,13 @@
 //! HYPERCALL (see kernook-abi), output, stdin, the end of the run, and the
 //! kernel's own log and panics. The network's calls are net.rs's.
 
-use crate::{Global, Result, frame, log, phys, time};
+use crate::{Global, Result, frame, log, net, phys, time};
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::string::String;
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::slice;
+use linux_raw_sys::general::POLLIN;
 use kernook_abi::{
     ANSWER_HEAD, Answer, EXIT, HYPERCALL_BUF_SIZE, LOG, MAX_RECV, RECV, RELEASE, REQUEST_HEAD,
     Request, SEND, STDIN, WAIT,
@@ -129,23 +130,28 @@ pub fn give_back(frames: &[u8]) {
     }
 }
 
-/// Read stdin into `buf`, waiting for it: 0 at its end. The whole VM waits
-/// (a RECV of STDIN, which the host answers when input comes), so nothing
-/// else runs meanwhile, a background job or a timer neither, and the run
-/// doesn't depend on timing.
-pub fn stdin_read(buf: &mut [u8]) -> usize {
+/// Read stdin into `buf`: 0 at its end. With nothing ahead, the RECV
+/// finds none yet (-EAGAIN) and the thread waits as a host socket's reader
+/// does, the idle wait's WAIT awaiting STDIN (`net::wait`), other threads
+/// running meanwhile. O_NONBLOCK is ignored: a poll says stdin is always
+/// readable, so a non-blocking reader would spin.
+pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     let ahead = AHEAD.get();
     if ahead.is_empty() {
-        // The program waits for input (a live environment, for its next
-        // command): a time to give memory back, at no cost to running.
-        frame::give_back();
         let (n, data) = call(RECV, STDIN, MAX_RECV as u32, 0, &[]);
-        ahead.extend(&data[..n.unwrap()]);
+        let Ok(n) = n else {
+            // The program waits for input (a live environment's server, for
+            // its next command): a time to give memory back.
+            frame::give_back();
+            net::awaits(STDIN, POLLIN);
+            return Err(crate::BLOCK);
+        };
+        ahead.extend(&data[..n]);
     }
     let n = buf.len().min(ahead.len());
     crate::copy_front(ahead, &mut buf[..n]);
     ahead.drain(..n);
-    n
+    Ok(n)
 }
 
 /// Something a program asked for that isn't there (a syscall, a path under

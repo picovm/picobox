@@ -174,8 +174,8 @@ image's: the few 4 KiB pages it touches at the bottom and at the top
 (`an_idle_shell_is_small` boots one with 300,000).
 
 Memory goes back to the host when the program waits for input (a live
-environment, between commands, where the VM waits anyway): before the
-RECV of stdin, the kernel sends the frames freed since then (RELEASE, a
+environment, between commands): when a RECV of stdin finds none yet,
+before the reader waits, the kernel sends the frames freed since then (RELEASE, a
 call of its own, `vmm::give_back`: a list of frames' addresses,
 straight from its free list, since a copy of GBs' worth could run out),
 and the VMM frees

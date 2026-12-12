@@ -28,8 +28,8 @@
 //! calls (docs/vmm.md), each synchronous: a request in HYPERCALL_BUF, a
 //! `Request` head (the op, a channel, an argument, flags) and the op's data;
 //! the answer in HYPERCALL_BUF, an `Answer` head (a result: a count, or
-//! -errno; the host's time) and the op's data; only WAIT waits for time
-//! to pass, and only a RECV of STDIN waits, for input. All
+//! -errno; the host's time) and the op's data; only WAIT waits, for time
+//! to pass or for a channel (STDIN's input too). All
 //! little-endian (`read_head` and `write_head` read and write the heads):
 //!
 //! ```text
@@ -46,16 +46,14 @@
 //!          none); data: that sockaddr, then the bytes. Result: how many
 //!          the host took, or -errno (-EAGAIN: none fit)
 //! RECV     channel: a dialed one, or STDIN; arg: the most to take;
-//!          flags: Linux's MSG_PEEK or 0. A dialed channel's never waits;
-//!          STDIN's is the guest asking for its next input: the host
-//!          reads it then, the VM waiting as long as that takes (its
-//!          monotonic clock doesn't move), and a host pauses the VM there
-//!          (for a branch or a snapshot). Result: how many came (0: the
-//!          end), or -errno (a dialed channel's -EAGAIN: none yet).
+//!          flags: Linux's MSG_PEEK or 0. It never waits; STDIN's is
+//!          the guest asking for its next input, and a host pauses the VM
+//!          there (for a branch or a snapshot). Result: how many came (0:
+//!          the end), or -errno (-EAGAIN: none yet).
 //!          Data: a datagram channel's sender, a sockaddr in
 //!          SOCKADDR_IN6_SIZE bytes, then the bytes
 //! WAIT     data: a timeout (u64 ns, FOREVER for none), then dialed
-//!          channels and the events awaited (POLL*, and EDGE; u32 pairs, each channel
+//!          channels or STDIN and the events awaited (POLL*, and EDGE; u32 pairs, each channel
 //!          once); waits until one has one. Result: the ns that passed;
 //!          data: each one's events (u32s; one with an error or hung up,
 //!          or that the host doesn't know, a branch's copy's or a

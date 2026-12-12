@@ -294,6 +294,10 @@ pub fn reschedule(regs: &mut Regs) {
             return;
         }
         sched.syscalls = 0;
+        // Between slices the outside is looked at too: a command comes,
+        // or a socket's bytes, beside a busy loop that never lets the CPU
+        // idle.
+        look(Some(0));
         if let Some(i) = next_runnable() {
             switch(regs, i);
         }
@@ -360,12 +364,9 @@ fn idle(yielded: bool) -> Option<usize> {
     let soonest = [earliest, SCHED.get().next_alarm].into_iter().flatten().min();
     let left = soonest.map(|when| when.saturating_sub(time::monotonic()));
     let wait = if yielded { Some(left.unwrap_or(YIELD_WAIT).min(YIELD_WAIT)) } else { left };
-    let blocked = tasks.threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
-    let awaited = blocked.flat_map(|t| t.awaits.iter().copied());
-    let ready = net::wait(wait, awaited); // None: nothing was awaited
-    if let Some(bits) = ready.filter(|&bits| bits != 0) {
-        wake(bits);
-        return None; // a socket is ready
+    let ready = look(wait);
+    if ready.is_some_and(|bits| bits != 0) {
+        return None; // a channel is ready
     }
     if yielded && (ready.is_some() || soonest.is_none()) {
         return Some(tasks.current);
@@ -377,6 +378,18 @@ fn idle(yielded: bool) -> Option<usize> {
     time::jump_to(when);
     fire_alarms();
     None
+}
+
+/// Wait up to `wait` (none: no limit) for the host channels blocked
+/// threads await, waking those ready: their keys, or None if nothing was
+/// awaited (no WAIT made).
+fn look(wait: Option<u64>) -> Option<u64> {
+    let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
+    let ready = net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()));
+    if let Some(bits) = ready.filter(|&bits| bits != 0) {
+        wake(bits);
+    }
+    ready
 }
 
 /// Run thread `next`: save the current one's registers, load `next`'s, and

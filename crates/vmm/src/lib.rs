@@ -56,10 +56,17 @@ pub trait Host {
     /// (STDOUT, fd 1), its errors (STDERR, fd 2), or kernel messages (LOG).
     fn out(&mut self, channel: u32, bytes: &[u8]) -> io::Result<()>;
     /// Read stdin, at most `buf`'s length (the RECV's `arg`), for a RECV
-    /// of it: 0 at its end, at once for a run with none. An `Interrupted` error pauses the VM there
+    /// of it, at once: 0 at its end (at once for a run with none), or
+    /// `WouldBlock` for nothing yet, which the guest then awaits in a WAIT
+    /// (`input`). An `Interrupted` error pauses the VM there
     /// (`Exit::Paused`).
     fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
         Ok(0)
+    }
+    /// What a WAIT awaiting STDIN polls: an fd readable once `read` would
+    /// not be `WouldBlock` (-1 for a host whose `read` never is).
+    fn input(&self) -> i32 {
+        -1
     }
     /// Whether a RECV of stdin now waits for a command (a live
     /// environment's between commands): a step, which a recording marks.
@@ -74,19 +81,25 @@ pub trait Host {
     }
     /// A call whose answer comes from outside the VM (all but output,
     /// RELEASE, and EXIT), unless the host answers it itself (a replay,
-    /// from its journal): a RECV of stdin here, read by `read` (it blocks,
-    /// and may pause the VM there), with the time from `now`; the rest
-    /// from `net`, the VM's host sockets. The answer goes in `answer`;
+    /// from its journal): a RECV of stdin here, read by `read` (it may
+    /// pause the VM there), with the time from `now`; the rest from
+    /// `net`, the VM's host sockets, a WAIT polling `input` for STDIN. The answer goes in `answer`;
     /// returns its length.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let Request { op, channel, arg, .. } = read_head(request);
         if (op, channel) != (RECV, STDIN) {
-            return Ok(net.call(request, answer));
+            return Ok(net.call(request, answer, self.input()));
         }
         // Read into a buffer of ours, then copied: a pipe's read straight
         // into guest memory took 9% longer than the copy (the measurements).
         let mut bytes = [0; MAX_RECV];
-        let n = self.read(&mut bytes[..arg as usize])?;
+        let n = match self.read(&mut bytes[..arg as usize]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                write_head(answer, Answer { result: -libc::EAGAIN as i64, time: 0 });
+                return Ok(ANSWER_HEAD);
+            }
+            n => n?,
+        };
         answer[ANSWER_HEAD..][..n].copy_from_slice(&bytes[..n]);
         write_head(answer, Answer { result: n as i64, time: self.now()? });
         Ok(ANSWER_HEAD + n)

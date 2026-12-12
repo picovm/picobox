@@ -66,7 +66,7 @@ impl OpenFile {
                 fs::read(&self.inode, off, out)
             }
             Kind::Dev => pseudo::dev_read(inode.dinode.off, out),
-            Kind::Channel(STDIN) => vmm::stdin_read(out),
+            Kind::Channel(STDIN) => vmm::stdin_read(out)?,
             Kind::Channel(_) => 0, // stdout's or stderr's, reopened to read
             Kind::Pipe(ends) => ends.recv(out, nonblock, false, false)?.0,
             Kind::Pty(end) => end.read(out, nonblock)?,

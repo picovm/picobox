@@ -211,9 +211,14 @@ impl Host for Server {
         }
     }
 
-    /// The server asks for its next command: wait for a client.
+    /// The server asks for its next command: a client's, if one is
+    /// there; if not, the guest runs on and waits for one (`input`).
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.request.is_empty() {
+            let mut waiting = libc::pollfd { fd: self.input(), events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut waiting, 1, 0) } == 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             let (mut client, _) = self.listener.accept()?;
             let mut ask = Vec::new();
             client.read_to_end(&mut ask)?;
@@ -238,6 +243,10 @@ impl Host for Server {
         buf[..n].copy_from_slice(&self.request[..n]);
         self.request.drain(..n);
         Ok(n)
+    }
+
+    fn input(&self) -> i32 {
+        self.listener.as_raw_fd()
     }
 
     fn waits(&self) -> bool {

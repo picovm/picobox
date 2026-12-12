@@ -11,7 +11,7 @@
 //! journal, and checks only that the run asks for as many answers as were
 //! recorded and exits as it did. Neither output nor requests are kept.
 
-use kernook_abi::{RECV, Request, STDIN, read_head};
+use kernook_abi::{Answer, RECV, Request, STDIN, read_head};
 use kernook_vmm::{Exit, Host, Log, Net, Run};
 use std::error::Error;
 use std::io::{self, Write};
@@ -75,7 +75,7 @@ pub struct Record<H, W: Write> {
     out: W,
     header: Header,
     /// This wait for a command is marked (its RECV comes again after a
-    /// pause there).
+    /// pause there, and after each that found none yet).
     marked: bool,
 }
 
@@ -129,15 +129,20 @@ impl<H: Host, W: Write> Host for Record<H, W> {
     }
 
     /// Once answered (a call that pauses the VM comes again on resuming),
-    /// a step marked first where the host waits for a command.
+    /// a step marked first where the host begins to wait for a command:
+    /// once, though the wait goes on over RECVs that find none yet and
+    /// the WAITs between them, until a RECV takes something.
     fn call(&mut self, net: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
         let Request { op, channel, .. } = read_head(request);
-        if (op, channel) == (RECV, STDIN) && self.host.waits() && !self.marked {
+        let stdin = (op, channel) == (RECV, STDIN);
+        if stdin && self.host.waits() && !self.marked {
             self.mark()?;
             self.marked = true;
         }
         let n = self.host.call(net, request, answer)?;
-        self.marked = false;
+        if stdin && read_head::<Answer>(answer).result >= 0 {
+            self.marked = false;
+        }
         self.record(b'R', &[&answer[..n]])?;
         Ok(n)
     }
@@ -442,6 +447,52 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert_eq!(paused.host.output, b"> x\n");
         assert_eq!(paused.rest()[..5], [b'R', 3, 0, 0, 0]);
+    }
+
+    /// A live environment's host between commands: each call answered
+    /// with its result alone, a RECV of stdin's from `results`.
+    struct Waiting(Vec<i64>);
+
+    impl Host for Waiting {
+        fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn call(&mut self, _: &mut Net, request: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+            let stdin = read_head::<Request>(request).channel == STDIN;
+            let result = if stdin { self.0.remove(0) } else { 0 };
+            write_head(answer, Answer { result, time: 0 });
+            Ok(size_of::<Answer>())
+        }
+        fn waits(&self) -> bool {
+            true
+        }
+    }
+
+    /// A wait for a command is one step, marked before its first RECV,
+    /// though RECVs find none yet (-EAGAIN) and WAITs come between: the
+    /// next is marked once a RECV took something.
+    #[test]
+    fn a_wait_for_a_command_is_one_step() {
+        let mut journal = Vec::new();
+        let host = Waiting(vec![-11, -11, 2, -11, 0]);
+        let mut rec = Record::new(host, &mut journal, &header()).unwrap();
+        for op in [RECV, WAIT, RECV, WAIT, RECV, RECV, RECV] {
+            let channel = if op == RECV { STDIN } else { 0 };
+            if (op, channel) == (RECV, STDIN) && rec.host.0.is_empty() {
+                break;
+            }
+            rec.call(&mut Net::default(), &request(op, channel), &mut [0; 64]).unwrap();
+        }
+        rec.finish(&Exit::Code(0)).unwrap();
+        let mut records = parse(&journal).unwrap().1;
+        let mut tags = Vec::new();
+        while let Ok(&[tag]) = take(&mut records, 1) {
+            if tag == b'R' {
+                field(&mut records).unwrap();
+            }
+            tags.push(tag);
+        }
+        assert_eq!(tags, b"CRRRRCRRE");
     }
 
     /// A replay that diverged into another call at the step it pauses at

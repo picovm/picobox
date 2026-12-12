@@ -52,12 +52,13 @@ reaches the userspace VMM with no decoding at all.
 The guest and the host exchange bytes on numbered channels, by seven
 calls, each synchronous: the guest stops while the host acts, so the
 only call a branch has in flight is a paused RECV of stdin, made again
-when it resumes, and every call is one request and
+when it resumes (it may find no command then, -EAGAIN), and every call
+is one request and
 one answer, each a fixed head and bytes (`Request`: the op, a channel, an
 argument, flags, the last two each op's own; `Answer`: a result, a count or -errno, and the host's
 time, on answers that bring something from outside: a WAIT's, a RECV's
-that isn't -errno; 0 on the rest). Only WAIT waits for time to pass, and
-only a RECV of stdin waits for input, which is where a run pauses. There are no messages and no queues: a channel's bytes wait in
+that isn't -errno; 0 on the rest). Only WAIT waits, for time to pass or
+a channel (STDIN too); a run pauses at a RECV of stdin. There are no messages and no queues: a channel's bytes wait in
 the host socket's own buffers, which also do the flow control, until a
 call takes them. Channels 0 to 3 exist from boot: `STDIN`, `STDOUT`,
 `STDERR` (`nook run` keeps them apart, as `docker run` does), and `LOG`,
@@ -76,20 +77,22 @@ shutdown or close, the kernel's sockets each one call from the host's;
 output is a SEND on a channel from boot, so a program's stdout and a
 connection's bytes cross the same way; RELEASE gives memory back, the
 one thing the host takes that isn't bytes; and EXIT ends the VM
-(`EXIT_PANIC` makes `nook` exit 255). A connection's RECV never waits,
-so the VM waits in two places only, WAIT for time and a RECV of stdin
-for input. WAIT's `EDGE` is
+(`EXIT_PANIC` makes `nook` exit 255). No RECV waits, so the VM waits
+in one place only, WAIT. WAIT's `EDGE` is
 EPOLLET's edges, from an epoll per host socket (`network.md`).
 
 A call on a channel the host doesn't know (a branch's copy's, or one a
 replay dialed, once the run goes on live) is `-ECONNRESET` (a `HANGUP_CLOSE`,
 0), and WAIT says it is ready, at once. The answers of all but output, RELEASE,
 and EXIT come from outside the VM: those are the inputs a journal
-records, one record each, whatever the call, so one per input. A RECV of
-stdin is made when a read of stdin finds nothing the kernel read ahead,
-whatever else could run, so the whole VM waits for input (a background
-job or a timer too), and a live environment pauses there; poll says
-stdin is always readable.
+records, one record each, whatever the call. A RECV of stdin is made
+when a read of stdin finds nothing the kernel read ahead; with nothing
+yet (-EAGAIN) the reader waits on STDIN as on a socket, and a WAIT
+listing STDIN polls `Host::input` (a live environment's listening
+socket), so between commands the guest runs on. `nook run -i`'s
+terminal is read blocking still (`Host::input` none): its whole VM
+waits at the RECV, as before. A live environment pauses at a RECV of
+stdin; poll says stdin is always readable (a known gap).
 Frames go back by RELEASE, a call of its own (a list of frame
 addresses, wherever they are), not with an input. There is no listen
 or accept: no inbound connections, by decision (`design.md`); loopback
@@ -141,7 +144,8 @@ in guest RAM. `Vm::run` turns the exits into calls on a `Host`: SEND on
 tests, a journal wrapping any of them), and the VMM answers it; every
 other call but RELEASE and EXIT goes whole to `Host::call`, whose
 default answers it unless the `Host` answers it itself (a replay: the
-world outside isn't there): a RECV of stdin by `Host::read`, with
+world outside isn't there): a RECV of stdin by `Host::read` (at once,
+`WouldBlock` answered -EAGAIN), with
 the time from `Host::now` (the host's clock unless the `Host` says
 otherwise: tests say none); the rest from the VM's `Net`,
 with the host's clock. A journal wrapping the `Host` records each answer, and a

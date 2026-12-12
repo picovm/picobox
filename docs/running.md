@@ -72,10 +72,16 @@ main process, so harnesses give it one that waits (`sleep 2h`, `tail -f
 python:3-slim` is enough, the image's `python3` exiting at once.
 
 Commands run one at a time, in arrival order. While the server waits for
-the next one, the whole VM waits (a read of stdin is a RECV of it,
-which the host answers when input comes), so nothing in the background runs between commands and the
-monotonic clock doesn't move, but the wall clock catches up to the
-host's time when the next command arrives (`time.md`); a command a
+the next one, the guest runs on: its read of stdin finds no
+command yet (the RECV's -EAGAIN) and waits as a host socket's read does,
+the idle wait's WAIT awaiting STDIN (the server's listening socket) and
+taking real time to the soonest deadline, so a job in the background
+(an entrypoint's setup, a pane's command under tmux, a daemon's timer)
+runs while the model thinks, its sleeps taking real time; with nothing
+in the background the VM sleeps in that one WAIT. A busy job is no bar:
+between slices of 1,000 syscalls the scheduler looks at the awaited
+channels (a WAIT of no timeout). What a background job writes to the
+console between commands goes to the next command's output. A command a
 client gave up on (a harness's timeout) runs to its end, its output
 dropped, and the commands after it wait. One that never ends (a server,
 a loop) would hold the environment, so `nook stop` gives an environment a

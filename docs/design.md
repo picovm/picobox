@@ -147,13 +147,16 @@ interception.
   frames are allocated in a fixed order.
 - **Inputs are explicit.** Everything nondeterministic enters through
   the VMM, in the calls' answers: stdin, the network's bytes and
-  readiness, and the host's time. Only one call waits for time to pass
-  (WAIT); waiting for input is where the VM pauses. A read of stdin with
-  nothing read ahead asks the host for the next input (a RECV of stdin),
-  which blocks the whole VM until it comes (poll says stdin is always
-  readable), so where input arrives doesn't depend on timing; a branch
-  or a snapshot is taken there. The guest is a function of the
-  image, the command, and those inputs.
+  readiness, and the host's time. Only one call waits (WAIT), for time
+  to pass or for a host channel. A read of stdin with nothing read ahead
+  asks the host for the next input (a RECV of stdin, answered at once);
+  with none yet, the thread waits as a host socket's reader does, other
+  threads running, and the idle wait's WAIT awaits STDIN among the
+  sockets. The guest has no preemption, so it takes an input only
+  at a kernel entry: where input arrives is a journaled answer at a
+  call, exact on replay with no count of work. A branch or a snapshot is
+  taken at a read of stdin. The guest is a function of the image, the
+  command, and those inputs.
 
 What this costs: one core per environment, and preemption only at
 syscalls (a thread switches out after 1,000 in a row while another can
@@ -264,9 +267,9 @@ steps fall. An interactive terminal at the interface (`docker exec -t`)
 is left out: its steps would have no end to mark.
 Inside, programs make their own pseudo-terminals,
 which is how Terminal-Bench's Terminus drives tmux: each
-`send-keys` and `capture-pane` is a command, a step with an end. But
-the VM waits between commands, so what a step types into tmux runs
-only while a later command runs (the benchmarks).
+`send-keys` and `capture-pane` is a command, a step with an end; the
+VM runs between commands, so what a step types into tmux runs
+while the model thinks.
 
 ### The network at the socket level
 
@@ -300,14 +303,10 @@ that runs untrusted code firewalls what it must).
 
 In scope (2026-11-12): daemons run for clients inside the
 environment, on loopback or Unix sockets (a mail system, sshd for git
-pushes, a web server the tests fetch from). A daemon runs only while a
-command runs: between commands the whole VM is paused at its read of
-the next one, so nothing runs and no virtual time passes; its processes
-wait in guest memory, as they are, until the next command, whose own
-waits (a test's retries and sleeps, its connections to the daemon) let
-the daemon run. So mailman's Postfix and Mailman, started by the
-solution's command, deliver the verifier's mail during the verifier's
-command, the mail queued then and delivered before its retries run out.
+pushes, a web server the tests fetch from). A daemon runs between
+commands too: while the server waits for the next command, its
+timers take real time, as beside any wait for a host socket; with
+nothing in the background, the VM sleeps in one WAIT.
 
 Out of scope on purpose (a task that needs one
 stays unsupported, its note saying why): inbound

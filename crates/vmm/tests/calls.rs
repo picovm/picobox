@@ -77,6 +77,50 @@ fn a_recv_reads_stdin() {
     assert_eq!(host.1, 3);
 }
 
+/// Stdin a pipe's read end, read without waiting.
+struct Piped(i32);
+
+impl Host for Piped {
+    fn out(&mut self, _: u32, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = unsafe { libc::read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+    }
+    fn input(&self) -> i32 {
+        self.0
+    }
+}
+
+/// A RECV of stdin with nothing yet is -EAGAIN at once, with no time; a
+/// WAIT for STDIN waits until something comes, then says it is
+/// readable, and the RECV takes it.
+#[test]
+fn stdin_is_waited_for() {
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK) }, 0);
+    let (mut host, mut net) = (Piped(fds[0]), Net::default());
+    let mut request = |op, data: &[u8]| {
+        let mut request = [&[0; REQUEST_HEAD][..], data].concat();
+        write_head(&mut request, Request { op, channel: STDIN, arg: MOST, flags: 0 });
+        let mut answer = vec![0u8; HYPERCALL_BUF_SIZE];
+        let n = host.call(&mut net, &request, &mut answer).unwrap();
+        let Answer { result, time } = read_head(&answer);
+        (result, time, answer[ANSWER_HEAD..n].to_vec())
+    };
+    assert_eq!(request(RECV, &[]), (-libc::EAGAIN as i64, 0, vec![]));
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(unsafe { libc::write(fds[1], b"hi".as_ptr().cast(), 2) }, 2);
+    });
+    let (waited, _, events) = request(WAIT, &wait(STDIN, libc::POLLIN));
+    assert!(waited >= 40_000_000, "{waited} ns");
+    assert_eq!(events, (libc::POLLIN as u32).to_le_bytes());
+    assert_eq!(request(RECV, &[]).2, b"hi");
+    writer.join().unwrap();
+}
+
 /// A channel `Net` doesn't know (a copy's, whose `Net` is a fresh one, or
 /// one a replay dialed, the host never did, once the run goes on live) is
 /// reset: a call on it is ECONNRESET, and a wait for it returns at once,

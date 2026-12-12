@@ -69,6 +69,30 @@ fn commands() {
     served.stop();
 }
 
+/// The guest runs between commands: a job left in the background ticks
+/// in real time while no command runs (its sleeps waiting beside the wait
+/// for the next command), a busy one beside it, and the journal replays
+/// it exactly.
+#[test]
+fn the_background_runs_between_commands() {
+    let served = Served::start("background");
+    let env = &served.env;
+    let ticks = "(for i in 1 2 3; do sleep 0.2; echo $i >> /tmp/ticks; done) >/dev/null 2>&1 &";
+    assert_eq!(run(env, "", &["sh", "-c", ticks]), out("", 0));
+    thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(run(env, "", &["cat", "/tmp/ticks"]), out("1\n2\n3\n", 0));
+    // A busy job, which never lets the CPU idle, doesn't keep the next
+    // command out: the outside is looked at between its slices.
+    let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
+    assert_eq!(run(env, "", &busy), out("", 0));
+    thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
+    let record = served.record.clone();
+    served.stop();
+    let want = format!("{NONCE} 0\n1\n2\n3\n{NONCE} 0\n{NONCE} 0\nnext\n{NONCE} 0\n");
+    assert_eq!(replay(&record), want);
+}
+
 /// Files in and out as commands, `cat` with stdin and stdout: every byte
 /// value, and a missing path either way, said on stderr.
 #[test]

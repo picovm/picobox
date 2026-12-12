@@ -92,7 +92,8 @@ impl Net {
     /// HANGUP, the answer in `answer`; returns its length. Answers that
     /// bring something from outside (a WAIT, a RECV that isn't -errno)
     /// carry the host's time, the rest 0.
-    pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8]) -> usize {
+    /// A WAIT polls `stdin` (`Host::input`) for STDIN.
+    pub(crate) fn call(&mut self, request: &[u8], answer: &mut [u8], stdin: i32) -> usize {
         let Request { op, channel, arg, flags } = read_head(request);
         let data = &request[REQUEST_HEAD..];
         let out = &mut answer[ANSWER_HEAD..];
@@ -101,7 +102,7 @@ impl Net {
             (DIAL, _) if flags != DIAL_AGAIN => {
                 (self.dial(channel, flags, data).err().unwrap_or(0), 0)
             }
-            (WAIT, _) => self.wait(data, out),
+            (WAIT, _) => self.wait(data, out, stdin),
             (HANGUP, _) if flags == HANGUP_CLOSE => {
                 self.channels.remove(&channel);
                 (0, 0)
@@ -122,7 +123,7 @@ impl Net {
 
     /// Wait until one of the channels listed has an event it awaits, or the
     /// timeout passes: the ns that passed, and each one's events.
-    fn wait(&self, data: &[u8], out: &mut [u8]) -> (i64, usize) {
+    fn wait(&self, data: &[u8], out: &mut [u8], stdin: i32) -> (i64, usize) {
         let timeout: u64 = read_head(data);
         let listed = data[size_of::<u64>()..].as_chunks::<8>().0;
         // Two each: the socket, for the POLL* events awaited (EDGE, past
@@ -132,15 +133,21 @@ impl Net {
             .map(|entry| {
                 let [channel, events] = read_head::<[u32; 2]>(entry);
                 // A channel gone is -1, which poll skips: answered below.
-                let (socket, edges) = (self.channels.get(&channel))
-                    .map_or((-1, -1), |(socket, edges, _)| (socket.as_raw_fd(), edges.as_raw_fd()));
+                // Stdin is `stdin` alone, with no edges.
+                let (socket, edges) = match self.channels.get(&channel) {
+                    _ if channel == STDIN => (stdin, -1),
+                    Some((socket, edges, _)) => (socket.as_raw_fd(), edges.as_raw_fd()),
+                    None => (-1, -1),
+                };
                 // Awaiting only an edge, its socket's hangup is no answer.
                 let socket = if events as i16 == 0 { -1 } else { socket };
                 let edge = if events & EDGE != 0 { libc::POLLIN } else { 0 };
                 [pollfd(socket, events as i16), pollfd(edges, edge)]
             })
             .collect();
-        let any_gone = fds.iter().any(|[_, edges]| edges.fd < 0);
+        // (A channel awaiting only an edge has a socket of -1 too.)
+        let gone = |[socket, edges]: &[libc::pollfd; 2]| socket.fd < 0 && edges.fd < 0;
+        let any_gone = fds.iter().any(gone);
         let ms = match timeout {
             _ if any_gone => 0,
             FOREVER => -1,
@@ -154,12 +161,13 @@ impl Net {
             0 if !any_gone => timeout,
             _ => (start.elapsed().as_nanos() as u64).min(timeout),
         };
-        for (o, [socket, edges]) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
+        for (o, pair) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
+            let [socket, edges] = pair;
             // A channel gone (EDGE too), or with an error or a hangup, is
             // ready for what it awaits: for its reader or writer to find;
             // the error and hangup said too (a refused connect's poll is
             // POLLOUT|POLLERR|POLLHUP: Rust's connect_timeout looks for them).
-            let (gone, edge) = (edges.fd < 0, edges.revents != 0);
+            let (gone, edge) = (gone(pair), edges.revents != 0);
             let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
             let revents = socket.revents | if failed { socket.events } else { 0 };
             // Gone says so (POLLNVAL, which no socket of ours gives: a

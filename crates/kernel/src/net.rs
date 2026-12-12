@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::net::SocketAddr;
 use kernook_abi::{
     DIAL, DIAL_AGAIN, DIAL_DATAGRAM, DIAL_STREAM, EDGE, FIRST_DIALED, FOREVER, HANGUP,
-    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE,
+    HANGUP_CLOSE, MAX_RECV, RECV, SEND, SOCKADDR_IN6_SIZE, STDIN,
 };
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
@@ -284,7 +284,8 @@ pub fn ask(channels: impl Iterator<Item = u32>) {
 /// scheduler wakes; None if no channel was awaited (no WAIT made).
 pub fn wait(timeout: Option<u64>, awaited: impl Iterator<Item = (u32, u32)>) -> Option<u64> {
     // A gone channel's reset, taken, was all it had (an EPOLLET entry awaits more).
-    let awaited = awaited.filter(|(id, _)| CHANNELS.get().get(id).is_some_and(|&e| e != GONE));
+    let known = |id| id == STDIN || CHANNELS.get().get(&id).is_some_and(|&e| e != GONE);
+    let awaited = awaited.filter(|&(id, _)| known(id));
     let ready = wait_for(timeout.unwrap_or(FOREVER), awaited);
     (!ASKED.get().is_empty()).then_some(ready)
 }

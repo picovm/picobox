@@ -76,7 +76,9 @@ start at the checkpoint, and nothing needed that.
 A recorded live environment marks each step in its journal: a `C`
 record where each wait for a command begins: `Record::call` writes it
 at a RECV of stdin the host says waits for one (`Host::waits`), before
-answering it, and once though the RECV comes again after a pause there.
+answering it, and once though the RECV comes again after a pause there
+or after one found none yet (-EAGAIN, the WAITs between journaled as
+any), until a RECV takes something.
 So the first is the wait for the first command and the k+1-th the wait
 after the k-th. A replay counts them as it passes them (`Replay::call`).
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
