@@ -8,6 +8,8 @@
 //! A type not one of the three is EINVAL, never taken as a read lock.
 //! Each file's locks are its own, however many files are locked.
 //! F_GETLK's flock may be in a shared mapping of the file it asks of.
+//! flock's whole-file locks, as Django's file storage takes them, are held
+//! by the open file instead (`whole`).
 
 #![no_std]
 #![no_main]
@@ -103,7 +105,77 @@ fn main() -> u64 {
         waits_for(release);
     }
     in_its_mapping();
+    whole();
     0
+}
+
+fn flock_whole(fd: u64, op: u32) -> i64 {
+    syscall3(__NR_flock, fd, op as u64, 0)
+}
+
+/// Whether flock(`op` | LOCK_NB) on `fd` finds another lock in its way.
+fn in_way(fd: u64, op: u32) -> bool {
+    -flock_whole(fd, op | LOCK_NB) == EWOULDBLOCK as i64
+}
+
+/// flock: a lock of the whole file held by the open file, not the process,
+/// so a second open of the file is in the way in the same process (Django's
+/// test_exclusive_lock), read-only opens alike. Shared locks share, a
+/// conversion replaces the open file's own, and an unlock or the open
+/// file's last close (not a dup's, nor a forked child's) lets go; LOCK_EX
+/// waits for that. A failed conversion leaves no lock; a directory locks as
+/// a file does. flock and record locks never meet.
+fn whole() {
+    let read_only = || guest::open(c"data/hello.txt", O_RDONLY) as u64;
+    let (f1, f2) = (read_only(), read_only());
+    println!("flock: LOCK_EX {}", flock_whole(f1, LOCK_EX));
+    println!("flock: in another open's way {} {}", in_way(f2, LOCK_EX), in_way(f2, LOCK_SH));
+    let rw = open();
+    println!("flock: a record lock beside it {}", lock(rw, F_SETLK, F_WRLCK, 0, 0));
+    println!("flock: its own again {}", flock_whole(f1, LOCK_EX | LOCK_NB));
+    println!("flock: LOCK_SH {}", flock_whole(f1, LOCK_SH));
+    println!(
+        "flock: shared {}, exclusive in the way {}",
+        flock_whole(f2, LOCK_SH),
+        in_way(f2, LOCK_EX)
+    );
+    // f2's failed conversion let go of its shared lock: f1's is alone.
+    println!("flock: LOCK_UN {}", flock_whole(f1, LOCK_UN));
+    println!("flock: after a failed conversion {}", flock_whole(f1, LOCK_EX | LOCK_NB));
+    println!("flock: LOCK_UN {}", flock_whole(f1, LOCK_UN));
+    let dir = || guest::open(c"data", O_RDONLY | O_DIRECTORY) as u64;
+    let (d1, d2) = (dir(), dir());
+    println!("flock: a directory's {} {}", flock_whole(d1, LOCK_EX), in_way(d2, LOCK_SH));
+    guest::close(d1);
+    guest::close(d2);
+    println!("flock: operation 0: EINVAL {}", -flock_whole(f1, 0) == EINVAL as i64);
+    flock_whole(f1, LOCK_EX);
+    let copy = syscall3(__NR_dup, f1, 0, 0) as u64;
+    guest::close(f1);
+    println!("flock: after a dup's sibling's close {}", in_way(f2, LOCK_EX));
+    if guest::fork() == 0 {
+        guest::close(copy);
+        guest::exit(0);
+    }
+    guest::wait(-1);
+    println!("flock: after a forked child's close {}", in_way(f2, LOCK_EX));
+    let (taken, taken_w) = guest::pipe(0);
+    let child = guest::fork();
+    if child == 0 {
+        guest::read(taken, &mut [0u8; 1]);
+        let ten_ms = [0u64, 10_000_000];
+        syscall3(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0);
+        guest::close(copy);
+        guest::exit(0);
+    }
+    guest::close(copy);
+    println!("flock: after its own last fd's close, the child's copy {}", in_way(f2, LOCK_EX));
+    guest::write(taken_w, b"x");
+    println!("flock: LOCK_EX once the last close lets go {}", flock_whole(f2, LOCK_EX));
+    guest::wait(child);
+    for fd in [f2, rw, taken, taken_w] {
+        guest::close(fd);
+    }
 }
 
 /// F_GETLK writing its answer into the locked file's own shared mapping,

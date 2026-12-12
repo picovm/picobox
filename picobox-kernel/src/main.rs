@@ -296,9 +296,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         // Optional for a file system; callers fall back (Go's linker
         // ftruncates instead).
         __NR_fallocate => Err(missing!(EOPNOTSUPP, "fallocate")),
-        // flock is always granted (one environment, few contenders), there
-        // is nothing to persist, and advice is only advice.
-        __NR_flock | __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
+        __NR_flock => fd::flock(a0, a1 as u32),
+        // There is nothing to persist, and advice is only advice.
+        __NR_fsync | __NR_fdatasync | __NR_sync | __NR_fadvise64 => Ok(0),
         __NR_syncfs => fd::hold(a0).map(|_| 0),
         __NR_fstat => file::fstat(a0, a1),
         __NR_newfstatat => file::newfstatat(a0, a1, a2, a3),

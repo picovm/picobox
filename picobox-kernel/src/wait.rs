@@ -102,9 +102,10 @@ pub(crate) enum Key {
     /// look at what they should wait on now (another thread's epoll_ctl, as
     /// when tokio registers a connection from a worker while its driver
     /// waits). No file's count moves, so EPOLLET entries see no edge, though
-    /// the epoll's new entries report anyway. A tree file's record locks are
-    /// keyed by its inode number too (fd.rs's `Lock`), which F_SETLKW waits
-    /// on until a lock is let go. One counter numbers both tree and anon
+    /// the epoll's new entries report anyway. A tree file's record and
+    /// flock locks are keyed by its inode number too (fd.rs's `Lock` and
+    /// `WholeLock`), which F_SETLKW and flock wait on until a lock is let
+    /// go. One counter numbers both tree and anon
     /// files, so no two keys meet.
     Ino(u64),
     /// A pipe's write side, keyed by the pipe's number; or the room in a

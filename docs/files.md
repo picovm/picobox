@@ -453,7 +453,16 @@ signals it; a second wineserver's `F_SETLK` is `EAGAIN` and it doesn't
 start), and `F_SETLKW` waits on the file's locks (`wait::Key::Ino`, by its inode number)
 until one is let go: an unlock wakes its waiters, and so does a close
 or an exit's that lets one go.
-Some answers are fixed: `flock` and open file descriptions' locks
+`flock`'s locks are of the whole file and held by the open file, not
+the process (`WholeLock`, by the open file's address), so a second open
+of the file is in the way even in the same process (Django's file
+storage tests that); a dup or a fork's copy is the same open file. One
+lock an open file: a new one replaces it, let go first, so a conversion
+that fails leaves none, as Linux's. It holds until an unlock or the
+open file's last reference goes (`OpenFile`'s `Drop`), and `LOCK_EX`
+without `LOCK_NB` waits on the same `Key::Ino` as `F_SETLKW`. Neither
+kind is in the other's way, as on Linux.
+Some answers are fixed: open file descriptions' locks
 (`F_OFD_SETLK`, `F_OFD_SETLKW`) always succeed (one environment, few
 contenders; `F_OFD_GETLK`, which no traced program asks, is
 missing; one of any type, or one the fd's mode can't take, is granted

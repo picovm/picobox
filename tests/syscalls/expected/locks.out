@@ -42,3 +42,18 @@ close: F_SETLKW once it lets go: 0
 exit: held by the child true
 exit: F_SETLKW once it lets go: 0
 in its mapping: F_GETLK 0, nothing in the way true
+flock: LOCK_EX 0
+flock: in another open's way true true
+flock: a record lock beside it 0
+flock: its own again 0
+flock: LOCK_SH 0
+flock: shared 0, exclusive in the way true
+flock: LOCK_UN 0
+flock: after a failed conversion 0
+flock: LOCK_UN 0
+flock: a directory's 0 true
+flock: operation 0: EINVAL true
+flock: after a dup's sibling's close true
+flock: after a forked child's close true
+flock: after its own last fd's close, the child's copy true
+flock: LOCK_EX once the last close lets go 0

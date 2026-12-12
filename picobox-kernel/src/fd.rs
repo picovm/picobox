@@ -7,6 +7,7 @@
 //! - The working directory, root, and umask.
 //! - fcntl and ioctl.
 //! - Record locks (fcntl's), let go at a close.
+//! - flock's locks, of the open file, let go at its last close.
 
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
@@ -435,5 +436,71 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
             wait::wake(Key::Ino(ino)); // one let go, or made a read lock
             Ok(0)
         }
+    }
+}
+
+// ## flock
+
+/// A flock lock: all of file `ino`, held by an open file (`owner`, which
+/// keeps its address while it lives), shared or exclusive. An open file
+/// holds one at most. Linux keeps these apart from record locks, so
+/// neither is ever in the other's way.
+struct WholeLock {
+    ino: u64,
+    owner: *const OpenFile,
+    exclusive: bool,
+}
+
+static WHOLE_LOCKS: Unchecked<Vec<WholeLock>> = Unchecked::new(Vec::new());
+
+/// flock, which Django's file storage uses to keep a second open of a file
+/// out: another open file's lock in the way is EWOULDBLOCK with LOCK_NB, or
+/// waits until one on the file is let go. A conversion lets go of the open
+/// file's own lock first, so a failed one leaves none, as Linux's.
+pub fn flock(fd: u64, op: u32) -> Result<u64> {
+    let f = file(fd)?.borrow();
+    let exclusive = match op & !LOCK_NB {
+        LOCK_UN => None,
+        LOCK_SH => Some(false),
+        LOCK_EX => Some(true),
+        _ => return Err(EINVAL),
+    };
+    let owner: *const OpenFile = &*f;
+    unlock_whole(owner);
+    let Some(exclusive) = exclusive else { return Ok(0) };
+    let Some(ino) = f.vnode().map(|vnode| vnode.borrow().ino) else {
+        // A pipe's, a socket's, or a terminal's, which Linux locks too.
+        missing!("flock of an anon file");
+        return Ok(0);
+    };
+    let locks = WHOLE_LOCKS.get();
+    if locks.iter().any(|l| l.ino == ino && (l.exclusive || exclusive)) {
+        if op & LOCK_NB != 0 {
+            return Err(EWOULDBLOCK);
+        }
+        wait::wait_on(Key::Ino(ino));
+        return Err(BLOCK);
+    }
+    locks.push(WholeLock { ino, owner, exclusive });
+    Ok(0)
+}
+
+/// Lets go of `owner`'s flock lock, if it holds one, and its file's waiters
+/// look again.
+fn unlock_whole(owner: *const OpenFile) {
+    let locks = WHOLE_LOCKS.get();
+    if let Some(i) = locks.iter().position(|l| l.owner == owner) {
+        let ino = locks.swap_remove(i).ino;
+        wait::wake(Key::Ino(ino));
+    }
+}
+
+/// An open file's flock lock goes with its last reference: its last fd's
+/// close (a dup's or a fork's copy is the same open file), or its last
+/// in-flight SCM_RIGHTS message's. A mapping of the file keeps its vnode,
+/// not the open file, so not the lock either.
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        unlock_whole(self);
     }
 }
