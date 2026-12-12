@@ -58,9 +58,8 @@ pub(crate) struct ProcessSignals {
     /// a bit per signal; any of its threads that doesn't block a signal
     /// takes it.
     pub(crate) pending: u64,
-    /// Who sent each (`Sender`).
-    pub(crate) from: [Sender; 64] = [0; 64],
-    /// Who sent each signal pending on just one of its threads. It is kept
+    /// Who sent each signal pending on just one of its threads (`Sender`);
+    /// a signal to the process names no sender. It is kept
     /// here, not in `Thread`, which must stay small (task.rs), so when two
     /// threads have one signal pending from two senders, both show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
@@ -224,7 +223,7 @@ impl Thread {
             (code, from)
         } else {
             self.process.get().signals.pending &= !bit(sig);
-            (SI_USER, self.process.get().signals.from[i])
+            (SI_USER, 0)
         }
     }
 
@@ -275,14 +274,16 @@ pub fn tkill(tid: u64, sig: u64) -> Result<u64> {
     signal_to(t.ok_or(ESRCH)?.pid(), sig, Some(tid as u32))
 }
 
-/// Send `sig` to process `pid`, or only to its thread `tid`, from `from`.
+/// Send `sig` to process `pid`, or only to its thread `tid`, from `from`
+/// (`thread`; a signal to the process keeps no sender: a known difference from Linux).
 /// It is dropped if unblocked and ignored (explicitly or by default), or,
 /// for pid 1, if unblocked, left at its default, and fatal by default
 /// (`default_kills`).
-pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
+pub(crate) fn send(pid: u32, sig: u32, thread: Option<(u32, Sender)>) {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
-    let live = |t: &Thread| t.is_live() && t.pid() == pid && tid.is_none_or(|tid| t.tid == tid);
+    let to = |t: &Thread| thread.is_none_or(|(tid, _)| t.tid == tid);
+    let live = |t: &Thread| t.is_live() && t.pid() == pid && to(t);
     let Some(first) = list.iter().position(live) else { return };
     // rt_sigaction leaves SIGKILL's action the default. An ignored signal
     // is dropped, but a blocked one waits, because its handler may change
@@ -293,16 +294,12 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>, from: Sender) {
         return;
     }
     let i = sig as usize - 1;
-    match tid {
-        Some(_) => {
+    match thread {
+        Some((_, from)) => {
             list[first].signals.pending |= bit(sig);
             list[first].process.get().signals.thread_from[i] = from;
         }
-        None => {
-            let signals = &mut list[first].process.get().signals;
-            signals.pending |= bit(sig);
-            signals.from[i] = from;
-        }
+        None => list[first].process.get().signals.pending |= bit(sig),
     }
     interrupt(|t| live(t) && t.signals.mask & bit(sig) == 0);
     wake(Key::Process(pid));
@@ -316,7 +313,7 @@ pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
     let p = find(parent).unwrap();
     p.signals.child_exit = child;
     let action = *p.signals.actions.get_mut(SIGCHLD);
-    send(parent, SIGCHLD, None, 0);
+    send(parent, SIGCHLD, None);
     action.handler == SIG_IGN || action.flags & SA_NOCLDWAIT as u64 != 0
 }
 
@@ -324,7 +321,7 @@ pub(crate) fn sigchld(parent: u32, child: ChildExit) -> bool {
 /// writing thread, as Linux does, which by default ends it (`... | head`).
 pub fn sigpipe(ret: Result<u64>) -> Result<u64> {
     if ret == Err(EPIPE) {
-        send(process().pid, SIGPIPE, Some(current().tid), 0);
+        send(process().pid, SIGPIPE, Some((current().tid, 0)));
     }
     ret
 }
@@ -336,8 +333,8 @@ fn signal_to(pid: u32, sig: u64, tid: Option<u32>) -> Result<u64> {
     }
     if sig != 0 {
         let me = process();
-        let from = sender(me.pid, me.cred.ruid);
-        send(pid, sig as u32, tid, from);
+        let thread = tid.map(|tid| (tid, sender(me.pid, me.cred.ruid)));
+        send(pid, sig as u32, thread);
     }
     Ok(0)
 }

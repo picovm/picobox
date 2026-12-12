@@ -306,12 +306,13 @@ exit makes SIGCHLD pending on its parent if it has a handler (its
 siginfo: its pid and real uid, `CLD_EXITED` and the exit code, or
 `CLD_KILLED` and the signal, of the child that exited last, kept on the
 parent process; waitid's and `rt_sigtimedwait`'s the same, one
-`signal::siginfo` for each). A signal a program sent names its
-sender, its pid and real uid, kept with it pending (`ProcessSignals.from`):
-`SI_USER` for kill's, `SI_TKILL` for tkill's and tgkill's (glibc's
-SIGCANCEL handler acts only on `SI_TKILL` from its own process, so
-pthread_cancel needs it: VLC's quit). A thread's own pending signals'
-senders are its process's (`thread_from`), keeping `Thread` small, so
+`signal::siginfo` for each). A signal a program sent to a
+thread names its sender, its pid and real uid, kept with it pending
+(`ProcessSignals.thread_from`): `SI_TKILL` for tkill's and tgkill's
+(glibc's SIGCANCEL handler acts only on `SI_TKILL` from its own process,
+so pthread_cancel needs it: VLC's quit); kill's is `SI_USER` with no
+sender (a known difference from Linux). A thread's own pending signals' senders are its
+process's, keeping `Thread` small, so
 one signal pending on two threads from two senders shows the last. The
 kernel's own (an alarm's, SIGPIPE) have `SI_USER` and no sender. A signal sent to the
 process (kill, a child's SIGCHLD, an alarm) is pending on the process

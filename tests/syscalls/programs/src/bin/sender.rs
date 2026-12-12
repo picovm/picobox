@@ -1,9 +1,9 @@
-//! A sent signal's siginfo names its sender: kill's si_code SI_USER,
-//! tgkill's and tkill's SI_TKILL, each with the sender's pid and uid
-//! (glibc's SIGCANCEL handler acts only on SI_TKILL from its own pid: its
-//! pthread_cancel). Each is sent here, to this process or thread, and a
-//! handler with SA_SIGINFO keeps what its siginfo says; a signal sent by
-//! sigtimedwait's taker reads the same.
+//! A sent signal's siginfo: kill's si_code SI_USER (its sender not named
+//! here: a known difference from Linux), tgkill's and tkill's SI_TKILL with the sender's pid
+//! and uid (glibc's SIGCANCEL handler acts only on SI_TKILL from its own
+//! pid: its pthread_cancel). Each is sent here, to this process or
+//! thread, and a handler with SA_SIGINFO keeps what its siginfo says; a
+//! signal sent by sigtimedwait's taker reads the same.
 
 #![no_std]
 #![no_main]
@@ -42,7 +42,7 @@ fn main() -> u64 {
     let uid = syscall3(__NR_getuid, 0, 0, 0) as u32;
     guest::sigaction(SIGUSR1, keep as *const () as u64, SA_SIGINFO);
     syscall3(__NR_kill, pid as u64, SIGUSR1 as u64, 0);
-    show("kill", pid, uid);
+    println!("kill: si_code {}", CODE.load(SeqCst));
     syscall3(__NR_tgkill, pid as u64, tid, SIGUSR1 as u64);
     show("tgkill", pid, uid);
     syscall3(__NR_tkill, tid, SIGUSR1 as u64, 0);

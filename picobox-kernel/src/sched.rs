@@ -339,7 +339,7 @@ pub fn clock_nanosleep(clock: u64, flags: u64, req: u64) -> Result<u64> {
 /// in the order they were set.
 fn fire_alarms() {
     while let Some(pid) = time::take_due() {
-        signal::send(pid, SIGALRM, None, 0);
+        signal::send(pid, SIGALRM, None);
     }
 }
 

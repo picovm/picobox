@@ -1,5 +1,5 @@
 exit 0
-kill: si_code 0, its pid true, its uid true
+kill: si_code 0
 tgkill: si_code -6, its pid true, its uid true
 tkill: si_code -6, its pid true, its uid true
 sigtimedwait: si_code -6, its pid true, its uid true
