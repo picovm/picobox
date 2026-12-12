@@ -139,6 +139,27 @@ fn an_idle_shell_is_small() {
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
 }
 
+/// A write far past a file's data (a byte at 1 TiB, whose page map's slots
+/// up to it are 2 GiB) is ENOSPC, as a full tmpfs gives, and the program
+/// goes on: the run doesn't end.
+#[test]
+fn a_write_far_past_a_files_data_is_enospc() {
+    let script = "import os
+fd = os.open('/tmp/sparse', os.O_CREAT | os.O_WRONLY)
+try:
+    os.pwrite(fd, b'x', 1 << 40)
+except OSError as e:
+    print(e.errno)
+os.ftruncate(fd, 1 << 40)
+try:
+    os.pwrite(fd, b'x', (1 << 40) - 1)
+except OSError as e:
+    print(e.errno)
+print(os.pwrite(fd, b'x', 4096))";
+    let out = vm(image(&reference("python")), &["python3", "-c", script]);
+    assert_eq!((out.output.as_str(), out.exit), ("28\n28\n1\n", Exit::Code(0)));
+}
+
 /// Files' new pages are RAM's, as a program's are: with 256 MiB of RAM a
 /// 150 MiB file fits, mostly in 2 MiB host pages, and a program of 200 MiB
 /// fits once it is deleted. Once the program has exited, their pages go

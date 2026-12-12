@@ -287,6 +287,14 @@ impl Node {
     pub fn frame(&mut self, index: u64) -> Option<u64> {
         let frames = self.copy_up(self.inode.size)?;
         let index = index as usize;
+        // The map's slots up to the page are heap, whose growth past RAM
+        // ends the run: a write far past the data (a sparse file) is ENOSPC
+        // instead, as a full tmpfs's, if growing them (old and new at once,
+        // at most three times the slots) could take what is free.
+        if index >= frames.capacity() && (index as u64 + 1) * 24 > frame::free_bytes() {
+            crate::missing!("a sparse file's page map past free RAM (ENOSPC)");
+            return None;
+        }
         frames.resize(frames.len().max(index + 1), 0);
         if frames[index] == 0 {
             frames[index] = (frame::free_bytes() > 0).then(frame::alloc)?;
