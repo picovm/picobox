@@ -2,7 +2,7 @@
 //! image's index, which merges its layers, after them past RAM's end)
 //! and is filled in lazily. A directory is its names in the index, read
 //! in place, under the program's changes to them (`Dir`); a lookup makes
-//! only the node it finds (`child`); a file's data is its pages, a
+//! only the inode it finds (`child`); a file's data is its pages, a
 //! layer's until its first change copies it into RAM's frames (`Data`). Deleting just removes the name, so
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
@@ -18,35 +18,35 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ops::{Bound, Range};
 use kernook_abi::Log;
-use kernook_image::index::{Index, Inode, key};
+use kernook_image::index::{Dinode, Index, key};
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-pub type NodeRef = Rc<RefCell<Node>>;
+pub type InodeRef = Rc<RefCell<Inode>>;
 
 /// Symlinks one path may pass through, as Linux.
 pub const MAX_SYMLINKS: u32 = 40;
 
-pub struct Node {
+pub struct Inode {
     pub ino: u64,
-    /// The index's form of it, an image node's copied whole from there:
+    /// The index's form of it (its `Dinode`), an image inode's copied whole from there:
     /// its mode, ids, and count of names (a directory's: its name, its
     /// ".", and each subdirectory's ".."); its last change (written, truncated, or,
     /// for a directory, a name added or removed; atime and ctime say the
     /// same); a file's first page in the image (`off`, none for a new
     /// file) and its length; a symlink's target's length; a directory's
     /// children in the index (none for a new one), which stay as they are.
-    pub inode: Inode,
+    pub dinode: Dinode,
     /// A directory's one parent (exact); a file's, one directory that
     /// names it, for printing its path. Dangling for the
     /// root, whose parent is itself.
-    parent: Weak<RefCell<Node>>,
+    parent: Weak<RefCell<Inode>>,
     pub kind: Kind,
 }
 
-// A node's `Rc` block (its two counts, then the node) stays in the
-// heap's 128-byte class: a node is made per file looked up.
-const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Node>>() <= 128);
+// An inode's `Rc` block (its two counts, then the inode) stays in the
+// heap's 128-byte class: an inode is made per file looked up.
+const _: () = assert!(2 * size_of::<usize>() + size_of::<RefCell<Inode>>() <= 128);
 
 /// A tag of its own: in the niche of `Data`'s Vec, each match on a kind
 /// compared that Vec's capacity (an `rm -rf` of conda's packages +0.43%).
@@ -71,9 +71,9 @@ pub enum Kind {
     Fifo(crate::pipe::PipeRef),
 }
 
-/// A directory: its children in the index (its node's inode's, sorted by
-/// name, read in place; their nodes, once made, are `NODES`'), and the
-/// program's changes, made when first needed, so that a node stays in a
+/// A directory: its children in the index (its inode's dinode's, sorted by
+/// name, read in place; their inodes, once made, are `INODES`'), and the
+/// program's changes, made when first needed, so that an inode stays in a
 /// 128-byte block.
 #[derive(Default)]
 pub struct Dir {
@@ -88,8 +88,8 @@ struct Changes {
     gone: Vec<bool>,
     /// The names it added, each with its key (`index::key`), ordered as
     /// the index's dentries are: an image name here is gone from the
-    /// image's, and names another node.
-    added: BTreeMap<(u64, Box<[u8]>), NodeRef>,
+    /// image's, and names another inode.
+    added: BTreeMap<(u64, Box<[u8]>), InodeRef>,
 }
 
 /// A name and its key, owned or borrowed: what the added names are
@@ -141,8 +141,8 @@ impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
 impl Dir {
     /// A directory whose added names are `names` (/proc/self/fd as it is
     /// read; boot's /dev and /proc, beside the image's).
-    pub fn of(names: impl Iterator<Item = (Box<[u8]>, NodeRef)>) -> Dir {
-        let added = names.map(|(name, node)| ((key(&name), name), node)).collect();
+    pub fn of(names: impl Iterator<Item = (Box<[u8]>, InodeRef)>) -> Dir {
+        let added = names.map(|(name, inode)| ((key(&name), name), inode)).collect();
         Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
     }
 
@@ -150,26 +150,26 @@ impl Dir {
         self.changes.as_ref().is_some_and(|c| c.gone.get(at).copied().unwrap_or(false))
     }
 
-    /// Mark the image's name `at` among `inode`'s children removed, or
+    /// Mark the image's name `at` among `dinode`'s children removed, or
     /// there again.
-    fn set_gone(&mut self, inode: &Inode, at: usize, gone: bool) {
+    fn set_gone(&mut self, dinode: &Dinode, at: usize, gone: bool) {
         let changes = self.changes.get_or_insert_default();
-        changes.gone.resize(inode.children(), false);
+        changes.gone.resize(dinode.children(), false);
         changes.gone[at] = gone;
     }
 
-    /// Its names in order, after `after` (`inode` is its node's): each
+    /// Its names in order, after `after` (`dinode` is its inode's): each
     /// one's name, inode, and type, mode's `S_IFMT` bits (an image name's
-    /// from its dentry, making no node).
+    /// from its dentry, making no inode).
     pub fn list<'a>(
         &'a self,
-        inode: &Inode,
+        dinode: &Dinode,
         after: Option<&[u8]>,
     ) -> impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a> {
         let index: &'static Index = INDEX.get();
-        let image = index.children(inode);
+        let image = index.children(dinode);
         let skip =
-            after.map_or(0, |name| index.search(inode, name).map_or_else(|at| at, |at| at + 1));
+            after.map_or(0, |name| index.search(dinode, name).map_or_else(|at| at, |at| at + 1));
         let mut image = (skip..image.len())
             .filter(move |&i| !self.is_gone(i))
             .map(move |i| (i, &image[i]))
@@ -186,9 +186,9 @@ impl Dir {
                 (from_image, _) => from_image.is_some(),
             };
             if !from_image {
-                let ((_, name), node) = added.next().unwrap();
-                let n = node.borrow();
-                return Some((&name[..], n.ino, n.inode.mode & S_IFMT));
+                let ((_, name), inode) = added.next().unwrap();
+                let n = inode.borrow();
+                return Some((&name[..], n.ino, n.dinode.mode & S_IFMT));
             }
             let (_, e) = image.next().unwrap();
             Some((index.name(e), e.ino as u64 + 1, e.ty))
@@ -204,7 +204,7 @@ impl Dir {
 /// deleted (shared anonymous memory's when its last mapping goes), its
 /// image pages never. A page's bytes past the end are zeros; a page it has
 /// none of reads as zeros. Where its pages in the image start, and its
-/// length, are its node's inode's (`off`, `size`): the node's methods below
+/// length, are its inode's dinode's (`off`, `size`): the inode's methods below
 /// read and write it.
 #[derive(Default)]
 pub struct Data {
@@ -215,8 +215,8 @@ pub struct Data {
     frames: Vec<u64>,
 }
 
-/// A regular file's methods: each panics on any other node.
-impl Node {
+/// A regular file's methods: each panics on any other inode.
+impl Inode {
     fn data(&self) -> &Data {
         let Kind::File(data) = &self.kind else { unreachable!("not a file") };
         data
@@ -229,12 +229,12 @@ impl Node {
 
     /// Its page `index` in the image, which it has.
     fn image_page(&self, index: u64) -> u64 {
-        frame::ram() + (self.inode.off as u64 + index) * PAGE
+        frame::ram() + (self.dinode.off as u64 + index) * PAGE
     }
 
     /// Copy what is at `off` into `out`, up to the end; how much.
     pub fn read(&self, off: u64, out: &mut [u8]) -> usize {
-        read_pages(self.inode.size, off, out, |index| self.page(index))
+        read_pages(self.dinode.size, off, out, |index| self.page(index))
     }
 
     /// Its frames, a lower file's first made: its first `len` bytes (all,
@@ -274,8 +274,8 @@ impl Node {
                 frame::release(core::mem::take(frame));
             }
         }
-        self.inode.size = len;
-        self.inode.mtime = crate::time::realtime_ns();
+        self.dinode.size = len;
+        self.dinode.mtime = crate::time::realtime_ns();
         Ok(())
     }
 
@@ -284,7 +284,7 @@ impl Node {
     /// where a program's page ends the run (no RAM is kept back for the
     /// steps after it: no task has needed one).
     pub fn frame(&mut self, index: u64) -> Option<u64> {
-        let frames = self.copy_up(self.inode.size)?;
+        let frames = self.copy_up(self.dinode.size)?;
         let index = index as usize;
         // The map's slots up to the page are heap, whose growth past RAM
         // ends the run: a write far past the data (a sparse file) is ENOSPC
@@ -316,12 +316,12 @@ impl Node {
     }
 }
 
-/// `Node::read` into the program's memory: the node is borrowed to find
+/// `Inode::read` into the program's memory: the inode is borrowed to find
 /// each page, not while copying it, as `out` may be a page of a mapping of
 /// this same file not touched yet, whose fault borrows it (`mm::page_fault`;
 /// in the closure, the borrow ends before the copy).
-pub fn read(file: &NodeRef, off: u64, out: &mut [u8]) -> usize {
-    let size = file.borrow().inode.size;
+pub fn read(file: &InodeRef, off: u64, out: &mut [u8]) -> usize {
+    let size = file.borrow().dinode.size;
     read_pages(size, off, out, |index| file.borrow().page(index))
 }
 
@@ -340,10 +340,10 @@ fn read_pages(size: u64, off: u64, out: &mut [u8], page: impl Fn(u64) -> Option<
 }
 
 /// Write `bytes` at `off` in `file`, growing it: how much went in before
-/// RAM was full (ENOSPC if nothing did). The node is borrowed to find (or
+/// RAM was full (ENOSPC if nothing did). The inode is borrowed to find (or
 /// make) each page, not while copying, as `read`'s: the bytes may be the
 /// program's, in a mapping of this same file.
-pub fn write(file: &NodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
+pub fn write(file: &InodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
@@ -356,13 +356,13 @@ pub fn write(file: &NodeRef, off: u64, bytes: &[u8]) -> Result<usize> {
     if done == 0 {
         return Err(ENOSPC);
     }
-    let inode = &mut file.borrow_mut().inode;
-    inode.size = inode.size.max(off + done as u64);
-    inode.mtime = crate::time::realtime_ns();
+    let dinode = &mut file.borrow_mut().dinode;
+    dinode.size = dinode.size.max(off + done as u64);
+    dinode.mtime = crate::time::realtime_ns();
     Ok(done)
 }
 
-impl Drop for Node {
+impl Drop for Inode {
     fn drop(&mut self) {
         // A lower file's pages stay the image's.
         if let Kind::File(data) = &self.kind {
@@ -387,72 +387,73 @@ fn pieces(off: u64, len: usize) -> impl Iterator<Item = (u64, usize, Range<usize
 
 /// The image's index, where the boot block says.
 static INDEX: Global<Index<'static>> = Global::new(Index::EMPTY);
-static ROOT: Global<Option<NodeRef>> = Global::new(None);
+static ROOT: Global<Option<InodeRef>> = Global::new(None);
 static NEXT_INO: Global<u64> = Global::new(0);
-/// The nodes made of the image's inodes, by their place in the index, each
-/// kept while it has a name: a name not looked up yet holds no node, and a
-/// node made again would be a second copy of the file. A hard link's names
-/// are one inode, so they find one node.
-static NODES: Global<Vec<Option<NodeRef>>> = Global::new(Vec::new());
+/// The inodes made of the image's dinodes, by their place in the index, each
+/// kept while it has a name: a name not looked up yet holds no inode, and
+/// an inode made again would be a second copy of the file. A hard link's
+/// names are one dinode, so they find one inode.
+static INODES: Global<Vec<Option<InodeRef>>> = Global::new(Vec::new());
 
-pub fn tree_root() -> NodeRef {
+pub fn tree_root() -> InodeRef {
     ROOT.get().clone().unwrap()
 }
 
 /// The tree of the image's `index`.
 pub fn init(index: Index<'static>) {
     *INDEX.get() = index;
-    // The index's inodes are inodes 1 on (`from_image`); then the kernel's.
+    // The index's dinodes are inodes 1 on (`from_image`); then the kernel's.
     *NEXT_INO.get() = index.inodes.len() as u64;
-    *NODES.get() = alloc::vec![None; index.inodes.len()];
+    *INODES.get() = alloc::vec![None; index.inodes.len()];
     *ROOT.get() = Some(from_image(index.dentries[0].ino, Weak::new()));
 }
 
 /// Where a symlink points.
 #[inline]
-pub fn link_target(node: &NodeRef) -> Option<Vec<u8>> {
-    match &node.borrow().kind {
+pub fn link_target(inode: &InodeRef) -> Option<Vec<u8>> {
+    match &inode.borrow().kind {
         Kind::Symlink(t) => Some(t.to_vec()),
         Kind::Proc(ProcFile::Exe) => Some(crate::mm::exe()),
         _ => None,
     }
 }
 
-/// A node made of the index's inode `ino`, kept in `NODES`.
-fn from_image(ino: u32, parent: Weak<RefCell<Node>>) -> NodeRef {
+/// An inode made of the index's dinode `ino`, kept in `INODES`.
+fn from_image(ino: u32, parent: Weak<RefCell<Inode>>) -> InodeRef {
     let index = *INDEX.get();
-    let inode = index.inodes[ino as usize];
-    let kind = match inode.mode & S_IFMT {
+    let dinode = index.inodes[ino as usize];
+    let kind = match dinode.mode & S_IFMT {
         S_IFDIR => Kind::Dir(Dir::default()),
-        S_IFLNK => Kind::Symlink(index.target(&inode).into()),
-        _ => Kind::File(Data { image_pages: inode.size.div_ceil(PAGE), frames: Vec::new() }),
+        S_IFLNK => Kind::Symlink(index.target(&dinode).into()),
+        _ => Kind::File(Data { image_pages: dinode.size.div_ceil(PAGE), frames: Vec::new() }),
     };
-    let node = Rc::new(RefCell::new(Node { ino: ino as u64 + 1, inode, parent, kind }));
-    NODES.get()[ino as usize] = Some(node.clone());
-    node
+    let inode = Rc::new(RefCell::new(Inode { ino: ino as u64 + 1, dinode, parent, kind }));
+    INODES.get()[ino as usize] = Some(inode.clone());
+    inode
 }
 
-/// A node not (yet) in the tree.
-pub fn new_node(mode: u32, kind: Kind) -> NodeRef {
+/// An inode not (yet) in the tree.
+pub fn new_inode(mode: u32, kind: Kind) -> InodeRef {
     *NEXT_INO.get() += 1;
     let nlink = if matches!(kind, Kind::Dir(_)) { 2 } else { 1 };
     let size = if let Kind::Symlink(target) = &kind { target.len() as u64 } else { 0 };
-    let inode = Inode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Inode::default() };
-    Rc::new(RefCell::new(Node { ino: *NEXT_INO.get(), inode, parent: Weak::new(), kind }))
+    let dinode =
+        Dinode { mode, nlink, mtime: crate::time::realtime_ns(), size, ..Dinode::default() };
+    Rc::new(RefCell::new(Inode { ino: *NEXT_INO.get(), dinode, parent: Weak::new(), kind }))
 }
 
-pub fn is_dir(node: &NodeRef) -> bool {
+pub fn is_dir(inode: &InodeRef) -> bool {
     matches!(
-        node.borrow().kind,
+        inode.borrow().kind,
         Kind::Dir(_) | Kind::Proc(ProcFile::Fd | ProcFile::Task | ProcFile::Pid(_))
     )
 }
 
-impl Node {
+impl Inode {
     /// A directory's inode and `Dir`.
-    fn dir(&mut self) -> Result<(&Inode, &mut Dir)> {
+    fn dir(&mut self) -> Result<(&Dinode, &mut Dir)> {
         match self {
-            Node { inode, kind: Kind::Dir(dir), .. } => Ok((inode, dir)),
+            Inode { dinode, kind: Kind::Dir(dir), .. } => Ok((dinode, dir)),
             _ => Err(ENOTDIR),
         }
     }
@@ -463,85 +464,85 @@ impl Node {
         after: Option<&[u8]>,
     ) -> Result<impl Iterator<Item = (&'a [u8], u64, u32)> + use<'a>> {
         let Kind::Dir(dir) = &self.kind else { return Err(ENOTDIR) };
-        Ok(dir.list(&self.inode, after))
+        Ok(dir.list(&self.dinode, after))
     }
 }
 
 /// `dir`'s entry `name`: the program's, else the index's, by binary
-/// search there, its node made now and kept (none for the names beside
+/// search there, its inode made now and kept (none for the names beside
 /// it).
-pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
+pub fn child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
     let mut n = dir.borrow_mut();
-    let (inode, d) = n.dir()?;
+    let (dinode, d) = n.dir()?;
     let key = key(name);
-    if let Some(node) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
-        return Ok(node.clone());
+    if let Some(inode) = d.changes.as_ref().and_then(|c| c.added.get(&(key, name) as &dyn Named)) {
+        return Ok(inode.clone());
     }
     let index: &'static Index = INDEX.get();
-    let children = index.children(inode);
+    let children = index.children(dinode);
     let hinted = children.get(d.hint as usize);
     let at = match hinted.filter(|e| index.order(e, key, name).is_eq()) {
         Some(_) => d.hint as usize,
-        None => index.search(inode, name).map_err(|_| ENOENT)?,
+        None => index.search(dinode, name).map_err(|_| ENOENT)?,
     };
     if d.is_gone(at) {
         return Err(ENOENT);
     }
     d.hint = at as u32;
     let ino = children[at].ino;
-    match &NODES.get()[ino as usize] {
-        Some(node) => Ok(node.clone()),
+    match &INODES.get()[ino as usize] {
+        Some(inode) => Ok(inode.clone()),
         None => Ok(from_image(ino, Rc::downgrade(dir))),
     }
 }
 
-/// Give `node` the name `name` in `dir`, where it is free: `dir` its
+/// Give `inode` the name `name` in `dir`, where it is free: `dir` its
 /// parent now (a file's: the directory that last named it), its count of
 /// names one more for a directory's "..", its time now.
-fn name_it(dir: &NodeRef, name: &[u8], node: NodeRef) {
-    node.borrow_mut().parent = Rc::downgrade(dir);
-    if is_dir(&node) {
-        dir.borrow_mut().inode.nlink += 1;
+fn name_it(dir: &InodeRef, name: &[u8], inode: InodeRef) {
+    inode.borrow_mut().parent = Rc::downgrade(dir);
+    if is_dir(&inode) {
+        dir.borrow_mut().dinode.nlink += 1;
     }
     touch(dir);
     let mut n = dir.borrow_mut();
-    let (inode, d) = n.dir().unwrap();
-    let ino = node.borrow().ino;
+    let (dinode, d) = n.dir().unwrap();
+    let ino = inode.borrow().ino;
     let index = INDEX.get();
-    match index.search(inode, name) {
+    match index.search(dinode, name) {
         // Its own image name (renamed away and back): there again, its
-        // node still in `NODES`, as a node with no names left isn't linked.
-        Ok(at) if index.children(inode)[at].ino as u64 + 1 == ino => d.set_gone(inode, at, false),
-        _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), node)),
+        // inode still in `INODES`, as an inode with no names left isn't linked.
+        Ok(at) if index.children(dinode)[at].ino as u64 + 1 == ino => d.set_gone(dinode, at, false),
+        _ => drop(d.changes.get_or_insert_default().added.insert((key(name), name.into()), inode)),
     }
 }
 
-/// Take away `dir`'s name `name`, which names `node`: its time now.
-fn unname(dir: &NodeRef, name: &[u8], node: &NodeRef) {
+/// Take away `dir`'s name `name`, which names `inode`: its time now.
+fn unname(dir: &InodeRef, name: &[u8], inode: &InodeRef) {
     touch(dir);
     let mut n = dir.borrow_mut();
-    let (inode, d) = n.dir().unwrap();
+    let (dinode, d) = n.dir().unwrap();
     if d.changes.get_or_insert_default().added.remove(&(key(name), name) as &dyn Named).is_none() {
-        let at = INDEX.get().search(inode, name).unwrap();
-        d.set_gone(inode, at, true);
+        let at = INDEX.get().search(dinode, name).unwrap();
+        d.set_gone(dinode, at, true);
     }
     drop(n);
-    if is_dir(node) {
-        dir.borrow_mut().inode.nlink -= 1;
+    if is_dir(inode) {
+        dir.borrow_mut().dinode.nlink -= 1;
     }
 }
 
-/// Whether `node` has a name in the tree: a parent, or it is the root.
-pub fn has_name(node: &NodeRef) -> bool {
-    node.borrow().parent.upgrade().is_some() || Rc::ptr_eq(node, &tree_root())
+/// Whether `inode` has a name in the tree: a parent, or it is the root.
+pub fn has_name(inode: &InodeRef) -> bool {
+    inode.borrow().parent.upgrade().is_some() || Rc::ptr_eq(inode, &tree_root())
 }
 
-pub fn parent(node: &NodeRef) -> NodeRef {
-    node.borrow().parent.upgrade().unwrap_or_else(|| node.clone())
+pub fn parent(inode: &InodeRef) -> InodeRef {
+    inode.borrow().parent.upgrade().unwrap_or_else(|| inode.clone())
 }
 
 /// Resolve a path argument relative to `dirfd`.
-pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
+pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<InodeRef> {
     if path.is_empty() {
         return Err(ENOENT);
     }
@@ -555,17 +556,21 @@ pub fn lookup(dirfd: u64, path: &[u8], follow: bool) -> Result<NodeRef> {
 }
 
 /// The directory a path argument starts from: `dirfd`'s, or the cwd.
-pub fn start(dirfd: u64) -> Result<NodeRef> {
-    if dirfd as i32 == AT_FDCWD { Ok(fd::cwd()) } else { Ok(fd::get(dirfd)?.borrow().node.clone()) }
+pub fn start(dirfd: u64) -> Result<InodeRef> {
+    if dirfd as i32 == AT_FDCWD {
+        Ok(fd::cwd())
+    } else {
+        Ok(fd::get(dirfd)?.borrow().inode.clone())
+    }
 }
 
 /// Resolve `path` from `start`, following symlinks, and the last component
 /// too if `follow`.
-pub fn resolve(start: &NodeRef, path: &[u8], follow: bool) -> Result<NodeRef> {
+pub fn resolve(start: &InodeRef, path: &[u8], follow: bool) -> Result<InodeRef> {
     resolve_depth(start, path, follow, 0)
 }
 
-fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Result<NodeRef> {
+fn resolve_depth(start: &InodeRef, path: &[u8], follow: bool, depth: u32) -> Result<InodeRef> {
     let mut cur = if path.starts_with(b"/") { crate::fd::root_dir() } else { start.clone() };
     let mut parts = path.split(|&b| b == b'/').filter(|c| !c.is_empty()).peekable();
     while let Some(name) = parts.next() {
@@ -604,7 +609,7 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
 }
 
 /// The directory that would hold `path`, and the last component's name.
-pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &'a [u8])> {
+pub fn resolve_parent<'a>(start: &InodeRef, path: &'a [u8]) -> Result<(InodeRef, &'a [u8])> {
     let mut path = path;
     while path.len() > 1 && path.ends_with(b"/") {
         path = &path[..path.len() - 1];
@@ -620,7 +625,7 @@ pub fn resolve_parent<'a>(start: &NodeRef, path: &'a [u8]) -> Result<(NodeRef, &
 }
 
 /// The directory at `path`, made with `mode` where missing, as `mkdir -p`.
-pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
+pub fn mkdir_p(path: &[u8], mode: u32) -> InodeRef {
     let mut dir = tree_root();
     for name in path.split(|&b| b == b'/').filter(|n| !n.is_empty()) {
         dir = resolve(&dir, name, true)
@@ -630,31 +635,31 @@ pub fn mkdir_p(path: &[u8], mode: u32) -> NodeRef {
     dir
 }
 
-pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeRef> {
-    // Free first: a new node takes an inode number and reads the clock.
+pub fn insert(dir: &InodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<InodeRef> {
+    // Free first: a new inode takes an inode number and reads the clock.
     free(dir, name)?;
-    let node = new_node(mode, kind);
-    name_it(dir, name, node.clone());
-    Ok(node)
+    let inode = new_inode(mode, kind);
+    name_it(dir, name, inode.clone());
+    Ok(inode)
 }
 
-/// Name each of `nodes` in `dir`, a directory with no changes yet,
+/// Name each of `inodes` in `dir`, a directory with no changes yet,
 /// skipping a name the image has there (its file stays): boot's /dev and
 /// /proc, their map of added names built at once, where `insert` looked
 /// each name up before and after and read the clock twice.
-pub fn name_all(dir: &NodeRef, nodes: impl IntoIterator<Item = (&'static [u8], NodeRef)>) {
+pub fn name_all(dir: &InodeRef, inodes: impl IntoIterator<Item = (&'static [u8], InodeRef)>) {
     let (mut d, index, mut subdirs) = (dir.borrow_mut(), INDEX.get(), 0);
-    let fresh = nodes.into_iter().filter(|(name, _)| index.search(&d.inode, name).is_err());
-    d.kind = Kind::Dir(Dir::of(fresh.map(|(name, node)| {
-        subdirs += is_dir(&node) as u32;
-        node.borrow_mut().parent = Rc::downgrade(dir);
-        (name.into(), node)
+    let fresh = inodes.into_iter().filter(|(name, _)| index.search(&d.dinode, name).is_err());
+    d.kind = Kind::Dir(Dir::of(fresh.map(|(name, inode)| {
+        subdirs += is_dir(&inode) as u32;
+        inode.borrow_mut().parent = Rc::downgrade(dir);
+        (name.into(), inode)
     })));
-    d.inode.nlink += subdirs;
+    d.dinode.nlink += subdirs;
 }
 
 /// Whether `name` is free in `dir`.
-fn free(dir: &NodeRef, name: &[u8]) -> Result<()> {
+fn free(dir: &InodeRef, name: &[u8]) -> Result<()> {
     match child(dir, name) {
         Ok(_) => Err(EEXIST),
         Err(ENOENT) => Ok(()),
@@ -662,54 +667,54 @@ fn free(dir: &NodeRef, name: &[u8]) -> Result<()> {
     }
 }
 
-pub fn touch(node: &NodeRef) {
-    node.borrow_mut().inode.mtime = crate::time::realtime_ns();
+pub fn touch(inode: &InodeRef) {
+    inode.borrow_mut().dinode.mtime = crate::time::realtime_ns();
 }
 
 /// Remove `name` from `dir`: a directory (which must be empty) if
 /// `want_dir`, anything else otherwise.
-pub fn remove(dir: &NodeRef, name: &[u8], want_dir: bool) -> Result<()> {
-    let node = child(dir, name)?;
-    match (is_dir(&node), want_dir) {
+pub fn remove(dir: &InodeRef, name: &[u8], want_dir: bool) -> Result<()> {
+    let inode = child(dir, name)?;
+    match (is_dir(&inode), want_dir) {
         (true, false) => return Err(EISDIR),
         (false, true) => return Err(ENOTDIR),
-        (true, true) if node.borrow().names(None)?.next().is_some() => return Err(ENOTEMPTY),
+        (true, true) if inode.borrow().names(None)?.next().is_some() => return Err(ENOTEMPTY),
         _ => {}
     }
-    unname(dir, name, &node);
-    let mut n = node.borrow_mut();
-    n.inode.nlink -= 1;
+    unname(dir, name, &inode);
+    let mut n = inode.borrow_mut();
+    n.dinode.nlink -= 1;
     // A directory has one name, whatever its count says.
-    if n.inode.nlink == 0 || matches!(n.kind, Kind::Dir(_)) {
-        // The kernel's own nodes, past the image's, aren't there.
-        if let Some(slot) = NODES.get().get_mut(n.ino as usize - 1) {
+    if n.dinode.nlink == 0 || matches!(n.kind, Kind::Dir(_)) {
+        // The kernel's own inodes, past the image's, aren't there.
+        if let Some(slot) = INODES.get().get_mut(n.ino as usize - 1) {
             *slot = None;
         }
     }
     Ok(())
 }
 
-/// A new name for `node`.
-pub fn link(node: &NodeRef, dir: &NodeRef, name: &[u8]) -> Result<()> {
-    if is_dir(node) {
+/// A new name for `inode`.
+pub fn link(inode: &InodeRef, dir: &InodeRef, name: &[u8]) -> Result<()> {
+    if is_dir(inode) {
         return Err(EPERM);
     }
     // One whose names are all gone, though open, stays gone, as on Linux
     // (no O_TMPFILE here).
-    if node.borrow().inode.nlink == 0 {
+    if inode.borrow().dinode.nlink == 0 {
         return Err(ENOENT);
     }
     free(dir, name)?;
-    name_it(dir, name, node.clone());
-    node.borrow_mut().inode.nlink += 1;
+    name_it(dir, name, inode.clone());
+    inode.borrow_mut().dinode.nlink += 1;
     Ok(())
 }
 
-/// Whether `node` is `dir` or one of its parents: a directory can't move
+/// Whether `inode` is `dir` or one of its parents: a directory can't move
 /// there, under itself (EINVAL, as on Linux; the tree would get a cycle).
-fn under(dir: &NodeRef, node: &NodeRef) -> bool {
+fn under(dir: &InodeRef, inode: &InodeRef) -> bool {
     let mut d = dir.clone();
-    while !Rc::ptr_eq(&d, node) {
+    while !Rc::ptr_eq(&d, inode) {
         let p = parent(&d);
         if Rc::ptr_eq(&p, &d) {
             return false; // the root
@@ -719,26 +724,26 @@ fn under(dir: &NodeRef, node: &NodeRef) -> bool {
     true
 }
 
-pub fn rename(from: &NodeRef, old: &[u8], to: &NodeRef, new: &[u8]) -> Result<()> {
-    let node = child(from, old)?;
-    if is_dir(&node) && under(to, &node) {
+pub fn rename(from: &InodeRef, old: &[u8], to: &InodeRef, new: &[u8]) -> Result<()> {
+    let inode = child(from, old)?;
+    if is_dir(&inode) && under(to, &inode) {
         return Err(EINVAL);
     }
     match child(to, new) {
-        Ok(existing) if Rc::ptr_eq(&existing, &node) => return Ok(()),
-        Ok(_) => remove(to, new, is_dir(&node))?,
+        Ok(existing) if Rc::ptr_eq(&existing, &inode) => return Ok(()),
+        Ok(_) => remove(to, new, is_dir(&inode))?,
         Err(ENOENT) => {}
         Err(e) => return Err(e),
     }
-    unname(from, old, &node);
-    name_it(to, new, node);
+    unname(from, old, &inode);
+    name_it(to, new, inode);
     Ok(())
 }
 
-/// The absolute path of a node, from its parents.
-pub fn path_of(node: &NodeRef) -> Vec<u8> {
-    let parent = parent(node);
-    if Rc::ptr_eq(&parent, node) || Rc::ptr_eq(node, &crate::fd::root_dir()) {
+/// The absolute path of an inode, from its parents.
+pub fn path_of(inode: &InodeRef) -> Vec<u8> {
+    let parent = parent(inode);
+    if Rc::ptr_eq(&parent, inode) || Rc::ptr_eq(inode, &crate::fd::root_dir()) {
         return b"/".to_vec();
     }
     let mut path = path_of(&parent);
@@ -748,7 +753,7 @@ pub fn path_of(node: &NodeRef) -> Vec<u8> {
     // Its parent is where it was made or last moved to; its name there may
     // be gone (removed, though open or still linked elsewhere).
     let p = parent.borrow();
-    let name = p.names(None).unwrap().find(|&(_, ino, _)| ino == node.borrow().ino);
+    let name = p.names(None).unwrap().find(|&(_, ino, _)| ino == inode.borrow().ino);
     path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _, _)| name));
     path
 }

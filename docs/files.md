@@ -15,12 +15,12 @@ One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's index's (its layers merged:
 `images.md`), read in place, under the program's changes; a lookup finds
 its one name there by binary search (`fs::child`; below) and makes that
-node alone, so running `/bin/sh` doesn't make busybox's 400 others
+inode alone, so running `/bin/sh` doesn't make busybox's 400 others
 (startup 0.9M to 0.1M guest instructions), and a listing makes none; and
 a file's data is its pages: a file from the image is its pages where
 the image is mapped, read in place and never written, until its first
 change copies it whole into frames of its own, as a new file's are
-(`fs::Data`, the node's methods over it; mappings of the file map them:
+(`fs::Data`, the inode's methods over it; mappings of the file map them:
 see memory.md). Its frames are a `Vec` by page index, 0 for a page it
 has none of: 8 bytes of kernel heap a page up to the highest one
 written, so a one-page file's map is 8 bytes (a `BTreeMap` leaf was
@@ -32,54 +32,55 @@ in a `MAP_SHARED` mapping; never an open, as SQLite opens AppWorld's
 the image's pages or its frames, never a mix, and pages mapped from the
 image before the copy stay as they were (a known difference from Linux, as overlayfs's
 do). `read` and `write` copy a page at a time,
-the node borrowed to find (or make) each page but not
+the inode borrowed to find (or make) each page but not
 while copying it (`fs::read`, `fs::write`): the program's buffer may be a
 page of a mapping of the same file not touched yet, whose fault borrows
-the node. A node holds its inode
-number and the index's own `Inode`, an image node's copied whole when it
-is made, a new node's set then: its mode, ids, link count, and time, a
+the inode. An `Inode` is Linux's in-memory inode; its `Dinode` is the
+image's on-disk record. An inode holds its number and its `Dinode`, an
+image inode's copied whole from the index when it is made, a new
+inode's set then: its mode, ids, link count, and time, a
 file's first page in the image (`off`) and its length (`size`), a
 symlink's target's length, and a directory's children in the index,
 which stay as the index has them (none for a directory the program
-made), so stat reads one `Inode` whatever made it. Deleting removes the
+made), so stat reads one `Dinode` whatever made it. Deleting removes the
 name (an image name is marked removed), so the guest writes no
-whiteouts; a hard link is a second name for the same node, which counts
+whiteouts; a hard link is a second name for the same inode, which counts
 its names (a file whose names are all gone, though open, isn't linked
 again: ENOENT, as Linux's `linkat` without O_TMPFILE), and the tree,
 being guest memory, will branch with the VM.
 Inode numbers are the index's inode indices plus one (a hard link's two
-names in the image are one inode there, and one node), then a counter
+names in the image are one dinode there, and one inode), then a counter
 from there, so an image's are the same whatever a run did first, and
 small (git keeps 32 bits of them). A directory is an overlay
 (`fs::Dir`): its children in the index, sorted by name and read where
 they are mapped; and, made on the first change, what the program changed
 (`Changes`: the image's names removed, by position, and a `BTreeMap` of
-the names it added, to their nodes; an image name there is one removed
-and named again, to another node); a directory the program made has only
+the names it added, to their inodes; an image name there is one removed
+and named again, to another inode); a directory the program made has only
 the added names. An added name is kept with its first eight bytes as a
 number (`index::key`), and the map compares those first, as the index
 compares its dentries, so two names of up to eight bytes never compare
 their bytes (a memcmp call per compare had been most of the cost of
 looking up or adding a name: see the measurements); a lookup borrows the
-name it looks up, copying nothing (`fs::Named`). The nodes made of the
-image's inodes are one table for the whole tree, by the inode's place in
-the index (`NODES`, a `Vec` as long as the index's inodes, 8 bytes
+name it looks up, copying nothing (`fs::Named`). The inodes made of the
+image's dinodes are one table for the whole tree, by the dinode's place in
+the index (`INODES`, a `Vec` as long as the index's dinodes, 8 bytes
 each), each kept until its last name goes (a directory, its one name):
-a name not looked up yet holds no node, so a node made twice would free
-its pages twice, and a hard link's names, one inode, find one node. A lookup tries the added names, then
+a name not looked up yet holds no inode, so an inode made twice would free
+its pages twice, and a hard link's names, one dinode, find one inode. A lookup tries the added names, then
 binary-searches the index's children (the last position found first,
 `hint`), comparing each dentry's first eight name bytes (`index::key`,
 kept in the dentry, bbtree's inline keys) before the name, and goes from
-the dentry's inode to its node in the table, made there if it isn't (an
+the dentry's dinode to its inode in the table, made there if it isn't (an
 image symlink's target borrowed from the index, not copied). A directory
 lists in order of name, the same everywhere: `getdents64` merges the
 index's children with the map, giving inode and type from the index's
-dentry for an image name (reading no inode, making no node), and goes on
+dentry for an image name (reading no dinode, making no inode), and goes on
 after the last name it gave (`OpenFile.last`; from the start, counting, once
 lseek moves it), so entries removed meanwhile (`rm -r` deleting as
 it reads) don't make it skip others, and a name added meanwhile is
 listed if it sorts after that one. A directory's link count is kept on
-its node (the index's, then one more or fewer as a subdirectory is named
+its inode (the index's, then one more or fewer as a subdirectory is named
 or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
@@ -102,8 +103,8 @@ absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,
 copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
-match once on its node's kind, and call that kind's own code, beside its
-type: a regular file's `Node` methods over its `Data` in `fs.rs`, a
+match once on its inode's kind, and call that kind's own code, beside its
+type: a regular file's `Inode` methods over its `Data` in `fs.rs`, a
 device's `Dev` in `pseudo.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
@@ -142,7 +143,7 @@ none, it waits as a write would, for its reader). `readv`
 and `writev` take the buffers in turn and stop at a short transfer, as
 Linux does: a socket takes what it can, and the program writes the rest.
 
-A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is a node holding a
+A named pipe (`mknod`, `mkfifo`: valgrind's vgdb) is an inode holding a
 pipe, whose opening gives one of its ends (`pipe::open_fifo`). Opening
 doesn't wait for the other end as Linux's does, but until a writer has
 opened a read waits rather than ending, and until a reader has a write
@@ -207,7 +208,7 @@ describes a tmpfs, `fallocate` is unsupported (callers fall back), and
 dangling symlink makes the file at its target, followed from the link's
 directory; with `O_EXCL` too, the link's name is taken (`EEXIST`).
 
-A node keeps one time, in nanoseconds (stat's atime and ctime say the
+An inode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
 when a name is created, linked, renamed, or unlinked. Without it, `git
 status` missed a same-size edit (its index trusts the times) and `make`
@@ -218,7 +219,7 @@ KiB (a symlink, none), so `ls -l`'s total is as docker's. `statx` is
 `stat` in its form. `fchdir` is as Linux's, and `close_range` closes
 (its flags aren't there). `chown` and `chmod` (and `fchmodat2`, which
 glibc tries first, and which takes `AT_EMPTY_PATH` for an fd itself; a
-symlink's mode can't change, `EOPNOTSUPP` as Linux's) change the node as
+symlink's mode can't change, `EOPNOTSUPP` as Linux's) change the inode as
 for root, with no permission checks (none are made anywhere, but on
 changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). Files are created as root, whatever ids a process took
@@ -320,12 +321,12 @@ measured and not adopted is written up separately.
 **The shape they head toward: an upper layer over the lower one** (the
 user and the design review, 2026-11-11). Every inode is its lower part
 plus an upper delta, whatever its kind. The lower part is what the
-index's `Inode` names by `off` and `size` (a file's extent, a
+index's `Dinode` names by `off` and `size` (a file's extent, a
 directory's range of dentries, a symlink's target), empty for an inode
 the run made; the delta is a file's own copy (a lower file is copied
 whole on its first change: it is then all upper), a directory's changed
-names, a symlink's new target. An inode is its node, and names are only
-entries: a hard link is two entries naming one node, a rename moves an
+names, a symlink's new target. An inode is one `Inode`, and names are only
+entries: a hard link is two entries naming one inode, a rename moves an
 entry. The lower layer keeps two invariants the kernel's speed rests
 on, and one that copy-up and checkpoints rest on:
 
@@ -350,7 +351,7 @@ Three kinds of state, by where they live:
 |---|---|---|---|
 | **Lower** | in the image and never changed: an inode's number and type (chmod can't change `S_IFMT`, so a lower dentry's `ty` holds while it is visible), a file's extent, a symlink's target (a new target is a new symlink, so symlinks are never copied), a lower directory's first parent | no | no |
 | **Upper** | the run's file-system content, copied up from the lower or created: the 40-byte record copied once (mode, uid, gid, nlink, mtime, size), a file's contents copied up whole, a directory's names as a delta (a flag byte per lower name removed, and a map of the names added), new inodes and their data | yes | yes |
-| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `NODES`) | no | yes |
+| **Runtime** | running processes' state: an in-memory inode's count of holders (which decides its life), opens, mappings, cwd and root, deleted-but-open; open files (position, flags, cursor); fd tables; pipes, sockets, eventfd, epoll, special files' objects; frames and mappings; caches (`/proc`, hints, `INODES`) | no | yes |
 
 An in-memory inode must exist when its file has upper state or is
 held, and may exist as a cache (made by a lookup and kept) or as a
@@ -369,15 +370,15 @@ A directory is its lower range plus a delta in two parts: a flag byte
 per lower name removed, and an ordered map of the names added, asked
 before the lower range (an image name there is one removed and named
 again). The measurement chose it over one ordered map from a name to a
-node or a whiteout, a layer's directory exactly, which costs more on
+inode or a whiteout, a layer's directory exactly, which costs more on
 real commands for fewer lines. An opaque directory stores nothing: rmdir then mkdir names
 a new inode whose lower range is empty. What is shared between the
-layers is the `Inode` record (whole, since stage 2) and the meaning of a
+layers is the `Dinode` record (whole, since stage 2) and the meaning of a
 directory and of a file's data, not the containers: the lower one is
 packed and sorted, read in place; the upper takes inserts, removals, and renames. A layer written
 from the upper (`nook commit`, (5)) derives what it needs at the walk:
-two entries to one node are a hard link (the builder already keeps
-node to inode), and an entry naming a lower-backed node elsewhere (a
+two entries to one inode are a hard link (the builder already keeps
+node to inode), and an entry naming a lower-backed inode elsewhere (a
 lower file renamed or linked) is copied up. The costly case, written
 down and not solved: a lower directory renamed is O(1) in memory, and
 a commit then writes its whole subtree (overlayfs's answer is
@@ -394,18 +395,18 @@ and one path walk
 .
 
 **(5), not built: the guest's changes as a layer** in the layer format (`nook
-commit`): a walk of the tree's nodes (resolving a path makes a node
-for each component, so a directory with no node has nothing changed
+commit`): a walk of the tree's inodes (resolving a path makes an inode
+for each component, so a directory with no inode has nothing changed
 beneath it) fed to the existing builder, only when a
 workload (RL templates) asks. Then, with counts
-in hand, nodes without `Rc` (links and opens counted by hand).
+in hand, inodes without `Rc` (links and opens counted by hand).
 
 Not taken, so not proposed again without a new reason: holders found
 by a sweep, an `Upper` struct mirroring the lower, upper
 layers flushed per step as an LSM tree, copy-up page by page,
 one extent map over lower and upper, content-addressed blocks
 small files packed into shared pages, the parent in the
-index, directories naming inode numbers, a node embedding the
-index's `Inode` with a meta table, stat without a node, clean
-nodes evicted, no node for an open unchanged file, objects in
+index, directories naming inode numbers, an inode embedding the
+index's `Dinode` with a meta table, stat without an inode, clean
+inodes evicted, no inode for an open unchanged file, objects in
 an object table, and runtime fields in the image's inodes.

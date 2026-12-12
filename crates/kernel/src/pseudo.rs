@@ -2,7 +2,7 @@
 //! systems: the devices, then /proc.
 
 use crate::file::FileRef;
-use crate::fs::{self, Data, Dir, Kind, NodeRef, mkdir_p, new_node};
+use crate::fs::{self, Data, Dir, InodeRef, Kind, mkdir_p, new_inode};
 use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
@@ -50,11 +50,11 @@ impl Dev {
 
 /// /dev's files, in the tree.
 pub fn init_dev() {
-    let chr = |dev| new_node(S_IFCHR | 0o666, Kind::Dev(dev));
-    let symlink = |to: &'static [u8]| new_node(S_IFLNK | 0o777, Kind::Symlink(to.into()));
+    let chr = |dev| new_inode(S_IFCHR | 0o666, Kind::Dev(dev));
+    let symlink = |to: &'static [u8]| new_inode(S_IFLNK | 0o777, Kind::Symlink(to.into()));
     let files = [
         // POSIX shared memory and semaphores (multiprocessing)
-        (&b"shm"[..], new_node(S_IFDIR | 0o1777, Kind::Dir(Dir::default()))),
+        (&b"shm"[..], new_inode(S_IFDIR | 0o1777, Kind::Dir(Dir::default()))),
         (b"null", chr(Dev::Null)),
         (b"zero", chr(Dev::Zero)),
         (b"random", chr(Dev::Random)),
@@ -101,12 +101,12 @@ pub enum ProcFile {
 /// missed name asks), and /proc's own names (`init`'s): its listing adds
 /// each process's.
 static PROC: Global<[u64; 2]> = Global::new([0; 2]);
-static OWN: Global<Vec<(&'static [u8], NodeRef)>> = Global::new(Vec::new());
+static OWN: Global<Vec<(&'static [u8], InodeRef)>> = Global::new(Vec::new());
 
 /// /proc's files, in the tree.
 pub fn init_proc() {
-    let me = new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default()));
-    let file = |mode, file| new_node(mode, Kind::Proc(file));
+    let me = new_inode(S_IFDIR | 0o555, Kind::Dir(Dir::default()));
+    let file = |mode, file| new_inode(mode, Kind::Proc(file));
     let text = |text: fn() -> Vec<u8>| file(S_IFREG | 0o444, ProcFile::Text(text));
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
@@ -136,15 +136,15 @@ pub fn which(ino: u64) -> Option<usize> {
 
 /// /proc's names as it is listed: its own, and each process's directory.
 pub fn entries() -> Dir {
-    let own = OWN.get().iter().map(|(name, node)| (name.to_vec(), node.clone()));
+    let own = OWN.get().iter().map(|(name, inode)| (name.to_vec(), inode.clone()));
     let pids =
         proc::processes().map(|p| (alloc::format!("{}", p.pid).into_bytes(), pid_dir(p.pid)));
-    Dir::of(own.chain(pids).map(|(name, node)| (name.into(), node)))
+    Dir::of(own.chain(pids).map(|(name, inode)| (name.into(), inode)))
 }
 
 /// A name not their own in /proc (`which` 0), the directory of the
 /// process it numbers, or in /proc/self, the running one's file.
-pub fn pid(which: usize, name: &[u8]) -> Result<NodeRef> {
+pub fn pid(which: usize, name: &[u8]) -> Result<InodeRef> {
     if which == 1 {
         return pid_file(proc::getpid()? as u32, name);
     }
@@ -155,12 +155,12 @@ pub fn pid(which: usize, name: &[u8]) -> Result<NodeRef> {
 }
 
 /// A process's directory, as it is listed or looked up.
-fn pid_dir(pid: u32) -> NodeRef {
-    new_node(S_IFDIR | 0o555, Kind::Proc(ProcFile::Pid(pid)))
+fn pid_dir(pid: u32) -> InodeRef {
+    new_inode(S_IFDIR | 0o555, Kind::Proc(ProcFile::Pid(pid)))
 }
 
 /// /proc/<pid>'s `name`, made from the process as it is now.
-fn pid_file(pid: u32, name: &[u8]) -> Result<NodeRef> {
+fn pid_file(pid: u32, name: &[u8]) -> Result<InodeRef> {
     let p = proc::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
         proc::State::Live { mm: Some(space), .. } => Some(space.get()),
@@ -174,7 +174,7 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<NodeRef> {
     let state = if matches!(p.state, proc::State::Zombie(_)) { 'Z' } else { 'S' };
     let (ppid, pgid, threads) = (p.ppid, p.pgid, proc::threads_of(pid).count());
     let text = match name {
-        b"exe" => return Ok(new_node(S_IFLNK | 0o777, Kind::Symlink(exe.into()))),
+        b"exe" => return Ok(new_inode(S_IFLNK | 0o777, Kind::Symlink(exe.into()))),
         // Each argument ended by a NUL.
         b"cmdline" => argv.iter().flat_map(|a| a.iter().chain(&[0])).copied().collect(),
         // Linux's 52 fields, those it counts here 0.
@@ -191,13 +191,13 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<NodeRef> {
         .into_bytes(),
         _ => return Err(ENOENT),
     };
-    let node = new_node(S_IFREG | 0o444, Kind::File(Data::default()));
-    fs::write(&node, 0, &text)?;
-    Ok(node)
+    let inode = new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
+    fs::write(&inode, 0, &text)?;
+    Ok(inode)
 }
 
 /// `name` in /proc/self/fd or /proc/self/task (`dir`).
-pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
+pub fn child(dir: &InodeRef, name: &[u8]) -> Result<InodeRef> {
     let name = core::str::from_utf8(name).ok();
     let Kind::Proc(file) = dir.borrow().kind else { unreachable!() };
     match file {
@@ -205,12 +205,12 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
         ProcFile::Fd => {
             let fd = name.and_then(|n| n.parse().ok());
             let file = fd.and_then(|fd| fd::get(fd).ok()).ok_or(ENOENT)?;
-            Ok(file.borrow().node.clone())
+            Ok(file.borrow().inode.clone())
         }
         _ => {
             let tid = name.and_then(|n| n.parse().ok());
             tid.filter(|&tid| proc::is_thread(tid)).ok_or(ENOENT)?;
-            Ok(new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default())))
+            Ok(new_inode(S_IFDIR | 0o555, Kind::Dir(Dir::default())))
         }
     }
 }
@@ -219,18 +219,18 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
 /// file (Chromium's crash reporter lists them).
 pub fn fd_entries() -> Dir {
     let link =
-        |f: &FileRef| new_node(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().node).into()));
+        |f: &FileRef| new_inode(S_IFLNK | 0o777, Kind::Symlink(fd_link(&f.borrow().inode).into()));
     let fds = fd::open_fds().map(|(n, f)| (alloc::format!("{n}").into_bytes().into(), link(f)));
     Dir::of(fds)
 }
 
 /// What /proc/self/fd/N links to: its file's path, or Linux's
 /// "kind:[inode]" for a nameless file.
-pub fn fd_link(node: &NodeRef) -> Vec<u8> {
-    let named = fs::has_name(node);
-    let n = node.borrow();
+pub fn fd_link(inode: &InodeRef) -> Vec<u8> {
+    let named = fs::has_name(inode);
+    let n = inode.borrow();
     match n.kind {
-        _ if named => fs::path_of(node),
+        _ if named => fs::path_of(inode),
         Kind::Pipe(_) => alloc::format!("pipe:[{}]", n.ino).into_bytes(),
         Kind::Socket(_) => alloc::format!("socket:[{}]", n.ino).into_bytes(),
         _ => alloc::format!("anon_inode:[{}]", n.ino).into_bytes(),

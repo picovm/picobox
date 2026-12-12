@@ -128,12 +128,12 @@ struct Interest {
 }
 
 pub fn epoll_create1(flags: u64) -> Result<u64> {
-    let node = fs::new_node(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
-    fd::install_node(node, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
+    let inode = fs::new_inode(S_IFREG | 0o600, Kind::Epoll(Epoll(Default::default())));
+    fd::install_inode(inode, O_RDWR, flags as u32 & EPOLL_CLOEXEC)
 }
 
 fn interests(epfd: u64) -> Result<Rc<RefCell<BTreeMap<i32, Interest>>>> {
-    match &fd::get(epfd)?.borrow().node.borrow().kind {
+    match &fd::get(epfd)?.borrow().inode.borrow().kind {
         Kind::Epoll(Epoll(map)) => Ok(map.clone()),
         _ => Err(EINVAL),
     }
@@ -202,8 +202,8 @@ pub fn eventfd2(initval: u64, flags: u64) -> Result<u64> {
     if flags & EFD_SEMAPHORE != 0 {
         crate::missing!("EFD_SEMAPHORE (a plain counter)");
     }
-    let node = fs::new_node(S_IFREG | 0o600, Kind::EventFd(EventFd(initval)));
-    fd::install_node(node, O_RDWR, flags)
+    let inode = fs::new_inode(S_IFREG | 0o600, Kind::EventFd(EventFd(initval)));
+    fd::install_inode(inode, O_RDWR, flags)
 }
 
 /// An eventfd: a counter, which a write adds to and a read takes whole.

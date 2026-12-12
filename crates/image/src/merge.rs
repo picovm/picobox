@@ -1,7 +1,7 @@
 //! An image's layers merged, as the OCI image spec merges them, into its
 //! index (`index`): once, on the host, when the image is imported.
 
-use crate::index::{Index, Inode, Tables, fits};
+use crate::index::{Dinode, Index, Tables, fits};
 use crate::{IMPLIED, OPAQUE, PAGE, S_IFDIR, S_IFLNK, S_IFMT, layer};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -28,7 +28,7 @@ pub struct Merged {
     closed: bool,
 }
 
-fn inode<'a>(layers: &[Index<'a>], (layer, ino): At) -> &'a Inode {
+fn inode<'a>(layers: &[Index<'a>], (layer, ino): At) -> &'a Dinode {
     &layers[layer].inodes[ino as usize]
 }
 
@@ -186,7 +186,7 @@ pub fn write_index(layers: &[impl Deref<Target = [u8]>], mut out: impl Write) ->
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.size),
         };
         let mode = shown.mode & !(OPAQUE | IMPLIED);
-        let ino = t.inode(Inode { mode, nlink, off, size, ..*shown });
+        let ino = t.inode(Dinode { mode, nlink, off, size, ..*shown });
         inodes.insert(m.at, ino);
         t.dentry(name, ino);
     }

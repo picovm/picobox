@@ -4,13 +4,13 @@
 //! (stat, access, chmod, chown, utimensat, statfs). The fd table is in fd.rs.
 //!
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
-//! room) each match once on its node's `Kind`, and what each kind does is
-//! with its type: a regular file's `Node` methods over its `Data` in fs.rs,
+//! room) each match once on its inode's `Kind`, and what each kind does is
+//! with its type: a regular file's `Inode` methods over its `Data` in fs.rs,
 //! a device's `Dev` in pseudo.rs, a pipe's `Stream` in pipe.rs, a socket's
 //! in socket.rs, an eventfd's in poll.rs.
 
 use crate::fd::{self, install};
-use crate::fs::{self, Data, Kind, NodeRef, lookup, start};
+use crate::fs::{self, Data, InodeRef, Kind, lookup, start};
 use crate::proc::files;
 use crate::pseudo::{self, Dev, ProcFile};
 use crate::time::SEC;
@@ -19,12 +19,12 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::mem::offset_of;
-use kernook_image::index::Inode;
+use kernook_image::index::Dinode;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
 pub struct OpenFile {
-    pub node: NodeRef,
+    pub inode: InodeRef,
     pos: u64,
     pub flags: u32,
     /// A directory's listing by getdents64, in order of name: the last
@@ -54,11 +54,11 @@ impl OpenFile {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let mut node = self.node.borrow_mut();
-        let n = match &mut node.kind {
+        let mut inode = self.inode.borrow_mut();
+        let n = match &mut inode.kind {
             Kind::File(_) => {
-                drop(node); // fs::read borrows it
-                fs::read(&self.node, off, out)
+                drop(inode); // fs::read borrows it
+                fs::read(&self.inode, off, out)
             }
             Kind::Dev(dev) => dev.read(out),
             Kind::Pipe(stream) => stream.recv(out, nonblock, false, false)?.0,
@@ -78,12 +78,12 @@ impl OpenFile {
             return Err(EBADF);
         }
         let nonblock = self.nonblock();
-        let mut node = self.node.borrow_mut();
-        let n = match &mut node.kind {
+        let mut inode = self.inode.borrow_mut();
+        let n = match &mut inode.kind {
             Kind::File(_) => {
-                let at = if self.flags & O_APPEND != 0 { node.inode.size } else { off };
-                drop(node); // fs::write borrows it
-                return Ok((fs::write(&self.node, at, bytes)? as u64, at));
+                let at = if self.flags & O_APPEND != 0 { inode.dinode.size } else { off };
+                drop(inode); // fs::write borrows it
+                return Ok((fs::write(&self.inode, at, bytes)? as u64, at));
             }
             Kind::Dev(dev) => dev.write(bytes) as u64,
             // SIGPIPE if no reader is left (a socket's is `socket::send_to`'s,
@@ -103,7 +103,7 @@ impl OpenFile {
     /// EPOLL*); anything but a pipe, a socket, or an eventfd is always
     /// ready. A host socket's comes from its poll's `outbound::ask`.
     pub fn ready(&self) -> u32 {
-        let ((read, write), extra) = match &self.node.borrow().kind {
+        let ((read, write), extra) = match &self.inode.borrow().kind {
             Kind::Pipe(stream) => {
                 let broken = stream.broken() && self.writable();
                 (stream.ready(), if broken { POLLERR } else { 0 })
@@ -120,7 +120,7 @@ impl OpenFile {
     /// The host channel a poll of the file asks about (`outbound::ask`),
     /// if any.
     pub fn channel(&self) -> Option<u32> {
-        match &self.node.borrow().kind {
+        match &self.inode.borrow().kind {
             Kind::Socket(socket) => socket::channel(socket),
             _ => None,
         }
@@ -130,7 +130,7 @@ impl OpenFile {
     /// connected in the guest; ENOTTY from anything else (glibc's resolver
     /// asks a UDP socket, and copes).
     pub fn waiting(&self) -> Result<usize> {
-        match &self.node.borrow().kind {
+        match &self.inode.borrow().kind {
             Kind::Pipe(stream) => Ok(stream.waiting()),
             Kind::Socket(socket) => socket::waiting(socket).ok_or(ENOTTY),
             _ => Err(ENOTTY),
@@ -140,7 +140,7 @@ impl OpenFile {
     /// How much a write may put in now: a pipe's or a socket's room, and
     /// no limit for anything else.
     fn room(&self) -> usize {
-        match &self.node.borrow().kind {
+        match &self.inode.borrow().kind {
             Kind::Pipe(stream) => stream.room(),
             Kind::Socket(socket) => socket::room(socket),
             _ => usize::MAX,
@@ -149,37 +149,37 @@ impl OpenFile {
 
     /// Whether the file is a stream, with no position: a pipe or a socket.
     fn is_stream(&self) -> bool {
-        matches!(self.node.borrow().kind, Kind::Pipe(_) | Kind::Socket(_))
+        matches!(self.inode.borrow().kind, Kind::Pipe(_) | Kind::Socket(_))
     }
 }
 
 pub type FileRef = Rc<RefCell<OpenFile>>;
 
-pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
-    Rc::new(RefCell::new(OpenFile { node, pos: 0, flags, last: None }))
+pub fn open_file(inode: InodeRef, flags: u32) -> FileRef {
+    Rc::new(RefCell::new(OpenFile { inode, pos: 0, flags, last: None }))
 }
 
 /// open: the file at `path`, made if missing with O_CREAT, as `flags` ask.
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
-    let node = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
+    let inode = find_or_create(dirfd, mm::path(path)?, flags, mode as u32)?;
     // Some files open as another: a /proc text file (`ProcFile::Text`:
     // /proc/self/maps the address space now, cpuinfo, version) as a file of
     // its text, made now; a named pipe as an end of its pipe.
-    let node = match &mut node.borrow_mut().kind {
+    let inode = match &mut inode.borrow_mut().kind {
         Kind::Proc(ProcFile::Text(text)) => {
-            let file = fs::new_node(S_IFREG | 0o444, Kind::File(Data::default()));
+            let file = fs::new_inode(S_IFREG | 0o444, Kind::File(Data::default()));
             fs::write(&file, 0, &text())?;
             file
         }
         Kind::Fifo(pipe) => {
-            fs::new_node(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
+            fs::new_inode(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }
-        _ => node.clone(),
+        _ => inode.clone(),
     };
     let writable = flags & O_ACCMODE != O_RDONLY;
-    let dir = fs::is_dir(&node);
-    let mut n = node.borrow_mut();
+    let dir = fs::is_dir(&inode);
+    let mut n = inode.borrow_mut();
     match &mut n.kind {
         // Found itself only with O_NOFOLLOW.
         Kind::Symlink(_) | Kind::Proc(ProcFile::Exe) => return Err(ELOOP),
@@ -192,12 +192,12 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     // Kept as F_GETFL gives them: without open's own, with O_LARGEFILE, as
     // Linux's.
     let kept = flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC) | O_LARGEFILE;
-    install(open_file(node, kept), 0, flags & O_CLOEXEC != 0)
+    install(open_file(inode, kept), 0, flags & O_CLOEXEC != 0)
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
 /// (EEXIST if it was there with O_EXCL).
-fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<NodeRef> {
+fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<InodeRef> {
     let create = flags & O_CREAT != 0;
     match lookup(dirfd, path, flags & O_NOFOLLOW == 0) {
         Ok(_) if create && flags & O_EXCL != 0 => Err(EEXIST),
@@ -213,12 +213,12 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Node
 /// `follow`, at its target (Django's FileSystemStorage saves through one,
 /// retrying for as long as it gets EEXIST: django-16493).
 fn create_file(
-    start: &NodeRef,
+    start: &InodeRef,
     path: &[u8],
     mode: u32,
     follow: bool,
     depth: u32,
-) -> Result<NodeRef> {
+) -> Result<InodeRef> {
     let (dir, name) = fs::resolve_parent(start, path)?;
     let target = fs::child(&dir, name).ok().and_then(|n| fs::link_target(&n));
     match target {
@@ -256,8 +256,8 @@ pub fn pwrite64(fd: u64, buf: u64, len: u64, off: u64) -> Result<u64> {
 pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let mut f = f.borrow_mut();
-    let size = match &f.node.borrow().kind {
-        Kind::File(_) => f.node.borrow().inode.size as i64,
+    let size = match &f.inode.borrow().kind {
+        Kind::File(_) => f.inode.borrow().dinode.size as i64,
         Kind::Dir(_) => 0,
         // As Linux's: at 0, whatever was asked (Python checks that it can).
         Kind::Dev(Dev::Null | Dev::Zero | Dev::Random) => return Ok(0),
@@ -278,9 +278,9 @@ pub fn lseek(fd: u64, off: u64, whence: u64) -> Result<u64> {
 pub fn ftruncate(fd: u64, len: u64) -> Result<u64> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    let mut node = f.node.borrow_mut();
-    match &mut node.kind {
-        Kind::File(_) if f.writable() => node.truncate(len)?,
+    let mut inode = f.inode.borrow_mut();
+    match &mut inode.kind {
+        Kind::File(_) if f.writable() => inode.truncate(len)?,
         _ => return Err(EINVAL),
     }
     Ok(0)
@@ -293,7 +293,7 @@ const NAME: usize = offset_of!(linux_dirent64, d_name);
 
 pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let file = fd::get(fd)?;
-    let dir = file.borrow().node.clone();
+    let dir = file.borrow().inode.clone();
     // Not 0 for ".": glibc's readdir skips those, as deleted. Read before
     // the listing borrows the directory (the root is its own parent).
     let (dir_ino, parent_ino) = (dir.borrow().ino, fs::parent(&dir).borrow().ino);
@@ -317,7 +317,7 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     // Going on where it was; else from the start, to the position sought.
     let mut last = f.last.take();
     let skip = if last.is_some() { 0 } else { f.pos.saturating_sub(DOTS) as usize };
-    let mut rest = names.list(&n.inode, last.as_deref()).skip(skip);
+    let mut rest = names.list(&n.dinode, last.as_deref()).skip(skip);
     let out = mm::bytes_mut(buf, len as usize)?;
     let mut used = 0;
     let mut given = None;
@@ -401,11 +401,11 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
 }
 
 /// The file behind `fd`, for mmap.
-pub fn mappable(fd: u64) -> Result<NodeRef> {
+pub fn mappable(fd: u64) -> Result<InodeRef> {
     let f = fd::get(fd)?;
     let f = f.borrow();
-    match (&f.node.borrow().kind, f.flags & O_ACCMODE) {
-        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(f.node.clone()),
+    match (&f.inode.borrow().kind, f.flags & O_ACCMODE) {
+        (Kind::File(_), O_RDONLY | O_RDWR) => Ok(f.inode.clone()),
         (Kind::File(_), _) => Err(EACCES),
         _ => Err(ENODEV),
     }
@@ -439,39 +439,39 @@ fn vectored(iov: u64, count: u64, mut io: impl FnMut(u64, u64) -> Result<u64>) -
     Ok(total)
 }
 
-fn parent_of(dirfd: u64, path: u64) -> Result<(NodeRef, &'static [u8])> {
+fn parent_of(dirfd: u64, path: u64) -> Result<(InodeRef, &'static [u8])> {
     fs::resolve_parent(&start(dirfd)?, mm::path(path)?)
 }
 
 /// What stat and statx describe: the file at `path` from `dirfd`, or
 /// `dirfd`'s with AT_EMPTY_PATH and no path.
-fn stat_node(dirfd: u64, path: u64, flags: u64) -> Result<NodeRef> {
+fn stat_inode(dirfd: u64, path: u64, flags: u64) -> Result<InodeRef> {
     let flags = flags as u32;
     let path = mm::path(path)?;
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
-        Ok(fd::get(dirfd)?.borrow().node.clone())
+        Ok(fd::get(dirfd)?.borrow().inode.clone())
     } else {
         lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0)
     }
 }
 
 /// What stat says of inode `ino`.
-fn stat(ino: u64, inode: &Inode) -> stat {
+fn stat(ino: u64, dinode: &Dinode) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
     st.st_ino = ino;
-    st.st_nlink = inode.nlink as _;
-    st.st_mode = inode.mode as _;
-    st.st_uid = inode.uid as _;
-    st.st_gid = inode.gid as _;
+    st.st_nlink = dinode.nlink as _;
+    st.st_mode = dinode.mode as _;
+    st.st_uid = dinode.uid as _;
+    st.st_gid = dinode.gid as _;
     st.st_blksize = 4096;
-    let secs = inode.mtime.div_euclid(SEC as i64);
-    let nsec = inode.mtime.rem_euclid(SEC as i64);
+    let secs = dinode.mtime.div_euclid(SEC as i64);
+    let nsec = dinode.mtime.rem_euclid(SEC as i64);
     (st.st_atime, st.st_mtime, st.st_ctime) = (secs as _, secs as _, secs as _);
     (st.st_atime_nsec, st.st_mtime_nsec, st.st_ctime_nsec) = (nsec as _, nsec as _, nsec as _);
     // A directory's size is a block's, as ext4's (its inode's `size` is
     // its children in the index).
-    st.st_size = if inode.mode & S_IFMT == S_IFDIR { 4096 } else { inode.size as _ };
+    st.st_size = if dinode.mode & S_IFMT == S_IFDIR { 4096 } else { dinode.size as _ };
     // Blocks of 512 bytes, as allocated in 4 KiB ones (a short symlink's
     // target is kept in its inode): ls -l's total counts them.
     if st.st_mode & S_IFMT != S_IFLNK {
@@ -480,11 +480,11 @@ fn stat(ino: u64, inode: &Inode) -> stat {
     st
 }
 
-/// What stat says of `node`: /proc's files have no size, as Linux's, and
+/// What stat says of `inode`: /proc's files have no size, as Linux's, and
 /// /proc/self/task's link count is 2 and one per thread.
-fn stat_of(node: &NodeRef) -> stat {
-    let n = node.borrow();
-    let mut st = stat(n.ino, &n.inode);
+fn stat_of(inode: &InodeRef) -> stat {
+    let n = inode.borrow();
+    let mut st = stat(n.ino, &n.dinode);
     if let Kind::Proc(file) = n.kind {
         (st.st_size, st.st_blocks) = (0, 0);
         if let ProcFile::Task = file {
@@ -495,18 +495,18 @@ fn stat_of(node: &NodeRef) -> stat {
 }
 
 pub fn fstat(fd: u64, buf: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_of(&fd::get(fd)?.borrow().node))?;
+    mm::write_struct(buf, &stat_of(&fd::get(fd)?.borrow().inode))?;
     Ok(0)
 }
 
 pub fn newfstatat(dirfd: u64, path: u64, buf: u64, flags: u64) -> Result<u64> {
-    mm::write_struct(buf, &stat_of(&stat_node(dirfd, path, flags)?))?;
+    mm::write_struct(buf, &stat_of(&stat_inode(dirfd, path, flags)?))?;
     Ok(0)
 }
 
 /// stat's information in statx's form (all it asks for, and no more).
 pub fn statx(dirfd: u64, path: u64, flags: u64, buf: u64) -> Result<u64> {
-    let st = stat_of(&stat_node(dirfd, path, flags)?);
+    let st = stat_of(&stat_inode(dirfd, path, flags)?);
     let time =
         |secs, nsec| statx_timestamp { tv_sec: secs as i64, tv_nsec: nsec as u32, __reserved: 0 };
     let mut x: statx = unsafe { core::mem::zeroed() };
@@ -544,10 +544,10 @@ pub fn statfs(buf: u64) -> Result<u64> {
 
 pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let name = mm::path(path)?;
-    let node = lookup(dirfd, name, false)?;
-    let target = match fs::link_target(&node) {
+    let inode = lookup(dirfd, name, false)?;
+    let target = match fs::link_target(&inode) {
         Some(target) => target,
-        None if pseudo::in_fd_dir(dirfd, name)? => pseudo::fd_link(&node),
+        None if pseudo::in_fd_dir(dirfd, name)? => pseudo::fd_link(&inode),
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);
@@ -557,8 +557,8 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
 
 /// We run as root: only execute permission can be missing.
 pub fn faccessat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
-    let node = lookup(dirfd, mm::path(path)?, true)?;
-    let m = node.borrow().inode.mode;
+    let inode = lookup(dirfd, mm::path(path)?, true)?;
+    let m = inode.borrow().dinode.mode;
     if mode as u32 & X_OK != 0 && m & S_IFMT != S_IFDIR && m & 0o111 == 0 {
         return Err(EACCES);
     }
@@ -582,9 +582,9 @@ pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
 
 pub fn linkat(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -> Result<u64> {
     let follow = flags as u32 & AT_SYMLINK_FOLLOW != 0;
-    let node = lookup(olddirfd, mm::path(old)?, follow)?;
+    let inode = lookup(olddirfd, mm::path(old)?, follow)?;
     let (dir, name) = parent_of(newdirfd, new)?;
-    fs::link(&node, &dir, name)?;
+    fs::link(&inode, &dir, name)?;
     Ok(0)
 }
 
@@ -607,21 +607,21 @@ pub fn renameat2(olddirfd: u64, old: u64, newdirfd: u64, new: u64, flags: u64) -
 }
 
 pub fn fchmodat(dirfd: u64, path: u64, mode: u64, flags: u64) -> Result<u64> {
-    chmod(&stat_node(dirfd, path, flags)?, mode)
+    chmod(&stat_inode(dirfd, path, flags)?, mode)
 }
 
 pub fn fchmod(fd: u64, mode: u64) -> Result<u64> {
-    chmod(&fd::get(fd)?.borrow().node, mode)
+    chmod(&fd::get(fd)?.borrow().inode, mode)
 }
 
 /// A symlink's mode can't change: EOPNOTSUPP, as Linux's (GNU tar -x
 /// ignores it).
-fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
-    let mut n = node.borrow_mut();
-    if n.inode.mode & S_IFMT == S_IFLNK {
+fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
+    let mut n = inode.borrow_mut();
+    if n.dinode.mode & S_IFMT == S_IFLNK {
         return Err(EOPNOTSUPP);
     }
-    n.inode.mode = n.inode.mode & S_IFMT | mode as u32 & 0o7777;
+    n.dinode.mode = n.dinode.mode & S_IFMT | mode as u32 & 0o7777;
     Ok(0)
 }
 
@@ -630,8 +630,8 @@ fn chmod(node: &NodeRef, mode: u64) -> Result<u64> {
 /// NULL for now. The file must exist (busybox's touch creates it on
 /// ENOENT). A NULL path is `dirfd` itself (futimens).
 pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
-    let node = match path {
-        0 => fd::get(dirfd)?.borrow().node.clone(),
+    let inode = match path {
+        0 => fd::get(dirfd)?.borrow().inode.clone(),
         _ => lookup(dirfd, mm::path(path)?, flags as u32 & AT_SYMLINK_NOFOLLOW == 0)?,
     };
     let (secs, nsec) = match times {
@@ -642,26 +642,26 @@ pub fn utimensat(dirfd: u64, path: u64, times: u64, flags: u64) -> Result<u64> {
             (t.tv_sec, t.tv_nsec)
         }
     };
-    let mut n = node.borrow_mut();
+    let mut n = inode.borrow_mut();
     match nsec as u32 {
         UTIME_OMIT => {}
-        UTIME_NOW => n.inode.mtime = crate::time::realtime_ns(),
-        _ => n.inode.mtime = secs * SEC as i64 + nsec,
+        UTIME_NOW => n.dinode.mtime = crate::time::realtime_ns(),
+        _ => n.dinode.mtime = secs * SEC as i64 + nsec,
     }
     Ok(0)
 }
 
 pub fn fchownat(dirfd: u64, path: u64, uid: u64, gid: u64, flags: u64) -> Result<u64> {
-    chown(&stat_node(dirfd, path, flags)?, uid, gid)
+    chown(&stat_inode(dirfd, path, flags)?, uid, gid)
 }
 
 pub fn fchown(fd: u64, uid: u64, gid: u64) -> Result<u64> {
-    chown(&fd::get(fd)?.borrow().node, uid, gid)
+    chown(&fd::get(fd)?.borrow().inode, uid, gid)
 }
 
 /// No permission checks, as for root; -1 leaves an id as it is.
-fn chown(node: &NodeRef, uid: u64, gid: u64) -> Result<u64> {
-    let n = &mut node.borrow_mut().inode;
+fn chown(inode: &InodeRef, uid: u64, gid: u64) -> Result<u64> {
+    let n = &mut inode.borrow_mut().dinode;
     for (id, new) in [(&mut n.uid, uid as u32), (&mut n.gid, gid as u32)] {
         if new != u32::MAX {
             *id = new;

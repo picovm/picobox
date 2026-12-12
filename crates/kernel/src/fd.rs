@@ -3,7 +3,7 @@
 //! (and offset) with the original.
 
 use crate::file::{FileRef, open_file};
-use crate::fs::{self, Kind, NodeRef, lookup};
+use crate::fs::{self, InodeRef, Kind, lookup};
 use crate::proc::files;
 use crate::pseudo::Dev;
 use crate::{Result, mm};
@@ -27,8 +27,8 @@ struct Fd {
 #[derive(Clone)]
 pub struct Files {
     fds: Vec<Option<Fd>>,
-    cwd: NodeRef,
-    root: NodeRef,
+    cwd: InodeRef,
+    root: InodeRef,
     pub umask: u32,
 }
 
@@ -41,20 +41,20 @@ pub fn open_fds() -> impl Iterator<Item = (usize, &'static FileRef)> {
     fds().iter().enumerate().filter_map(|(n, fd)| Some((n, &fd.as_ref()?.file)))
 }
 
-pub fn cwd() -> NodeRef {
+pub fn cwd() -> InodeRef {
     files().cwd.clone()
 }
 
 /// Where the running process's paths start: `/` unless it chroot'ed.
-pub fn root_dir() -> NodeRef {
+pub fn root_dir() -> InodeRef {
     files().root.clone()
 }
 
 /// stdin, stdout, and stderr are the VMM's (pipes, as under `docker run
 /// -i`), stdin at its end at once for a run with none.
 pub fn init() -> Files {
-    let out = |to| open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Out(to))), O_WRONLY);
-    let stdin = open_file(fs::new_node(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)), O_RDONLY);
+    let out = |to| open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Dev(Dev::Out(to))), O_WRONLY);
+    let stdin = open_file(fs::new_inode(S_IFIFO | 0o600, Kind::Dev(Dev::Stdin)), O_RDONLY);
     let fd = |file| Some(Fd { file, cloexec: false });
     Files {
         fds: alloc::vec![fd(stdin), fd(out(STDOUT)), fd(out(STDERR))],
@@ -101,12 +101,12 @@ pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     Ok(fd as u64)
 }
 
-/// An fd for a new file of `node`, opened for `access`; `flags` may have
+/// An fd for a new file of `inode`, opened for `access`; `flags` may have
 /// O_NONBLOCK and O_CLOEXEC, which are also socket's SOCK_NONBLOCK and
 /// SOCK_CLOEXEC, eventfd2's EFD_NONBLOCK and EFD_CLOEXEC, and
 /// epoll_create1's EPOLL_CLOEXEC.
-pub fn install_node(node: NodeRef, access: u32, flags: u32) -> Result<u64> {
-    install(open_file(node, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
+pub fn install_inode(inode: InodeRef, access: u32, flags: u32) -> Result<u64> {
+    install(open_file(inode, access | flags & O_NONBLOCK), 0, flags & O_CLOEXEC != 0)
 }
 
 /// Put `file` at `fd`, growing the table.
@@ -129,7 +129,7 @@ pub fn chdir(path: u64) -> Result<u64> {
 }
 
 pub fn fchdir(fd: u64) -> Result<u64> {
-    files().cwd = dir(get(fd)?.borrow().node.clone())?;
+    files().cwd = dir(get(fd)?.borrow().inode.clone())?;
     Ok(0)
 }
 
@@ -139,9 +139,9 @@ pub fn chroot(path: u64) -> Result<u64> {
     Ok(0)
 }
 
-/// `node`, if it is a directory.
-fn dir(node: NodeRef) -> Result<NodeRef> {
-    if fs::is_dir(&node) { Ok(node) } else { Err(ENOTDIR) }
+/// `inode`, if it is a directory.
+fn dir(inode: InodeRef) -> Result<InodeRef> {
+    if fs::is_dir(&inode) { Ok(inode) } else { Err(ENOTDIR) }
 }
 
 /// Close fds `first` through `last` (Python's subprocess closes all but

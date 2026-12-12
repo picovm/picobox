@@ -2,7 +2,7 @@
 //! for sockets connected inside it (a socketpair, loopback, Unix), with
 //! what a Unix socket's write passes besides (files, credentials).
 
-use crate::fd::install_node;
+use crate::fd::install_inode;
 use crate::file::FileRef;
 use crate::fs::Kind;
 use crate::{Result, copy_front, mm, proc, sched, would_block};
@@ -131,8 +131,8 @@ pub fn pipe2(fds: u64, flags: u64) -> Result<u64> {
     let pipe = Pipe::new();
     let ends = [(Some(pipe.clone()), None, O_RDONLY), (None, Some(pipe), O_WRONLY)];
     for (i, (rx, tx, access)) in ends.into_iter().enumerate() {
-        let node = crate::fs::new_node(S_IFIFO | 0o600, Kind::Pipe(Stream { rx, tx }));
-        let fd = install_node(node, access, flags)?;
+        let inode = crate::fs::new_inode(S_IFIFO | 0o600, Kind::Pipe(Stream { rx, tx }));
+        let fd = install_inode(inode, access, flags)?;
         mm::write_struct(fds + 4 * i as u64, &(fd as u32))?;
     }
     Ok(0)

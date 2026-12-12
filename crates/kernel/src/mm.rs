@@ -7,7 +7,7 @@
 //! here too, each pointer checked against the VMAs.
 
 use crate::frame::{self, PAGE};
-use crate::fs::{Data, Kind, NodeRef};
+use crate::fs::{Data, InodeRef, Kind};
 use crate::{Global, Result, paging};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -40,7 +40,7 @@ struct Vma {
 /// A file mapping.
 #[derive(Clone)]
 pub struct FileMap {
-    pub node: NodeRef,
+    pub inode: InodeRef,
     /// Where the mapping's start is in the file.
     pub offset: u64,
     /// MAP_SHARED: it maps the file's own frames (`fs::Data`), writable, as
@@ -328,7 +328,7 @@ pub fn page_fault(addr: u64, write: bool) -> bool {
         frame::release(frame);
     }
     if let Some(f) = &v.file {
-        let mut file = f.node.borrow_mut();
+        let mut file = f.inode.borrow_mut();
         let at = f.offset + page - v.start;
         // A shared mapping maps the file's own pages, but a read of one in
         // the image (a lower file's, never written) maps it read-only, as a
@@ -379,15 +379,15 @@ pub fn mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, off: u64) -> Re
     }
     let len = page_end(0, len).map_err(|_| ENOMEM)?; // longer than there is room
     let shared = flags & MAP_SHARED != 0;
-    let node = match flags & MAP_ANONYMOUS {
+    let inode = match flags & MAP_ANONYMOUS {
         0 => Some(crate::file::mappable(fd)?),
         // Shared anonymous memory is a file of its own that no directory
         // holds, as Linux's shmem, so fork shares its pages as any shared
         // file mapping's (Python's mmap.mmap(-1, n), then os.fork).
-        _ if shared => Some(crate::fs::new_node(S_IFREG | 0o600, Kind::File(Data::default()))),
+        _ if shared => Some(crate::fs::new_inode(S_IFREG | 0o600, Kind::File(Data::default()))),
         _ => None,
     };
-    let file = node.map(|node| FileMap { node, offset: off, shared });
+    let file = inode.map(|inode| FileMap { inode, offset: off, shared });
     let start = if flags & MAP_FIXED == 0 {
         find_gap(len)? // `addr` is only a hint, and not taken
     } else {
@@ -441,10 +441,10 @@ pub fn maps() -> Vec<u8> {
         let (off, ino, path) = match &v.file {
             // Shared anonymous memory's file has no parent, and Linux names
             // it so (as is, here, a file whose directory is gone).
-            Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.node), &f.node) => {
-                (f.offset, f.node.borrow().ino, b"/dev/zero (deleted)".to_vec())
+            Some(f) if Rc::ptr_eq(&crate::fs::parent(&f.inode), &f.inode) => {
+                (f.offset, f.inode.borrow().ino, b"/dev/zero (deleted)".to_vec())
             }
-            Some(f) => (f.offset, f.node.borrow().ino, crate::fs::path_of(&f.node)),
+            Some(f) => (f.offset, f.inode.borrow().ino, crate::fs::path_of(&f.inode)),
             None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
             None => (0, 0, Vec::new()),
         };

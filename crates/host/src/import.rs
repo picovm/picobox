@@ -100,7 +100,7 @@ pub fn etc(out: &mut File) -> io::Result<()> {
 /// (`kernook_image::merge`), as their index has them.
 #[cfg(test)]
 mod tests {
-    use kernook_image::index::{Dentry, Index, Inode, key};
+    use kernook_image::index::{Dentry, Dinode, Index, key};
     use kernook_image::{
         At, IMPLIED, Merged, OPAQUE, S_IFDIR, S_IFLNK, S_IFMT, layer, merge, root,
     };
@@ -111,7 +111,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `dir`'s child `name` in `index`, which must be there.
-    fn child<'a>(index: &Index<'a>, dir: &Inode, name: &[u8]) -> &'a Dentry {
+    fn child<'a>(index: &Index<'a>, dir: &Dinode, name: &[u8]) -> &'a Dentry {
         &index.children(dir)[index.search(dir, name).unwrap()]
     }
 
@@ -239,7 +239,7 @@ mod tests {
         }
 
         /// The inode `at` in its layer.
-        fn inode(&self, (layer, ino): At) -> Inode {
+        fn inode(&self, (layer, ino): At) -> Dinode {
             self.layer(layer).inodes[ino as usize]
         }
 
@@ -255,7 +255,7 @@ mod tests {
         /// the layers one after another), a directory's link count (2 and
         /// one for each directory in it), and each layer's inode as one
         /// inode of the index (a hard link's names one inode), both ways.
-        fn check(&self, dir: &Merged, at: &Inode, seen: &mut Seen) {
+        fn check(&self, dir: &Merged, at: &Dinode, seen: &mut Seen) {
             let index = self.index();
             let entries = self.entries(dir);
             let names: Vec<&[u8]> = index.children(at).iter().map(|e| index.name(e)).collect();

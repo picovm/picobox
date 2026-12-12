@@ -45,7 +45,7 @@ pub struct Dentry {
 /// A file, symlink, or directory: 40 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Inode {
+pub struct Dinode {
     /// Type and permissions, as in `st_mode` (a layer's: with flags).
     pub mode: u32,
     pub uid: u32,
@@ -65,12 +65,12 @@ pub struct Inode {
     pub size: u64,
 }
 
-const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Inode>() == 40);
+const _: () = assert!(size_of::<Dentry>() == 24 && size_of::<Dinode>() == 40);
 
 #[derive(Clone, Copy)]
 pub struct Index<'a> {
     pub dentries: &'a [Dentry],
-    pub inodes: &'a [Inode],
+    pub inodes: &'a [Dinode],
     names: &'a [u8],
     /// Its length in bytes.
     len: usize,
@@ -81,12 +81,12 @@ impl Header {
     fn len(&self) -> usize {
         size_of::<Header>()
             + self.dentries as usize * size_of::<Dentry>()
-            + self.inodes as usize * size_of::<Inode>()
+            + self.inodes as usize * size_of::<Dinode>()
             + self.names as usize
     }
 }
 
-impl Inode {
+impl Dinode {
     pub fn children(&self) -> usize {
         self.size as usize
     }
@@ -121,7 +121,7 @@ impl<'a> Index<'a> {
         self.len.next_multiple_of(crate::PAGE as usize)
     }
 
-    pub fn inode(&self, e: &Dentry) -> &'a Inode {
+    pub fn inode(&self, e: &Dentry) -> &'a Dinode {
         &self.inodes[e.ino as usize]
     }
 
@@ -131,18 +131,18 @@ impl<'a> Index<'a> {
     }
 
     /// A symlink's target.
-    pub fn target(&self, i: &Inode) -> &'a [u8] {
+    pub fn target(&self, i: &Dinode) -> &'a [u8] {
         &self.names[i.off as usize..][..i.size as usize]
     }
 
     #[inline]
-    pub fn children(&self, dir: &Inode) -> &'a [Dentry] {
+    pub fn children(&self, dir: &Dinode) -> &'a [Dentry] {
         &self.dentries[dir.off as usize..][..dir.children()]
     }
 
     /// Where `name` is among `dir`'s children (sorted by name), or would
     /// be, by binary search, comparing keys before names.
-    pub fn search(&self, dir: &Inode, name: &[u8]) -> Result<usize, usize> {
+    pub fn search(&self, dir: &Dinode, name: &[u8]) -> Result<usize, usize> {
         // No children (as every directory a program made has): no key to
         // make (startup -1.6% of guest instructions).
         if dir.children() == 0 {
@@ -191,7 +191,7 @@ pub fn key(name: &[u8]) -> u64 {
 #[derive(Default)]
 pub(crate) struct Tables<'a> {
     pub dentries: std::vec::Vec<Dentry>,
-    pub inodes: std::vec::Vec<Inode>,
+    pub inodes: std::vec::Vec<Dinode>,
     names: std::vec::Vec<u8>,
     name_of: std::collections::HashMap<&'a [u8], u32>,
 }
@@ -216,7 +216,7 @@ impl<'a> Tables<'a> {
     }
 
     /// Add `inode`: where it is.
-    pub fn inode(&mut self, inode: Inode) -> u32 {
+    pub fn inode(&mut self, inode: Dinode) -> u32 {
         self.inodes.push(inode);
         fits(self.inodes.len() - 1)
     }

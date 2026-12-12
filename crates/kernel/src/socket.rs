@@ -410,7 +410,7 @@ pub fn channel(socket: &SocketRef) -> Option<u32> {
 
 /// An fd for `socket`; `flags` may have SOCK_NONBLOCK and SOCK_CLOEXEC.
 fn install(socket: SocketRef, flags: u32) -> Result<u64> {
-    fd::install_node(fs::new_node(S_IFSOCK | 0o777, Kind::Socket(socket)), O_RDWR, flags)
+    fd::install_inode(fs::new_inode(S_IFSOCK | 0o777, Kind::Socket(socket)), O_RDWR, flags)
 }
 
 /// An fd's socket, and whether a call on it that would block fails
@@ -419,7 +419,7 @@ fn socket_of(fd: u64, flags: u64) -> Result<(SocketRef, bool)> {
     let file = fd::get(fd)?;
     let open = file.borrow();
     let nonblock = open.nonblock() || flags as u32 & MSG_DONTWAIT != 0;
-    let Kind::Socket(socket) = &open.node.borrow().kind else { return Err(ENOTSOCK) };
+    let Kind::Socket(socket) = &open.inode.borrow().kind else { return Err(ENOTSOCK) };
     Ok((socket.clone(), nonblock))
 }
 

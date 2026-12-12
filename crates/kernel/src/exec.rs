@@ -2,7 +2,7 @@
 //! stack.
 
 use crate::arch::TrapFrame;
-use crate::fs::{self, Kind, NodeRef};
+use crate::fs::{self, InodeRef, Kind};
 use crate::{Result, frame, mm, proc};
 use alloc::rc::Rc;
 use alloc::vec;
@@ -25,13 +25,13 @@ pub fn exec(
     envp: Vec<Vec<u8>>,
     search: bool,
 ) -> Result<(u64, u64)> {
-    let (mut node, mut found) = find_program(path, &envp, search)?;
+    let (mut inode, mut found) = find_program(path, &envp, search)?;
     let execfn = found.clone(); // AT_EXECFN's: a script's path, not its interpreter's
     // A script names its interpreter on a `#!` line: run that, with the
     // script's path as an argument.
     let mut depth = 0;
     loop {
-        let head = head(&node);
+        let head = head(&inode);
         let Some(line) = head.strip_prefix(b"#!") else { break };
         if depth == MAX_INTERPRETERS {
             return Err(ELOOP);
@@ -47,9 +47,9 @@ pub fn exec(
         new.push(found.clone());
         new.extend(argv.into_iter().skip(1)); // argv may be empty
         argv = new;
-        (node, found) = find_program(interp, &envp, false)?;
+        (inode, found) = find_program(interp, &envp, false)?;
     }
-    let elf = parse(node).ok_or(ENOEXEC)?;
+    let elf = parse(inode).ok_or(ENOEXEC)?;
     let interp = |path| parse(fs::lookup(AT_FDCWD as u64, path, true)?).ok_or(ENOEXEC);
     let ld = elf.interp.as_deref().map(interp).transpose()?;
 
@@ -57,7 +57,7 @@ pub fn exec(
     // (Chrome starts its helpers so).
     let argv = Rc::new(argv);
     mm::new_space(exe_path(found), argv.clone());
-    proc::exec_ids(&elf.node.borrow());
+    proc::exec_ids(&elf.inode.borrow());
     let program = load_elf(&elf, |_| mm::PIE_BASE);
     mm::set_brk(program.end);
     // A dynamically linked program starts in its interpreter (ld.so),
@@ -79,8 +79,8 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
         [crate::fs::path_of(&crate::fd::cwd()), b"/".to_vec(), found].concat()
     };
     for _ in 0..fs::MAX_SYMLINKS {
-        let node = fs::lookup(AT_FDCWD as u64, &path, false);
-        let Some(to) = node.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
+        let inode = fs::lookup(AT_FDCWD as u64, &path, false);
+        let Some(to) = inode.ok().and_then(|n| crate::fs::link_target(&n)) else { break };
         path = if to.starts_with(b"/") {
             to
         } else {
@@ -92,21 +92,21 @@ fn exe_path(found: Vec<u8>) -> Vec<u8> {
 }
 
 /// The file's first page, where a #! line is, read where it is.
-fn head(node: &NodeRef) -> &'static [u8] {
-    let node = node.borrow();
-    let Kind::File(_) = node.kind else { return &[] };
-    let len = node.inode.size.min(frame::PAGE) as usize;
-    node.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
+fn head(inode: &InodeRef) -> &'static [u8] {
+    let inode = inode.borrow();
+    let Kind::File(_) = inode.kind else { return &[] };
+    let len = inode.dinode.size.min(frame::PAGE) as usize;
+    inode.page(0).map_or(&[], |page| &frame::bytes(page)[..len])
 }
 
 /// The program file and its path, searching PATH if asked and the command
 /// has no slash.
-fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(NodeRef, Vec<u8>)> {
+fn find_program(cmd: &[u8], envp: &[Vec<u8>], search: bool) -> Result<(InodeRef, Vec<u8>)> {
     let is_program = |path: &[u8]| {
-        let node = fs::lookup(AT_FDCWD as u64, path, true)?;
-        let mode = node.borrow().inode.mode;
+        let inode = fs::lookup(AT_FDCWD as u64, path, true)?;
+        let mode = inode.borrow().dinode.mode;
         let program = mode & S_IFMT == S_IFREG && mode & 0o111 != 0;
-        program.then(|| (node, path.to_vec())).ok_or(EACCES)
+        program.then(|| (inode, path.to_vec())).ok_or(EACCES)
     };
     if !search || cmd.contains(&b'/') {
         return is_program(cmd);
@@ -230,7 +230,7 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
         if ph.p_filesz > 0 {
             file_end = (addr + ph.p_filesz).next_multiple_of(frame::PAGE);
             let offset = ph.p_offset - (addr - start);
-            let file = mm::FileMap { node: elf.node.clone(), offset, shared: false };
+            let file = mm::FileMap { inode: elf.inode.clone(), offset, shared: false };
             mm::map_fixed(start, file_end, prot, Some(file));
         }
         let end = (addr + ph.p_memsz).next_multiple_of(frame::PAGE);
@@ -261,23 +261,23 @@ fn load_elf(elf: &Elf, dyn_base: impl FnOnce(u64) -> u64) -> Loaded {
 
 /// An ELF file, its headers, and the path in its PT_INTERP, if any.
 struct Elf {
-    node: NodeRef,
+    inode: InodeRef,
     header: elf64_hdr,
     phdrs: Vec<elf64_phdr>,
     interp: Option<Vec<u8>>,
 }
 
-/// The headers of `node`, if it is a 64-bit executable that loading can't
+/// The headers of `inode`, if it is a 64-bit executable that loading can't
 /// trip on: its headers in the file, a segment to load, and its program
 /// headers found in memory (a broken file is ENOEXEC, not a kernel panic).
-fn parse(node: NodeRef) -> Option<Elf> {
-    let file = node.borrow();
+fn parse(inode: InodeRef) -> Option<Elf> {
+    let file = inode.borrow();
     let Kind::File(_) = file.kind else { return None };
     let h: elf64_hdr = read(&file, 0);
-    if file.inode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
+    if file.dinode.size < size_of::<elf64_hdr>() as u64 || !h.e_ident.starts_with(b"\x7fELF\x02") {
         return None;
     }
-    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.inode.size);
+    let in_file = |end: Option<u64>| end.is_some_and(|end| end <= file.dinode.size);
     let (size, n) = (h.e_phentsize as u64, h.e_phnum as u64);
     if !matches!(h.e_type as u32, ET_EXEC | ET_DYN)
         || size < size_of::<elf64_phdr>() as u64
@@ -301,11 +301,11 @@ fn parse(node: NodeRef) -> Option<Elf> {
         path.pop_if(|b| *b == 0);
         path
     });
-    Some(Elf { node: node.clone(), header: h, phdrs, interp })
+    Some(Elf { inode: inode.clone(), header: h, phdrs, interp })
 }
 
 /// The struct at `offset` in an ELF file: a header, all integers.
-fn read<T: Copy>(file: &fs::Node, offset: u64) -> T {
+fn read<T: Copy>(file: &fs::Inode, offset: u64) -> T {
     let mut value = unsafe { core::mem::zeroed::<T>() };
     let bytes =
         unsafe { core::slice::from_raw_parts_mut((&raw mut value).cast::<u8>(), size_of::<T>()) };

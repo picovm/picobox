@@ -104,11 +104,11 @@ copies only what it keeps, so `> file` copies nothing), and they are
 never freed, so the free list holds RAM's frames alone. They are counted
 as RAM's are, holders less one, the image one holder of each of its
 pages for good (its file's, until copied): so no count is written, at
-boot or when its node is made (the host gave every count zero). A write
+boot or when its inode is made (the host gave every count zero). A write
 to one that is mapped copies the page (a private mapping's) or, in a
 shared mapping, copies its file up if it isn't yet and maps the copy's
 page; `frame::in_image` tells which. A file's copy, its pages
-past it, or a new file's, are RAM's (`fs::Node::frame`), so `-m` bounds
+past it, or a new file's, are RAM's (`fs::Inode::frame`), so `-m` bounds
 programs and files together, as Docker's memory cgroup counts tmpfs and
 the page cache: what a run wrote counts, a file from the image whole
 once written, and a deleted one gives nothing back (see the measurements,
@@ -117,9 +117,9 @@ Image files changed in place). When RAM is all used, a write is
 program's page ends the run (and a shared mapping's write fault that
 can't copy). No RAM is kept back for the steps after an `ENOSPC` (a pipe
 buffer, the kernel's heap), so one may end the run: no task has needed
-such a step. An image file keeps one node until its last name goes
-(`fs::NODES`, by inode): a name not looked up yet holds none, and a
-second node, a hard link's other name's, would be a second copy.
+such a step. An image file keeps one inode until its last name goes
+(`fs::INODES`, by dinode): a name not looked up yet holds none, and a
+second inode, a hard link's other name's, would be a second copy.
 
 A shell waiting for its first command holds about 2.5 MB of
 guest RAM: one 2 MiB page at the top, and the few 4 KiB pages of the

@@ -7,7 +7,7 @@
 //! where it is (`Run`): ready, blocked, parked, or exited.
 
 use crate::arch::{FpuState, TrapFrame};
-use crate::fs::Node;
+use crate::fs::Inode;
 use crate::sched::{On, Run, alarms_changed, futex_at, futex_wake, notify, unpark};
 use crate::signal::{self, AltStack, SigActions};
 use crate::{BLOCK, Global, Result, fd, mm, paging, vmm};
@@ -620,13 +620,13 @@ pub fn setresid(kind: Kind, new: [u64; 3]) -> Result<u64> {
 /// After execve of `file`: a set-user-ID program runs as the file's owner
 /// (sudo checks it is root), and the saved uid is the effective one, as
 /// POSIX's exec has it. A set-group-ID program's group isn't taken.
-pub fn exec_ids(file: &Node) {
-    if file.inode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
+pub fn exec_ids(file: &Inode) {
+    if file.dinode.mode & (S_ISGID | S_IXGRP) == S_ISGID | S_IXGRP {
         crate::missing!("set-group-ID exec (not taken)");
     }
     let ids = &mut process().ids;
-    if file.inode.mode & S_ISUID != 0 {
-        ids.euid = file.inode.uid;
+    if file.dinode.mode & S_ISUID != 0 {
+        ids.euid = file.dinode.uid;
     }
     ids.suid = ids.euid;
 }
