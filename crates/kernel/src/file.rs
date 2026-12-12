@@ -387,7 +387,7 @@ fn dirent(rec: &mut [u8], ino: u64, next: u64, ty: u32, name: &[u8]) {
 /// by what was written; a pipe's bytes are gone even if the write fails.
 pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Result<u64> {
     let (out, input) = (fd::get(out)?, fd::get(input)?);
-    if in_off != 0 && input.borrow().is_stream() || out_off != 0 && out.borrow().is_stream() {
+    if (in_off != 0 && input.borrow().is_stream()) || (out_off != 0 && out.borrow().is_stream()) {
         return Err(ESPIPE);
     }
     if !out.borrow().writable() {
@@ -396,7 +396,6 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     if count == 0 {
         return Ok(0);
     }
-    let at = |off: u64| (off != 0).then(|| mm::read_struct::<u64>(off)).transpose();
     // No more than a pipe out has room for: what was read would be lost.
     let room = out.borrow().room();
     if room == 0 {
@@ -404,10 +403,10 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
-    let pos = at(in_off)?.unwrap_or(input.borrow().pos);
+    let pos = if in_off == 0 { input.borrow().pos } else { mm::read_struct(in_off)? };
     let n = input.borrow().read_at(&mut buf[..len], pos)?;
     let bytes = &buf[..n as usize];
-    let to = at(out_off)?.unwrap_or(out.borrow().pos);
+    let to = if out_off == 0 { out.borrow().pos } else { mm::read_struct(out_off)? };
     let (written, to) = out.borrow().write_at(bytes, to)?;
     match out_off {
         0 => out.borrow_mut().pos = to + written,
@@ -599,7 +598,10 @@ pub fn mkdirat(dirfd: u64, path: u64, mode: u64) -> Result<u64> {
 
 pub fn symlinkat(target: u64, dirfd: u64, path: u64) -> Result<u64> {
     // An empty target is none, as on Linux.
-    let target = Some(mm::path(target)?).filter(|t| !t.is_empty()).ok_or(ENOENT)?;
+    let target = mm::path(target)?;
+    if target.is_empty() {
+        return Err(ENOENT);
+    }
     let link = Kind::Symlink(target.to_vec().into());
     walk(dirfd, path, |w| fs::create(&w, S_IFLNK | 0o777, link))?;
     Ok(0)
@@ -642,7 +644,7 @@ fn chmod(inode: &InodeRef, mode: u64) -> Result<u64> {
     if n.dinode.mode & S_IFMT == S_IFLNK {
         return Err(EOPNOTSUPP);
     }
-    n.dinode.mode = n.dinode.mode & S_IFMT | mode as u32 & 0o7777;
+    n.dinode.mode = (n.dinode.mode & S_IFMT) | (mode as u32 & 0o7777);
     Ok(0)
 }
 
