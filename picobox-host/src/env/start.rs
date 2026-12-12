@@ -3,7 +3,7 @@
 //! a checkpoint.
 
 use super::client::{Env, Snapshot};
-use super::list::{listed, published, unpublish};
+use super::list::{listed, listen_with_record, remove_with_record};
 use super::server::{Held, Served, Server, exit, hold, serve};
 use crate::checkpoint;
 use crate::journal::{self, Header};
@@ -186,7 +186,7 @@ pub fn start(
     let path = dir.join(format!("{name}.sock"));
     let json = path.with_extension("json");
     if json.exists() && listed(&json).is_none() {
-        let _ = unpublish(&path); // a gone server's, as `list` removes it
+        let _ = remove_with_record(&path); // a gone server's, as `list` removes it
     }
     if path.exists() || json.exists() {
         return Err(format!("{name} exists (pbox rm -f {name})").into());
@@ -204,7 +204,7 @@ pub fn start(
         // From its record on, what is made here is removed by this process
         // if the start fails (by `Server`'s drop once there is one), never
         // by the starter, which may find a name another start took.
-        let listener = published(&path, reference, None, addr, &[])?;
+        let listener = listen_with_record(&path, reference, None, addr, &[])?;
         let console =
             opts.console.then(|| File::create(path.with_extension("console"))).transpose()?;
         let server = Server::new(listener, path.clone(), console, owner, reference.to_owned())?;
@@ -328,7 +328,7 @@ fn snapshot_at(
         // no parent: neither names an environment.
         let image_named = format!("sha256:{}", header.image);
         let owner = end_with.map(pidfd).transpose()?;
-        let listener = published(&path, &image_named, None, None, &[])?;
+        let listener = listen_with_record(&path, &image_named, None, None, &[])?;
         let mut kept = Live::new(Server::new(listener, path.clone(), None, owner, image_named)?);
         kept.source.at = n as u64; // its responses so far, replayed
         // Its branches listen at addresses of their own; the guest's

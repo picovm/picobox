@@ -1,7 +1,7 @@
 //! The client: requests on an environment's or a snapshot's API
 //! socket.
 
-use super::list::{Status, listed, unpublish};
+use super::list::{Status, listed, remove_with_record};
 use super::protocol::{self, Ask, Exited, MOST_STDIN, Reply, message, read_message};
 use super::server::readable;
 use super::start::private_file;
@@ -286,7 +286,7 @@ pub fn stop(socket: &Path) -> io::Result<()> {
             readable(server.as_raw_fd(), -1);
             // Gone already if a sweep (`list`, another start's) met the
             // dead server first; the stop fails either way.
-            let _ = unpublish(socket);
+            let _ = remove_with_record(socket);
             let name = name_of(socket);
             let why = format!(
                 "{name} didn't take the stop within {} s and was killed; its journal may be cut short",
@@ -330,7 +330,7 @@ fn connect(socket: &Path) -> io::Result<UnixStream> {
             io::ErrorKind::NotFound => {} // stopped since it was opened
             // No server listens on it: its server was killed (SIGKILL,
             // as `end_with`'s), so it couldn't remove the socket.
-            io::ErrorKind::ConnectionRefused => _ = unpublish(socket),
+            io::ErrorKind::ConnectionRefused => _ = remove_with_record(socket),
             _ => return e,
         }
         let missing = format!("no such environment: {}", name_of(socket));

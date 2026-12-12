@@ -28,7 +28,7 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
 }
 
 /// An environment's or a snapshot's record, `<name>.json` beside its API
-/// socket (`publish`), with its server's memory as it is listed (`list`).
+/// socket (`write_record`), with its server's memory as it is listed (`list`).
 pub struct Status {
     pub name: String,
     /// Its image's reference (`pbox run`'s), or `sha256:<digest>` for a
@@ -60,7 +60,7 @@ pub struct Status {
 }
 
 impl Status {
-    /// Its record, as its file holds it (`publish`, its `memory` 0 there:
+    /// Its record, as its file holds it (`write_record`, its `memory` 0 there:
     /// `listed` reads it from /proc) and `pbox ps --json` gives it.
     pub fn json(&self) -> Value {
         let parent = self.parent.as_ref();
@@ -78,7 +78,7 @@ impl Status {
 /// has one; one without a socket yet is starting): written aside, then
 /// linked into place whole, so no reader sees part of one; a name taken
 /// fails the link, as `listen`'s.
-fn publish(
+fn write_record(
     socket: &Path,
     image: &str,
     parent: Option<(String, u64)>,
@@ -105,23 +105,23 @@ fn publish(
     linked
 }
 
-/// The API socket at `path` (`listen`), its record published first
-/// (`publish`), so a socket always has one: removed if the bind fails.
-pub(super) fn published(
+/// The API socket at `path` (`listen`), its record written first
+/// (`write_record`), so a socket always has one: removed if the bind fails.
+pub(super) fn listen_with_record(
     path: &Path,
     image: &str,
     parent: Option<(String, u64)>,
     addr: Option<Ipv4Addr>,
     unreachable: &[String],
 ) -> io::Result<UnixListener> {
-    publish(path, image, parent, addr, unreachable)?;
+    write_record(path, image, parent, addr, unreachable)?;
     listen(path).inspect_err(|_| _ = fs::remove_file(path.with_extension("json")))
 }
 
-/// Remove the API socket `socket` and, first, its record (`publish`),
+/// Remove the API socket `socket` and, first, its record (`write_record`),
 /// and what it has run (`doing_of`) unless it was recorded: a
 /// recording's stays.
-pub(super) fn unpublish(socket: &Path) -> io::Result<()> {
+pub(super) fn remove_with_record(socket: &Path) -> io::Result<()> {
     let _ = fs::remove_file(socket.with_extension("json"));
     let data = socket.parent().and_then(Path::parent).unwrap();
     let doing = doing_of(data, name_of(socket));
@@ -148,7 +148,7 @@ pub fn list(data: &Path) -> io::Result<Vec<Status>> {
         }
         match listed(&path) {
             Some(status) => all.push(status),
-            None => _ = unpublish(&socket_of(&path)),
+            None => _ = remove_with_record(&socket_of(&path)),
         }
     }
     Ok(all)
@@ -284,7 +284,7 @@ mod tests {
         let socket = run.join("run/env.sock");
         let addr = Some(Ipv4Addr::new(127, 0, 81, 9));
         let unreachable = ["port 80 isn't reachable in the copy: taken".to_owned()];
-        publish(&socket, "busybox", Some(("parent".into(), 7)), addr, &unreachable).unwrap();
+        write_record(&socket, "busybox", Some(("parent".into(), 7)), addr, &unreachable).unwrap();
         let record = socket.with_extension("json");
         let ours = listed(&record).expect("its own record");
         assert_eq!(

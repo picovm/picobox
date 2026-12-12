@@ -11,7 +11,7 @@
 //! command, init's EXEC and STDIN messages), and the answer `Reply`
 //! messages, or a copy's name, or a checkpoint's stream (`checkpoint`):
 //! `docs/running.md`, "The API socket", has the table. Beside the
-//! socket is its server's record, `run/<name>.json` (`publish`), which
+//! socket is its server's record, `run/<name>.json` (`write_record`), which
 //! `list` (`pbox ps`) reads.
 //!
 //! A branch stops the VM between commands (`Ran::Stopped`), reads its vCPU

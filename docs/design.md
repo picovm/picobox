@@ -217,7 +217,7 @@ environment stops after a read of stdin that found nothing yet
 (-EAGAIN). The price is that the guest can't be told anything between
 calls: input waits for its next kernel entry.
 
-### Answers, published state, and the host's policy
+### Answers, the guest's tables, and the host's policy
 
 What crosses between guest and host takes one of three ways, and which
 way decides whether a journal holds it:
@@ -225,14 +225,14 @@ way decides whether a journal holds it:
 | Way | Direction | What | In the journal |
 |---|---|---|---|
 | A hypercall | the guest asks, the host answers | output, stdin, the network, waits, exit | the answers: they are the inputs |
-| The published region | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's free frames (`HUGE_FREE`) | never: the guest doesn't read it back |
+| A table the guest keeps | the guest writes, the host reads with the vCPU stopped | each 2 MiB page's free frames (`HUGE_FREE`) | never: the guest doesn't read it back |
 | A host action | the host acts on its own, with the vCPU stopped | releasing free memory, forking a branch or a snapshot | only what the guest can observe |
 
-So the guest owns its state and publishes it, and the host owns policy:
+So the guest owns its state and keeps it where the host reads it, and the host owns policy:
 when to release memory (after 10 s with the guest waiting, and at once
 in a branch's pause), when to keep a snapshot. A release and a fork
 leave nothing the guest can see (a frame is zeroed before reuse), so
-they leave nothing in the journal. The host reads published state as it
+they leave nothing in the journal. The host reads the guest's tables as it
 reads any request: as the guest wrote it, bounded before it names
 memory. A new mechanism picks its way by these questions: is it an input, a fact the guest
 keeps, or a host action; and if a host action, can the guest observe it?

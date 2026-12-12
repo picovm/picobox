@@ -426,7 +426,7 @@ Beside each socket is its server's record, `run/<name>.json`, which no
 request asks for: written once by the server, before it binds the
 socket (aside, then hard-linked into place, so no reader sees part of
 one, and a name taken fails the link as the socket's does), and
-removed with the socket when the server ends (`publish`, `unpublish`):
+removed with the socket when the server ends (`write_record`, `remove_with_record`):
 `{"name", "image", "pid", "pid_start", "started", "parent", "addr", "unreachable", "memory", "doing"}`, the image's
 reference as `pbox run` was given it, the server's pid and when that
 process started (`/proc/<pid>/stat`'s ticks since boot), its start in
@@ -473,7 +473,7 @@ the journal index then, as the server gives it to init; and its end,
 `{"code", "ended", "after"}`, its exit code, when, and the index after
 it (its `x` reply's). `read_doing` folds them, a last line cut short
 left out, into `{"journal", "running", "done"}`: the command running or
-null, and every one that ended, oldest first. `unpublish` removes the
+null, and every one that ended, oldest first. `remove_with_record` removes the
 file with the record unless the environment was recorded: a
 recording's stays once it is gone, a record of a recording
 with no live environment (`ps_shows_what_an_environment_runs`). It is a

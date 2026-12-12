@@ -2,7 +2,7 @@
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
 use super::client::name_of;
-use super::list::{published, unpublish};
+use super::list::{listen_with_record, remove_with_record};
 use super::protocol::{self, Ask, MOST_STDIN, Reply, message, read_message};
 use super::start::{free_address, private_file, random_hex};
 use crate::checkpoint;
@@ -67,7 +67,7 @@ pub struct Server {
     /// What its idle wait polls (`stdin_fd`): an epoll of the listener and
     /// the owner's pidfd (`waits`).
     wait: OwnedFd,
-    /// Its image, as its record names it (`publish`), which its copies'
+    /// Its image, as its record names it (`write_record`), which its copies'
     /// name too.
     image: String,
     /// What it runs, written as it goes (`doing_of`), once it serves.
@@ -330,7 +330,7 @@ impl Server {
 /// journal indexes, its exit code). Appended, so a reader sees whole
 /// lines but perhaps the last. A file, not a request: a request would
 /// wake the guest, into its journal. A recorded environment's stays once
-/// it is gone (`unpublish`), its recording's.
+/// it is gone (`remove_with_record`), its recording's.
 pub fn doing_of(data: &Path, name: &str) -> PathBuf {
     data.join("recordings").join(format!("{name}.doing"))
 }
@@ -440,7 +440,7 @@ impl Source for Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(path) = &self.path {
-            let _ = unpublish(path);
+            let _ = remove_with_record(path);
         }
     }
 }
@@ -535,7 +535,7 @@ fn write_checkpoint(
 /// a channel dialed before is ECONNRESET; its listeners, if the
 /// host's, are kept to listen on again in a copy, `copy`). Returns a new API socket's
 /// path beside the parent's, `<name>.<kind>` for a new name, and what the
-/// copy's record names as its source (`publish`): the parent's name and
+/// copy's record names as its source (`write_record`): the parent's name and
 /// index.
 fn disown(host: &mut Served, kind: &str) -> io::Result<(PathBuf, (String, u64))> {
     let live = host.host();
@@ -607,7 +607,7 @@ fn listen_again(net: &mut Net, held: &mut Held) -> Vec<String> {
 /// socket, from now on, journaling (a copy, with `from`) to
 /// `<journal>.<name>` (returned), a branch of `from`'s journal as far as
 /// `host` had recorded it, nothing of it copied; then answer `client`
-/// with the name, `path`'s stem. Its record (`publish`) names `parent`,
+/// with the name, `path`'s stem. Its record (`write_record`) names `parent`,
 /// the source and its index, and its listeners `unreachable` on the host.
 /// The journal is written once the socket is ours, so a copy that fails
 /// before it serves leaves none.
@@ -623,7 +623,7 @@ fn own(
     let addr = host.host().net.listen_at;
     let server = &mut host.host().source;
     let source = Some(parent.clone());
-    server.listener = published(&path, &server.image, source, addr, unreachable)?;
+    server.listener = listen_with_record(&path, &server.image, source, addr, unreachable)?;
     server.path = Some(path); // its socket's, which it removes from here on
     server.wait = waits(&server.listener, server.owner.as_ref())?;
     let journal = match from {
