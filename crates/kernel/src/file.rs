@@ -39,7 +39,8 @@ pub struct OpenFile {
 }
 
 // An open file is made per open: its `Rc` block (its two counts, the
-// RefCell's flag, then the file) stays in the heap's 128-byte class.
+// RefCell's flag, then the file) stays in the heap's 128-byte class, so
+// each open file costs 128 bytes of heap.
 const _: () = assert!(3 * size_of::<usize>() + size_of::<OpenFile>() <= 128);
 
 /// What an open file is of: a file of the tree, or an object no path
@@ -409,9 +410,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         _ => {}
     }
     drop(n);
-    let target = match at {
-        _ if dir => Target::Dir { inode, pos: 0, last_name: None },
-        at => Target::File { inode, pos: 0, at },
+    let target = if dir {
+        Target::Dir { inode, pos: 0, last_name: None }
+    } else {
+        Target::File { inode, pos: 0, at }
     };
     install(open_file(target, kept), 0, cloexec)
 }
