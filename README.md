@@ -1,9 +1,15 @@
 # Picobox
 
-A sandbox for AI agents. Picobox runs any container image, unmodified,
-in a picoVM: a tiny VM with no virtual devices, whose kernel and VMM are
-made for each other. An environment cold-starts in 1.58 ms, idles in
-about 1 MB of memory, and branches while running in 2.3-3.4 ms.
+Picobox runs AI agents' environments as deterministic state machines:
+an environment's state depends only on where it started and what it
+took in from outside (commands, network data, the host's time).
+Picobox is a picoVM for unmodified container images: a tiny VM with no
+virtual devices, whose guest kernel and VMM are designed together. All
+of an environment's state is guest memory, so it can be snapshotted
+and branched while it runs, checkpointed to a file and restored, and
+recorded and replayed exactly. An environment cold-starts in 1.58 ms,
+idles in about 1 MB of memory, and branches while running in
+2.3-3.4 ms.
 
 ![An Xfce desktop running in one Picobox environment: Chrome, GIMP, a file manager and LibreOffice Writer, and a terminal showing that the kernel is Picobox's](docs/desktop.png)
 
@@ -13,15 +19,15 @@ no devices.*
 
 ## Why
 
-- **Fast.** An environment cold-starts in 1.58 ms, and agent benchmark
-  tasks run 1.34 times as fast as under Kata Containers with
-  Firecracker (the median).
-- **Dense.** An idle environment holds 0.99 MB of host memory: 32,100
-  fit in 32 GB, 178 times as many as Kata Containers with Firecracker.
+- **Lightweight.** An environment cold-starts in 1.58 ms, and agent
+  benchmark tasks run 1.34 times as fast as under Kata Containers with
+  Firecracker (the median). An idle environment holds 0.99 MB of host
+  memory: 32,100 fit in 32 GB, 178 times as many as Kata Containers
+  with Firecracker.
 - **Branchable.** `pbox branch` copies a running environment, its
   processes and files, in 2.3-3.4 ms (64 MB to 2 GB of RAM), for
   rollouts or search from a shared setup.
-- **Deterministic.** Time, randomness and scheduling belong to the
+- **Reproducible.** Time, randomness and scheduling belong to the
   kernel, so a run gives the same result every time. A run can be
   recorded and replayed offline, exactly.
 - **Compatible.** 98.7% of 1,067 tasks of six agent benchmarks
