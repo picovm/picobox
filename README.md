@@ -102,9 +102,10 @@ copy=$(nook branch $orig)                        # copy it, in 3 ms
 nook exec $copy sh -c 'echo copy > /tmp/name'  # change the copy
 nook exec $orig cat /tmp/name                  # orig: untouched
 nook exec $copy cat /tmp/name                  # copy
-nook exec $orig rm /tmp/name; nook undo $orig  # take the last command back
+snap=$(nook snapshot $orig)                    # keep its state
+nook exec $orig rm /tmp/name; nook restore $orig $snap  # and go back to it
 nook get $orig /tmp/name                       # orig, again (nook put writes one)
-nook stop $orig; nook stop $copy
+nook stop $snap; nook stop $orig; nook stop $copy
 ```
 
 ### From agent harnesses
@@ -232,7 +233,6 @@ host faulting pages in.
 | `nook branch <id>` | Copy an environment, copy-on-write, and print the copy's id (from a snapshot: a new environment in its state). |
 | `nook snapshot <id>` | Keep an environment's state as a snapshot (no VM, nothing running) and print its id. |
 | `nook restore <id> <snapshot>` | Put an environment back in a snapshot's state, in place: the same id. |
-| `nook undo <id> [k]` | Take an environment back k commands (1 if not given), processes included: it keeps a snapshot before each of its last 10 (`--undo`). |
 | `nook put <id> <path>`, `nook get <id> <path>` | Write stdin to a file in an environment, or print one; any bytes. |
 | `nook stop <id>`, `nook rm -f <id>` | End an environment, or free a snapshot. |
 | `nook replay <file>` | Rerun a recorded run from its journal, offline, checking its output. |
@@ -241,8 +241,7 @@ host faulting pages in.
 
 Options of `nook run`: `-i` (our stdin), `-d`, `--name <id>`, `-w <dir>`,
 `-m <size>` (RAM: `512m`, `8g`; 2 GiB without; files are not in it; out
-of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`,
-`--undo <n>` (with `-d`: the commands `nook undo` can take back; 10 without, 0 for none, which spares each command 1.5 ms or more: `docs/running.md`), `--rm`
+of it, a process is killed, 137), `--entrypoint <cmd>`, `--record <file>`, `--rm`
 (accepted; an environment leaves nothing behind).
 
 `nook run --log` (and `nook replay --log`) shows the kernel's log, among it

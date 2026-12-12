@@ -12,8 +12,7 @@
 //! `<nonce> <exit code>\n`; the nonce is random per environment, so output
 //! doesn't fake it. Clients (`Env`) reach the environment's `Server` over a
 //! Unix socket: `x` and a command, `b` to branch, `k` to keep a snapshot,
-//! or `s` to stop (and `p` and a command: not a step `undo` takes back, so
-//! no snapshot before it); for a command the answer is chunks of output (a
+//! or `s` to stop; for a command the answer is chunks of output (a
 //! u32 length, then the bytes) and then a zero length and the exit code
 //! (i32), and for a branch or snapshot the new copy's or snapshot's id.
 //!
@@ -22,8 +21,8 @@
 //! VM of its own (`Snapshot::resume`) and serves its own socket from then
 //! on (`serve`). A snapshot's child instead keeps it as a
 //! `kernook_vmm::Snapshot`, answering with its id and serving `<id>.snap`
-//! (`keep`): `b` branches a new environment from it, `r` (or `u`, for
-//! undo) and an environment's id restore that one, and `s` ends it.
+//! (`keep`): `b` branches a new environment from it, `r` and an
+//! environment's id restore that one, and `s` ends it.
 
 use crate::journal::Record;
 use kernook_vmm::{Exit, Host, Vm};
@@ -105,23 +104,10 @@ pub struct Server {
     paused_by: Option<(u8, UnixStream)>,
     /// The kernel's log, with `--log`: `<id>.log` beside the socket.
     log: Option<File>,
-    /// Commands that `undo` can take back: a snapshot before each, the
-    /// last `undo` kept (0: none taken), their ids in `<id>.undo` beside
-    /// the socket.
-    undo: usize,
-    /// The answer of the snapshot taken before the command coming, once
-    /// it serves.
-    stepped: Option<UnixStream>,
 }
 
 impl Server {
-    pub fn new(
-        listener: UnixListener,
-        path: PathBuf,
-        nonce: &str,
-        log: Option<File>,
-        undo: usize,
-    ) -> Self {
+    pub fn new(listener: UnixListener, path: PathBuf, nonce: &str, log: Option<File>) -> Self {
         Server {
             listener,
             path,
@@ -132,22 +118,7 @@ impl Server {
             stopper: None,
             paused_by: None,
             log,
-            undo,
-            stepped: None,
         }
-    }
-
-    /// After the snapshot before a command: keep it for undo,
-    /// and end the oldest beyond `undo`.
-    fn keep_step(&mut self, answer: UnixStream) -> io::Result<()> {
-        let Ok(id) = answered(answer, "") else { return Ok(()) }; // none taken
-        let file = self.path.with_extension("undo");
-        let mut ids = steps(&file);
-        ids.push(id);
-        if ids.len() > self.undo {
-            let _ = ask(&snapshot(&self.path, &ids.remove(0)).socket, b"s"); // not waited for
-        }
-        fs::write(file, ids.join("\n"))
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -205,16 +176,9 @@ impl Host for Server {
             let mut ask = Vec::new();
             client.read_to_end(&mut ask)?;
             match ask.split_first() {
-                Some((&ask @ (b'x' | b'p'), request)) => {
+                Some((b'x', request)) => {
                     self.request = request.to_vec();
                     self.client = Some(client);
-                    if ask == b'x' && self.undo > 0 {
-                        // A snapshot first, answering us.
-                        let (ours, theirs) = UnixStream::pair()?;
-                        self.stepped = Some(ours);
-                        self.paused_by = Some((b'k', theirs));
-                        return Err(io::ErrorKind::Interrupted.into());
-                    }
                 }
                 Some((b's', _)) => {
                     self.stopper = Some(client);
@@ -237,24 +201,7 @@ impl Host for Server {
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
-        forget_steps(&self.path);
     }
-}
-
-/// The ids of the snapshots kept for undo, oldest first, in `file`.
-fn steps(file: &Path) -> Vec<String> {
-    let ids = fs::read_to_string(file).unwrap_or_default();
-    ids.lines().map(String::from).collect()
-}
-
-/// End the snapshots kept for undo of the environment at `socket`, not
-/// waiting for them (each frees its memory: ten could hold up `stop`).
-fn forget_steps(socket: &Path) {
-    let file = socket.with_extension("undo");
-    for id in steps(&file) {
-        let _ = ask(&snapshot(socket, &id).socket, b"s");
-    }
-    let _ = fs::remove_file(file);
 }
 
 /// The snapshot `id`, beside the environment at `socket`.
@@ -293,14 +240,7 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
                 };
                 process::exit(if done.is_ok() { 0 } else { 1 })
             }
-            _ => {
-                // The copy or the snapshot answers: for undo, us.
-                drop(client); // theirs: its answer ends where it does
-                if let Some(answer) = host.host().stepped.take() {
-                    // Failing, the command runs with none kept before it.
-                    let _ = host.host().keep_step(answer);
-                }
-            }
+            _ => drop(client), // theirs: the copy or the snapshot answers
         }
     };
     let env = host.finish(&exit)?;
@@ -314,11 +254,6 @@ pub fn serve(mut vm: Vm, mut host: Served, record: Option<String>) -> Result<(),
 fn disown(host: &mut Served) {
     let server = host.host();
     server.path = PathBuf::new();
-    // Nor its command coming, when snapshotted for undo before it: a
-    // restore must not run it again.
-    server.request.clear();
-    server.client = None;
-    server.stepped = None;
 }
 
 /// The journal of a new copy or snapshot served at `path`: `record`'s (if
@@ -396,7 +331,7 @@ fn own(
 /// A snapshot's process: it holds `snapshot` (guest RAM and the disk,
 /// shared copy-on-write with the environment, and no KVM VM) and serves
 /// `path`, `<id>.snap` beside the environment's socket: `b` makes a new
-/// environment from it, `r` (or `u`, for undo) and an
+/// environment from it, `r` and an
 /// environment's id restore that one to it in place, and `s` ends it,
 /// removing its journal. Each copy resumes in
 /// a child, so the snapshot stays for the next.
@@ -420,12 +355,11 @@ fn keep(
                 let Ok(id) = random_hex(6) else { continue };
                 (id, false)
             }
-            Some((b'r' | b'u', env)) => (String::from_utf8_lossy(env).into_owned(), true),
+            Some((b'r', env)) => (String::from_utf8_lossy(env).into_owned(), true),
             Some((b's', _)) => {
                 // Our memory freed and socket removed before `client` is
                 // answered. Our journal goes too: the environment's up to
-                // here, copied for copies (undo's snapshots, one a
-                // command, would leave one each).
+                // here, copied for copies.
                 drop(snapshot);
                 if let Some(journal) = &record {
                     let _ = fs::remove_file(journal);
@@ -438,16 +372,8 @@ fn keep(
         let ours = host.host().path.clone();
         let path = ours.with_file_name(format!("{id}.sock"));
         // Copied before a restore takes the socket, so that a failed copy
-        // leaves the environment as it was. An undo's replaces the
-        // environment's (ours is `<its journal>.<our id>`): a name that
-        // grew with each undo would pass NAME_MAX after nine.
-        let journal = if ask[0] == b'u' {
-            let suffix = format!(".{}", ours.file_stem().unwrap().to_string_lossy());
-            copy_journal(&record, |file| file.strip_suffix(&suffix).unwrap().to_owned())
-        } else {
-            new_journal(&record, &path)
-        };
-        let Ok(journal) = journal else { continue };
+        // leaves the environment as it was.
+        let Ok(journal) = new_journal(&record, &path) else { continue };
         match unsafe { libc::fork() } {
             -1 => continue, // the client answered with nothing: failed
             0 => {
@@ -544,11 +470,10 @@ impl Env {
         self.output(&[b"x", lines.as_bytes(), data].concat()).map(|_| ())
     }
 
-    /// The file `path` in the environment, by its `cat`: not a step to
-    /// `undo` (it changes nothing).
+    /// The file `path` in the environment, by its `cat`.
     pub fn get(&self, path: &str) -> io::Result<Vec<u8>> {
         let cat = ["cat", "--", path].map(String::from);
-        self.output(&[b"p", &request("", &cat)[..]].concat())
+        self.output(&[b"x", &request("", &cat)[..]].concat())
     }
 
     /// A command's output; failing, an error saying it.
@@ -575,35 +500,9 @@ impl Env {
 
     /// Put the environment back in `snapshot`'s state, in place: the same
     /// id and socket. A command running (one that never ends) is ended.
-    /// The commands `undo` kept are gone: they were the branch left.
     pub fn restore(&self, snapshot: &Snapshot) -> io::Result<()> {
-        self.put_back(b"r", snapshot)?;
-        forget_steps(&self.socket);
-        Ok(())
-    }
-
-    /// Restore as request `r`, or as `u`: undo's, whose journal replaces
-    /// the environment's.
-    fn put_back(&self, r: &[u8], snapshot: &Snapshot) -> io::Result<()> {
-        let request = [r, self.id().as_bytes()].concat();
+        let request = [b"r", self.id().as_bytes()].concat();
         answered(ask(&snapshot.socket, &request)?, "the restore failed").map(|_| ())
-    }
-
-    /// Take the environment back `k` commands, processes included, to the
-    /// snapshot kept before the k-th last (`nook run -d --undo`), as
-    /// `restore` puts one back: a command running is ended. What is taken back is
-    /// gone (no redo).
-    pub fn undo(&self, k: usize) -> io::Result<()> {
-        let file = self.socket.with_extension("undo");
-        let mut ids = steps(&file);
-        if k == 0 || k > ids.len() {
-            return Err(io::Error::other(format!("can't undo {k}: {} kept", ids.len())));
-        }
-        let back: Vec<Snapshot> =
-            ids.split_off(ids.len() - k).iter().map(|id| snapshot(&self.socket, id)).collect();
-        self.put_back(b"u", &back[0])?;
-        fs::write(file, ids.join("\n"))?;
-        back.iter().try_for_each(Snapshot::stop)
     }
 
     /// End the environment, returning once its VM is gone. One busy with
@@ -620,7 +519,6 @@ impl Env {
                 let mut exited =
                     libc::pollfd { fd: server.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 unsafe { libc::poll(&mut exited, 1, -1) };
-                forget_steps(&self.socket);
                 fs::remove_file(&self.socket)
             }
             r => r.map(|_| ()),

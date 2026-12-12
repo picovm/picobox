@@ -43,14 +43,13 @@ substitution, a fork, and it was a third of a step); after its output
 the script prints a random per-environment nonce and the exit code,
 which the host strips. The client side is one, `host::env::Env`
 (`start`, `open`, `exec`, `put`, `get`, `branch`, `snapshot`, `restore`,
-`undo`, `stop`: a request on its socket or a snapshot's each, but
+`stop`: a request on its socket or a snapshot's each, but
 `start`, which runs `nook run -d`): `nook exec`, `nook branch`, and the others are it,
 from the command line. `exec` sends a command and gets its output
 in chunks, then its exit code (`nook exec`'s own); `nook exec -e` runs the
 command under `env`. `python/kernook.py` mirrors it for trainers and
 harnesses in Python (the same names, `open` being `Env(id)`; stopping
-runs `nook stop`, for its fallback below, and undo `nook undo`, the simple
-route for a call that is rare), and a step costs 0.5 ms (`true`;
+runs `nook stop`, for its fallback below), and a step costs 0.5 ms (`true`;
 the benchmarks, load ~20) where a `nook exec` process costs 1.5. So a command is the VM's stdin
 and its output the VM's output: `--record` journals an environment like
 any run, and `nook replay` replays it with no server at all.
@@ -121,7 +120,7 @@ as a template, never run again, costs nothing.
 ## Snapshot and restore (`Env::snapshot`, `Env::restore`)
 
 `snapshot` keeps an environment's state, between commands, to come back
-to: the undo RL and tree search want. The environment pauses as for a
+to: the undo assistants, RL, and tree search want. The environment pauses as for a
 branch, `Vm::save` reads its vCPU there, and `serve` forks the process; the
 child, the snapshot, instead of resuming, keeps guest RAM and the disk (shared copy-on-write
 with the environment, which goes on) and the vCPU's state, and lets the
@@ -150,16 +149,14 @@ but the last in a child it forks, so the snapshot stays for the next:
   from one snapshot works the same.
 - **stop** (`Snapshot::stop`, `nook stop <snapshot>`): it ends, its memory
   freed and its journal (below) removed: the environment's up to the
-  snapshot, kept only for copies to start from (undo's snapshots, one
-  a command, would leave one each).
+  snapshot, kept only for copies to start from.
 
 A copy made from a snapshot is the environment of a branch in all else:
 host connections reset (`ECONNRESET`), and a journal of its own (with
 `--record`): the snapshot's (`<file>.<snapshot>`, the environment's up to
 the snapshot) copied (`new_journal`, by the process forking, before it
 journals more) to `<file>.<snapshot>.<id>`, whether `<id>` is a
-new environment's or the restored one's (an undo's, below, to the
-environment's own name instead); so a restored environment's
+new environment's or the restored one's; so a restored environment's
 journal replays the branch kept, from the start, and the restored one's
 journal before it stays where it was (a second restore from the same
 snapshot replaces the first's). The processes that serve environments
@@ -179,51 +176,6 @@ copy; the old process's exit isn't waited for), and a branch of a snapshot
 (anonymous and kernel memory, in a cgroup: page tables), an idle branch of
 the same environment 0.63 MB (its KVM VM too).
 
-## Undo (`Env::undo`, `nook undo`)
-
-An assistant takes back a step as a user would: `nook undo <id> [k]` puts
-the environment back as it was before its k-th last command (1 if not
-given), processes included. Each command (`x`) first snapshots the
-environment (`Server::read` pauses as for `k`, and the snapshot answers
-the server, on a socket pair, once it serves: `Server::keep_step`), and
-the server keeps the last `--undo` of them (`nook run -d --undo <n>`, 10
-if not given; 0 takes none), their ids, oldest first, in `run/<id>.undo`
-beside the socket; one past that is stopped, not waited for. Ten because
-an assistant takes back the last step or a few, and each snapshot kept
-holds the pages the environment has written since (below). The undo is
-the client's: it reads the file, restores the environment to the k-th
-last snapshot (as `Env::restore` does, so a command that never ends is
-ended and the server need not answer, but with request `u`, whose
-journal replaces the environment's own, `<file>.<snapshot>` without its
-suffix: a name that grew by a snapshot's and the environment's ids with
-each undo would pass NAME_MAX after nine), writes the file without the
-k, and stops them; what was taken back has no redo. As with restore, a
-client shouldn't undo while another sends commands: the file has two
-writers, the server and the undo, and a snapshot one wrote and the
-other overwrote would run on unstopped. The restored server came
-from the snapshot, whose copy of the command that followed (it was
-taken while the command waited to run) `disown` drops, so it isn't run
-again. More than are kept is an error that says how many are (`can't
-undo 3: 2 kept`). A request that changes nothing (`p`: `get`'s cat) takes no snapshot,
-and `put` is one step however large.
-Stopping the environment stops its snapshots (`Server`'s drop, or `stop`
-when it kills a busy one; not waited for, as ten could hold up a stop
-past its one second), and a snapshot stopped removes its own
-journal (with `--record`, each snapshot copies the journal so far, as
-any does), so a long session doesn't leave one per command. A branch of
-an environment starts with none kept: its id, and file, are new; a
-restore (`Env::restore`) stops those kept, the steps of the branch it
-leaves.
-
-Costs (the benchmarks with and without, python:3-slim, load
-~10; the benchmarks' environments take `--undo 0`, as harnesses and trainers
-take no step back): a step costs the snapshot (0.7 ms) and, after it,
-a copy of each page it writes (a branch's, above): `true` over the socket
-0.5 to 2.1 ms, `python3 -c 'print(1)'` 15.4 to 25.2 ms, writing a 16 MB
-file 5-6 to 37 ms. With ten kept after twelve Python steps, an
-environment and its snapshots hold 54 MB (Pss), not 16; after twelve
-that each write 1 MB, 33 MB, not 17.
-
 ## Files in and out (`Env::put`, `Env::get`, `nook put`, `nook get`)
 
 An assistant's uploads and results go over the command channel, with no
@@ -236,6 +188,6 @@ a time, 17 us a byte, so 300 KB as `printf` arguments took 19 s, and
 takes 12 ms this way), into a reader that drains the rest if the write
 fails, so the next command is read where it starts (an image with a
 shell but no `head`, which we haven't met, would lose that). A get is `cat`
-(request `p`). Either fails with the shell's message (a missing path:
+(a command). Either fails with the shell's message (a missing path:
 `No such file or directory`; a put into a missing directory, `can't
 create`).

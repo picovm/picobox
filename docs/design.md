@@ -17,7 +17,7 @@ needs, containers don't give:
   seen once may never come back.
 - **A record of what happened** that can be rerun and checked, offline,
   long after the network that answered is gone.
-- **Branching.** An assistant's undo, best-of-N, tree search, and RL
+- **Branching.** An assistant taking back a step, best-of-N, tree search, and RL
   rollouts want to copy an environment between two steps and try
   different actions from the same state, cheaply and many times.
 
@@ -187,8 +187,7 @@ the pages it writes (the costs: `running.md`). Each branch's
 journal continues from the original's, so every branch replays from the
 start. A snapshot is a branch kept idle, with no KVM VM: it runs nothing,
 but branches new environments in its state or restores one in place (the
-same id), an undo for a step that failed or never ends; an environment
-takes one before each command, so `nook undo` takes back its last few. Determinism
+same id), to take back a step that failed or never ends. Determinism
 makes branching meaningful: two copies given the same command produce
 the same result, so differences come from the actions, not from noise.
 
