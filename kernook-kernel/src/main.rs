@@ -191,7 +191,7 @@ extern "C" fn kmain() -> ! {
     }
     let envp = argv.split_off(argc);
     if boot.serve != 0 {
-        serve::start(argv, envp, cwd, program);
+        serve::start(argv, envp);
     }
     let cmd = argv[0].clone();
     match exec::exec(&program, argv, envp).and_then(|loaded| loaded.ok_or(ENOEXEC)) {

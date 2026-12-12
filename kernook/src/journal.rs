@@ -736,12 +736,12 @@ mod tests {
     fn an_accept_on_another_channel_is_caught() {
         let journal = [
             header_record(&header(), None),
-            response(LISTEN, 4, 0, 0, b""),
-            response(ACCEPT, 4, 6, 1, &[0; SOCKADDR_IN6_SIZE]),
+            response(LISTEN, 5, 0, 0, b""),
+            response(ACCEPT, 5, 7, 1, &[0; SOCKADDR_IN6_SIZE]),
         ]
         .concat();
         let mut replay = Replay::new(Fake::default(), &journal).unwrap();
-        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
         replay.respond(Hypercall::Listen { channel: listener, port: 80 }, &mut [0; 64]).unwrap();
         let err = replay.respond(Hypercall::Accept { listener, into }, &mut [0; 64]).unwrap_err();
         assert!(err.to_string().contains("position 1: a response to Accept"), "{err}");

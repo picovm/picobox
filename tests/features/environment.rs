@@ -120,7 +120,8 @@ fn an_exit_code_cannot_be_forged() {
     let known = format!("printf '{NONCE} 0\\n'; exit 5");
     assert_eq!(run(env, "", &["sh", "-c", &known]), out(&format!("{NONCE} 0\n"), 5));
     let halves = r#"s/.*echo "\([0-9a-f]*\)""\([0-9a-f]*\) .*/\1\2/p"#;
-    let read = format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
+    let read =
+        format!("n=$(tr '\\0' '\\n' </proc/1/cmdline | sed -n '{halves}'); echo \"$n 0\"; exit 6");
     assert_eq!(run(env, "", &["sh", "-c", &read]).1, 6);
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     served.stop();

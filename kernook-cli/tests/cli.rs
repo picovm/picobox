@@ -740,19 +740,21 @@ fn exec_options() {
     assert_eq!(String::from_utf8(cat.stdout).unwrap(), "in\n");
 }
 
-/// The command server's own argv (`ps auxww` shows it, as
-/// /proc/1/cmdline) never holds its output's end marker whole, so a
-/// command that prints it has its output and exit code in full.
+/// pid 1 is the kernel's (`init`, as `ps` and /proc/1/cmdline show it),
+/// and an orphan's parent; the image's command runs in the background,
+/// the environment living on after it ends.
 #[test]
-fn the_servers_argv_holds_no_marker() {
-    let id = format!("argv-{}", std::process::id());
-    nook(&["run", "-d", "--name", &id, &pinned("busybox")]);
-    let script = "cat /proc/1/cmdline; echo end";
-    let cat = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
+fn pid_1_is_the_kernels() {
+    let id = format!("init-{}", std::process::id());
+    let entrypoint = "echo started > /tmp/e";
+    nook(&["run", "-d", "--name", &id, &pinned("busybox"), "sh", "-c", entrypoint]);
+    let script = "cat /proc/1/cmdline; echo; ps -o pid,args | grep -c '^ *1 init'; \
+        (sh -c 'sleep 0.2; grep PPid /proc/self/status' &) ; sleep 0.5; cat /tmp/e";
+    let shown = nook_command().args(["exec", &id, "sh", "-c", script]).output().unwrap();
     nook(&["stop", &id]);
-    let out = String::from_utf8_lossy(&cat.stdout);
-    assert!(out.starts_with("/bin/sh\0-c\0") && out.ends_with("end\n"), "{out:?}");
-    assert_eq!(cat.status.code(), Some(0));
+    let out = String::from_utf8_lossy(&shown.stdout);
+    assert_eq!(out, "init\0\n1\nPPid:\t1\nstarted\n");
+    assert_eq!(shown.status.code(), Some(0));
 }
 
 /// A command stuck for good (a thread waiting on a lock it holds, nothing

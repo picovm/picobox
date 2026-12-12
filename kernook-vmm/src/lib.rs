@@ -821,7 +821,7 @@ mod tests {
     /// call that brings input; any other is the host's error (`check_response`).
     #[test]
     fn a_response_must_fit_its_call() {
-        let [listener, into] = [4, 5].map(|n| Channel::new(n).unwrap());
+        let [listener, into] = [5, 6].map(|n| Channel::new(n).unwrap());
         let pairs = [[0; 8]; 2];
         let fits = |call: Hypercall, result, time, len| {
             check_response(&call, &Response::to(&call, result, 0), len).is_ok()
@@ -831,7 +831,7 @@ mod tests {
         let read = Hypercall::Read { channel: listener, most: 10, peek: false };
         assert!(fits(read, 10, 1, 10) && !fits(read, 11, 1, 11));
         let accept = Hypercall::Accept { listener, into };
-        assert!(fits(accept, 5, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 6, 1, 28));
+        assert!(fits(accept, 6, 1, 28) && fits(accept, -11, 0, 0) && !fits(accept, 7, 1, 28));
         let poll = Hypercall::Poll { timeout: 0, free_frames: 0, interests: &pairs };
         assert!(fits(poll, 0, 1, 8) && !fits(poll, 0, 1, 4) && !fits(poll, -1, 1, 8));
         let hangup = Hypercall::Hangup { channel: into, how: How::All };

@@ -131,12 +131,14 @@ mod tests {
     /// empty one too, then the empty rest.
     #[test]
     fn boot_block_round_trips() {
-        let head = Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: 1, ram: 4 };
+        let head =
+            Boot { meta: 1, boot_time_ns: 2, seed: 3, argc: 2, envc: 1, log: 1, serve: 1, ram: 4 };
         let block = boot_block(head, ["sh", "", "A=b", "/"]);
         let (boot, strings) = read_boot(&block);
-        let fields =
-            (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc, boot.log, boot.ram);
-        assert_eq!(fields, (1, 2, 3, 2, 1, 1, 4));
+        let (meta, time, seed, argc, envc) =
+            (boot.meta, boot.boot_time_ns, boot.seed, boot.argc, boot.envc);
+        assert_eq!((meta, time, seed, argc, envc), (1, 2, 3, 2, 1));
+        assert_eq!((boot.log, boot.serve, boot.ram), (1, 1, 4));
         let strings: Vec<&[u8]> = strings.collect();
         assert_eq!(strings, [&b"sh"[..], b"", b"A=b", b"/", b""]);
     }

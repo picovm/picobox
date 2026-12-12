@@ -51,7 +51,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// NUL-ended; the stdin). The length tells a request whole from one cut
 /// short (its client killed while writing it), which the server drops.
 fn request(cwd: &str, argv: &[String], stdin: &[u8]) -> Vec<u8> {
-    let strings: Vec<u8> = [cwd].into_iter().chain(argv.iter().map(String::as_str)).flat_map(|s| [s.as_bytes(), &[0]].concat()).collect();
+    let strings: Vec<u8> = [cwd]
+        .into_iter()
+        .chain(argv.iter().map(String::as_str))
+        .flat_map(|s| [s.as_bytes(), &[0]].concat())
+        .collect();
     let head = [
         &(stdin.len() as u64).to_le_bytes()[..],
         &(argv.len() as u32).to_le_bytes(),
@@ -231,8 +235,10 @@ impl Server {
     }
 
     /// The command's exit code (`Stream::Status`'s i32), after its output:
-    /// its client's answer ends.
+    /// its client's answer ends, and the stdin it didn't read is dropped,
+    /// as the kernel drops what it read ahead.
     fn exited(&mut self, code: &[u8]) {
+        self.request.clear();
         if let Some(mut c) = self.client.take() {
             let _ = c.write_all(&[ExecReply::Exited.byte()]);
             let _ = c.write_all(code);

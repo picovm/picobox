@@ -434,7 +434,7 @@ mod tests {
         let last = Channel::new(FIRST_DIALED + POLL_ROOM as u32 - 1).unwrap();
         let to: SocketAddr = "127.0.0.1:80".parse().unwrap();
         let v6: SocketAddr = "[::1]:443".parse().unwrap();
-        let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [4, 0, 0, 0, 4, 0, 1, 0]];
+        let pairs = [[0, 0, 0, 0, 1, 0, 0, 0], [5, 0, 0, 0, 4, 0, 1, 0]];
         let pages = [(4 * HUGE_PAGE_SIZE).to_le_bytes()];
         let calls = [
             Dial { channel, kind: Kind::Tcp { to } },

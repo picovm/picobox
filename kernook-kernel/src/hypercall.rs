@@ -123,6 +123,11 @@ pub fn stdin_read(buf: &mut [u8]) -> Result<usize> {
     Ok(n)
 }
 
+/// Drop the stdin read ahead: a served command's that it never read.
+pub fn drop_stdin_ahead() {
+    PORT.get().stdin_ahead.clear();
+}
+
 // ## The end of the run
 
 /// The program's end, `code` its exit status: like Linux, only the low 8
