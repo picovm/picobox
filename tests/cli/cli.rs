@@ -1273,6 +1273,23 @@ fn a_stuck_command_is_cancelled() {
     assert_eq!((after.status.success(), after.stdout.as_slice()), (true, &b"alive\n"[..]));
 }
 
+/// Asked for (`--help`, `-h`, `help`), the usage goes to stdout and the
+/// exit is 0, as a CLI's caller expects; a wrong usage prints it to
+/// stderr and exits 2.
+#[test]
+fn help_succeeds_and_a_misuse_is_two() {
+    for help in ["--help", "-h", "help"] {
+        let ran = pbox_command().arg(help).output().unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert_eq!(ran.status.code(), Some(0), "{help}");
+        assert!(out.starts_with("usage: pbox") && ran.stderr.is_empty(), "{help}: {out}");
+    }
+    let ran = pbox_command().arg("bogus").output().unwrap();
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2));
+    assert!(err.starts_with("usage: pbox") && ran.stdout.is_empty(), "{err}");
+}
+
 /// An image reference that starts with `-` is an unknown option, refused
 /// (exit 2) before any pull. Registry requests go to a proxy that refuses
 /// them, so even a pbox that pulled would reach no network.

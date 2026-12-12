@@ -5,21 +5,38 @@
 use std::error::Error;
 use std::process;
 
-pub const USAGE: &str = "usage: pbox pull <image> | pbox load <image> (docker save's, on stdin) | pbox gc [<image>...]
-       pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>] <context>
-       pbox run [-i] [-d [--idle]] [--publish <127.x.y.z> | --no-publish] [--console] [--trace] [--stat[=json]] [--name <name>] [-w <dir>] [-e K=V]... [-m <size>]
-                [--journal <file>] [--entrypoint <cmd>] [--end-with <pid>] <image> [args]...
-       pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>] [--stat[=json]] <name> <cmd>...
-       pbox snapshot <name> (a live environment to a snapshot: read-only, point in time, copy-on-write, in memory)
-       pbox branch <snapshot> (to a live environment; of an environment, a copy of it)
-       pbox checkpoint <snapshot> <checkpoint> (to bytes, <journal>.<checkpoint>.checkpoint beside its journal; of an environment, its snapshot's) | pbox restore <file> [--end-with <pid>] (bytes to a snapshot)
-       pbox replay <journal> --at <index> [--end-with <pid>] (a journal's first events to a snapshot)
-       pbox branch <file> | pbox branch <journal> --at <index> [--end-with <pid>] (a restore or a replay, branched, the snapshot then stopped)
-       pbox cp <name>:<path> <dest>
-       pbox stop <name> | pbox rm -f <name> | pbox ps [--json] (or ls)
-       pbox replay [--console] [--trace] [--stat[=json]] <journal>
-       pbox journal [-v] <file>
-       pbox --version (the commit it was built from, -dirty if with uncommitted changes)";
+pub const USAGE: &str = "usage: pbox <command> (docs/running.md and environments.md say more)
+
+Environments:
+  pbox run [-i] [-d [--idle]] [--name <name>] [-e K=V]... [-w <dir>] [-m <size>]
+           [--publish <127.x.y.z> | --no-publish] [--entrypoint <cmd>] [--journal <file>]
+           [--console] [--trace] [--stat[=json]] <image> [args]...
+  pbox exec [-i] [-t] [-u <user>[:<group>]] [-w <dir>] [-e K=V]... [--index <file>]
+            [--stat[=json]] <name> <cmd>...
+  pbox cp <name>:<path> <dest>
+  pbox stop <name> | pbox rm -f <name>
+  pbox ps [--json]                      (or ls)
+
+Snapshots and branches:
+  pbox snapshot <name>                  a live environment, frozen in memory
+  pbox branch <snapshot>                a live copy of it
+  pbox checkpoint <snapshot> <name>     the snapshot to bytes, beside its journal
+  pbox restore <file>                   bytes back to a snapshot
+  pbox branch <file> | <journal> --at <index>   restored or replayed, then branched
+
+Journals:
+  pbox replay [--console] [--trace] [--stat[=json]] <journal>
+  pbox replay <journal> --at <index>    its first events to a snapshot
+  pbox journal [-v] <file>
+
+Images:
+  pbox pull <image>
+  pbox load <image>                     docker save's output, on stdin
+  pbox build [-t <image>] [-f <Dockerfile>] [--build-arg K=V]... [--no-cache] [-m <size>]
+             <context>
+  pbox gc [<image>...]
+
+pbox --version, pbox --help";
 
 /// The value of an option that takes one: the next argument.
 pub fn value<'a>(args: &mut impl Iterator<Item = &'a str>) -> &'a str {

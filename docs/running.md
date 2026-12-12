@@ -38,6 +38,11 @@ The data directory's images go by `pbox gc` alone, the Nix way: `pbox
 gc <image>` forgets the name, then sweeps the files no name reaches,
 older format versions' among them ([images.md](images.md)).
 
+`pbox --help` prints the commands, grouped; [environments.md](environments.md)
+says what each of snapshot, branch, checkpoint, restore, and replay
+makes. `pbox --version` prints the commit it was built from, `-dirty`
+after it if built with uncommitted changes.
+
 ## Commands in an environment (`pbox exec`)
 
 `pbox run -d` starts an environment and prints its name (it stays up
