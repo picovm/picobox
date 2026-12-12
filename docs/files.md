@@ -54,8 +54,13 @@ effective, and saved, and supplementary groups (root at first, copied by
 `clone`); the set*id calls follow Linux's rules, so a process that drops
 root can switch back only while an id it kept is 0 (apt drops to `_apt`
 and checks that it can't). Files are still created as root. `/proc/self/exe` is a symlink to the running
-program's file, by the path exec found it at, made absolute, the only
-file in `/proc` so far. `renameat2` takes `RENAME_NOREPLACE` and
+program's file, by the path exec found it at, made absolute.
+`/proc/self/maps`, opened, is a file made then from the address space
+(`mm::maps`: each mapping, its permissions, offset, and file, by
+`fs::path_of`, which names a file whose first name is gone `(deleted)`;
+glibc finds the main thread's stack there, GraalVM's native images their
+heap).
+Those are the only files in `/proc`. `renameat2` takes `RENAME_NOREPLACE` and
 `RENAME_EXCHANGE`; neither it nor `rename` moves a directory under
 itself (EINVAL).
 

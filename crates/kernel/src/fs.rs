@@ -45,6 +45,8 @@ pub enum Kind {
     Inet(crate::net::SocketRef),
     /// /proc/self/exe: a symlink to the running program's file.
     SelfExe,
+    /// /proc/self/maps: opened, a file made then from the address space.
+    SelfMaps,
     /// eventfd: a counter (and EFD_SEMAPHORE).
     EventFd(u64, bool),
     Epoll(crate::poll::Epoll),
@@ -199,6 +201,7 @@ pub fn init() {
     }
     let me = mkdir_p(b"/proc/self", 0o555);
     insert(&me, b"exe", S_IFLNK | 0o777, Kind::SelfExe).unwrap();
+    insert(&me, b"maps", S_IFREG | 0o444, Kind::SelfMaps).unwrap();
 }
 
 /// Where a symlink points.
@@ -468,9 +471,10 @@ pub fn path_of(dir: &NodeRef) -> Vec<u8> {
     if path.len() > 1 {
         path.push(b'/');
     }
+    // A file's first name may be gone (its parent is where it was made).
     let entries = entries(&parent).unwrap();
-    let (name, _) = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir)).unwrap();
-    path.extend_from_slice(name);
+    let name = entries.iter().find(|(_, n)| Rc::ptr_eq(n, dir));
+    path.extend_from_slice(name.map_or(&b"(deleted)"[..], |(name, _)| name));
     path
 }
 

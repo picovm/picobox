@@ -15,7 +15,8 @@ how a program is started.
 `stat`, `fork`, `pipe`, ...) are rows of the same table, calling the newer
 calls' handlers. A syscall returns a value or an errno, or `BLOCK`.
 Each one is real, a fixed answer (`uname`, `prlimit64`; `sysinfo` with
-the RAM and what is free, `getrusage` with nothing counted), a no-op
+the RAM and what is free, `getrusage` with nothing counted, `getcpu` CPU 0,
+node 0: without it the JVM calls the vsyscall page, which isn't mapped), a no-op
 (`fsync`, `fadvise64`), or the error Linux would give in our situation
 (`rseq`; `socket` without the network; the `*xattr` calls, as on a file
 system without extended attributes) when programs cope with it.

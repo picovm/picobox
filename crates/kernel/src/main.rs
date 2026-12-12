@@ -240,6 +240,7 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
             __NR_getresuid => proc::getresid([a0, a1, a2], false),
             __NR_getresgid => proc::getresid([a0, a1, a2], true),
             __NR_sysinfo => sys::sysinfo(a0),
+            __NR_getcpu => sys::getcpu(a0, a1),
             __NR_getrusage => sys::getrusage(a1),
             __NR_clock_getres => sys::clock_getres(a1),
             __NR_mincore => mm::mincore(a0, a1, a2),

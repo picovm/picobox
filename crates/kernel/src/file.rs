@@ -70,6 +70,10 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
         }
         Err(e) => return Err(e),
     };
+    let node = match node.borrow().kind {
+        Kind::SelfMaps => fs::new_node(S_IFREG | 0o444, Kind::File(Data::Owned(crate::mm::maps()))),
+        _ => node.clone(),
+    };
     let writable = flags & O_ACCMODE != O_RDONLY;
     match &mut node.borrow_mut().kind {
         Kind::Symlink(_) | Kind::SelfExe => return Err(ELOOP),

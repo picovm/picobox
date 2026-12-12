@@ -371,6 +371,30 @@ pub fn madvise(addr: u64, len: u64, advice: u64) -> Result<u64> {
     Ok(0)
 }
 
+/// /proc/self/maps's lines: each mapping, its permissions, and its file
+/// (`s` only for a writable shared one, the only kind written back).
+pub fn maps() -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in &SPACE.get().vmas {
+        let bit = |b: u32, c: char| if v.prot & b != 0 { c } else { '-' };
+        let (r, w, x) = (
+            bit(PROT_READ, 'r'),
+            bit(PROT_WRITE, 'w'),
+            bit(PROT_EXEC, 'x'),
+        );
+        let (off, ino, path) = match &v.file {
+            Some((node, off)) => (*off, node.borrow().ino, crate::fs::path_of(node)),
+            None if v.end == STACK_TOP => (0, 0, b"[stack]".to_vec()),
+            None => (0, 0, Vec::new()),
+        };
+        let s = if v.shared { 's' } else { 'p' };
+        let (start, end) = (v.start, v.end);
+        let line = alloc::format!("{start:x}-{end:x} {r}{w}{x}{s} {off:08x} 00:00 {ino} ");
+        out.extend(line.bytes().chain(path).chain(*b"\n"));
+    }
+    out
+}
+
 /// Which pages of [addr, addr + len) are in memory, a byte each in `vec`;
 /// ENOMEM if any isn't mapped (GNU grep finds the stack's end so).
 pub fn mincore(addr: u64, len: u64, vec: u64) -> Result<u64> {

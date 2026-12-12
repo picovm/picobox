@@ -1,5 +1,6 @@
 //! A mapping larger than the VM's RAM works as long as little of it is
-//! touched: pages are allocated on first use.
+//! touched: pages are allocated on first use. /proc/self/maps lists the
+//! mappings (glibc finds the main thread's stack there, GraalVM its image).
 
 #![no_std]
 #![no_main]
@@ -51,6 +52,10 @@ fn main() -> u64 {
     let ok = guest::syscall3(__NR_sysinfo, si.as_mut_ptr() as u64, 0, 0);
     let (total, free, unit) = (si[4], si[5], si[13] as u32 as u64);
     guest::println!("sysinfo {ok}: {}", free > 0 && free <= total && unit >= 1);
+    // getcpu: without it the JVM calls the vsyscall page, which isn't there.
+    let (mut cpu, mut node) = (u32::MAX, u32::MAX);
+    let ok = guest::syscall3(__NR_getcpu, &raw mut cpu as u64, &raw mut node as u64, 0);
+    guest::println!("getcpu {ok}: {}", cpu < 4096 && node < 4096);
 
     // mremap: growing keeps the contents, wherever the mapping goes.
     unsafe { again.write(42) };
@@ -75,5 +80,45 @@ fn main() -> u64 {
         shrunk == grown as i64,
         unsafe { grown.read() }
     );
+
+    // A mapped file whose name is gone is listed too.
+    let fd = guest::open(c"data/m", O_RDWR | O_CREAT) as u64;
+    guest::write(fd, &[1; 4096]);
+    let at = AT_FDCWD as u64;
+    let file = guest::syscall6(
+        __NR_mmap,
+        0,
+        4096,
+        PROT_READ as u64,
+        MAP_PRIVATE as u64,
+        fd,
+        0,
+    );
+    guest::syscall3(__NR_unlinkat, at, c"data/m".as_ptr() as u64, 0);
+    let mut maps = [0u8; 8192];
+    let fd = guest::open(c"/proc/self/maps", O_RDONLY);
+    let n = guest::read(fd as u64, &mut maps).max(0) as usize;
+    let perms = |addr: u64| {
+        let lines = maps[..n].split(|&b| b == b'\n');
+        let hex = |s: &[u8]| {
+            s.iter()
+                .fold(0, |a, &c| a * 16 + (c as char).to_digit(16).unwrap() as u64)
+        };
+        lines.filter(|l| l.len() > 30).find_map(|l| {
+            let dash = l.iter().position(|&b| b == b'-').unwrap();
+            let space = l.iter().position(|&b| b == b' ').unwrap();
+            let (start, end) = (hex(&l[..dash]), hex(&l[dash + 1..space]));
+            (start..end)
+                .contains(&addr)
+                .then(|| core::str::from_utf8(&l[space + 1..space + 5]).unwrap())
+        })
+    };
+    let local = 0u8;
+    guest::println!(
+        "maps: stack {:?}, code {:?}",
+        perms(&raw const local as u64),
+        perms(main as *const () as u64)
+    );
+    guest::println!("unlinked file mapped: {:?}", perms(file as u64));
     0
 }
