@@ -121,7 +121,6 @@ pub fn rdtsc_done(regs: &mut Regs) {
 
 /// Whether thread `t`, going on, is to switch out: an alarm due, a signal
 /// waiting that it doesn't block, or its slice up.
-#[inline(always)]
 fn switch_due(t: &Thread) -> bool {
     let alarm = time::next_alarm().is_some_and(|w| w <= time::monotonic());
     let signal = t.pending() & !t.signals.mask != 0;
@@ -134,7 +133,7 @@ fn switch_due(t: &Thread) -> bool {
 /// spinning on sched_yield lets a sleeper wake. Out of line (it has two
 /// callers), so the exit path's common case needs none of its frame:
 /// inlined there, the frame cost every syscall 16 instructions. Never
-/// inlined, not left to LLVM: the trace (host's trace.rs) probes its first
+/// inlined, not left to LLVM: the trace (host's profile.rs) probes its first
 /// instruction to see each switch, and an inlined copy has none.
 #[inline(never)]
 pub fn reschedule(regs: &mut Regs) {
