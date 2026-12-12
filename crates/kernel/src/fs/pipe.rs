@@ -3,7 +3,8 @@
 //! open onto one.
 
 use super::Kind;
-use crate::{BLOCK, Result};
+use crate::file::FileRef;
+use crate::{Result, would_block};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -45,7 +46,7 @@ impl Pipe {
 struct Message {
     /// Its bytes not yet read.
     len: usize,
-    files: Vec<crate::file::FileRef>,
+    files: Vec<FileRef>,
     cred: ucred,
 }
 
@@ -53,7 +54,7 @@ struct Message {
 /// the sender's credentials if the reader asked for them (SO_PASSCRED).
 #[derive(Default)]
 pub struct Passed {
-    pub files: Vec<crate::file::FileRef>,
+    pub files: Vec<FileRef>,
     pub cred: Option<ucred>,
 }
 
@@ -132,35 +133,32 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Read into `out`; None if nothing is there yet but may come. Files
-    /// passed with the bytes are dropped, as Linux closes them.
-    pub fn read(&self, out: &mut [u8]) -> Option<usize> {
-        self.recv(out).map(|(n, _)| n)
-    }
-
-    /// Copy what waits into `out`, leaving it there (MSG_PEEK); None if
-    /// nothing is there yet but may come.
-    pub fn peek(&self, out: &mut [u8]) -> Option<usize> {
-        let Some(pipe) = &self.rx else { return Some(0) };
+    /// Copy what waits into `out`, leaving it there (MSG_PEEK); with
+    /// nothing there yet but more to come, wait, or fail if `nonblock`.
+    pub fn peek(&self, out: &mut [u8], nonblock: bool) -> Result<usize> {
+        let Some(pipe) = &self.rx else { return Ok(0) };
         let pipe = pipe.borrow();
         if pipe.buf.is_empty() {
-            return if pipe.writers > 0 || !pipe.had_writer { None } else { Some(0) };
+            let more = pipe.writers > 0 || !pipe.had_writer;
+            return if more { Err(would_block(nonblock)) } else { Ok(0) };
         }
         let n = pipe.buf.len().min(out.len());
         copy_front(&pipe.buf, &mut out[..n]);
-        Some(n)
+        Ok(n)
     }
 
-    /// Read into `out`, with what was passed with the bytes: a message's
-    /// files come with its first byte. A read stops before a message with
-    /// files (unless it is the first) or from another sender, if
-    /// credentials are asked for; a seqpacket read takes one message.
-    pub fn recv(&self, out: &mut [u8]) -> Option<(usize, Passed)> {
-        let Some(pipe) = &self.rx else { return Some((0, Default::default())) };
+    /// Read into `out`, with what was passed with the bytes (a plain read
+    /// drops the files, as Linux closes them): a message's files come with
+    /// its first byte. A read stops before a message with files (unless it
+    /// is the first) or from another sender, if credentials are asked for;
+    /// a seqpacket read takes one message. With nothing there yet but more
+    /// to come, it waits, or fails if `nonblock`.
+    pub fn recv(&self, out: &mut [u8], nonblock: bool) -> Result<(usize, Passed)> {
+        let Some(pipe) = &self.rx else { return Ok((0, Default::default())) };
         let mut pipe = pipe.borrow_mut();
         if pipe.buf.is_empty() {
             let more = pipe.writers > 0 || !pipe.had_writer;
-            return if more { None } else { Some((0, Default::default())) };
+            return if more { Err(would_block(nonblock)) } else { Ok((0, Default::default())) };
         }
         let Pipe { buf, messages, packets, passcred, .. } = &mut *pipe;
         let mut n = buf.len().min(out.len());
@@ -198,19 +196,15 @@ impl Stream {
         copy_front(buf, &mut out[..n]);
         buf.drain(..n + dropped);
         crate::proc::notify(); // room for a writer
-        Some((n, passed))
+        Ok((n, passed))
     }
 
-    /// A writer ahead of its reader blocks once the pipe holds `CAPACITY`.
-    /// Writes up to 4 KiB go in whole (POSIX's PIPE_BUF); larger ones take
-    /// what fits, so poll's writable (4 KiB free) means any write makes
-    /// progress.
-    pub fn write(&self, bytes: &[u8]) -> Result<usize> {
-        self.send(bytes, Vec::new())
-    }
-
-    /// A write passing `files` too; a seqpacket one goes in whole or not.
-    pub fn send(&self, bytes: &[u8], files: Vec<crate::file::FileRef>) -> Result<usize> {
+    /// A write, passing `files` too. A writer ahead of its reader waits (or
+    /// fails, if `nonblock`) once the pipe holds `CAPACITY`. Writes up to 4
+    /// KiB go in whole (POSIX's PIPE_BUF), a seqpacket one whatever its
+    /// size; larger ones take what fits, so poll's writable (4 KiB free)
+    /// means any write makes progress.
+    pub fn send(&self, bytes: &[u8], files: Vec<FileRef>, nonblock: bool) -> Result<usize> {
         let mut pipe = self.tx.as_ref().ok_or(EBADF)?.borrow_mut();
         if pipe.readers == 0 && pipe.had_reader {
             return Err(EPIPE); // and SIGPIPE: see signal::sigpipe
@@ -221,7 +215,7 @@ impl Stream {
         let room = CAPACITY - pipe.buf.len();
         let whole = pipe.packets || bytes.len() <= 4096;
         if room == 0 || whole && bytes.len() > room {
-            return Err(BLOCK);
+            return Err(would_block(nonblock));
         }
         let n = bytes.len().min(room);
         pipe.buf.extend(&bytes[..n]);

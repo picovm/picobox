@@ -20,7 +20,7 @@ mod route;
 use crate::file::{FileRef, open_file};
 use crate::fs::pipe::{Pipe, Stream};
 use crate::fs::{self, Kind};
-use crate::{BLOCK, Global, Result, fd, host, user};
+use crate::{BLOCK, Global, Result, fd, host, user, would_block};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -241,11 +241,6 @@ fn unpeekable() -> u32 {
     EINVAL
 }
 
-/// What a call that would block does: fail, or wait.
-fn would_block(nonblock: bool) -> u32 {
-    if nonblock { EAGAIN } else { BLOCK }
-}
-
 /// Connecting is done at once, even for a non-blocking socket: inside the
 /// guest, to a listener's queue; outside, the VMM's connect waits. Our own
 /// address with no listener on the port goes to the VMM too, which refuses
@@ -375,10 +370,10 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
     if let Some(stream) = &s.stream {
         if peek {
             let from = s.peer.clone().unwrap_or_default();
-            let n = stream.peek(out).ok_or(would_block(nonblock))?;
+            let n = stream.peek(out, nonblock)?;
             return Ok(Received { len: n as u64, from, passed: Default::default() });
         }
-        let (n, passed) = stream.recv(out).ok_or(would_block(nonblock))?;
+        let (n, passed) = stream.recv(out, nonblock)?;
         let from = s.peer.clone().unwrap_or_default();
         return Ok(Received { len: n as u64, from, passed });
     }
@@ -450,14 +445,12 @@ pub fn send(
     if s.family == AF_NETLINK {
         let answer = route::answer(bytes)?;
         // Answers no one read fill the pipe: Linux drops the next.
-        let sent = s.stream.as_ref().unwrap().send(&answer, Vec::new());
+        let sent = s.stream.as_ref().unwrap().send(&answer, Vec::new(), false);
         sent.map_err(|e| if e == BLOCK { ENOBUFS } else { e })?;
         return Ok(bytes.len() as u64);
     }
     if let Some(stream) = &s.stream {
-        let n = stream.send(bytes, files);
-        let n = n.map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
-        return n.map(|n| n as u64);
+        return stream.send(bytes, files, nonblock).map(|n| n as u64);
     }
     let host = s.host_socket.ok_or(if to.is_empty() { ENOTCONN } else { ENETUNREACH })?;
     let room = IO_BUF_SIZE - REQUEST_HEAD - 4 - to.len();
@@ -509,10 +502,7 @@ fn stream<T>(file: &FileRef, op: impl FnOnce(&Stream) -> T) -> T {
 fn send_to(peer: &Peer, bytes: &[u8], to: &[u8], files: Vec<FileRef>, flags: u64) -> Result<u64> {
     let sent = match &peer.end {
         End::Socket(s) => send(s, bytes, to, files, peer.nonblock),
-        End::Pair(file) => match stream(file, |s| s.send(bytes, files)) {
-            Err(BLOCK) if peer.nonblock => Err(EAGAIN),
-            r => r.map(|n| n as u64),
-        },
+        End::Pair(file) => stream(file, |s| s.send(bytes, files, peer.nonblock)).map(|n| n as u64),
     };
     if flags as u32 & MSG_NOSIGNAL != 0 { sent } else { crate::signal::sigpipe(sent) }
 }
@@ -532,10 +522,10 @@ fn recv_from(peer: &Peer, out: &mut [u8], flags: u64) -> Result<Received> {
     match &peer.end {
         End::Socket(s) => recv(s, out, peer.nonblock, peek),
         End::Pair(_) if peek => Err(unpeekable()),
-        End::Pair(file) => match stream(file, |s| s.recv(out)) {
-            Some((n, passed)) => Ok(Received { len: n as u64, from: Vec::new(), passed }),
-            None => Err(would_block(peer.nonblock)),
-        },
+        End::Pair(file) => {
+            let (n, passed) = stream(file, |s| s.recv(out, peer.nonblock))?;
+            Ok(Received { len: n as u64, from: Vec::new(), passed })
+        }
     }
 }
 

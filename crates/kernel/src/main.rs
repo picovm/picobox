@@ -343,3 +343,8 @@ extern "C" fn handle_syscall(frame: &mut TrapFrame) {
 
 /// Not an errno: the syscall must wait (see proc.rs).
 pub const BLOCK: u32 = u32::MAX;
+
+/// What a call that would block does: fail, or wait.
+pub fn would_block(nonblock: bool) -> u32 {
+    if nonblock { EAGAIN } else { BLOCK }
+}

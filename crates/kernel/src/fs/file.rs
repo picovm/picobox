@@ -5,7 +5,7 @@
 use crate::fd::{self, files, install};
 use crate::fs::{self, Data, Dev, Kind, NodeRef, lookup, start};
 use crate::time::SEC;
-use crate::{BLOCK, Result, host, user};
+use crate::{Result, host, user, would_block};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -104,19 +104,15 @@ fn read_at(f: &OpenFile, out: &mut [u8], off: u64) -> Result<u64> {
         return Err(EBADF);
     }
     let nonblock = f.flags & O_NONBLOCK != 0;
-    let wait = || Err(if nonblock { EAGAIN } else { BLOCK });
     let n = match &mut f.node.borrow_mut().kind {
         Kind::File(d) => d.read(off, out),
-        Kind::Pipe(stream) => match stream.read(out) {
-            Some(n) => n,
-            None => return wait(),
-        },
+        Kind::Pipe(stream) => stream.recv(out, nonblock)?.0,
         Kind::EventFd(count) => {
             if out.len() < 8 {
                 return Err(EINVAL);
             }
             if *count == 0 {
-                return wait();
+                return Err(would_block(nonblock));
             }
             out[..8].copy_from_slice(&count.to_le_bytes());
             *count = 0;
@@ -175,8 +171,7 @@ pub fn write_bytes(f: &FileRef, bytes: &[u8]) -> Result<u64> {
             return Ok(n as u64);
         }
         Kind::Pipe(stream) => {
-            let n =
-                stream.write(bytes).map_err(|e| if e == BLOCK && nonblock { EAGAIN } else { e });
+            let n = stream.send(bytes, Vec::new(), nonblock);
             return crate::signal::sigpipe(n.map(|n| n as u64));
         }
         Kind::EventFd(count) => {
@@ -490,7 +485,7 @@ pub fn splice(input: u64, in_off: u64, out: u64, out_off: u64, count: u64) -> Re
         _ => usize::MAX,
     };
     if room == 0 {
-        return Err(if out.borrow().flags & O_NONBLOCK != 0 { EAGAIN } else { BLOCK });
+        return Err(would_block(out.borrow().flags & O_NONBLOCK != 0));
     }
     let mut buf = [0u8; 4096];
     let len = (count as usize).min(buf.len()).min(room);
