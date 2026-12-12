@@ -198,8 +198,8 @@ pub fn layer(changeset: &Changeset) -> Tables<'_> {
         let opaque = if opaque { OPAQUE } else { 0 };
         let implied = if implied { IMPLIED } else { 0 };
         let mode = ty | (node.mode & 0o7777) | opaque | implied;
-        let perm = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
-        let stat = Stat { perm, nlink: 1, mtime: node.mtime, size };
+        let perm_index = t.perm(Perm { mode, uid: node.uid, gid: node.gid });
+        let stat = Stat { perm_index, nlink: 1, mtime: node.mtime, size };
         let ino = t.inode(Inode { stat, off, parent: 0 });
         if let Kind::File(b) = node.kind {
             inodes.insert(b.id, ino);
@@ -264,8 +264,8 @@ pub fn write_meta(layers: &[(u64, &Changeset)], out: impl Write) -> io::Result<(
             S_IFLNK => (1, t.name(layers[m.at.0].target(own)), own.stat.size, 0),
             _ => (1, fits(bases[m.at.0] + own.off as u64), own.stat.size, 0),
         };
-        let perm = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
-        let stat = Stat { perm, nlink, mtime: shown.stat.mtime, size };
+        let perm_index = t.perm(Perm { mode: perm.mode & !(OPAQUE | IMPLIED), ..*perm });
+        let stat = Stat { perm_index, nlink, mtime: shown.stat.mtime, size };
         t.inode(Inode { stat, off, parent });
         inodes.insert(m.at, ino);
         t.dirent(name, ino);

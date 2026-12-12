@@ -47,7 +47,7 @@ socket weakly: a connect follows the name wherever it goes (renamed,
 linked), a closed socket's name is a dead link (ECONNREFUSED, as
 Linux's), and it opens as nothing (ENXIO, as Linux's). A vnode holds its number and its `Stat`
 (`meta::Stat`, the `meta::Inode`'s first 24 bytes: one shape in the image
-and in memory), an image file's vnode's copied from its image inode when it is made, a new vnode's set then: its mode and ids (`perm`, a place in the
+and in memory), an image file's vnode's copied from its image inode when it is made, a new vnode's set then: its mode and ids (`perm_index`, a place in the
 table of distinct (mode, uid, gid), below), link count, time, and size (a
 file's or a symlink's length, a directory's count of children in the
 metadata, which stay as the metadata has them: none for a directory the
@@ -66,7 +66,7 @@ are one `u32`, a place in a table of each distinct (mode, uid, gid), as
 an image has few (12 to 40 in the 64 on the test host: `images.md`; metadata -10 to
 -11%). One table for the image's and the run's (`fs::Fs.perms`): the
 metadata's triples first, copied at boot, then each one a chmod, chown,
-or new vnode makes that isn't there, appended (`fs::perm_index`, a scan;
+or new vnode makes that isn't there, appended (`fs::intern_perm`, a scan;
 `Vnode::perm`, `set_perm`), so an image inode's perm and a changed one's are one
 type. A walk takes an unheld image name's type from its dirent
 (`Found::Image`'s `ty`; a parent's is a directory), not through its

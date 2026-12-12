@@ -137,8 +137,8 @@ impl OpenFile {
             _ => (u64::MAX, S_IFREG | 0o600, 0),
         };
         // Root's, as its index in the perms.
-        let perm = fs::perm_index(Perm { mode, uid: 0, gid: 0 });
-        (ino, Stat { perm, nlink: 1, ..Stat::default() }, rdev)
+        let perm_index = fs::intern_perm(Perm { mode, uid: 0, gid: 0 });
+        (ino, Stat { perm_index, nlink: 1, ..Stat::default() }, rdev)
     }
 
     pub fn readable(&self) -> bool {
@@ -786,7 +786,7 @@ fn stat(ino: u64, of: &Stat, rdev: u32) -> stat {
     let mut st: stat = unsafe { core::mem::zeroed() };
     st.st_dev = 1;
     st.st_ino = ino;
-    let perm = fs::perm(of.perm);
+    let perm = fs::perm_at(of.perm_index);
     let ty = perm.mode & S_IFMT;
     st.st_nlink = of.nlink as _;
     st.st_mode = perm.mode as _;

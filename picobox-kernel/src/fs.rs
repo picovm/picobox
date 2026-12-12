@@ -345,12 +345,12 @@ pub fn anon_vnode(ino: u64, stat: Stat, file: crate::file::OpenFileRef) -> Vnode
     Rc::new(RefCell::new(Vnode { ino, stat, name: Name::None, pinned: false, body }))
 }
 
-pub fn perm(at: u32) -> Perm {
+pub fn perm_at(at: u32) -> Perm {
     FS.get().perms[at as usize]
 }
 
 /// The index of `perm` in `Fs.perms`, added if new: a scan, as there are few.
-pub fn perm_index(perm: Perm) -> u32 {
+pub fn intern_perm(perm: Perm) -> u32 {
     let perms = &mut FS.get().perms;
     let at = perms.iter().position(|&p| p == perm).unwrap_or_else(|| {
         perms.push(perm);
@@ -387,7 +387,7 @@ pub fn image_inode(ino: u32) -> &'static meta::Inode {
 
 impl Vnode {
     pub fn perm(&self) -> Perm {
-        perm(self.stat.perm)
+        perm_at(self.stat.perm_index)
     }
 
     pub fn mode(&self) -> u32 {
@@ -396,7 +396,7 @@ impl Vnode {
 
     /// Its mode and owner now `perm` (a vnode to change: `change`'s).
     pub fn set_perm(&mut self, perm: Perm) {
-        self.stat.perm = perm_index(perm);
+        self.stat.perm_index = intern_perm(perm);
     }
 
     /// An image file's vnode at its first change from the image's stat or data:
@@ -470,7 +470,7 @@ impl Drop for Vnode {
 fn from_image(ino: u32, name: Name) -> VnodeRef {
     let meta = FS.get().image;
     let inode = image_inode(ino);
-    let body = match perm(inode.stat.perm).mode & S_IFMT {
+    let body = match perm_at(inode.stat.perm_index).mode & S_IFMT {
         S_IFDIR => Body::Dir(Dir { image: meta.children(inode), ..Dir::default() }),
         S_IFLNK => Body::Symlink(meta.target(inode).into()),
         S_IFCHR => Body::Dev(inode.off),
@@ -504,9 +504,9 @@ fn new_owned(perm: Perm, body: Body) -> VnodeRef {
     let ino = new_ino();
     let nlink = if matches!(body, Body::Dir(_)) { 2 } else { 1 };
     let size = if let Body::Symlink(target) = &body { target.len() as u64 } else { 0 };
-    let perm = perm_index(perm);
+    let perm_index = intern_perm(perm);
     let mtime = crate::time::realtime_ns();
-    let stat = Stat { perm, nlink, mtime, size };
+    let stat = Stat { perm_index, nlink, mtime, size };
     Rc::new(RefCell::new(Vnode { ino, stat, name: Name::None, pinned: false, body }))
 }
 
@@ -779,7 +779,7 @@ impl Found {
     pub fn mode(&self) -> u32 {
         match *self {
             Found::Vnode(ref vnode) => vnode.borrow().mode(),
-            Found::Image { ino, .. } => perm(image_inode(ino).stat.perm).mode,
+            Found::Image { ino, .. } => perm_at(image_inode(ino).stat.perm_index).mode,
         }
     }
 

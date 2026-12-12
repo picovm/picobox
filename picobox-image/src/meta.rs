@@ -106,7 +106,7 @@ pub struct Stat {
     /// Its mode and owner, by their place in the perms: an image has
     /// few distinct ones (12 to 40 in the 64 stored on the test host),
     /// so each is stored once.
-    pub perm: u32,
+    pub perm_index: u32,
     /// A file's or symlink's names; a directory's 2 and one per
     /// subdirectory.
     pub nlink: u32,
@@ -189,7 +189,7 @@ impl<'a> Meta<'a> {
     }
 
     pub fn perm(&self, i: &Inode) -> &'a Perm {
-        &self.perms[i.stat.perm as usize]
+        &self.perms[i.stat.perm_index as usize]
     }
 
     #[inline]
@@ -340,7 +340,8 @@ impl<'a> Tables<'a> {
     /// comes from it.
     pub fn dirent(&mut self, name: &'a [u8], ino: u32) {
         let at = self.name(name);
-        let ty = self.perms[self.inodes[ino as usize].stat.perm as usize].mode & crate::S_IFMT;
+        let ty =
+            self.perms[self.inodes[ino as usize].stat.perm_index as usize].mode & crate::S_IFMT;
         self.dirents.push(Dirent::new(key(name), at, name.len(), ino, ty));
     }
 
@@ -415,7 +416,7 @@ mod tests {
         let (dir, file, link) =
             (perm(S_IFDIR | 0o755), perm(S_IFREG | 0o755), perm(S_IFLNK | 0o777));
         let node = |perm, off, size, parent| {
-            let stat = Stat { perm, nlink: 1, mtime: 0, size };
+            let stat = Stat { perm_index: perm, nlink: 1, mtime: 0, size };
             Inode { stat, off, parent }
         };
         // The root's six names, then bin's one, each directory's in order.
