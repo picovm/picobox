@@ -45,6 +45,11 @@ structures. So:
 
 - **Determinism** needs only that the kernel be deterministic and that
   what crosses the register be recorded: there is nothing else.
+  `tests/containers.rs`'s `two_runs_are_the_same` checks it on a Python
+  program printing what differs between two runs under Linux (clocks,
+  randomness, hash seeds, addresses, temporary names, directory order,
+  threads' interleaving, children's exit order); every test's run is
+  also replayed from its journal and compared.
 - **A journal** is what crossed the register (stdin, network answers),
   and a hash of what went out: a run's complete record, small, written
   at no cost per syscall.
