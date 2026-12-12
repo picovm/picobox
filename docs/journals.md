@@ -80,7 +80,10 @@ answering it, and once though the RECV comes again after a pause there
 or after one found none yet (-EAGAIN, the WAITs between journaled as
 any), until a RECV takes something.
 So the first is the wait for the first command and the k+1-th the wait
-after the k-th. A replay counts them as it passes them (`Replay::call`).
+after the k-th. A live environment's branch, snapshot, or checkpoint
+pauses at a RECV of that wait too, but at a later one if something ran
+in the background since the mark: the same step, a later state
+than `--at` reaches. A replay counts them as it passes them (`Replay::call`).
 `nook branch <journal> --at <k>` (`branch_recording` in `main.rs`)
 starts a new environment as the recorded one was after its k-th
 command: its VM replays the journal (`Replay::until`), pauses at the

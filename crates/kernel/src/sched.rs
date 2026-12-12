@@ -33,6 +33,9 @@ struct Sched {
     yielded: bool,
     /// Syscalls since the running thread was switched to (see `SLICE`).
     syscalls: u32,
+    /// Syscalls of the threads switched out since the host channels were
+    /// last looked at (`look`).
+    unlooked: u32,
     /// The earliest process's alarm (`alarms_changed`).
     next_alarm: Option<u64>,
 }
@@ -44,6 +47,7 @@ static SCHED: Global<Sched> = Global::new(Sched {
     wakes: 0,
     yielded: false,
     syscalls: 0,
+    unlooked: 0,
     next_alarm: None,
 });
 
@@ -289,15 +293,18 @@ pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = sched.wakes;
     let yielded = core::mem::take(&mut sched.yielded);
+    // Busy threads never let the CPU idle: the channels awaited (a live
+    // environment's next command, a socket's bytes) are looked at every
+    // slice's worth of syscalls too, whichever threads made them (a
+    // pipeline's ends hand the CPU to each other, neither ending a slice).
+    if sched.unlooked + sched.syscalls >= SLICE {
+        look(Some(0));
+    }
     if current().runnable() && !yielded {
         if sched.syscalls < SLICE {
             return;
         }
         sched.syscalls = 0;
-        // A busy thread never lets the CPU idle: the channels awaited (a
-        // live environment's next command, a socket's bytes) are looked at
-        // between its slices too.
-        look(Some(0));
         if let Some(i) = next_runnable() {
             switch(regs, i);
         }
@@ -385,6 +392,7 @@ fn idle(yielded: bool) -> Option<usize> {
 /// threads await, waking those ready: their keys, or None if nothing was
 /// awaited (no WAIT made).
 fn look(wait: Option<u64>) -> Option<u64> {
+    SCHED.get().unlooked = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     let ready = net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()));
     if let Some(bits) = ready.filter(|&bits| bits != 0) {
@@ -413,7 +421,7 @@ fn switch(regs: &mut Regs, next: usize) {
         }
         // Current from here: a fault writing its memory is in its space.
         let left = core::mem::replace(&mut tasks.current, next);
-        sched.syscalls = 0;
+        sched.unlooked += core::mem::take(&mut sched.syscalls);
         set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.arch.restore();
         *regs = t.arch.regs.clone();

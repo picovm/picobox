@@ -79,10 +79,13 @@ taking real time to the soonest deadline, so a job in the background
 (an entrypoint's setup, a pane's command under tmux, a daemon's timer)
 runs while the model thinks, its sleeps taking real time; with nothing
 in the background the VM sleeps in that one WAIT. A busy job is no bar:
-between slices of 1,000 syscalls the scheduler looks at the awaited
+every 1,000 syscalls, a thread's or those of threads that hand the CPU
+to each other (a pipeline's ends), the scheduler looks at the awaited
 channels (a WAIT with a timeout of 0, a journal record each while a
-busy job runs beside the wait). What a background job writes to the
-console between commands goes to the next command's output. A command a
+busy job runs beside the wait). A job that makes no syscalls holds out
+the next command, a branch, a snapshot, a checkpoint, and a stop's
+request (a known gap), until `nook stop` kills it. What a background job
+writes to the console between commands goes to the next command's output. A command a
 client gave up on (a harness's timeout) runs to its end, its output
 dropped, and the commands after it wait. One that never ends (a server,
 a loop) would hold the environment, so `nook stop` gives an environment a
@@ -119,8 +122,11 @@ same name. There is no restore in place (Snapshot's branch, below).
 `nook branch <id>` copies a live environment between commands: the copy is a
 new environment, with a new id and socket, in the state the original was
 in, and the two go on apart. The environment pauses at the server's read
-of its next command (its `Server` answers the read with `Interrupted`), and
-`serve` reads the vCPU's state (`Vm::save`) and forks the host process:
+of its next command (its `Server` answers the read with `Interrupted`).
+Asked for while a busy job runs, the request wakes the server's read at
+the next look, as a command does (above), and the read runs once the
+threads ahead of it have had their turns: up to a slice of 1,000
+syscalls each (1.7 ms of busybox `echo`s). `serve` reads the vCPU's state (`Vm::save`) and forks the host process:
 the copy's guest RAM is the host's copy-on-write copy, so branching copies
 nothing, and a page is copied when either side writes it. KVM keeps a VM
 to the process that made it, so the copy makes its own KVM VM over that

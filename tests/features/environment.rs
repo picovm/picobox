@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 
 /// Held by each test: a fork copies only its own thread.
@@ -72,8 +72,8 @@ fn commands() {
 
 /// The guest runs between commands: a job left in the background ticks
 /// in real time while no command runs (its sleeps waiting beside the wait
-/// for the next command), a busy one beside it, and the journal replays
-/// it exactly.
+/// for the next command), busy ones beside it (a loop, a pipeline) keep
+/// neither a command nor a branch out, and the journal replays it exactly.
 #[test]
 fn the_background_runs_between_commands() {
     let served = Served::start("background");
@@ -82,16 +82,37 @@ fn the_background_runs_between_commands() {
     assert_eq!(run(env, "", &["sh", "-c", ticks]), out("", 0));
     thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(run(env, "", &["cat", "/tmp/ticks"]), out("1\n2\n3\n", 0));
-    // A busy job, which never lets the CPU idle, doesn't keep the next
-    // command out: the outside is looked at between its slices.
+    // Busy jobs, which never let the CPU idle, keep neither the next
+    // command nor a branch out: the outside is looked at every slice's
+    // worth of syscalls. A pipeline, whose ends hand the CPU to each other
+    // and so never end a slice, first, alone (a loop beside it would end
+    // slices for it).
+    let pipeline = ["sh", "-c", "(yes | cat) >/dev/null 2>&1 &"];
+    assert_eq!(run(env, "", &pipeline), out("", 0));
+    thread::sleep(std::time::Duration::from_millis(200));
+    let copy = branch_soon(env);
+    assert_eq!(run(&copy, "", &["echo", "copy"]), out("copy\n", 0));
+    copy.stop().unwrap();
+    assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let busy = ["sh", "-c", "(while :; do echo; done) >/dev/null 2>&1 &"];
     assert_eq!(run(env, "", &busy), out("", 0));
     thread::sleep(std::time::Duration::from_millis(200));
+    branch_soon(env).stop().unwrap();
     assert_eq!(run(env, "", &["echo", "next"]), out("next\n", 0));
     let record = served.record.clone();
     served.stop();
-    let want = format!("{NONCE} 0\n1\n2\n3\n{NONCE} 0\n{NONCE} 0\nnext\n{NONCE} 0\n");
+    let next = format!("{NONCE} 0\nnext\n{NONCE} 0\n"); // a job started, then echo
+    let want = format!("{NONCE} 0\n1\n2\n3\n{NONCE} 0\n{next}{next}");
     assert_eq!(replay(&record), want);
+}
+
+/// A branch of `env`, failing once kept out 10 s, not hanging the binary
+/// to test.sh's timeout.
+fn branch_soon(env: &Env) -> Env {
+    let env = Env { socket: env.socket.clone() };
+    let (branched, soon) = mpsc::channel();
+    thread::spawn(move || branched.send(env.branch().unwrap()));
+    soon.recv_timeout(std::time::Duration::from_secs(10)).expect("the branch was kept out")
 }
 
 /// Files in and out as commands, `cat` with stdin and stdout: every byte

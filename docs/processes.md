@@ -131,11 +131,16 @@ waiting, and node ran twice the instructions, its optimizing compiler's
 thread never getting to run. And a thread that doesn't block lets the
 others run after 1,000 syscalls (`SLICE`), as Linux would preempt it,
 and there the scheduler looks, without waiting, at the host channels
-blocked threads await (`sched::look`: a live environment's next command
-gets in beside a busy job):
+blocked threads await (`sched::look`):
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
-(SWE-bench's sphinx tasks run their tests through tox).
+(SWE-bench's sphinx tasks run their tests through tox). The look is
+what lets a live environment's next command (and a branch's or a
+snapshot's request) in beside a busy job, so the scheduler also looks
+once 1,000 syscalls passed since the last look, whichever threads made
+them (`unlooked`, those of the threads switched out since): threads
+that hand the CPU to each other (`yes | cat`) never end a slice, nor
+let the CPU idle.
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
