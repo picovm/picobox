@@ -317,10 +317,9 @@ pub fn connect(fd: u64, addr: u64, len: u64) -> Result<u64> {
         _ => {}
     }
     if s.family == AF_UNIX {
-        // ENOENT with no file there, ECONNREFUSED with no listener. No
-        // abstract name is bound, so none listens: refused, as Linux's
-        // answer for one no one bound, after which libxcb tries the X
-        // server's path.
+        // ENOENT with no file there, ECONNREFUSED with no listener (an
+        // abstract name no one bound too, after which libxcb tries the X
+        // server's path).
         let listener = unix_bound(addr)?.filter(|l| can_accept(&socket, l)).ok_or(ECONNREFUSED)?;
         let peer = Addr::Unix(unix_path(addr)?.to_vec());
         connect_inside(&socket, s, &listener, peer, nonblock)?;
@@ -671,6 +670,11 @@ pub fn channel(socket: &SocketRef) -> Option<Channel> {
 /// socket's name holds it instead (`bind_path`).
 static BOUND: Global<BTreeMap<Port, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 
+/// The guest's Unix sockets bound to an abstract name (its leading NUL
+/// kept): Linux's abstract namespace, of all types. A name is free once its
+/// socket drops, and its entry goes at the next bind.
+static ABSTRACT: Global<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+
 /// A bound socket's key in `BOUND`: its family, type, and port, as each
 /// protocol has its own ports (an alias, as clippy finds the map's type
 /// too complex without it).
@@ -704,14 +708,24 @@ const EPHEMERAL: Range<u16> = 32768..61000;
 static NEXT_PORT: Global<u16> = Global::new(EPHEMERAL.start);
 
 /// Bind `socket` (whose fields are `s`) to a Unix socket's `addr`: a
-/// name at the path, holding the socket (weakly), which connects follow.
+/// name at the path, or an abstract one in `ABSTRACT` (systemd 245's NSS
+/// module binds one as a lock in a group lookup, and glibc aborts useradd
+/// if that bind fails), holding the socket (weakly), which connects follow.
 fn bind_path(socket: &SocketRef, s: &mut Socket, addr: &[u8]) -> Result<()> {
-    // An abstract name's bind fails too (`unix_path`).
-    let path = unix_path(addr).map_err(|_| EINVAL)?;
-    let mode = S_IFSOCK | fd::umasked(0o777);
-    fs::walk_to(AT_FDCWD as u64, path)
-        .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
-        .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+    let path = unix_path(addr)?;
+    if is_abstract(path) {
+        let names = ABSTRACT.get();
+        names.retain(|_, entry| entry.strong_count() > 0);
+        if names.contains_key(path) {
+            return Err(EADDRINUSE);
+        }
+        names.insert(path.to_vec(), Rc::downgrade(socket));
+    } else {
+        let mode = S_IFSOCK | fd::umasked(0o777);
+        fs::walk_to(AT_FDCWD as u64, path)
+            .and_then(|w| fs::create(&w, mode, Body::Socket(Rc::downgrade(socket))))
+            .map_err(|e| if e == EEXIST { EADDRINUSE } else { e })?;
+    }
     s.local = Some(Addr::Unix(path.to_vec()));
     Ok(())
 }
@@ -767,9 +781,13 @@ fn unix_datagram(socket: &SocketRef, own: &PipeEnd, addr: &[u8]) -> Result<Optio
 }
 
 /// The socket bound at a Unix address's path, if any: ENOENT with no file
-/// there; an abstract name refused (`unix_path`).
+/// there; or the one bound to its abstract name.
 fn unix_bound(addr: &[u8]) -> Result<Option<SocketRef>> {
-    let inode = fs::inode_at(AT_FDCWD as u64, unix_path(addr)?, true)?;
+    let path = unix_path(addr)?;
+    if is_abstract(path) {
+        return Ok(ABSTRACT.get().get(path).and_then(Weak::upgrade));
+    }
+    let inode = fs::inode_at(AT_FDCWD as u64, path, true)?;
     let Body::Socket(socket) = &inode.borrow().body else { return Ok(None) };
     Ok(socket.upgrade())
 }
@@ -1240,6 +1258,8 @@ impl Addr {
     fn bytes(&self) -> Vec<u8> {
         match self {
             Addr::Unnamed => UNNAMED_UNIX.to_vec(),
+            // An abstract name has no NUL after it: its length is the name's.
+            Addr::Unix(name) if is_abstract(name) => [&UNNAMED_UNIX[..], name].concat(),
             Addr::Unix(path) => [&UNNAMED_UNIX[..], path, b"\0"].concat(),
             Addr::Inet(at) => sockaddr(*at),
             // struct sockaddr_nl: family, padding, port id, groups.
@@ -1287,19 +1307,21 @@ fn unbound_name(family: u32, peer: Option<Addr>) -> Addr {
 /// Where a sockaddr_un's path starts (right after the family).
 const SUN_PATH: usize = offset_of!(sockaddr_un, sun_path);
 
-/// A sockaddr_un's path; ECONNREFUSED for an abstract name (a NUL, then
-/// the name), which there are none of, logged as missing: a connect to one
-/// is refused, a bind fails (EINVAL, `bind_path`).
+/// A sockaddr_un's path, or its abstract name (a NUL, then the name, as
+/// long as the address says: `is_abstract`).
 fn unix_path(addr: &[u8]) -> Result<&[u8]> {
     if addr.len() > size_of::<sockaddr_un>() || !is_family(addr, AF_UNIX) {
         return Err(EINVAL);
     }
     let path = &addr[SUN_PATH..];
-    let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
-    let abstract_name = path.is_empty() && addr.len() > SUN_PATH + 1;
-    if abstract_name {
-        missing!("abstract Unix socket names");
-        return Err(ECONNREFUSED);
+    if is_abstract(path) && path.len() > 1 {
+        return Ok(path);
     }
+    let path = &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())];
     if path.is_empty() { Err(EINVAL) } else { Ok(path) }
+}
+
+/// Whether a Unix name (`unix_path`'s) is abstract: it starts with a NUL.
+fn is_abstract(name: &[u8]) -> bool {
+    name.first() == Some(&0)
 }

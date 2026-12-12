@@ -10,7 +10,8 @@
 //! and its NUL, however long the sockaddr connect was given. Last,
 //! getresuid and getgroups write only their ids, and a seqpacket writer
 //! waiting for room goes on as its reader reads; and a stream shut while a
-//! thread waits in it wakes the thread.
+//! thread waits in it wakes the thread. An abstract name binds once, and
+//! goes with its socket; a connect to one reaches its listener.
 
 #![no_std]
 #![no_main]
@@ -184,6 +185,40 @@ fn main() -> u64 {
     let s = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
     let r = guest::syscall3(__NR_connect, s, abs.as_ptr() as u64, abs.len() as u64);
     guest::println!("abstract, unbound: ECONNREFUSED {}", -r == ECONNREFUSED as i64);
+    // Binding one succeeds, once: systemd 245's NSS module binds one as a
+    // lock in a group lookup (useradd), and glibc aborts if the bind fails.
+    let d = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_DGRAM as u64, 0) as u64;
+    // Named by the pid, as systemd's, so runs at once on a host don't meet.
+    let mut lock = [0u8; 19];
+    lock[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
+    lock[3..11].copy_from_slice(b"pbox-nss");
+    lock[11..].copy_from_slice(&(guest::syscall3(__NR_getpid, 0, 0, 0) as u64).to_le_bytes());
+    let bind = |fd: u64| guest::syscall3(__NR_bind, fd, lock.as_ptr() as u64, lock.len() as u64);
+    let d2 = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_DGRAM as u64, 0) as u64;
+    let (first, again) = (bind(d), bind(d2));
+    let mut name = [0u8; 32];
+    let mut len = name.len() as u32;
+    let (name_at, len_at) = (name.as_mut_ptr() as u64, &raw mut len as u64);
+    guest::syscall3(__NR_getsockname, d, name_at, len_at);
+    let named = name[..len as usize] == lock;
+    guest::println!("abstract, bind: {first}, again EADDRINUSE {}", -again == EADDRINUSE as i64);
+    guest::println!("abstract, its name: {named}");
+    // Its name goes with it: a listener binds it next, and a connect to
+    // the name reaches the listener.
+    guest::close(d);
+    let server = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
+    let rebound = bind(server);
+    guest::syscall3(__NR_listen, server, 1, 0);
+    let client = guest::syscall3(__NR_socket, AF_UNIX as u64, SOCK_STREAM as u64, 0) as u64;
+    let r = guest::syscall3(__NR_connect, client, lock.as_ptr() as u64, lock.len() as u64);
+    let conn = guest::syscall3(__NR_accept, server, 0, 0) as u64;
+    send(client, b"ab", &[]);
+    let mut two = [0u8; 2];
+    let (read, ..) = recv(conn, &mut two, &mut [], 0);
+    guest::println!("abstract, rebound {rebound}, connect {r}, read {read}");
+    for fd in [d2, server, client, conn] {
+        guest::close(fd);
+    }
     // An AF_UNSPEC address (zeroed) is no Unix one: EINVAL.
     let unspec = [0u8; 16];
     let r = guest::syscall3(__NR_connect, s, unspec.as_ptr() as u64, 16);

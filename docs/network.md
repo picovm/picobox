@@ -316,10 +316,13 @@ fds so). A
 `socketpair` is two Unix sockets, stream or seqpacket, connected at
 once (`files.md` has the rest); any other family or type is `EOPNOTSUPP`,
 logged as missing. An unnamed sender (a socketpair's end,
-an unbound client) has an empty address in a receive. Abstract names (a
-leading NUL) aren't there: binding one is `EINVAL`, and connecting to one
-is refused, as Linux answers for a name no one bound, so libxcb goes on
-to the X server's path (Xvfb binds both); both are logged as missing.
+an unbound client) has an empty address in a receive. An abstract name
+(a leading NUL, as long as the address says) is bound in a namespace of
+its own, `ABSTRACT`, beside the files' paths, of all types: a second bind
+of it is `EADDRINUSE` while its socket lives, and connects and sends find
+it there (systemd 245's NSS module binds one as a lock, and glibc aborts
+useradd if that bind fails; Xvfb binds one beside its path, and libxcb
+connects to it first). A name no one bound refuses, as Linux's.
 One longer than a sockaddr_un is `EINVAL`, as any address that long.
 The abstract name Linux binds an unbound socket to at `listen` isn't
 there either.

@@ -13,6 +13,9 @@ SO_PEERCRED: our pid true, our uid true
 getresuid: true true
 getgroups: true true
 abstract, unbound: ECONNREFUSED true
+abstract, bind: 0, again EADDRINUSE true
+abstract, its name: true
+abstract, rebound 0, connect 0, read 2
 AF_UNSPEC: EINVAL true
 files between: peek 4, read 4 with 24 bytes of control, then 2
 seqpacket messages past the room: 300000 bytes read
