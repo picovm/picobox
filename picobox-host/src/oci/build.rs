@@ -310,10 +310,12 @@ impl Building<'_> {
             "RUN" => return self.run(i.line, args, &vars),
             "COPY" => return self.copy(&words(args, &vars)?),
             "ENV" => {
+                let mut env = serde_json::from_value(config["Env"].take()).unwrap_or_default();
                 for word in words(args, &vars)? {
                     let (key, value) = word.split_once('=').ok_or(format!("{word}: not K=V"))?;
-                    set_env(config, key, value);
+                    crate::set_var(&mut env, key, value);
                 }
+                config["Env"] = json!(env);
             }
             "WORKDIR" => {
                 let [dir] = &words(args, &vars)?[..] else { return Err("one directory".into()) };
@@ -691,21 +693,6 @@ fn layer_path(config: &Value, dest: &str) -> String {
     let workdir = config["WorkingDir"].as_str().filter(|d| !d.is_empty()).unwrap_or("/");
     let path: PathBuf = Path::new(workdir).join(dest).components().collect();
     path.to_string_lossy().trim_start_matches('/').to_owned()
-}
-
-/// Set variable `key` in a config's Env, in its place if it has one.
-fn set_env(config: &mut Value, key: &str, value: &str) {
-    let env = &mut config["Env"];
-    if !env.is_array() {
-        *env = json!([]);
-    }
-    let list = env.as_array_mut().unwrap();
-    let prefix = format!("{key}=");
-    let new = format!("{key}={value}");
-    match list.iter_mut().find(|e| e.as_str().is_some_and(|e| e.starts_with(&prefix))) {
-        Some(old) => *old = new.into(),
-        None => list.push(new.into()),
-    }
 }
 
 /// Keep a step in the cache at `cached`: its `entry` and a RUN's `journal`,

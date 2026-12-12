@@ -140,13 +140,9 @@ fn run(data: &Path, reference: &str, args: &[&str], opts: Options) -> Result<(),
         process::exit(2);
     }
     for var in opts.vars {
-        let name = var.split_once('=').map(|(name, _)| name).filter(|name| !name.is_empty());
-        let name = name.ok_or(format!("-e {var}: not K=V"))?;
-        let prefix = format!("{name}=");
-        match header.run.env.iter_mut().find(|e| e.starts_with(&prefix)) {
-            Some(old) => *old = var.into(),
-            None => header.run.env.push(var.into()),
-        }
+        let pair = var.split_once('=').filter(|(name, _)| !name.is_empty());
+        let (name, value) = pair.ok_or(format!("-e {var}: not K=V"))?;
+        picobox_host::set_var(&mut header.run.env, name, value);
     }
     if !matches!(opts.env.addr, Addr::Free) && !opts.detach {
         return Err("--publish and --no-publish are for an environment (-d)".into());

@@ -112,6 +112,17 @@ impl Run {
     }
 }
 
+/// Variable `name` set to `value` in `env` (`K=V`s, as a config's Env):
+/// in its place if it has one, else last.
+pub fn set_var(env: &mut Vec<String>, name: &str, value: &str) {
+    let prefix = format!("{name}=");
+    let var = format!("{prefix}{value}");
+    match env.iter_mut().find(|e| e.starts_with(&prefix)) {
+        Some(old) => *old = var,
+        None => env.push(var),
+    }
+}
+
 /// An EXEC for our init (picobox-init's): its `flags`, then a command's
 /// payload, its directory `cwd`, its `user`, `argv`, and its variables
 /// `env`.
