@@ -37,18 +37,15 @@ pub fn page_start(addr: u64) -> u64 {
     addr & !(PAGE - 1)
 }
 
-/// What a frame is for, which says its end of RAM.
+/// What a frame is for, which says its end of RAM; its value is the
+/// index of that end's list of 2 MiB pages (`Frames.lists`).
 #[derive(Clone, Copy, PartialEq)]
 pub enum Pool {
-    /// A program's pages and its page tables, which go with them: the top.
-    Program,
     /// What outlives a program, files' pages: the bottom.
-    Lasting,
+    Lasting = 0,
+    /// A program's pages and its page tables, which go with them: the top.
+    Program = 1,
 }
-
-/// The two ends, each with its list of 2 MiB pages (`Frames.lists`).
-const BOTTOM: usize = 0;
-const TOP: usize = 1;
 
 /// The link that names the bottom end's own list record (`Frames.lists`);
 /// the next value names the top's. It is past every page's index.
@@ -108,8 +105,8 @@ impl Frames {
     /// A frame freed at `end`, taken from the first page on its list, and
     /// zeroed if `zero`, because whether or not it was given back, it may
     /// hold old data.
-    fn pop(&mut self, end: usize, zero: bool) -> Option<u64> {
-        let page = self.lists[end].next;
+    fn pop(&mut self, end: Pool, zero: bool) -> Option<u64> {
+        let page = self.lists[end as usize].next;
         if page >= LIST {
             return None;
         }
@@ -162,9 +159,10 @@ impl Frames {
             self.unlink(page);
         }
         // Frames from the lowest the top allocated up are the top's.
-        let end = if index >= self.untouched.end { TOP } else { BOTTOM };
+        let end = if index >= self.untouched.end { Pool::Program } else { Pool::Lasting };
         let list = LIST + end as u16;
-        let after = if self.pages[page].allocated == 0 { self.lists[end].prev } else { list };
+        let after =
+            if self.pages[page].allocated == 0 { self.lists[end as usize].prev } else { list };
         let next = self.linked(after).next;
         self.pages[page].prev = after;
         self.pages[page].next = next;
@@ -265,11 +263,10 @@ pub fn alloc(pool: Pool, zero: bool) -> u64 {
 /// untouched one, else (the ends met) one freed at the other end; none
 /// once RAM is all used.
 pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
-    let end = if pool == Pool::Program { TOP } else { BOTTOM };
     // Its ref count is 0 (one holder) either way: an untouched frame's was
     // never written, and a freed frame's link is set back to 0 as it is
     // allocated.
-    let frame = RAM.get().pop(end, zero).or_else(|| fresh(end, zero))?;
+    let frame = RAM.get().pop(pool, zero).or_else(|| fresh(pool, zero))?;
     RAM.get().record(ref_index(frame) / HUGE_PAGE_FRAMES).allocated += 1;
     Some(frame)
 }
@@ -279,10 +276,13 @@ pub fn try_alloc(pool: Pool, zero: bool) -> Option<u64> {
 /// freed at the other end. This is kept apart from `try_alloc` so that the
 /// common case stays small where it is inlined.
 #[inline(never)]
-fn fresh(end: usize, zero: bool) -> Option<u64> {
+fn fresh(end: Pool, zero: bool) -> Option<u64> {
     let frames = RAM.get();
-    let index = if end == TOP { frames.untouched.next_back() } else { frames.untouched.next() };
-    let other_end = if end == TOP { BOTTOM } else { TOP };
+    let index = match end {
+        Pool::Program => frames.untouched.next_back(),
+        Pool::Lasting => frames.untouched.next(),
+    };
+    let other_end = if end == Pool::Program { Pool::Lasting } else { Pool::Program };
     let Some(index) = index else { return frames.pop(other_end, zero) };
     Some(RAM_START + index as u64 * PAGE)
 }
