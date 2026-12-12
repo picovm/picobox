@@ -357,9 +357,16 @@ impl Net {
                 [pollfd(socket, events as i16), pollfd(edges, edge)]
             })
             .collect();
-        // (A channel awaiting only an edge has a socket of -1 too.)
-        let gone = |[socket, edges]: &[libc::pollfd; 2]| socket.fd < 0 && edges.fd < 0;
-        let any_gone = fds.iter().any(gone);
+        // Not worked out from the fds (STDIN's awaiting only an edge are -1
+        // too). STDIN with no fd to poll, a source's that blocks, is
+        // answered at once as a channel gone is: ready for what it awaits.
+        // With one, STDIN awaiting its edge alone (it has none, and the
+        // kernel awaits it with POLLIN only) waits out the timeout.
+        let gone = |entry: &[u8; 8]| match interest(entry) {
+            (STDIN, _) => stdin < 0,
+            (channel, _) => !self.channels.contains_key(&channel),
+        };
+        let any_gone = listed.iter().any(gone);
         let ms = match timeout {
             _ if any_gone => 0,
             FOREVER => -1,
@@ -383,13 +390,13 @@ impl Net {
             0 if !any_gone => timeout,
             _ => (start.elapsed().as_nanos() as u64).min(timeout),
         };
-        for (o, pair) in out.as_chunks_mut::<4>().0.iter_mut().zip(&fds) {
-            let [socket, edges] = pair;
+        let (words, _) = out.as_chunks_mut::<4>();
+        for ((o, [socket, edges]), entry) in words.iter_mut().zip(&fds).zip(listed) {
             // A channel gone (EDGE too), or with an error or a hangup, is
             // ready for what it awaits: for its reader or writer to find;
             // the error and hangup said too (a refused connect's poll is
             // POLLOUT|POLLERR|POLLHUP: Rust's connect_timeout looks for them).
-            let (gone, edge) = (gone(pair), edges.revents != 0);
+            let (gone, edge) = (gone(entry), edges.revents != 0);
             let failed = gone || socket.revents & (libc::POLLERR | libc::POLLHUP) != 0;
             let revents = socket.revents | if failed { socket.events } else { 0 };
             // Gone says so (POLLNVAL, which no socket of ours gives: a
@@ -517,5 +524,25 @@ mod tests {
             let stream = TcpStream::from(net.channels[&channel].socket.try_clone().unwrap());
             assert!(stream.nodelay().unwrap(), "channel {channel}");
         }
+    }
+
+    /// STDIN with an fd to poll is no channel gone: awaiting only its edge
+    /// (it has none), a POLL's response for it is nothing, not POLLNVAL|EDGE
+    /// (a gone channel's). With none (its source blocks), it is ready at
+    /// once for what it awaits.
+    #[test]
+    fn stdin_with_an_fd_is_never_gone() {
+        let awaiting = |events: u32| {
+            let mut pair = [0; 8];
+            pair[..4].copy_from_slice(&STDIN.to_le_bytes());
+            pair[4..].copy_from_slice(&events.to_le_bytes());
+            pair
+        };
+        let (reader, _writer) = io::pipe().unwrap();
+        let mut out = [0; 4];
+        Net::default().wait(0, &[awaiting(EDGE)], &mut out, reader.as_raw_fd());
+        assert_eq!(u32::from_le_bytes(out), 0);
+        Net::default().wait(0, &[awaiting(libc::POLLIN as u32)], &mut out, -1);
+        assert_ne!(u32::from_le_bytes(out) & libc::POLLIN as u32, 0);
     }
 }
