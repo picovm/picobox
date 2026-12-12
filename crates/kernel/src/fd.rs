@@ -17,8 +17,7 @@ use linux_raw_sys::ioctl::*;
 /// (wineserver holds one for every file its clients have open, 1,592 for
 /// Firefox). The table grows as fds are opened.
 pub const MAX_FDS: usize = 524_288;
-/// Docker's soft RLIMIT_NOFILE, as getrlimit and poll read it; an open
-/// past it goes ahead (a known difference from Linux), as programs raise it to the hard one.
+/// Docker's soft RLIMIT_NOFILE, a process's at boot (`Process::nofile`).
 pub const SOFT_FDS: usize = 1024;
 /// The type byte of a socket's own ioctls (<linux/sockios.h>).
 const SOCK_IOC_TYPE: u32 = 0x89;
@@ -123,7 +122,7 @@ pub fn dir_inode(fd: u64) -> Result<InodeRef> {
 pub fn install(file: FileRef, min: usize, cloexec: bool) -> Result<u64> {
     let fds = fds();
     let fd = (min..).find(|&i| fds.get(i).is_none_or(|f| f.is_none())).unwrap();
-    if fd >= MAX_FDS {
+    if fd >= proc::process().nofile {
         return Err(EMFILE);
     }
     install_at(fd, file, cloexec);
@@ -395,7 +394,7 @@ pub fn dup2(fd: u64, new: u64) -> Result<u64> {
 pub fn dup3(fd: u64, new: u64, flags: u64) -> Result<u64> {
     let (fd, new) = (fd as u32 as u64, new as u32 as u64);
     let file = get(fd)?;
-    if new >= MAX_FDS as u64 {
+    if new >= proc::process().nofile as u64 {
         return Err(EBADF);
     }
     if fd == new {

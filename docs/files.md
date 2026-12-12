@@ -214,7 +214,9 @@ The tree is `fs.rs`; the files with no storage behind them, devices and
 pipes, and in-guest sockets' streams, `pipe.rs`;
 open files and their syscalls, and syscalls on a file itself (its names
 and metadata), `file.rs`; and each process's file table (fds, growing
-as they open, at most Docker's hard limit of 524,288, else `EMFILE`;
+as they open, up to its soft RLIMIT_NOFILE, else `EMFILE` (`dup2` to
+one past it `EBADF`): Docker's 1,024 at first, raised by `setrlimit` up
+to the hard 524,288, the process's own and inherited at fork;
 working directory; root, `/` until `chroot`, where
 absolute paths start and `..` stops, as Terminal-Bench's path-tracing
 tasks jail their program; umask; a process's, shared by its threads,

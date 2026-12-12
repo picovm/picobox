@@ -329,8 +329,9 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_rseq | __NR_set_robust_list => Err(ENOSYS), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
-        __NR_prlimit64 => proc::prlimit64(a1, a3),
-        __NR_getrlimit => proc::prlimit64(a0, a1),
+        __NR_prlimit64 => proc::prlimit64(a1, a2, a3),
+        __NR_getrlimit => proc::prlimit64(a0, 0, a1),
+        __NR_setrlimit => proc::prlimit64(a0, a1, 0),
         __NR_getrusage => proc::getrusage(a1),
         __NR_prctl => proc::prctl(a0, a1),
         __NR_capget => proc::capget(a0, a1),

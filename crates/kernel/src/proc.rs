@@ -37,6 +37,8 @@ pub(crate) struct Process {
     /// Whom it acts as: its threads' (glibc and musl change every thread's
     /// at once, which Linux keeps per thread).
     pub(crate) cred: Cred,
+    /// Its soft RLIMIT_NOFILE: an fd at or past it is EMFILE.
+    pub(crate) nofile: usize,
     /// Its controlling terminal (pty.rs); none if it doesn't upgrade.
     pub(crate) tty: Weak<RefCell<Pty>>,
 }
@@ -171,6 +173,7 @@ pub fn init(files: fd::Files) {
         child_exit: (0, 0),
         state,
         cred,
+        nofile: fd::SOFT_FDS,
         tty: Weak::new(),
     };
     let first = Rc::new(Global::new(first));
@@ -292,6 +295,7 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
             child_exit: (0, 0),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
+            nofile: p.nofile,
             tty: p.tty.clone(),
         };
         let child = Rc::new(Global::new(child));
@@ -561,14 +565,23 @@ pub fn setsid() -> Result<u64> {
 
 // A process's limits and usage, and its settings.
 
-/// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 1,024
-/// files soft and 524,288 hard, the rest unlimited. They can't be changed.
-pub fn prlimit64(resource: u64, old: u64) -> Result<u64> {
+/// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 524,288
+/// files hard, the rest unlimited; only the soft limit on files (at first
+/// Docker's 1,024) can be changed, up to the hard (past it, EPERM).
+pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (fd::SOFT_FDS as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (process().nofile as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
+    if resource as u32 == RLIMIT_NOFILE && new != 0 {
+        let [soft, hard] = mm::read_struct::<[u64; 2]>(new)?;
+        let refused = if soft > hard { EINVAL } else { EPERM };
+        if soft > hard || hard > fd::MAX_FDS as u64 {
+            return Err(refused);
+        }
+        process().nofile = soft as usize;
+    }
     mm::write_unless_null(old, &[cur, max])?;
     Ok(0)
 }

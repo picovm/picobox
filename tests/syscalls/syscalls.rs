@@ -494,11 +494,13 @@ fn forty_symlinks_open_and_forty_one_are_eloop() {
     assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(0)));
 }
 
-/// A select whose sets reach past FD_SETSIZE while an fd past it is open
-/// is EINVAL, logged, where Linux reads the bigger sets: against fixed
-/// text (see nofile.rs).
+/// nofile.rs against the host; then, given an argument, its select whose
+/// sets reach past FD_SETSIZE while an fd past it is open, EINVAL and
+/// logged, where Linux reads the bigger sets: against fixed text. One test,
+/// as two building one program's image at once race.
 #[test]
-fn a_select_past_fd_setsize_is_einval() {
+fn nofile() {
+    assert_same_as_host(&program("nofile"));
     let (out, log) = vm_log(&image(&program("nofile")), &["/prog", "select"], &[], "/", None);
     assert!(out.output.ends_with("select past FD_SETSIZE: -22\n"), "{}", out.output);
     assert!(log.contains("missing select past fd 1024"), "{log}");
@@ -555,7 +557,7 @@ macro_rules! same_as_host {
     )*};
 }
 
-same_as_host!(bounds regs faultctx nofile bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3);
+same_as_host!(bounds regs faultctx bigwrite files locks paths tls writes mmap sharedmap fork exec threads clone3 avx select signals unix badptr ignored bitset spin procpid waitmask maskretry pipehup pty netlink msgtrunc reused fpe int3);
 
 /// epoll.rs, given a host server's port: each connection answered once
 /// the program has written 8 bytes to it, after the epoll_ctl that adds
