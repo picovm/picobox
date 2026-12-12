@@ -2,10 +2,10 @@
 //! on an fd. As in Linux, a dup'd or inherited fd shares its open file
 //! (and offset) with the original.
 
-use crate::dev::Dev;
 use crate::file::{FileRef, open_file};
 use crate::fs::{self, Kind, NodeRef, lookup};
 use crate::proc::files;
+use crate::pseudo::Dev;
 use crate::{Result, mm};
 use alloc::vec::Vec;
 use kernook_abi::{STDERR, STDOUT};

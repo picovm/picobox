@@ -7,9 +7,8 @@
 //! the guest writes no whiteouts, and since the tree lives in guest
 //! memory, a fork of the VM copies it too.
 
-use crate::dev::Dev;
 use crate::frame::{self, PAGE};
-use crate::procfs::{self, ProcFile};
+use crate::pseudo::{self, Dev, ProcFile};
 use crate::{Global, Result, fd};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -578,11 +577,11 @@ fn resolve_depth(start: &NodeRef, path: &[u8], follow: bool, depth: u32) -> Resu
             b"." => cur,
             b".." if Rc::ptr_eq(&cur, &crate::fd::root_dir()) => cur,
             b".." => parent(&cur),
-            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => procfs::child(&cur, name)?,
+            _ if matches!(cur.borrow().kind, Kind::Proc(_)) => pseudo::child(&cur, name)?,
             _ => {
                 let next = match child(&cur, name) {
-                    Err(ENOENT) if let Some(at) = procfs::which(cur.borrow().ino) => {
-                        procfs::pid(at, name)?
+                    Err(ENOENT) if let Some(at) = pseudo::which(cur.borrow().ino) => {
+                        pseudo::pid(at, name)?
                     }
                     found => found?,
                 };

@@ -6,14 +6,13 @@
 //! An open file's operations (`OpenFile`'s read_at, write, ready, waiting,
 //! room) each match once on its node's `Kind`, and what each kind does is
 //! with its type: a regular file's `Node` methods over its `Data` in fs.rs,
-//! a device's `Dev` in dev.rs, a pipe's `Stream` in pipe.rs, a socket's in
-//! socket.rs, an eventfd's in poll.rs.
+//! a device's `Dev` in pseudo.rs, a pipe's `Stream` in pipe.rs, a socket's
+//! in socket.rs, an eventfd's in poll.rs.
 
-use crate::dev::Dev;
 use crate::fd::{self, install};
 use crate::fs::{self, Data, Kind, NodeRef, lookup, start};
 use crate::proc::files;
-use crate::procfs::{self, ProcFile};
+use crate::pseudo::{self, Dev, ProcFile};
 use crate::time::SEC;
 use crate::{Result, mm, socket, would_block};
 use alloc::rc::Rc;
@@ -304,11 +303,11 @@ pub fn getdents64(fd: u64, buf: u64, len: u64) -> Result<u64> {
     let links;
     let names = match &n.kind {
         Kind::Proc(ProcFile::Fd) => {
-            links = procfs::fd_entries();
+            links = pseudo::fd_entries();
             &links
         }
-        Kind::Dir(_) if procfs::which(n.ino) == Some(0) => {
-            links = procfs::entries();
+        Kind::Dir(_) if pseudo::which(n.ino) == Some(0) => {
+            links = pseudo::entries();
             &links
         }
         Kind::Dir(names) => names,
@@ -548,7 +547,7 @@ pub fn readlinkat(dirfd: u64, path: u64, buf: u64, len: u64) -> Result<u64> {
     let node = lookup(dirfd, name, false)?;
     let target = match fs::link_target(&node) {
         Some(target) => target,
-        None if procfs::in_fd_dir(dirfd, name)? => procfs::fd_link(&node),
+        None if pseudo::in_fd_dir(dirfd, name)? => pseudo::fd_link(&node),
         None => return Err(EINVAL),
     };
     let n = target.len().min(len as usize);

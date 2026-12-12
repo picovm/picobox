@@ -23,7 +23,6 @@ const fn phys(p: u64) -> *mut u8 {
 const BOOT: *mut u8 = phys(kernook_abi::BOOT);
 
 mod arch;
-mod dev;
 mod exec;
 mod fd;
 mod file;
@@ -35,7 +34,7 @@ mod paging;
 mod pipe;
 mod poll;
 mod proc;
-mod procfs;
+mod pseudo;
 mod sched;
 mod signal;
 mod socket;
@@ -121,11 +120,11 @@ extern "C" fn kmain() -> ! {
     let index = unsafe { kernook_image::index::Index::at(phys(boot.memory + boot.index)) };
     frame::init(boot.memory, boot.index + index.span() as u64);
     fs::init(index);
-    // pid 1 first: dev's and procfs's lookups may follow an absolute
+    // pid 1 first: /dev's and /proc's lookups may follow an absolute
     // symlink (some images' /dev/shm), which starts at its root.
     proc::init(fd::init());
-    dev::init();
-    procfs::init();
+    pseudo::init_dev();
+    pseudo::init_proc();
 
     // The boot strings: argc arguments, envc environment entries, the cwd.
     let (argc, envc) = (boot.argc as usize, boot.envc as usize);

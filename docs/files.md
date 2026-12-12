@@ -9,7 +9,7 @@ image's index, once, at import), no host files, and since it is the VM's
 memory, it branches with the VM. Pipes, sockets' readiness, and polling
 live here too.
 
-## Files (`fs.rs`, `procfs.rs`, `dev.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
+## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 One in-memory tree that starts as the image and fills in lazily: a
 directory's names are the image's index's (its layers merged:
@@ -92,7 +92,8 @@ and two clock reads, was a fifth of a busybox start. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
-The tree is `fs.rs`, `/proc`'s files `procfs.rs`, and devices `dev.rs`;
+The tree is `fs.rs`; the files with no storage behind them, devices and
+`/proc`'s (Linux's pseudo file systems), `pseudo.rs`;
 pipes, and in-guest sockets' streams, `pipe.rs`;
 open files and their syscalls, and syscalls on a file itself (its names
 and metadata), `file.rs`; and each process's file table (fds, at most
@@ -103,7 +104,7 @@ copied by `fork`) `fd.rs`. An open file's operations (`OpenFile`'s
 reading, writing, readiness, `FIONREAD`'s count, room for a write) each
 match once on its node's kind, and call that kind's own code, beside its
 type: a regular file's `Node` methods over its `Data` in `fs.rs`, a
-device's `Dev` in `dev.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
+device's `Dev` in `pseudo.rs`, a pipe's `Stream` in `pipe.rs`, a socket's in
 `socket.rs`, an eventfd's `EventFd` in `poll.rs`; what a kind can't do
 fails as Linux's (a directory's read, /proc's too, and an open to write
 are `EISDIR`; an epoll fd's read and write `EINVAL`), never a silent end
@@ -223,7 +224,7 @@ changing ids, and `access(X_OK)`, which fails on a file with no execute
 bit). Files are created as root, whatever ids a process took
 (`processes.md`).
 
-`/proc`'s files are made by the kernel (`procfs.rs`), not read from
+`/proc`'s files are made by the kernel (`pseudo.rs`), not read from
 the image. `/proc/self/exe` is a symlink to the running program's file, by the path
 exec found it at, made absolute, with a symlink at its end followed to
 the file ($ORIGIN in a venv's python's RPATH is the real python's
@@ -238,12 +239,12 @@ or, for a nameless one, its kind and inode (`pipe:[ino]`,
 `socket:[ino]`, `anon_inode:[ino]`; an opened FIFO is a pipe), as
 Linux's link does (systemd finds an fd's path so), though `lstat` sees
 the file; `/proc/self/fd`, read as a directory, lists the fds open as it
-is read, each a link (`procfs::fd_entries`; Chromium's crash reporter lists it,
+is read, each a link (`pseudo::fd_entries`; Chromium's crash reporter lists it,
 and logged an error). `/proc/self/task` is a directory with a link
 count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
-(`procfs::child`; Chrome's sandbox waits for a stopped thread's to
+(`pseudo::child`; Chrome's sandbox waits for a stopped thread's to
 go). Each process has a directory, `/proc/<pid>`, made as it is looked up
 (a miss in /proc with the number of a process, running or exited but
 not yet reaped) or listed (/proc's listing adds each such process's),
@@ -253,7 +254,7 @@ so): `exe`, a link to its program's file; `cmdline`, its arguments, each
 ended by a NUL (`pgrep -f`); `stat`, Linux's 52 fields with its pid,
 name, state, parent, its group as group and session, tpgid -1, priority
 20, and its count of threads, the rest 0; and `status`'s Name, State,
-Tgid, Pid, PPid, Uid, Gid, and Threads (`procfs::pid_file`). So a fork
+Tgid, Pid, PPid, Uid, Gid, and Threads (`pseudo::pid_file`). So a fork
 or an exit pays nothing for them, and no directory goes stale: a reaped
 process's is gone, and its number never names another (pids aren't
 reused); a file is the text of its lookup, and the directory itself

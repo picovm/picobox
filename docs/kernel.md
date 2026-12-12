@@ -17,8 +17,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `frame.rs` | physical frames and the kernel heap | `memory.md` |
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk`; the program's memory as syscalls read and write it, checked against the mappings | `memory.md`, here |
 | `fs.rs` | the file tree over the image, and path lookup | `files.md` |
-| `procfs.rs` | `/proc`'s files, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
-| `dev.rs` | devices: `/dev`'s files, and the program's stdin, stdout, and stderr | `files.md` |
+| `pseudo.rs` | the files with no storage behind them (Linux's pseudo file systems): devices, `/dev`'s files and the program's stdin, stdout, and stderr; then `/proc`'s, made by the kernel (`/proc/self`'s, `cpuinfo`, `version`, each process's `/proc/<pid>`) | `files.md` |
 | `file.rs` | files' syscalls: open files (open, read, write, seek, `getdents64`, `splice`), and a file itself, its names (`mkdir`, `link`, `rename`, ...) and metadata (`stat`, `chmod`, `statfs`, ...) | `files.md` |
 | `fd.rs` | a process's fd table and working directory, `ioctl`, `fcntl` | `files.md` |
 | `pipe.rs` | pipes, and the streams of sockets connected in the guest | `files.md` |
@@ -71,7 +70,7 @@ as the run goes:
 | Fd tables (`Files`, the process's) | `fd.rs` | each fd's open file and close-on-exec, the working and root directories, the umask | close-on-exec fds at exec; dropped at exit |
 | Frames and the kernel heap | `frame.rs` | the frames never handed out (`BOTTOM`, `NEXT`), RAM's and the image's end, the free frames, each frame's count, the heap | boot |
 | The file tree | `fs.rs` | the image's index, the root, its nodes looked up, the next inode | boot; a node goes with its last name and holder |
-| `/proc` | `procfs.rs` | its inode numbers and its own names | boot |
+| `/proc` | `pseudo.rs` | its inode numbers and its own names | boot |
 | Sockets inside the guest | `socket.rs` | bound ports, the next ephemeral port, Unix sockets by inode | boot; a port or path is free once its socket is gone |
 | Host channels | `outbound.rs` | each dialed channel's last edge; the last WAIT's channels and answers | a channel at its hangup; the WAIT's lists at each WAIT |
 | Clocks and randomness | `time.rs` | time since boot, the boot time, the two generators' states | boot; they only move on |

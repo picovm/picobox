@@ -1,10 +1,5 @@
-//! /proc's files, which the kernel makes rather than the image holds,
-//! named at boot, each answering when it is used: those of /proc/self for
-//! the running process, and /proc's fixed ones; and each process's
-//! directory, /proc/<pid>, made as it is looked up or listed, its files as
-//! they are looked up, so a fork or exit pays nothing and none goes stale
-//! (procps's ps, pgrep, and pkill read them: TUA-Bench's 034, 107, 109).
-//! Only what programs read is here.
+//! The kernel's files with no storage behind them, Linux's pseudo file
+//! systems: the devices, then /proc.
 
 use crate::file::FileRef;
 use crate::fs::{self, Data, Dir, Kind, NodeRef, mkdir_p, new_node};
@@ -12,6 +7,74 @@ use crate::{Global, RELEASE, Result, VERSION, fd, mm, proc};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
+
+// The devices: /dev's files, which the kernel makes at boot, and the
+// program's stdin, stdout, and stderr, the VMM's channels.
+
+#[derive(Clone, Copy)]
+pub enum Dev {
+    Null,
+    /// Reads zeros; writes go nowhere, as /dev/null's.
+    Zero,
+    /// /dev/random and /dev/urandom: getrandom's bytes.
+    Random,
+    /// fd 0 with `nook run -i`: the VMM's stdin.
+    Stdin,
+    /// fd 1 and 2: the VMM's channel, STDOUT or STDERR; pipes, as under
+    /// `docker run` without `-t`.
+    Out(u32),
+}
+
+impl Dev {
+    /// A read: zeros, random bytes, stdin's next bytes, or the end.
+    pub fn read(self, out: &mut [u8]) -> usize {
+        match self {
+            Dev::Zero => out.fill(0),
+            Dev::Random => crate::time::random(out),
+            Dev::Stdin => return crate::vmm::stdin_read(out),
+            Dev::Null | Dev::Out(_) => return 0,
+        }
+        out.len()
+    }
+
+    /// A write: stdout's and stderr's to the VMM's output, the rest
+    /// dropped; all of it is taken.
+    pub fn write(self, bytes: &[u8]) -> usize {
+        match self {
+            Dev::Out(channel) => crate::vmm::out(channel, bytes),
+            Dev::Null | Dev::Zero | Dev::Random | Dev::Stdin => {}
+        }
+        bytes.len()
+    }
+}
+
+/// /dev's files, in the tree.
+pub fn init_dev() {
+    let chr = |dev| new_node(S_IFCHR | 0o666, Kind::Dev(dev));
+    let symlink = |to: &'static [u8]| new_node(S_IFLNK | 0o777, Kind::Symlink(to.into()));
+    let files = [
+        // POSIX shared memory and semaphores (multiprocessing)
+        (&b"shm"[..], new_node(S_IFDIR | 0o1777, Kind::Dir(Dir::default()))),
+        (b"null", chr(Dev::Null)),
+        (b"zero", chr(Dev::Zero)),
+        (b"random", chr(Dev::Random)),
+        (b"urandom", chr(Dev::Random)),
+        (b"fd", symlink(b"/proc/self/fd")),
+        (b"stdin", symlink(b"/proc/self/fd/0")),
+        (b"stdout", symlink(b"/proc/self/fd/1")),
+        (b"stderr", symlink(b"/proc/self/fd/2")),
+    ];
+    // An image may ship /dev links or files of its own: they stay.
+    fs::name_all(&fs::mkdir_p(b"/dev", 0o755), files);
+}
+
+// /proc's files, which the kernel makes rather than the image holds,
+// named at boot, each answering when it is used: those of /proc/self for
+// the running process, and /proc's fixed ones; and each process's
+// directory, /proc/<pid>, made as it is looked up or listed, its files as
+// they are looked up, so a fork or exit pays nothing and none goes stale
+// (procps's ps, pgrep, and pkill read them: TUA-Bench's 034, 107, 109).
+// Only what programs read is here.
 
 /// A file of /proc that the kernel answers when it is used (/proc/self's
 /// for the running process).
@@ -41,7 +104,7 @@ static PROC: Global<[u64; 2]> = Global::new([0; 2]);
 static OWN: Global<Vec<(&'static [u8], NodeRef)>> = Global::new(Vec::new());
 
 /// /proc's files, in the tree.
-pub fn init() {
+pub fn init_proc() {
     let me = new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default()));
     let file = |mode, file| new_node(mode, Kind::Proc(file));
     let text = |text: fn() -> Vec<u8>| file(S_IFREG | 0o444, ProcFile::Text(text));
