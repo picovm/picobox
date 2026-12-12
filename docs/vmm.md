@@ -62,8 +62,11 @@ the commands; the host responds with the end at once for a run with none), uses 
 That is the VMM's whole interface: one hypercall, an `out` to the I/O
 port `HYPERCALL_PORT` (`picobox-abi`). The call area, abi's `Shared` at
 `HYPERCALL_AREA`'s start in guest RAM, is a request area (a `Request`
-head and 64 KiB of data) and then a response area (64 KiB, a `Response`
-head and its data). The guest puts a request in the request area and
+head and `MAX_SEND`, 256 KiB, of data) and then a response area (256 KiB
+less the request's head, a `Response` head and its data): 512 KiB, all of
+`HYPERCALL_AREA`, so a larger call moves the layout. 256 KiB, not 64: one
+stream 18.7 to 21.8 Gbit/s guest to host, 24.8 to 36.7 host to guest
+(exp-max-send, the measurements). The guest puts a request in the request area and
 writes its length to the port: one VM exit, and when the write completes,
 its response is in the response area, which only the VMM writes. A port, not an MMIO address: KVM hands a port write to
 the VMM from the exit's own information, where an MMIO write is a fault
@@ -243,7 +246,7 @@ read-only slot, a read, a triple fault's shutdown, an MSR outside
 The kernel is ours, built with the VMM, but a program may have taken it
 over (above), so `hypercall` takes nothing on trust. It reads
 the port write once (`request_len`): one of other than 4 bytes, or a
-length short of a head or past the request area (`REQUEST_HEAD` + 64 KiB), ends the VM.
+length short of a head or past the request area (`REQUEST_HEAD` + `MAX_SEND`), ends the VM.
 Then it decodes the request once, in place, before any `Host` sees it, so that
 none, a replay's, can skip it: `decode`, abi's, is the only way to a
 `Hypercall` (a plain enum, a
@@ -289,7 +292,7 @@ end, summed, could wrap past 2^64 to 0 and pass the bound). The sites:
 
 | Site | The guest's number | Checked by |
 |---|---|---|
-| `hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to `REQUEST_HEAD` + 64 KiB |
+| `hypercall` | the port's length, the request's | `request_len`: 4 bytes, a head to `REQUEST_HEAD` + `MAX_SEND` |
 | `Host::respond`, a RECV on CONTROL | `arg`, the most to read | `decode`: at most MAX_RECV |
 | `respond.rs`'s `send` (a SEND with an address) | the destination, at the data's start | `decode`: within the request's data, an internet sockaddr exactly as `sockaddr` writes it (its family says its length) |
 | `respond.rs`'s `recv` | `arg`, the most to take | `decode`: at most MAX_RECV, the response's room past a datagram's sender's |

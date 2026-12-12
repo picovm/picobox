@@ -90,7 +90,7 @@ is a call on its channel, responded to at once from the host's socket (only
 a POLL waits), whose
 buffers hold the bytes both ways and do the flow control: the kernel
 keeps no bytes, and a send takes what the host's socket takes now, at
-most one SEND (64 KiB), and would block if none (a peer that doesn't
+most one SEND (256 KiB, `MAX_SEND`), and would block if none (a peer that doesn't
 read stops it, as on Linux; a close returns at once, the host's socket
 sending what it holds as Linux's does). A stream's connect goes on in
 the background: a non-blocking one is `EINPROGRESS` (`EALREADY`
@@ -163,8 +163,9 @@ Linux's) and `recvmsg` (the resolvers' calls)
 are `sendto` and `recvfrom` over iovecs (`socket.rs`'s `sendmsg` and `recvmsg`,
 which also read
 and writes the control messages a Unix socket passes). A sendmsg gathers
-its iovecs only up to what one send takes, a pipe's 64 KiB and a byte
-(`MOST_SENT`): gathered whole, a 64 MiB buffer was copied onto the
+its iovecs only up to what one send takes, a SEND's 256 KiB
+(`MOST_SENT`; past a pipe's 64 KiB, so a seqpacket message too large
+for one is still `EMSGSIZE`): gathered whole, a 64 MiB buffer was copied onto the
 kernel heap at every call.
 
 The kernel keeps what programs see: the fd, the addresses, and, for
@@ -388,7 +389,7 @@ are logged as missing), an RTM_GETLINK of one interface by its index
 message of the dump, flags 0 (`rtm_getlink_1.bin` and `_2.bin`, cut from
 the dump by `data/make.sh`), and any other request (not a dump, or
 another type) is an NLMSG_ERROR of `EOPNOTSUPP` echoing it, logged as
-missing; a request past 64 KiB is `EMSGSIZE` (Linux's limit is its send
+missing; a request of 256 KiB or more is `EMSGSIZE` (Linux's limit is its send
 buffer's, 208 KiB), an answer that doesn't fit beside what is unread `ENOBUFS`,
 and files passed with a request go nowhere. Its shutdown drops a half,
 as a Unix socket's (Linux's is `EOPNOTSUPP`): shut for writing, a

@@ -57,10 +57,12 @@ const POLLOUT: u32 = 0x4;
 
 /// The most one SEND carries, and one RECV brings (past a datagram's
 /// sender: a sockaddr_in6's size).
-pub const MAX_SEND: usize = 64 << 10;
+pub const MAX_SEND: usize = 256 << 10;
 pub const MAX_RECV: usize = RESPONSE_AREA - RESPONSE_HEAD - SOCKADDR_IN6_SIZE;
 pub const SOCKADDR_IN6_SIZE: usize = 28;
-const RESPONSE_AREA: usize = 64 << 10;
+/// The call area, request and response, is 2 MAX_SEND: within
+/// HYPERCALL_AREA's 512 KiB up to a MAX_SEND of 256 KiB.
+const RESPONSE_AREA: usize = MAX_SEND - REQUEST_HEAD;
 
 /// The fixed channels, there from boot; dialed ones are numbered from
 /// FIRST_DIALED, at most POLL_ROOM of them with CONTROL (as many as one POLL
@@ -72,13 +74,15 @@ pub const STDOUT: u32 = 1;
 pub const STDERR: u32 = 2;
 pub const CONSOLE: u32 = 3;
 pub const FIRST_DIALED: u32 = 4;
-pub const POLL_ROOM: usize = (MAX_SEND - size_of::<u64>()) / PAIR_SIZE;
+/// What a 64 KiB request held, as before the call grew: a guest's
+/// channels (net.rs's `PAST_DIALED`) don't grow with it.
+pub const POLL_ROOM: usize = ((64 << 10) - size_of::<u64>()) / PAIR_SIZE;
 /// A POLL's pair: a channel and its events, u32s.
 const PAIR_SIZE: usize = 2 * size_of::<u32>();
 
 /// The call area at HYPERCALL_AREA: the guest writes `request`, the VMM
-/// `response`. A request's data is 64 KiB, so a program's power-of-two
-/// write goes out in whole WRITEs.
+/// `response`. A request's data is 256 KiB, so a program's power-of-two
+/// write goes out in whole SENDs.
 #[repr(C)]
 pub struct Shared {
     pub request: [u8; REQUEST_HEAD + MAX_SEND],

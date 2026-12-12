@@ -405,11 +405,11 @@ for _ in range(25):
     answering.join().unwrap();
 }
 
-/// Two host datagrams, the first of `MAX_RECV` (65,484) bytes or more:
-/// each recvmsg takes one. The first filled recvmsg's first part, and
-/// its loop for more (since cut) took the second into it, cutting the
-/// first to the second's 5 bytes and losing the second. (The first itself
-/// comes cut to `MAX_RECV`, without MSG_TRUNC: a known gap.)
+/// Two host datagrams, the first of 65,500 bytes: each recvmsg takes one,
+/// whole. When `MAX_RECV` was 65,484, the first filled recvmsg's first
+/// part, and its loop for more (since cut to streams) took the second into
+/// it, cutting the first to the second's 5 bytes and losing the second;
+/// since it is 262,076, no UDP datagram fills a part, nor is one cut.
 #[test]
 fn recvmsg_takes_one_large_datagram() {
     let host = host_address();
@@ -423,7 +423,7 @@ s.settimeout(2)
 first = s.recvmsg(70000)[0]
 try: second = s.recvmsg(70000)[0]
 except socket.timeout: second = b'(none)'
-print(len(first) >= 65484, set(first), second)",
+print(len(first) == 65500, set(first), second)",
         peer.local_addr().unwrap().port()
     );
     let sending = thread::spawn(move || {
@@ -839,10 +839,11 @@ except BrokenPipeError: print('EPIPE')",
         thread::sleep(Duration::from_millis(100));
         close_with_reset(conn);
     });
-    // A reset just after as many bytes as one RECV brings (64 KiB less the
-    // heads and a sockaddr's room): the read gets them all and meets the
-    // reset, which the next call finds, a send too (ECONNRESET, as Linux
-    // keeps it), not lost to the read.
+    // A reset just after 64 KiB less the heads: the read gets them all and
+    // meets the reset, which the next call finds, a send too (ECONNRESET,
+    // as Linux keeps it), not lost to the read. (As many as one RECV brings
+    // when it was 64 KiB; `MAX_RECV`'s 262,076 can't be: a reset drops what
+    // the host's receive buffer, 128,000 bytes here, didn't hold.)
     let abrupt = TcpListener::bind((host, 0)).unwrap();
     let after_bytes = format!(
         "import select, socket

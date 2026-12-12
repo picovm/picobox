@@ -957,11 +957,12 @@ fn link(request: &[u8]) -> Option<&'static [u8]> {
 // files passed (SCM_RIGHTS) and the sender's credentials
 // (SCM_CREDENTIALS).
 
-/// The most of its buffers a send gathers: what a pipe holds, and a byte
-/// more, so that a seqpacket message too large for it is still EMSGSIZE
-/// (one SEND to the host carries no more, `MAX_SEND`). Gathered whole,
-/// a program's 64 MiB buffer was copied onto the heap at each call.
-const MOST_SENT: usize = crate::pipe::CAPACITY + 1;
+/// The most of its buffers a send gathers: what one SEND to the host
+/// carries, past what a pipe holds, so that a seqpacket message too large
+/// for a pipe is still EMSGSIZE. Gathered whole, a program's 64 MiB
+/// buffer was copied onto the heap at each call.
+const MOST_SENT: usize = MAX_SEND;
+const _: () = assert!(MOST_SENT > crate::pipe::CAPACITY);
 
 /// A struct cmsghdr's length, level, and type, before its data.
 const CMSG_HEAD: usize = size_of::<cmsghdr>();
