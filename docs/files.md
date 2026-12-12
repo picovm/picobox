@@ -81,7 +81,11 @@ or not); `.` carries its directory's inode (glibc's readdir skips inode
 0 as deleted). `/dev/null`, `/dev/zero`, `/dev/random`, and
 `/dev/urandom` (`getrandom`'s bytes, the same every run) are added at
 boot, and `/dev/shm`, where glibc keeps POSIX semaphores (Python's
-`multiprocessing`; joblib falls back to serial without it). The devices
+`multiprocessing`; joblib falls back to serial without it); a name the
+image has there keeps the image's file. Boot names the files of /dev and
+of /proc a directory at once, its map of added names built from them
+(`fs::name_all`): `insert`, a lookup before and a search after each name
+and two clock reads, was a fifth of a busybox start. The devices
 seek to 0, as Linux's do (Python's `open(os.devnull, "r+b")` checks that
 it can).
 
@@ -226,10 +230,12 @@ count, 2 and one per thread of the process (`file.rs`'s `stat`), as
 Linux's: Chrome's sandbox checks a process is single-threaded so. It
 lists no entries, but a live thread's `TID` is there, an empty directory
 (`procfs::child`; Chrome's sandbox waits for a stopped thread's to
-go). `/proc/cpuinfo`, made at boot, is CPU 0 and, of its flags, only
+go). `/proc/cpuinfo` is CPU 0 and, of its flags, only
 SSE3's, `pni` (Debian's chromium launcher won't start
 without it); `/proc/version` is uname's (LibreOffice's launcher takes
-/proc for not mounted without it). `/proc/self/maps`, opened, is a file made then from the
+/proc for not mounted without it); each, opened, is a file made then of
+its text (`ProcFile::Text`, as `/proc/self/maps`, below; a boot makes no
+frames for them), and stat gives it no size, as Linux's. `/proc/self/maps`, opened, is a file made then from the
 address space (`mm::maps`: each mapping, its permissions, offset, and
 file, by `fs::path_of`, which names a file whose first name is gone
 `(deleted)`, and shared anonymous memory's, which has none, `/dev/zero

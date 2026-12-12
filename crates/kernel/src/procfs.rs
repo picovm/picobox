@@ -1,22 +1,26 @@
-//! /proc's files, which the kernel makes rather than the image holds:
-//! those of /proc/self, each answering for the running process when it is
-//! used, and /proc's fixed ones, made at boot. Only what programs read is
+//! /proc's files, which the kernel makes rather than the image holds,
+//! named at boot, each answering when it is used: those of /proc/self for
+//! the running process, and /proc's fixed ones. Only what programs read is
 //! here.
 
 use crate::file::FileRef;
-use crate::fs::{self, Data, Dir, Kind, NodeRef, insert, mkdir_p, new_node};
-use crate::{Result, fd, fixed, mm, proc};
+use crate::fixed::{RELEASE, VERSION};
+use crate::fs::{self, Dir, Kind, NodeRef, mkdir_p, new_node};
+use crate::{Result, fd, mm, proc};
 use alloc::vec::Vec;
 use linux_raw_sys::errno::*;
 use linux_raw_sys::general::*;
 
-/// A file of /proc/self.
+/// A file of /proc that the kernel answers when it is used (/proc/self's
+/// for the running process).
 #[derive(Clone, Copy)]
 pub enum ProcFile {
     /// exe: a symlink to the running program's file.
     Exe,
-    /// maps: opened, a file made then from the address space.
-    Maps,
+    /// Opened, a file made then of what this gives: /proc/self/maps the
+    /// address space as it is now, /proc/cpuinfo and /proc/version their
+    /// text (so a boot makes no frames for them).
+    Text(fn() -> Vec<u8>),
     /// fd: each name N is fd N's file (bash's <(...) hands a pipe on as
     /// /dev/fd/N, a link here).
     Fd,
@@ -28,24 +32,24 @@ pub enum ProcFile {
 
 /// /proc's files, in the tree.
 pub fn init() {
-    let proc = mkdir_p(b"/proc", 0o555);
-    let me = mkdir_p(b"/proc/self", 0o555);
-    insert(&me, b"exe", S_IFLNK | 0o777, Kind::Proc(ProcFile::Exe)).unwrap();
-    insert(&me, b"maps", S_IFREG | 0o444, Kind::Proc(ProcFile::Maps)).unwrap();
-    insert(&me, b"fd", S_IFDIR | 0o500, Kind::Proc(ProcFile::Fd)).unwrap();
-    insert(&me, b"task", S_IFDIR | 0o555, Kind::Proc(ProcFile::Task)).unwrap();
-    let text = |name, bytes: &[u8]| {
-        let file = insert(&proc, name, S_IFREG | 0o444, Kind::File(Data::default())).unwrap();
-        fs::write(&file, 0, bytes).unwrap();
-    };
+    let me = new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default()));
+    let file = |mode, file| new_node(mode, Kind::Proc(file));
+    let text = |text: fn() -> Vec<u8>| file(S_IFREG | 0o444, ProcFile::Text(text));
     // CPU 0, and of its flags only SSE3's ("pni"), without which Debian's
     // chromium launcher won't start.
-    text(b"cpuinfo", b"processor\t: 0\nflags\t\t: pni\n\n");
+    let cpuinfo = || b"processor\t: 0\nflags\t\t: pni\n\n".to_vec();
     // As uname says; LibreOffice's launcher takes /proc for not mounted
     // without it.
-    let version =
-        [b"Linux version ", fixed::RELEASE.as_bytes(), b" ", fixed::VERSION.as_bytes(), b"\n"];
-    text(b"version", &version.concat());
+    let version = || alloc::format!("Linux version {RELEASE} {VERSION}\n").into_bytes();
+    let in_self = [
+        (&b"exe"[..], file(S_IFLNK | 0o777, ProcFile::Exe)),
+        (b"maps", text(mm::maps)),
+        (b"fd", file(S_IFDIR | 0o500, ProcFile::Fd)),
+        (b"task", file(S_IFDIR | 0o555, ProcFile::Task)),
+    ];
+    fs::name_all(&me, in_self);
+    let in_proc = [(&b"cpuinfo"[..], text(cpuinfo)), (b"self", me), (b"version", text(version))];
+    fs::name_all(&mkdir_p(b"/proc", 0o555), in_proc);
 }
 
 /// `name` in /proc/self/fd or /proc/self/task (`dir`).
@@ -64,14 +68,6 @@ pub fn child(dir: &NodeRef, name: &[u8]) -> Result<NodeRef> {
             Ok(new_node(S_IFDIR | 0o555, Kind::Dir(Dir::default())))
         }
     }
-}
-
-/// /proc/self/maps, opened: a file of the address space as it is now.
-pub fn maps() -> Result<NodeRef> {
-    let maps = mm::maps();
-    let node = new_node(S_IFREG | 0o444, Kind::File(Data::default()));
-    fs::write(&node, 0, &maps)?;
-    Ok(node)
 }
 
 /// /proc/self/fd's entries: each open fd, as it is read, a link to its

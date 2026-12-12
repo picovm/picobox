@@ -174,10 +174,15 @@ pub fn open_file(node: NodeRef, flags: u32) -> FileRef {
 pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
     let flags = flags as u32;
     let node = find_or_create(dirfd, user::path(path)?, flags, mode as u32)?;
-    // Some files open as another: /proc/self/maps as a file of the address
-    // space now, a named pipe as an end of its pipe.
+    // Some files open as another: a /proc text file (`ProcFile::Text`:
+    // /proc/self/maps the address space now, cpuinfo, version) as a file of
+    // its text, made now; a named pipe as an end of its pipe.
     let node = match &mut node.borrow_mut().kind {
-        Kind::Proc(ProcFile::Maps) => procfs::maps()?,
+        Kind::Proc(ProcFile::Text(text)) => {
+            let file = fs::new_node(S_IFREG | 0o444, Kind::File(Data::default()));
+            fs::write(&file, 0, &text())?;
+            file
+        }
         Kind::Fifo(pipe) => {
             fs::new_node(S_IFIFO | 0o600, crate::pipe::open_fifo(pipe, flags & O_ACCMODE))
         }

@@ -228,6 +228,34 @@ fn stdout_and_stderr_apart() {
     assert_eq!((&host.output[..], &host.errors[..]), (&b"out\n"[..], &b"err\n"[..]));
 }
 
+/// The kernel's files, named at boot: /dev's devices and links and
+/// /dev/shm, but where the image has the name (its file stays: here
+/// /dev/zero, listed once); /proc's, its text files made as they are
+/// opened (no size, as Linux's); their directories' link counts, each
+/// subdirectory counted (find trusts them); and each file's parent, by
+/// which its path is printed (/dev/null's, through /proc/self/fd) and a
+/// directory's (/proc/self, as the cwd). /dev/null reads nothing.
+#[test]
+fn boot_files() {
+    use kernook_tests::{Content::*, layer_of};
+    let (_, image) = host::store::image(&host::store::data_dir(), &reference("busybox")).unwrap();
+    let mut files = image.into_iter();
+    let (busybox, etc) = (files.next().unwrap(), files.next().unwrap());
+    let dev = layer_of("boot-dev", &[("dev/zero", File(b"the image's\n", 0o644))]);
+    let layers = with_index("boot-dev", vec![busybox, dev, etc]);
+    let script = "ls /dev /proc /proc/self; cat /dev/zero /proc/version /proc/cpuinfo; \
+        stat -c '%h %A %s %n' /dev /dev/shm /dev/null /dev/fd /proc /proc/self /proc/version; \
+        readlink /proc/self/fd/0 </dev/null; wc -c </dev/null; cd /proc/self && pwd -P";
+    let out = vm(&layers, &["sh", "-c", script]);
+    let expected = "/dev:\nfd\nnull\nrandom\nshm\nstderr\nstdin\nstdout\nurandom\nzero\n\n\
+        /proc:\ncpuinfo\nself\nversion\n\n/proc/self:\nexe\nfd\nmaps\ntask\n\
+        the image's\nLinux version 6.8.0 #1 SMP\nprocessor\t: 0\nflags\t\t: pni\n\n\
+        3 drwxr-xr-x 4096 /dev\n2 drwxrwxrwt 4096 /dev/shm\n1 crw-rw-rw- 0 /dev/null\n\
+        1 lrwxrwxrwx 13 /dev/fd\n3 dr-xr-xr-x 4096 /proc\n4 dr-xr-xr-x 4096 /proc/self\n\
+        1 -r--r--r-- 0 /proc/version\n/dev/null\n0\n/proc/self\n";
+    assert_eq!((&out.output[..], out.exit), (expected, Exit::Code(0)));
+}
+
 /// The command is searched on PATH in order: past a directory that isn't
 /// there and one without it, to the first that has it, which is the path
 /// /proc/self/exe gives (an applet is a hard link, its own file); and

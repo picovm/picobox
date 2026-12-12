@@ -58,7 +58,8 @@ pub enum Kind {
     Pipe(crate::pipe::Stream),
     /// A socket: an internet one, or a Unix one (a socketpair's end too).
     Socket(crate::net::SocketRef),
-    /// A file of /proc/self, answering for the process using it.
+    /// A file of /proc the kernel answers when it is used (/proc/self's for
+    /// the process using it).
     Proc(ProcFile),
     /// eventfd: a counter (poll.rs).
     EventFd(crate::poll::EventFd),
@@ -135,8 +136,8 @@ impl<'a> core::borrow::Borrow<dyn Named + 'a> for (u64, Box<[u8]>) {
 }
 
 impl Dir {
-    /// A directory of `names` alone, none of them the image's (/proc/self/fd
-    /// as it is read).
+    /// A directory whose added names are `names` (/proc/self/fd as it is
+    /// read; boot's /dev and /proc, beside the image's).
     pub fn of(names: impl Iterator<Item = (Box<[u8]>, NodeRef)>) -> Dir {
         let added = names.map(|(name, node)| ((key(&name), name), node)).collect();
         Dir { changes: Some(Box::new(Changes { added, ..Changes::default() })), ..Dir::default() }
@@ -611,6 +612,21 @@ pub fn insert(dir: &NodeRef, name: &[u8], mode: u32, kind: Kind) -> Result<NodeR
         node.borrow_mut().parent = Rc::downgrade(dir);
         node
     })
+}
+
+/// Name each of `nodes` in `dir`, a directory with no changes yet,
+/// skipping a name the image has there (its file stays): boot's /dev and
+/// /proc, their map of added names built at once, where `insert` looked
+/// each name up before and after and read the clock twice.
+pub fn name_all(dir: &NodeRef, nodes: impl IntoIterator<Item = (&'static [u8], NodeRef)>) {
+    let (mut d, index, mut subdirs) = (dir.borrow_mut(), INDEX.get(), 0);
+    let fresh = nodes.into_iter().filter(|(name, _)| index.search(&d.inode, name).is_err());
+    d.kind = Kind::Dir(Dir::of(fresh.map(|(name, node)| {
+        subdirs += is_dir(&node) as u32;
+        node.borrow_mut().parent = Rc::downgrade(dir);
+        (name.into(), node)
+    })));
+    d.inode.nlink += subdirs;
 }
 
 /// Name the node `node()` gives `name` in `dir`, unless the name is taken
