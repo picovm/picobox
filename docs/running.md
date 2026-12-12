@@ -167,7 +167,7 @@ environments with the client `pbox` is, no protocol of its own:
   (n copies at one pause), `.snapshot() -> Snapshot`,
   `.checkpoint(name) -> path`, `.upload(local, path)` and
   `.download(path, local)` (below, "Files in and out"), `.stop()`, and
-  `with ... as env:`, which stops it; `Snapshot.start() -> Env`, `.checkpoint(name) -> path`, `.drop()`, `.name`; `picobox.list()`,
+  `with ... as env:`, which stops it; `Snapshot.branch() -> Env`, `.branches(n) -> list[Env]`, `.checkpoint(name) -> path`, `.stop()`, `.name`; `picobox.list()`,
   every environment and snapshot there is, this process's or not, a
   dict each: its record as `pbox ps --json` prints it (`environments.md`);
   `picobox.digest(image)`, the manifest digest (`sha256:<hex>`) a start

@@ -61,10 +61,11 @@ for c in copies:
     c.stop()
 snapshot = env.snapshot()
 env.exec(["rm", "/made"])
-started = snapshot.start()
-assert started.exec(["test", "-f", "/made"]).exit_code == 0
-started.stop()
-snapshot.drop()
+started = snapshot.branches(2)
+assert [s.exec(["test", "-f", "/made"]).exit_code for s in started] == [0, 0]
+for s in started:
+    s.stop()
+snapshot.stop()
 checkpoint = env.checkpoint("kept")
 assert str(checkpoint) == journal + ".kept.checkpoint", checkpoint
 try:
@@ -73,14 +74,14 @@ try:
 except picobox.Error as e:
     assert "exists" in str(e), e
 restored = picobox.restore(checkpoint)
-with restored.start() as branched:
+with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
 again = restored.checkpoint("again")
-restored.drop()
+restored.stop()
 restored = picobox.restore(again)
-with restored.start() as branched:
+with restored.branch() as branched:
     assert branched.exec(["test", "-f", "/made"]).exit_code == 1
-restored.drop()
+restored.stop()
 r = env.exec(["sh", "-c", forged])
 assert (r.stdout, r.exit_code) == (b"/pbox-init 0\n", 4), r
 env.stop()
@@ -88,9 +89,9 @@ env.stop()
 # Back to the end of `cat` (before /made) and of `touch`.
 for index, made in [(at[0], 1), (at[1], 0)]:
     snapshot = picobox.replay(journal, at=index)
-    with snapshot.start() as back:
+    with snapshot.branch() as back:
         assert back.exec(["test", "-f", "/made"]).exit_code == made, index
-    snapshot.drop()
+    snapshot.stop()
 
 with picobox.run(image) as env:
     try:
@@ -153,8 +154,8 @@ for status in [listed[copy.name], listed[snapshot.name]]:
     assert status["image"] == image and status["pid"] != ours["pid"], status
 env.stop()
 assert copy.exec(["true"]).exit_code == 0
-back = snapshot.start()
-snapshot.drop()
+back = snapshot.branch()
+snapshot.stop()
 assert back.exec(["true"]).exit_code == 0
 copy.stop()
 back.stop()
@@ -197,7 +198,7 @@ if sys.argv[2] == "restored":
     checkpoint = env.checkpoint("kept")
     env.stop()
     restored, replayed = picobox.restore(checkpoint), picobox.replay(journal, at=index)
-    copies = [restored, restored.start(), replayed, replayed.start()]
+    copies = [restored, restored.branch(), replayed, replayed.branch()]
     names = [copy.name for copy in copies]
 print(os.getpid(), *names, flush=True)
 if sys.argv[2] == "busy":
