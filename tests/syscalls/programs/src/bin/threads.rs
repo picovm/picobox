@@ -36,6 +36,38 @@ static mut STACK3: [u64; 2048] = [0; 2048];
 static mut STACK4: [u64; 2048] = [0; 2048];
 static mut STACK5: [u64; 2048] = [0; 2048];
 static mut STACK6: [u64; 2048] = [0; 2048];
+static mut STACK7: [u64; 2048] = [0; 2048];
+static mut STACK8: [u64; 2048] = [0; 2048];
+static mut BLOCKED: u32 = 0;
+static mut CAUGHT: u32 = 0;
+
+extern "C" fn caught(_: i32) {
+    unsafe { CAUGHT = 1 };
+}
+
+/// Blocks SIGUSR2, says so, and exits a while after (with the SIGUSR2
+/// tkill'd at it pending).
+extern "C" fn exits_blocking() {
+    let usr2 = 1u64 << (SIGUSR2 - 1);
+    guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr2 as u64, 0, 8, 0, 0);
+    unsafe { (&raw mut BLOCKED).write_volatile(1) };
+    futex(&raw const BLOCKED, FUTEX_WAKE, 1, 0);
+    let tenth = [0u64, 100_000_000];
+    guest::syscall6(__NR_nanosleep, tenth.as_ptr() as u64, 0, 0, 0, 0, 0);
+    guest::syscall3(__NR_exit, 0, 0, 0);
+}
+
+/// After its process's first thread has exited, a thread waits for SIGUSR1,
+/// which was sent to the process while every thread blocked it.
+extern "C" fn sigwaiter() {
+    let tenth = [0u64, 100_000_000];
+    guest::syscall6(__NR_nanosleep, tenth.as_ptr() as u64, 0, 0, 0, 0, 0);
+    let (set, second) = (1u64 << (SIGUSR1 - 1), [1u64, 0]);
+    let (set, timeout) = (&raw const set as u64, second.as_ptr() as u64);
+    let got = guest::syscall6(__NR_rt_sigtimedwait, set, 0, timeout, 8, 0, 0);
+    println!("a signal for the process outlives the thread it waited on: {got}");
+    guest::syscall3(__NR_exit_group, 0, 0, 0);
+}
 /// The futex two threads wait on in turn, and whether each has woken.
 static mut QUEUED: u32 = 0;
 static mut RETRIED_WOKE: u32 = 0;
@@ -296,6 +328,36 @@ fn main() -> u64 {
     guest::syscall6(__NR_nanosleep, ten_ms.as_ptr() as u64, 0, 0, 0, 0, 0);
     let woke = unsafe { (&raw const WOKE_FROM_FOREVER).read_volatile() } == 1;
     println!("a sleep for i64::MAX seconds still sleeps: {}", !woke);
+    // A signal for the process, blocked by every thread, waits on one of
+    // them; that thread exits, and another takes the signal (it had gone
+    // with the thread, and a sigwait for it waited for good).
+    let pid = guest::fork();
+    if pid == 0 {
+        let usr1 = 1u64 << (SIGUSR1 - 1);
+        guest::syscall6(__NR_rt_sigprocmask, SIG_BLOCK as u64, &raw const usr1 as u64, 0, 8, 0, 0);
+        guest::thread(&raw mut STACK7, sigwaiter);
+        let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
+        guest::syscall3(__NR_kill, me, SIGUSR1 as u64, 0);
+        guest::syscall3(__NR_exit, 0, 0, 0);
+    }
+    guest::wait(pid);
+    // A signal tkill'd at a thread (glibc's pthread_cancel's SIGCANCEL is
+    // one) that exits with it pending goes with it, as Linux's: no other
+    // thread gets it.
+    let pid = guest::fork();
+    if pid == 0 {
+        guest::sigaction(SIGUSR2, caught as *const () as u64, 0);
+        let tid = guest::thread(&raw mut STACK8, exits_blocking);
+        wait_for(&raw const BLOCKED, 1);
+        let me = guest::syscall3(__NR_getpid, 0, 0, 0) as u64;
+        guest::syscall3(__NR_tgkill, me, tid as u64, SIGUSR2 as u64);
+        let half = [0u64, 500_000_000];
+        guest::syscall6(__NR_nanosleep, half.as_ptr() as u64, 0, 0, 0, 0, 0);
+        let got = unsafe { (&raw const CAUGHT).read_volatile() } == 1;
+        println!("a signal tkill'd at a thread that exits reaches another: {got}");
+        guest::syscall3(__NR_exit_group, 0, 0, 0);
+    }
+    guest::wait(pid);
     guest::syscall3(__NR_exit_group, 0, 0, 0); // and ends with the process
     0
 }

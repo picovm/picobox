@@ -64,6 +64,10 @@ pub(crate) struct Thread {
     /// Signals it blocks, and those waiting for it, a bit per signal.
     pub(crate) sigmask: u64,
     pub(crate) pending: u64,
+    /// Of those, the ones sent to its process, not to it (`signal::send`):
+    /// at its exit they go on to another thread (`exit`); the rest (tkill,
+    /// tgkill, a fault) go with it, as Linux's.
+    pub(crate) shared: u64,
     /// The mask before rt_sigsuspend, for the handler it ends in to restore.
     pub(crate) saved_sigmask: Option<u64>,
     /// What its syscall found not ready, host channels and POLL* events:
@@ -108,6 +112,7 @@ impl Thread {
             sigaltstack: AltStack::default(),
             sigmask: 0,
             pending: 0,
+            shared: 0,
             saved_sigmask: None,
             awaits: Vec::new(),
             waits: Vec::new(),
@@ -376,7 +381,10 @@ pub fn exit(code: u64) -> Result<u64> {
         futex_wake(futex_key(me.clear_child_tid, 0), 1);
     }
     me.run = Run::Exited;
-    if thread_count() > 0 {
+    if let Some(other) = threads_of(me.pid()).next() {
+        let shared = core::mem::take(&mut me.shared);
+        other.pending |= shared;
+        other.shared |= shared;
         wake_all();
         return Ok(0);
     }

@@ -199,6 +199,7 @@ pub fn deliver(regs: &mut Regs) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
+    t.shared &= !bit(sig);
     act_on(regs, sig, SI_USER, 0);
 }
 
@@ -373,7 +374,13 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     };
     // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
     // EINTR or restarts (`act_on`).
-    list[i].pending |= bit(sig);
+    match tid {
+        Some(_) => list[i].pending |= bit(sig),
+        None => {
+            list[i].pending |= bit(sig);
+            list[i].shared |= bit(sig);
+        }
+    }
     enqueue(i);
     wake_all();
 }
@@ -407,6 +414,7 @@ pub fn rt_sigtimedwait(set: u64, info: u64, timeout: u64) -> Result<u64> {
     if let Some(t) = threads_of(process().pid).find(|t| t.pending & set != 0) {
         let sig = (t.pending & set).trailing_zeros() + 1;
         t.pending &= !bit(sig);
+        t.shared &= !bit(sig);
         mm::write_unless_null(info, &[sig as u64, 0, 0, 0])?; // si_signo; si_code SI_USER
         return Ok(sig as u64);
     }
