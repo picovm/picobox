@@ -122,3 +122,8 @@ fn undefined_instruction_panics_kernel() {
 fn timer_access_panics_kernel() {
     assert_kernel_panics(program!("timer"));
 }
+
+#[test]
+fn rdrand_panics_kernel() {
+    assert_kernel_panics(program!("rdrand"));
+}
