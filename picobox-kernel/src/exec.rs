@@ -105,11 +105,8 @@ fn exec_ids(vnode: &Vnode) {
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
         missing!("set-group-ID exec (not taken)");
     }
-    let cred = &mut task::process().cred;
-    if perm.mode & S_ISUID != 0 {
-        cred.euid = perm.uid;
-    }
-    cred.suid = cred.euid;
+    let setuid = (perm.mode & S_ISUID != 0).then_some(perm.uid);
+    task::process().cred.exec(setuid);
 }
 
 /// A NULL-terminated array of strings from the program (argv, envp), or

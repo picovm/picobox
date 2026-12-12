@@ -263,7 +263,7 @@ pub fn ioctl(end: &PtyEnd, req: u32, arg: u64) -> Result<u64> {
         // The caller's controlling terminal, and its group the foreground
         // one, or bash runs without job control and ^C reaches no one.
         TIOCSCTTY => {
-            crate::task::process().tty = Rc::downgrade(&end.pty);
+            crate::task::set_tty(Rc::downgrade(&end.pty));
             p.pgrp = Some(crate::task::getpgid(0)? as u32);
         }
         // None set: not its controlling terminal, as Linux says (bash then

@@ -31,7 +31,7 @@ const FD_SETSIZE: usize = __FD_SETSIZE as usize;
 /// poll and ppoll: wait for any of `count` struct pollfds, at most
 /// RLIMIT_NOFILE's soft limit, as Linux's.
 pub fn poll(fds: u64, count: u64, timeout: Option<u64>, sigmask: u64) -> Result<u64> {
-    if count > crate::task::files().nofile as u64 {
+    if count > fd::nofile() as u64 {
         return Err(EINVAL);
     }
     // Read and written in place, not a struct at a time (a look at the

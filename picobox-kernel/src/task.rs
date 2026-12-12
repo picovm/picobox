@@ -555,6 +555,11 @@ pub fn setsid() -> Result<u64> {
     Ok(process().pid as u64)
 }
 
+/// TIOCSCTTY: `tty` is the calling process's controlling terminal.
+pub(crate) fn set_tty(tty: Weak<RefCell<Pty>>) {
+    process().tty = tty;
+}
+
 // ## Limits, usage, and settings
 
 /// Limits are fixed: an 8 MiB stack (its VMA's size), Docker's 524,288
@@ -564,7 +569,7 @@ pub fn setsid() -> Result<u64> {
 pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
     let (cur, max) = match resource as u32 {
         RLIMIT_STACK => (mm::STACK_SIZE, u64::MAX),
-        RLIMIT_NOFILE => (files().nofile as u64, fd::MAX_FDS as u64),
+        RLIMIT_NOFILE => (fd::nofile() as u64, fd::MAX_FDS as u64),
         _ => (u64::MAX, u64::MAX),
     };
     if resource as u32 == RLIMIT_NOFILE && new != 0 {
@@ -575,7 +580,7 @@ pub fn prlimit64(resource: u64, new: u64, old: u64) -> Result<u64> {
         if hard > fd::MAX_FDS as u64 {
             return Err(EPERM);
         }
-        files().nofile = soft as usize;
+        fd::set_nofile(soft as usize);
     } else if new != 0 {
         missing!("prlimit64 setting resource {resource}");
     }
@@ -696,6 +701,16 @@ pub enum IdKind {
 }
 
 impl Cred {
+    /// After an exec: a set-user-ID program's owner (`setuid`) is the
+    /// effective uid, and the saved uid the effective one, as POSIX's exec
+    /// has it.
+    pub fn exec(&mut self, setuid: Option<u32>) {
+        if let Some(uid) = setuid {
+            self.euid = uid;
+        }
+        self.suid = self.euid;
+    }
+
     /// The user's three ids (real, effective, saved); `Group`, the group's.
     fn triple(&mut self, kind: IdKind) -> [&mut u32; 3] {
         match kind {
