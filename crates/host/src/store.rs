@@ -189,6 +189,17 @@ fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn 
         application/vnd.docker.distribution.manifest.list.v2+json, \
         application/vnd.oci.image.manifest.v1+json, \
         application/vnd.docker.distribution.manifest.v2+json";
+    // A manifest pinned by its digest and here already needs no registry
+    // (Docker Hub limits pulls: the benchmarks pin each image it pulled): what
+    // it names is here too, as a manifest is stored last.
+    if let Some(hex) = reference.version.strip_prefix("sha256:")
+        && let Ok(bytes) = fs::read(blob(data, hex))
+    {
+        return Ok((
+            hex.to_owned(),
+            descriptor(&serde_json::from_slice(&bytes)?, hex, bytes.len()),
+        ));
+    }
     let registry = Registry::new(reference)?;
     let get = |version: &str| -> Result<(Vec<u8>, String, Value), Box<dyn Error>> {
         let bytes =
@@ -229,10 +240,14 @@ fn fetch(data: &Path, reference: &Reference) -> Result<(String, Value), Box<dyn 
     })?;
     // The manifest last: one in blobs/ has all it names.
     write_aside(&blob(data, &hex), |f| Ok(f.write_all(&bytes)?))?;
-    let media_type = manifest["mediaType"].as_str().unwrap_or(OCI_MANIFEST);
-    let descriptor =
-        json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": bytes.len()});
+    let descriptor = descriptor(&manifest, &hex, bytes.len());
     Ok((hex, descriptor))
+}
+
+/// What index.json says of manifest `hex`, `len` bytes long.
+fn descriptor(manifest: &Value, hex: &str, len: usize) -> Value {
+    let media_type = manifest["mediaType"].as_str().unwrap_or(OCI_MANIFEST);
+    json!({"mediaType": media_type, "digest": format!("sha256:{hex}"), "size": len})
 }
 
 /// A manifest's media type, where it doesn't say (OCI's may not).
@@ -467,6 +482,22 @@ mod tests {
                 "busybox:{i}"
             );
         }
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    /// A pull pinned to a manifest already stored names it in index.json
+    /// without asking the registry (this digest isn't on Docker Hub, so a
+    /// request would fail).
+    #[test]
+    fn pinned_and_here_pulls_offline() {
+        let data = std::env::temp_dir().join(format!("wl-pinned-{}", process::id()));
+        fs::create_dir_all(data.join("oci/blobs/sha256")).unwrap();
+        let manifest = br#"{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}"#;
+        let hex = sha256(manifest);
+        fs::write(blob(&data, &hex), manifest).unwrap();
+        let pinned = format!("busybox@sha256:{hex}");
+        assert_eq!(pull(&data, &pinned).unwrap(), hex);
+        assert_eq!(resolve(&data, &pinned).unwrap(), Some(hex));
         fs::remove_dir_all(&data).unwrap();
     }
 
