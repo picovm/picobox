@@ -1,6 +1,7 @@
 //! An unknown syscall must fail with -ENOSYS, each time: exits with 38.
 //! A path under /proc that isn't there is asked for twice too, and a
-//! socket of a family not there, an internet socketpair, fallocate, an
+//! socket of a family not there, an internet socketpair, a datagram
+//! socket's bind (it stays in the guest), fallocate, an
 //! arch_prctl code not there, and the options, flags, and commands of
 //! other calls that aren't there.
 
@@ -9,7 +10,7 @@
 
 use guest::errno::*;
 use linux_raw_sys::general::*;
-use linux_raw_sys::net::{AF_INET, AF_PACKET, SOCK_RAW, SOCK_STREAM};
+use linux_raw_sys::net::{AF_INET, AF_PACKET, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
 
 guest::entry!(main);
 
@@ -22,6 +23,13 @@ fn main() -> u64 {
     let mut fds = [0u32; 2];
     let (inet, stream) = (AF_INET as u64, SOCK_STREAM as u64);
     let _ = guest::syscall6(__NR_socketpair, inet, stream, 0, fds.as_mut_ptr() as u64, 0, 0);
+    // A datagram socket's bind, to 127.0.0.1 and port 0 (a sockaddr_in:
+    // the family, the port, the address).
+    let mut addr = [0u8; 16];
+    addr[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+    addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    let udp = guest::syscall3(__NR_socket, inet, SOCK_DGRAM as u64, 0) as u64;
+    let _ = guest::syscall3(__NR_bind, udp, addr.as_ptr() as u64, 16);
     // On no fd, so the host allocates nothing.
     let _ = guest::syscall6(__NR_fallocate, u64::MAX, 0, 0, 4096, 0, 0);
     let _ = guest::syscall3(__NR_arch_prctl, 0x9999, 0, 0);

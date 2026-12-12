@@ -132,6 +132,12 @@ pub fn bind(fd: u64, addr: u64, len: u64) -> Result<u64> {
     if s.family == AF_UNIX {
         net_local::bind_path(&socket, &mut s, addr)?;
     } else {
+        // Kept here only: its sends and receives go through its host
+        // socket, on a port the host picks, so nothing sent to this
+        // address arrives (UDP between processes: LMbench's lat_udp).
+        if s.ty == SOCK_DGRAM {
+            crate::missing!("a datagram socket's bind (datagrams to it are lost)");
+        }
         net_local::bind_port(&socket, &mut s, addr)?;
     }
     Ok(0)

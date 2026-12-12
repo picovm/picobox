@@ -109,7 +109,11 @@ way (`Stream`), the same as a socketpair. A client bound to any address
 is then from the address it reached, as Linux picks it (Redis lets only
 loopback peers in). With nothing listening there, a stream's connect goes to
 the host's same port (`ECONNREFUSED` if nothing listens there either). A datagram socket's connect
-goes to the VMM always, having no listener to reach. Our layer on top
+goes to the VMM always, having no listener to reach. Its bind stays in
+the guest (`getsockname` reads it back), but its sends and receives go
+through its host socket, on a port the host picks: nothing sent to the
+bound address arrives, so UDP between the guest's processes doesn't work
+(LMbench's lat_udp; logged as missing). Our layer on top
 of every image (`import::etc`) puts an `/etc/hosts` naming localhost in
 place of the image's, as Docker does in every container, so `localhost` resolves.
 
