@@ -58,10 +58,9 @@ $ pbox run python:3-slim python3 -c 'import random, uuid, time; print(random.ran
 Multithreaded execution interleaves identically too:
 
 ```console
-$ code='from threading import *; b=Barrier(8); [Thread(target=lambda c=c: (b.wait(), print(c, end=""))).start() for c in "abcdefgh"]'
-$ pbox run python:3-slim python3 -c "$code"
+$ pbox run python:3-slim python3 -c 'from threading import *; b=Barrier(8); [Thread(target=lambda c=c: (b.wait(), print(c, end=""))).start() for c in "abcdefgh"]'
 habcefgd
-$ pbox run python:3-slim python3 -c "$code"
+$ pbox run python:3-slim python3 -c 'from threading import *; b=Barrier(8); [Thread(target=lambda c=c: (b.wait(), print(c, end=""))).start() for c in "abcdefgh"]'
 habcefgd
 ```
 
