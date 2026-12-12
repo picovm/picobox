@@ -280,7 +280,7 @@ fn marked(name: &str) -> Option<Vec<String>> {
 }
 
 /// Tracing from outside changes nothing the guest sees: signals.rs (its trap
-/// flag's #DB among them, which the VMM gives back to the guest while the
+/// flag's #DB among them, which the host gives back to the guest while the
 /// probes are armed) is recorded once plain and once traced, and the two
 /// journals are the same bytes, the outputs too; the trace has a line for
 /// each of its syscalls.
@@ -327,7 +327,8 @@ fn a_report_names_where_the_kernel_is() {
     picobox_host::profile::probe(&vm, &[picobox_host::profile::HANDLE_SYSCALL]).unwrap();
     let mut host = Live::new(Captured::default());
     let at = picobox_host::profile::HANDLE_SYSCALL;
-    assert_eq!(vm.run(&mut host).unwrap(), picobox_host::Ran::Probe(at));
+    let ran = vm.run(&mut host).unwrap();
+    assert!(matches!(ran, picobox_host::Ran::Debug { pc, .. } if pc == at), "{ran:?}");
     let report = picobox_host::profile::report(&vm).unwrap();
     assert!(report.contains(&format!("rip: {at:#x},")), "{report}");
     let named = format!("rip {at:#x} is in picobox_kernel::handle_syscall\n");

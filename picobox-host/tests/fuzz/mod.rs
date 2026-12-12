@@ -107,7 +107,7 @@ pub fn steps(mut bytes: &[u8]) {
         }
         // A stop comes after a response: the VM goes on as from any.
         match hypercall(&mut memory, &mut host, &port) {
-            Ok(None | Some(Ran::Stopped | Ran::Probe(_) | Ran::Signal)) => {}
+            Ok(None | Some(Ran::Stopped | Ran::Debug { .. } | Ran::Signal)) => {}
             Ok(Some(Ran::Exited(_))) => return,
             Err(e) => panic!("the host's error, not the guest's: {e}"),
         }

@@ -126,11 +126,13 @@ impl<'a> Trace<'a> {
         Ok(Trace { pending: None, allocs_before: 0, instructions, summary, out })
     }
 
-    /// `vm` stopped at the probe `at` (`Ran::Probe`), at the journal's
+    /// `vm` stopped at the probe `at` (`debugged`'s), at the journal's
     /// `index`: a syscall's entry, its return, or a switch, where its
-    /// line is written.
+    /// line is written; its instruction runs on resuming (RF).
     pub fn hit(&mut self, vm: &Vm, at: u64, index: usize) -> Result<(), Box<dyn Error>> {
-        let regs = vm.vcpu().get_regs()?;
+        let mut regs = vm.vcpu().get_regs()?;
+        regs.rflags |= RFLAGS_RF;
+        vm.vcpu().set_regs(&regs)?;
         let instructions = count(&self.instructions)?;
         if at == HANDLE_SYSCALL {
             self.pending = entry(vm, regs.rdi, index, instructions);
@@ -477,7 +479,7 @@ fn signal(counter: &File, tid: i32) -> io::Result<()> {
 
 // ## The vCPU's probes and signal mask, through `Vm::vcpu`: no guest call reaches them
 
-/// Stop `Vm::run` (`Ran::Probe`) before the guest runs any instruction at
+/// Stop `Vm::run` (`Ran::Debug`) before the guest runs any instruction at
 /// `addrs` (up to four: the CPU's breakpoint registers), with no change
 /// to what the guest does: a probe's exit runs no guest instruction.
 pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
@@ -491,6 +493,29 @@ pub fn probe(vm: &Vm, addrs: &[u64]) -> io::Result<()> {
     }
     Ok(vm.vcpu().set_guest_debug(&debug)?)
 }
+
+/// A debug exit (`Ran::Debug`) at `pc`: a probe's, its address returned
+/// for the caller to handle (`Trace::hit`, which runs on past it); or else
+/// a program's own (its trap flag's: with probes armed KVM sends every #DB
+/// to the VMM), the guest's, so back to it, and None.
+pub fn debugged(vm: &Vm, pc: u64, dr6: u64) -> io::Result<Option<u64>> {
+    if dr6 & DR6_BREAKPOINTS != 0 {
+        return Ok(Some(pc));
+    }
+    let mut events = vm.vcpu().get_vcpu_events()?;
+    events.exception.injected = 1;
+    events.exception.nr = DEBUG_VECTOR;
+    events.exception.has_error_code = 0;
+    vm.vcpu().set_vcpu_events(&events)?;
+    Ok(None)
+}
+
+/// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
+const RFLAGS_RF: u64 = 1 << 16;
+/// The debug exception's vector.
+const DEBUG_VECTOR: u8 = 1;
+/// DR6's B0 to B3: which breakpoint register's address the guest reached.
+const DR6_BREAKPOINTS: u64 = 0xf;
 
 /// Let any signal reach KVM_RUN, which then ends `Vm::run` with
 /// `Ran::Signal` (KVM_RUN's own mask empty, whatever the thread's): a

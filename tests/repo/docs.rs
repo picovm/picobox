@@ -69,6 +69,7 @@ fn docs_name_what_exists() {
             kinds.iter().any(|k| src.contains(&format!("{k} {name}")))
                 || src.contains(&format!("    {name}(")) // an enum variant
                 || src.contains(&format!("    {name},"))
+                || src.contains(&format!("    {name} {{")) // a variant with fields
                 || src.contains(&format!("    {name} = ")) // a variant with its value
         })
     };

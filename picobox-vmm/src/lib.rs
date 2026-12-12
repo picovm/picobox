@@ -9,7 +9,6 @@
 //! - Lifecycle: save, freeze, resume.
 //! - Memory: guest RAM and the image, mapped.
 //! - x86 and KVM: the CPUID, a new vCPU in 64-bit mode, the MSR filter.
-//! - Probes: the run loop's constants for a probe's exit.
 
 // Each unsafe block with a `// SAFETY:` comment saying why it holds
 // (docs/vmm.md, "unsafe").
@@ -128,9 +127,16 @@ pub enum Then {
 pub enum Ran {
     Exited(Exit),
     Stopped,
-    /// The guest is about to run the instruction at this address, one of
-    /// the host's probes (`picobox_host::profile::probe`); `run` goes on from there.
-    Probe(u64),
+    /// A debug exception, which KVM sends here once the host armed a probe
+    /// (`picobox_host::profile::probe`): a probe's, the guest about to
+    /// run the instruction at `pc` (a breakpoint's bit in `dr6`), or a
+    /// program's own (its trap flag's), each the host's to handle
+    /// (`profile::debugged`); `run` goes on from there, past a probe's
+    /// only once the host set RF (`Trace::hit`), else at it again.
+    Debug {
+        pc: u64,
+        dr6: u64,
+    },
     /// A signal interrupted the guest (the profiler's: picobox-host's `profile::signal_mask`;
     /// a wall limit's); `run` goes on from there.
     Signal,
@@ -224,21 +230,8 @@ impl Vm {
                         return Ok(exit);
                     }
                 }
-                VcpuExit::Debug(debug) if debug.dr6 & DR6_BREAKPOINTS != 0 => {
-                    // A probe's: its instruction runs on resuming (RF).
-                    let mut regs = self.vcpu.get_regs()?;
-                    regs.rflags |= RFLAGS_RF;
-                    self.vcpu.set_regs(&regs)?;
-                    return Ok(Ran::Probe(debug.pc));
-                }
-                VcpuExit::Debug(_) => {
-                    // With probes armed KVM sends every #DB here, a program's
-                    // trap flag's too: it is the guest's, so back to it.
-                    let mut events = self.vcpu.get_vcpu_events()?;
-                    events.exception.injected = 1;
-                    events.exception.nr = DEBUG_VECTOR;
-                    events.exception.has_error_code = 0;
-                    self.vcpu.set_vcpu_events(&events)?;
+                VcpuExit::Debug(debug) => {
+                    return Ok(Ran::Debug { pc: debug.pc, dr6: debug.dr6 });
                 }
                 exit => {
                     let why = format!("an exit no guest of ours makes: {exit:?}");
@@ -849,15 +842,6 @@ fn new_vcpu(vm: &VmFd) -> Result<VcpuFd, Box<dyn Error>> {
     vcpu.set_cpuid2(&CpuId::from_entries(PINNED)?)?;
     Ok(vcpu)
 }
-
-// ## Probes, the host's alone (its trace's): `run` returns on them
-
-/// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
-const RFLAGS_RF: u64 = 1 << 16;
-/// The debug exception's vector.
-const DEBUG_VECTOR: u8 = 1;
-/// DR6's B0 to B3: which breakpoint register's address the guest reached.
-const DR6_BREAKPOINTS: u64 = 0xf;
 
 #[cfg(test)]
 mod tests {

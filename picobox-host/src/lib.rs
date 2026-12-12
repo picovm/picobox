@@ -261,8 +261,10 @@ pub fn run_with(
             eprint!("pbox: where the guest was:\n{report}");
         }
         match ran {
-            Ok(Ran::Probe(at)) if let Some(trace) = &mut trace => {
-                trace.hit(vm, at, host.responses)?
+            Ok(Ran::Debug { pc, dr6 }) if let Some(trace) = &mut trace => {
+                if let Some(at) = profile::debugged(vm, pc, dr6)? {
+                    trace.hit(vm, at, host.responses)?
+                }
             }
             Ok(Ran::Signal) if let Some(profile) = &mut profile => profile.sample(vm)?,
             Ok(Ran::Signal) => {}
