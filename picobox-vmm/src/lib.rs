@@ -432,10 +432,11 @@ impl Memory {
     /// faster, as the kernel heap past its first part (abi's
     /// `HEAP_HUGE_PAGES`). Not where an idle environment's few pages are:
     /// the rest of the kernel's part, whose tables are written sparsely,
-    /// the heap's first part, nor RAM's top 2 MiB, where program pages
-    /// start (frames go from the top down) and an idle shell holds a few
-    /// hundred KB: whole 2 MiB pages there would cost each VM MBs for
-    /// nothing.
+    /// the heap's first part, RAM's top 2 MiB, where program pages start
+    /// (frames go from the top down) and an idle shell holds a few hundred
+    /// KB, nor RAM's first 2 MiB, where files' frames start and a python
+    /// start writes about 24 KB: whole 2 MiB pages there would cost each
+    /// VM MBs for nothing.
     pub fn new(ram: u64, image: &Image) -> io::Result<Self> {
         let huge = HUGE_PAGE_SIZE as usize;
         let ram_end = (RAM_START + ram) as usize;
@@ -444,12 +445,13 @@ impl Memory {
         let high = ram_end - huge;
         // SAFETY: a hint on the mapping's own range; nothing in it changes.
         unsafe { libc::madvise(m.ptr.wrapping_add(low).cast(), high - low, libc::MADV_HUGEPAGE) };
-        // Both sides refuse them outright, else a host whose THP is always
-        // gives them 2 MiB pages.
-        // SAFETY: as the hint above.
-        unsafe { libc::madvise(m.ptr.cast(), low, libc::MADV_NOHUGEPAGE) };
-        // SAFETY: as the hint above.
-        unsafe { libc::madvise(m.ptr.wrapping_add(high).cast(), huge, libc::MADV_NOHUGEPAGE) };
+        // The rest refuse them outright, else a host whose THP is always
+        // gives them 2 MiB pages: below the heap's 2 MiB pages, and RAM's
+        // first and top 2 MiB.
+        for (at, len) in [(0, low), (RAM_START as usize, huge), (high, huge)] {
+            // SAFETY: as the hint above.
+            unsafe { libc::madvise(m.ptr.wrapping_add(at).cast(), len, libc::MADV_NOHUGEPAGE) };
+        }
         // The kernel in its slot, copy-on-write from its file: the guest's
         // writes (.data, .bss) copy a page, its code never does, and a
         // start copies none of it. In the kernel's part, one KVM slot with RAM.
@@ -458,8 +460,7 @@ impl Memory {
         // SAFETY: MAP_FIXED over the kernel's slot, which nothing has
         // touched: the kernel's bytes go where zeros were.
         sys(unsafe { libc::mmap(slot, kernel_len, RW, FIXED, fd, 0) } == libc::MAP_FAILED)?;
-        let image = Some(map_image(image)?);
-        Ok(Memory { image, ..Memory::over(m, ram) })
+        Ok(Memory { image: Some(map_image(image)?), ..Memory::over(m, ram) })
     }
 
     /// `map` as guest memory, the kernel's part and then `ram` bytes of

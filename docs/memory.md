@@ -1,7 +1,7 @@
 # Memory
 
 - **frame**: a 4 KiB page of guest-physical memory, the kernel's unit of allocation and (RAM's) of `FRAME_REFS`.
-- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
+- **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_FREE` counts its free frames so give-back can return it whole. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's (`files.md`'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
 
@@ -22,12 +22,14 @@ The host backs guest RAM with 2 MiB pages and zeroes each the first time
 it is touched, so the layout keeps a run's memory together. The rule:
 4 KiB pages where an idle environment's few pages live, 2 MiB pages
 where data grows. So the kernel's tables in the first GiB (written
-sparsely), the heap's first 256 KiB (`HEAP_SMALL_PAGES`), and RAM's top
-2 MiB, where programs' frames start, are 4 KiB pages (an idle shell's
-few hundred KB would take a whole 2 MiB page); the heap past its first
-256 KiB and the rest of RAM, files' frames from its bottom among it,
-are 2 MiB pages. The cost: an environment that writes a few KB of files
-holds a 2 MiB page for them. The 2 MiB pages make memory-heavy
+sparsely), the heap's first 256 KiB (`HEAP_SMALL_PAGES`), RAM's top
+2 MiB, where programs' frames start, and its first 2 MiB, where files'
+frames start, are 4 KiB pages (an idle shell's few hundred KB, or the
+24 KB of .pyc files a python start writes, would take a whole 2 MiB
+page); the heap past its first 256 KiB and the rest of RAM, the files'
+past their first 2 MiB among it, are 2 MiB pages. The cost: the first
+2 MiB of files take 4 KiB at a time, an EPT fault each, where one
+page's fault was all of them. The 2 MiB pages make memory-heavy
 programs 10-20% faster, for about 15 MiB more host memory per VM. The
 guest sees them as 2 MiB pages only if RAM starts on a 2 MiB boundary in
 the VMM (KVM maps a host page whole only where guest and host addresses

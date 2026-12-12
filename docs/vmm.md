@@ -84,10 +84,10 @@ lints. The calls' heads (`Request`, `Response`, a POLL's pairs) are read and
 written a field at a time with no unsafe; `read_head` and
 `write_head`, left for the boot block and the kernel's own structs, are
 `unsafe fn`s (their `T` integers alone: no padding, bool, or
-references), so each call says so for its type. 94 blocks and 2 impls:
-`picobox-vmm` 35 and `Mmap`'s Send and Sync
+references), so each call says so for its type. 93 blocks and 2 impls:
+`picobox-vmm` 34 and `Mmap`'s Send and Sync
 (guest memory through `Mmap`'s pointer: the call area, `give_back`'s
-counts and madvise, RAM's top 2 MiB's madvise, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
+counts and madvise, the madvise of RAM's 4 KiB and 2 MiB parts, the mapping itself and `Memory::writable_mut`, the kernel's first GiB and RAM alone, read-write;
 kvm-ioctls' `set_xsave` and `set_user_memory_region`;
 and live.rs's 18, libc calls with no std wrapper,
 its sockets and epoll, and a new fd taken as owned), `picobox-abi` 4, all in boot.rs (`read_head`

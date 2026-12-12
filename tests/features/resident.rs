@@ -21,8 +21,7 @@ use std::time::Duration;
 
 /// A shell waiting for its first command holds little: less than one 2 MiB
 /// host page, which in the kernel's part, or at the top of RAM where its
-/// pages start, would hold alone (it writes no files' frames, which are
-/// in 2 MiB pages). (Usually about 470 KiB;
+/// pages start, would hold alone. (Usually about 470 KiB;
 /// over 1 MiB, now and then, under a full test run.) However many files
 /// its image has: here busybox's and 300,000 empty ones, whose inodes'
 /// table (2.4 MB, `fs::Fs.inodes`) the host backs only where it holds one.
@@ -40,6 +39,18 @@ fn an_idle_shell_is_small() {
     assert_eq!(picobox_host::run(&mut vm, &mut Captured::lines(&[])).unwrap(), Ran::Stopped);
     let held = resident(&vm) >> 10;
     // Flaky under heavy load: when it fails, say where.
+    assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
+}
+
+/// A shell that has written a few files, as a python start writes 24 KB
+/// of .pyc files, still holds less than one 2 MiB host page: files' frames
+/// start at RAM's bottom, whose first 2 MiB are 4 KiB host pages.
+#[test]
+fn a_few_files_written_are_small() {
+    let mut vm = boot(image(&reference("busybox")), &["sh"], &["PATH=/bin"], "/");
+    let write = "for i in 1 2 3 4 5 6; do head -c 4096 /dev/urandom > /tmp/$i; done\n";
+    assert_eq!(picobox_host::run(&mut vm, &mut Captured::lines(&[write])).unwrap(), Ran::Stopped);
+    let held = resident(&vm) >> 10;
     assert!(held < 2 << 10, "the host holds {held} KiB:\n{}", smaps(&vm));
 }
 
