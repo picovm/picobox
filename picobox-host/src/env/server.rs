@@ -2,13 +2,13 @@
 //! children's: a copy's, a snapshot's, and a checkpoint's.
 
 use super::list::{Parent, listen_with_record, remove_with_record};
-use super::protocol::{self, Ask, MOST_STDIN, message, read_message, reply, request};
+use super::protocol::{self, Ask, message, read_message, reply, request};
 use super::{is_readable, name_of, private_file, random_hex};
 use crate::checkpoint;
 use crate::counts::{self, Counts, TimedCounter};
 use crate::record::Recorder;
 use picobox_abi::Channel;
-use picobox_init::{HEAD, SIGNAL, STDIN, payload_len};
+use picobox_init::{HEAD, MOST_STDIN, SIGNAL, STDIN, payload_len};
 use picobox_vmm::live::{HostIo, Input, Live, Net, epoll_of};
 use picobox_vmm::{Ran, Vm};
 use std::error::Error;

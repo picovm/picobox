@@ -23,6 +23,10 @@ pub const TERMINAL: u8 = 2;
 /// Init's, always empty: the host's last STDIN taken (written whole to the
 /// pipe, or dropped), so its next may come.
 pub const STDIN: u8 = b'i';
+/// The most bytes a STDIN message carries: init reads each whole before
+/// writing it to the pipe, and the host's server ends the command of a
+/// client that sends one longer.
+pub const MOST_STDIN: usize = 64 << 10;
 /// A signal's number (a u32), for the command running: its process group.
 pub const SIGNAL: u8 = b'k';
 /// Init's: the command ended, its code (an i32: its own, or 128 + the

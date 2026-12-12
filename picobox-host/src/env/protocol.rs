@@ -64,11 +64,6 @@ pub(super) fn read_exited(payload: &[u8]) -> Option<Exited> {
     Some((i32::from_le_bytes(*code), u64::from_le_bytes(*index), counts))
 }
 
-/// The most bytes a client's STDIN message carries: the server reads each
-/// whole before putting it through, and ends the command of a client that
-/// sends one longer.
-pub(super) const MOST_STDIN: usize = 64 << 10;
-
 /// A message of `kind` and `payload`.
 pub(super) fn message(kind: u8, payload: &[u8]) -> Vec<u8> {
     [&head(kind, payload.len())[..], payload].concat()

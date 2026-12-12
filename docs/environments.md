@@ -151,7 +151,8 @@ channels, its output and errors apart, as `docker exec` keeps them. Its
 stdin is a pipe of its own, which init fills from `STDIN` messages as
 the command reads, an empty one its end, so a job an earlier command
 left holding its stdin reads its end, never a later command's. Init
-acknowledges each STDIN once the pipe has it all, and the server sends
+reads each STDIN whole (`MOST_STDIN`, picobox-init's, at most) and
+acknowledges it once the pipe has it all, and the server sends
 the next only then, so a command that reads slowly holds back its client
 while init still reads CONTROL, and a hung-up client's SIGKILL never
 waits behind stdin. A command with `TERMINAL` runs on a pseudo-terminal

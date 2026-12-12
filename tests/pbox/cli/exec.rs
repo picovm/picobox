@@ -387,3 +387,45 @@ fn a_hung_up_command_is_cancelled() {
     let out = String::from_utf8_lossy(&after.stdout);
     assert_eq!((out.as_ref(), after.status.code()), ("0\n", Some(1))); // grep -c finding none
 }
+
+/// A message init drops (a client's SIGNAL of the wrong length) while a
+/// STDIN message waits for room in the command's pipe leaves that stdin
+/// as it came: the dropped bytes don't overwrite it.
+#[test]
+fn a_dropped_message_leaves_waiting_stdin_whole() {
+    use std::io::Read;
+    let name = Stopping::run(&[&reference("busybox")]);
+    let socket = tests_common::data().join(format!("run/{}.sock", name.0));
+    let argv = ["sh", "-c", "sleep 2; tr -d a | wc -c"].map(String::from);
+    // Its head and payload, as it goes.
+    let exec = picobox_host::exec_message(0, "", "", &argv, &[]);
+    let message = |kind: u8, payload: &[u8]| {
+        let len = (payload.len() as u32).to_le_bytes();
+        [&[kind][..], &len, payload].concat()
+    };
+    let stdin = vec![b'a'; 64 << 10];
+    // The first fills the pipe; the second waits, as the SIGNAL comes.
+    let request = [
+        exec,
+        message(b'i', &stdin),
+        message(b'i', &stdin),
+        message(b'k', &vec![b'b'; 60 << 10]),
+        message(b'i', &[]),
+    ];
+    let mut s = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    s.write_all(&request.concat()).unwrap();
+    let mut out = Vec::new();
+    loop {
+        let mut head = [0u8; 5];
+        s.read_exact(&mut head).unwrap();
+        let mut payload = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
+        s.read_exact(&mut payload).unwrap();
+        match head[0] {
+            b'o' => out.extend(payload),
+            b'x' => break,
+            _ => {}
+        }
+    }
+    pbox(&["stop", &name.0]);
+    assert_eq!(String::from_utf8_lossy(&out).trim(), "0", "bytes not the client's");
+}

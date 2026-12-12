@@ -43,7 +43,7 @@ struct Memory {
     argv: [usize; MOST_STRINGS + DEFAULTS + 2],
     entry: [u8; FLAGS + COUNTS + ROOM],
     exec: [u8; FLAGS + COUNTS + ROOM],
-    chunk: [u8; 1 << 16],
+    chunk: [u8; MOST_STDIN],
     base_env: [usize; MOST_STRINGS + DEFAULTS + 1],
     envp: [usize; 2 * MOST_STRINGS + DEFAULTS + 1],
     stack: [u8; 1 << 16],

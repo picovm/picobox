@@ -24,18 +24,17 @@ struct Child {
     master: Option<usize>,
 }
 
-/// A STDIN message on its way to a pipe: its bytes still on CONTROL, and
-/// the part of `chunk` read and not yet written.
+/// A STDIN message on its way to a pipe, read whole into `chunk`: the
+/// part of it not yet written.
 #[derive(Clone, Copy, Default)]
 struct Feeding {
-    left: usize,
     at: usize,
     end: usize,
 }
 
 impl Feeding {
     fn is_going(&self) -> bool {
-        self.left > 0 || self.at < self.end
+        self.at < self.end
     }
 }
 
@@ -73,11 +72,9 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
                 break;
             }
             if let Some(mut command) = running.take_if(|command| command.pid == pid) {
-                // Its stdin's pipe closed and the rest of a STDIN message
-                // for it dropped, so CONTROL's next byte is the next
-                // message's; what its terminal still shows sent first.
+                // Its stdin's pipe closed; what its terminal still shows
+                // sent first.
                 end_input(&mut command);
-                drop_bytes(command.feeding.left, &mut memory.chunk);
                 end_terminal(&mut command);
                 let code = match status & 0x7f {
                     0 => (status >> 8) & 0xff,
@@ -106,15 +103,16 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
                     taken();
                 }
                 (STDIN, Some(command)) if !feeding => {
-                    command.feeding = Feeding { left: len, ..Feeding::default() };
-                    feed(command, &mut memory.chunk);
+                    read_exact(&mut memory.chunk[..len]);
+                    command.feeding = Feeding { at: 0, end: len };
+                    feed(command, &memory.chunk);
                 }
                 (SIGNAL, Some(command)) if len == 4 => {
                     let mut signal = [0u8; 4];
                     read_exact(&mut signal);
                     signal_group(command.pid, u32::from_le_bytes(signal) as usize);
                 }
-                _ => drop_bytes(len, &mut memory.chunk),
+                _ => drop_bytes(len),
             }
             continue;
         }
@@ -131,7 +129,7 @@ pub fn serve(memory: &mut Memory, home_set: bool) -> ! {
         syscall(__NR_ppoll, [fds.as_mut_ptr() as usize, 3, 0, &raw const unmasked as usize, 8, 0]);
         let Some(command) = &mut running else { continue };
         if fds[1].revents != 0 {
-            feed(command, &mut memory.chunk);
+            feed(command, &memory.chunk);
         }
         if fds[2].revents != 0 {
             show(command);
@@ -159,7 +157,7 @@ fn start(
     null: usize,
 ) -> Option<Child> {
     if len > memory.exec.len() {
-        drop_bytes(len, &mut memory.chunk);
+        drop_bytes(len);
         return exited(126);
     }
     read_exact(&mut memory.exec[..len]);
@@ -301,18 +299,13 @@ fn show(command: &mut Child) -> bool {
     n > 0
 }
 
-/// Write what the pipe takes of the STDIN message being fed, read from
-/// CONTROL a chunk at a time; if none can go (its reader gone, or no pipe),
-/// the pipe closed and the message's rest read and dropped.
-fn feed(child: &mut Child, chunk: &mut [u8]) {
+/// Write what the pipe takes of the STDIN message being fed, in `chunk`;
+/// if none can go (its reader gone, or no pipe), the pipe closed and the
+/// message's rest dropped.
+fn feed(child: &mut Child, chunk: &[u8]) {
     let feeding = &mut child.feeding;
     let written = match child.stdin {
         Some(pipe) => {
-            if feeding.at == feeding.end {
-                let n = feeding.left.min(chunk.len());
-                read_exact(&mut chunk[..n]);
-                *feeding = Feeding { left: feeding.left - n, at: 0, end: n };
-            }
             let rest = &chunk[feeding.at..feeding.end];
             syscall(__NR_write, [pipe, rest.as_ptr() as usize, rest.len(), 0, 0, 0])
         }
@@ -322,9 +315,8 @@ fn feed(child: &mut Child, chunk: &mut [u8]) {
         feeding.at += written as usize;
     }
     if written < 0 && written != -(EAGAIN as isize) {
-        let left = core::mem::take(feeding).left;
+        *feeding = Feeding::default();
         end_input(child);
-        drop_bytes(left, chunk);
     }
     if !child.feeding.is_going() {
         taken();
@@ -355,11 +347,13 @@ fn end_input(child: &mut Child) {
     }
 }
 
-/// `len` bytes of CONTROL read and dropped, through `chunk`.
-fn drop_bytes(mut len: usize, chunk: &mut [u8]) {
+/// `len` bytes of CONTROL read and dropped, through a buffer of its own
+/// (not `chunk`, which may hold a STDIN message on its way).
+fn drop_bytes(mut len: usize) {
+    let mut dropped = [0u8; 4096];
     while len > 0 {
-        let n = len.min(chunk.len());
-        read_exact(&mut chunk[..n]);
+        let n = len.min(dropped.len());
+        read_exact(&mut dropped[..n]);
         len -= n;
     }
 }
