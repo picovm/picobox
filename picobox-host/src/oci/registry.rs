@@ -2,13 +2,12 @@
 //! pull token), and what a pull fetches into the store's oci/blobs/, each
 //! blob checked against its digest.
 
-use super::{blob, complete, here, hex, hexes, sha256, sha256_hex};
+use super::{blob, complete, here, hexes, sha256, sha256_hex};
 use crate::store::write_aside;
-use ring::digest::{Context, SHA256};
 use serde_json::Value;
 use std::error::Error;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
 use ureq::{Agent, Body, http::Response};
@@ -209,32 +208,6 @@ pub(crate) fn fetch(data: &Path, reference: &Reference) -> Result<String, Box<dy
 fn fetch_blob(registry: &Registry, data: &Path, wanted: &str) -> Result<(), Box<dyn Error>> {
     let body = registry.get(&format!("blobs/sha256:{wanted}"), "*/*")?.into_body().into_reader();
     super::store_blob(data, wanted, body, "the registry served")
-}
-
-/// The blob of sha256 `wanted` (hex) into the store from `body`, if it is
-/// what its digest says (else an error: `from` other bytes).
-pub(crate) fn write_blob(
-    data: &Path,
-    wanted: &str,
-    mut body: impl Read,
-    from: &str,
-) -> Result<(), Box<dyn Error>> {
-    write_aside(&blob(data, wanted), |f| {
-        let mut hash = Context::new(&SHA256);
-        let mut buf = vec![0; 1 << 16];
-        loop {
-            let n = body.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            f.write_all(&buf[..n])?;
-        }
-        if hex(hash.finish()) != wanted {
-            return Err(format!("sha256:{wanted}: {from} other bytes").into());
-        }
-        Ok(())
-    })
 }
 
 #[cfg(test)]

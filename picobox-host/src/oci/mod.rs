@@ -16,7 +16,7 @@ pub use layer::{changes, layered};
 pub use picobox_init::DEFAULT_PATH;
 
 use crate::store::{aside, convert, converted, if_there, write_aside};
-use registry::{Reference, Version, fetch, write_blob};
+use registry::{Reference, Version, fetch};
 use ring::digest::SHA256;
 use serde_json::Value;
 use std::error::Error;
@@ -152,37 +152,38 @@ pub(crate) fn store_blob(
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     let tar = head.get(257..262) == Some(b"ustar");
     let whole = io::Cursor::new(head).chain(body);
-    if !gzip && !tar {
-        return write_blob(data, hex, whole, from);
-    }
     let blocks = converted(data, hex);
     fs::create_dir_all(blocks.parent().unwrap())?;
-    // The blob is written aside as it is read, for a layer the converter
-    // refuses, and removed once the layer is converted.
+    // The blob is written aside as it is read, and renamed into place
+    // unless it is a layer converted.
     let raw = aside(&blob(data, hex));
     let mut read = Tee { body: whole, hash: layer::Hashing::new(), raw: File::create(&raw)? };
-    // Set once the whole blob is read and is its digest's: an error after
-    // it (the converter's, or a write of our layer) keeps the blob.
-    let mut digest_checked = false;
-    let stored = convert(&blocks, |f| {
-        let changeset = import::layer_from(&mut read, gzip, f);
-        // What the converter left unread (tar's end blocks, gzip's
-        // trailer), or all after where it stopped.
-        io::copy(&mut read, &mut io::sink())?;
-        if read.hash.hex() != hex {
-            return Err(format!("sha256:{hex}: {from} other bytes").into());
+    let keep = if gzip || tar {
+        // Set once the whole blob is read and is its digest's: an error
+        // after it (the converter's, or a write of our layer) keeps the blob.
+        let mut digest_checked = false;
+        let conversion = convert(&blocks, |f| {
+            let changeset = import::layer_from(&mut read, gzip, f);
+            read.rest_checked(hex, from)?;
+            digest_checked = true;
+            changeset
+        });
+        match conversion {
+            Ok(()) => Ok(false),
+            Err(refused) if digest_checked => {
+                eprintln!("pbox: a layer kept as it came, to convert at its first run: {refused}");
+                Ok(true)
+            }
+            Err(e) => Err(e),
         }
-        digest_checked = true;
-        changeset
-    });
-    match stored {
-        Err(refused) if digest_checked => {
-            eprintln!("pbox: a layer kept as it came, to convert at its first run: {refused}");
-            Ok(fs::rename(&raw, blob(data, hex))?)
-        }
-        stored => {
+    } else {
+        read.rest_checked(hex, from).map(|()| true)
+    };
+    match keep {
+        Ok(true) => Ok(fs::rename(&raw, blob(data, hex))?),
+        not_kept => {
             let removed = fs::remove_file(&raw);
-            stored?;
+            not_kept?;
             Ok(removed?)
         }
     }
@@ -193,6 +194,18 @@ struct Tee<R> {
     body: R,
     hash: layer::Hashing,
     raw: File,
+}
+
+impl<R: Read> Tee<R> {
+    /// Read what is left (all of it, or what a converter left unread: tar's
+    /// end blocks, gzip's trailer), and check the whole is blob `hex`.
+    fn rest_checked(mut self, hex: &str, from: &str) -> Result<(), Box<dyn Error>> {
+        io::copy(&mut self, &mut io::sink())?;
+        if self.hash.hex() != hex {
+            return Err(format!("sha256:{hex}: {from} other bytes").into());
+        }
+        Ok(())
+    }
 }
 
 impl<R: Read> Read for Tee<R> {

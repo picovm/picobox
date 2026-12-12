@@ -348,6 +348,7 @@ dependencies = [
  "libc",
  "picobox-abi",
  "picobox-host",
+ "picobox-syscall-programs",
  "serde_json",
  "tar",
 ]

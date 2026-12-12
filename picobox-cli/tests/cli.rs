@@ -2047,40 +2047,56 @@ fn stdin_is_read_only() {
 /// built the same image under another name keeps it).
 #[test]
 fn remove_an_image() {
-    let pinned = pinned("busybox");
-    let hex = pinned.rsplit(':').next().unwrap();
     let home = std::env::temp_dir().join(format!("pbox-gc-{}", std::process::id()));
-    // The blobs as pulled, unconverted, in a store of the test's own: the
-    // shared store's converted layers' blobs go with `pbox gc --blobs`.
-    let pulled = home.join("pulled");
-    picobox_host::oci::pull(&pulled, &pinned).unwrap();
-    let blobs = pulled.join("oci/blobs/sha256");
-    let manifest = std::fs::read(blobs.join(hex)).unwrap();
-    let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
-    let named = parsed["layers"].as_array().unwrap().iter().chain([&parsed["config"]]);
-    let named = named.map(|d| d["digest"].as_str().unwrap().strip_prefix("sha256:").unwrap());
-    let named: Vec<&str> = named.chain([hex]).collect();
-    let files: Vec<(String, Vec<u8>)> = (named.iter())
-        .map(|blob| (format!("blobs/sha256/{blob}"), std::fs::read(blobs.join(blob)).unwrap()))
-        .collect();
-    let save = docker_save(&parsed["mediaType"], hex, manifest.len(), files);
+    // An image of one layer, a static test program, as docker save writes
+    // it, loaded into a store of the test's own.
+    let program = std::fs::read(env!("CARGO_BIN_FILE_PICOBOX_SYSCALL_PROGRAMS_zeroread"));
+    let program = program.unwrap();
+    let mut layer = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_mode(0o755);
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_mtime(0);
+    layer.append_data(&mut header, "prog", &program[..]).unwrap();
+    let layer = layer.into_inner().unwrap();
+    let config = b"{}".to_vec();
+    let layer_hex = picobox_host::oci::sha256(&layer);
+    let config_hex = picobox_host::oci::sha256(&config);
+    let media_type = serde_json::json!("application/vnd.oci.image.manifest.v1+json");
+    let manifest = serde_json::json!({
+        "schemaVersion": 2,
+        "mediaType": media_type,
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": format!("sha256:{config_hex}")},
+        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar",
+            "digest": format!("sha256:{layer_hex}")}],
+    });
+    let manifest = manifest.to_string().into_bytes();
+    let hex = &picobox_host::oci::sha256(&manifest);
+    let size = manifest.len();
+    let blobs = [(&layer_hex, layer), (&config_hex, config), (hex, manifest)];
+    let files = blobs.into_iter().map(|(hex, bytes)| (format!("blobs/sha256/{hex}"), bytes));
+    let save = docker_save(&media_type, hex, size, files.collect());
     let store = home.join("store");
     let pbox = |args: &[&str]| pbox_command().env("PBOX_DATA", &store).args(args).output().unwrap();
+    let ran = b"a read of 0 bytes of stdin: 0\n";
     assert!(load(&store, "localhost/built", &save).status.success());
-    assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
+    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
     // The same image by another name stays while that name does, as
     // `docker rmi` leaves an image another tag names.
     assert!(load(&store, "localhost/other", &save).status.success());
     assert!(pbox(&["gc", "localhost/other"]).status.success());
-    assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
-    assert!(!pbox(&["run", "localhost/other", "true"]).status.success(), "a removed name ran");
+    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
+    assert!(!pbox(&["run", "localhost/other", "/prog"]).status.success(), "a removed name ran");
     // A flag gc doesn't know is refused, and a dry run removes nothing:
     // the image still runs after both.
     assert_eq!(pbox(&["gc", "--dryrun", "localhost/built"]).status.code(), Some(2));
     let dry = pbox(&["gc", "--dry-run", "localhost/built"]);
     let said = String::from_utf8_lossy(&dry.stdout);
     assert!(dry.status.success() && said.contains("would go"), "{said}");
-    assert_eq!(pbox(&["run", "localhost/built", "echo", "hi"]).stdout, b"hi\n");
+    assert_eq!(pbox(&["run", "localhost/built", "/prog"]).stdout, ran);
     // An older version's directory and meta/ are every image's, which only
     // a bare gc removes (a Harbor job's cleanup once took the shared store's).
     let old = [store.join("layers/1"), store.join("meta/1.2")];
@@ -2110,7 +2126,7 @@ fn remove_an_image() {
     let ours = made.first().filter(|name| name.starts_with("ours-")).expect("our layer");
     assert_eq!(made, [ours.clone(), format!("{ours}.json")], "metadata is left");
     assert_eq!(left(picobox_host::oci::blob(&store, "")), Vec::<String>::new(), "a blob is left");
-    assert!(!pbox(&["run", "localhost/built", "true"]).status.success(), "a removed image ran");
+    assert!(!pbox(&["run", "localhost/built", "/prog"]).status.success(), "a removed image ran");
     assert!(!pbox(&["gc", "localhost/built"]).status.success(), "no such image, removed");
     assert!(pbox(&["gc"]).status.success());
     assert!(old.iter().all(|dir| !dir.exists()), "a bare gc left older versions'");
