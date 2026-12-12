@@ -216,12 +216,9 @@ pub(crate) fn send(pid: u32, sig: u32, tid: Option<u32>) {
     };
     // A wait it doesn't block ends (`Thread::runnable`): the syscall gives
     // EINTR or restarts (`act_on`).
-    match tid {
-        Some(_) => list[i].pending |= bit(sig),
-        None => {
-            list[i].pending |= bit(sig);
-            list[i].shared |= bit(sig);
-        }
+    list[i].pending |= bit(sig);
+    if tid.is_none() {
+        list[i].shared |= bit(sig);
     }
     enqueue(i);
     wake(Key::Process(pid));

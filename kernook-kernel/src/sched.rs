@@ -1,8 +1,8 @@
 //! Scheduling and waiting: where a thread is (`Run`), blocking and waking,
 //! choosing the next thread and switching to it, futexes, sleeps, and
 //! interval timers (SIGALRM at a process's deadline). One CPU,
-//! cooperative: a thread runs until a syscall blocks, it yields, or it has
-//! made `SLICE` syscalls.
+//! cooperative: a thread runs until a syscall blocks, it yields, or a slice
+//! of `SLICE` syscalls is up.
 //!
 //! Sections, in order:
 //! - Where threads are: `Run`, `Key`, and the scheduler's state.
@@ -44,11 +44,9 @@ struct Sched {
     wakes: u64,
     /// The running thread gave the CPU away (sched_yield): others go first.
     yielded: bool,
-    /// Syscalls since the running thread was switched to (see `SLICE`).
+    /// Syscalls since the host channels were last looked at (`look`),
+    /// whichever threads made them (see `SLICE`).
     syscalls: u32,
-    /// Syscalls of the threads switched out since the host channels were
-    /// last looked at (`look`).
-    unlooked: u32,
     /// The earliest process's alarm (`alarms_changed`).
     next_alarm: Option<u64>,
 }
@@ -61,7 +59,6 @@ static SCHED: Global<Sched> = Global::new(Sched {
     wakes: 0,
     yielded: false,
     syscalls: 0,
-    unlooked: 0,
     next_alarm: None,
 });
 
@@ -290,8 +287,9 @@ fn enlist(slot: usize, t: &mut Thread) {
 
 // ## Scheduling
 
-/// A thread that never blocks lets the others run after this many
-/// syscalls, as Linux would preempt it (tox's output readers spin on a
+/// A slice: this many syscalls since the last look at the host channels,
+/// of whichever threads, and a thread that never blocks lets the others
+/// run, as Linux would preempt it (tox's output readers spin on a
 /// `select` that returns at once). Counted as each ends, so one that
 /// yielded at its slice's end and ran on is past it, not at it.
 const SLICE: u32 = 1000;
@@ -351,19 +349,16 @@ pub fn reschedule(regs: &mut Regs) {
     fire_alarms();
     let wakes_before = sched.wakes;
     let yielded = core::mem::take(&mut sched.yielded);
-    // Busy threads never let the CPU idle: the channels awaited (a live
-    // environment's next command, a socket's bytes) are looked at every
-    // slice's worth of syscalls too, whichever threads made them (a
-    // pipeline's ends hand the CPU to each other, neither ending a slice).
-    if sched.unlooked + sched.syscalls >= SLICE {
+    // Busy threads never let the CPU idle: at a slice's end the channels
+    // awaited (a live environment's next command, a socket's bytes) are
+    // looked at, whichever threads made its syscalls (a pipeline's ends
+    // hand the CPU to each other), and the next thread runs.
+    let slice_up = sched.syscalls >= SLICE;
+    if slice_up {
         look(Some(0));
     }
     if current().runnable() && !yielded {
-        if sched.syscalls < SLICE {
-            return;
-        }
-        sched.syscalls = 0;
-        if let Some(i) = next_runnable() {
+        if slice_up && let Some(i) = next_runnable() {
             switch(regs, i);
         }
         return;
@@ -453,7 +448,7 @@ fn idle(yielded: bool) -> Option<usize> {
 /// threads await, waking those ready: whether any was, or None if nothing
 /// was awaited (no WAIT made).
 fn look(wait: Option<u64>) -> Option<bool> {
-    SCHED.get().unlooked = 0;
+    SCHED.get().syscalls = 0;
     let blocked = TASKS.get().threads.iter().filter(|t| matches!(t.run, Run::Blocked { .. }));
     net::wait(wait, blocked.flat_map(|t| t.awaits.iter().copied()))
 }
@@ -478,7 +473,6 @@ fn switch(regs: &mut Regs, next: usize) {
         }
         // Current from here: a fault writing its memory is in its space.
         let left = core::mem::replace(&mut tasks.current, next);
-        sched.unlooked += core::mem::take(&mut sched.syscalls);
         set_child_tid = core::mem::take(&mut t.set_child_tid);
         t.arch.restore();
         *regs = t.arch.regs.clone();
