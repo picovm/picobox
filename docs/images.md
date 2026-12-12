@@ -83,8 +83,7 @@ auth. Without docker, write that file by hand:
 fails the pull with Docker Hub's 401: log in again, or remove it.
 `nook` never logs or stores the login.
 
-Conversion (`import.rs`) reads a layer's tar, streaming (gzip by
-flate2's zlib-rs backend: -30% against its default, the measurements), into a
+Conversion (`import.rs`) reads a layer's tar, streaming, into a
 `Builder` (`builder.rs`), which writes the format, keeping its whiteouts
 and opaque directories in its tree; every image gets one more layer,
 ours, written once for all, over the image's: the kernel's /dev
