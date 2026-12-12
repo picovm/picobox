@@ -112,6 +112,15 @@ fn every_thread_stuck_ends_the_run() {
     assert_eq!((out.output.as_str(), out.exit), ("stuck\n", Exit::Code(137)));
 }
 
+/// pid 1 is spared a fatal signal, also one blocked when sent; a fault
+/// ends it (exit 139, as killed by SIGSEGV).
+#[test]
+fn pid_1_spared_but_a_fault() {
+    let out = run_in_vm(program!("init"));
+    let expected = "pid 1: spared SIGTERM\nspared it blocked, then unblocked\n";
+    assert_eq!((out.output.as_str(), out.exit), (expected, Exit::Code(139)));
+}
+
 /// rdtsc rises, with steps that vary, unlike back-to-back reads of a real
 /// TSC (so not compared with the host), and rdtscp reads the same clock, on
 /// CPU 0: see timer.rs.

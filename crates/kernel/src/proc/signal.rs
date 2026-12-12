@@ -192,14 +192,6 @@ pub fn deliver(frame: &mut TrapFrame) {
     }
     let sig = ready.trailing_zeros() + 1;
     t.pending &= !bit(sig);
-    // Blocked when sent, now unblocked: spare pid 1 its default end, as
-    // `send` does.
-    let p = process();
-    if p.pid == 1 && p.actions.get(sig).handler == SIG_DFL && fatal(sig) {
-        // A wait's mask goes, as in `act_on`.
-        t.sigmask = t.saved_mask();
-        return;
-    }
     act_on(frame, sig, SI_USER, 0);
 }
 
@@ -209,7 +201,7 @@ pub fn deliver(frame: &mut TrapFrame) {
 fn act_on(frame: &mut TrapFrame, sig: u32, code: u32, addr: u64) {
     let t = cur();
     let Action { handler, flags, restorer, mask } = *process().actions.get(sig);
-    if handler == SIG_DFL && fatal(sig) {
+    if handler == SIG_DFL && kills(process().pid, sig) {
         return killed(frame, sig);
     }
     if handler == SIG_DFL || handler == SIG_IGN {
@@ -321,24 +313,30 @@ pub fn sigaltstack(new: u64, old: u64) -> Result<u64> {
 /// block the signal; otherwise the process ends, killed by it (Linux
 /// forces the default action so).
 pub fn fault(sig: u32, code: u32, addr: u64, frame: &mut TrapFrame) {
-    let action = process().actions.get_mut(sig);
-    if action.handler == SIG_DFL || action.handler == SIG_IGN || cur().sigmask & bit(sig) != 0 {
-        *action = Action::default();
+    let handler = process().actions.get(sig).handler;
+    if handler == SIG_DFL || handler == SIG_IGN || cur().sigmask & bit(sig) != 0 {
+        return killed(frame, sig); // pid 1 too
     }
     act_on(frame, sig, code, addr);
 }
 
-/// Whether a signal's default action ends the process (the rest's ignore
-/// it, or would stop it, which nothing here does).
-fn fatal(sig: u32) -> bool {
-    !matches!(sig, SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH)
+/// Whether a signal's default action ends process `pid`: not for the
+/// signals whose default ignores them (or would stop the process, which
+/// nothing here does), nor for pid 1, which Linux spares as a namespace's
+/// init.
+fn kills(pid: u32, sig: u32) -> bool {
+    let ignores = matches!(
+        sig,
+        SIGCHLD | SIGCONT | SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU | SIGURG | SIGWINCH
+    );
+    pid != 1 && !ignores
 }
 
 /// Send `sig` to process `pid`: to `tid` if given, else the current thread
 /// if it is in `pid` and doesn't block it, else any thread that doesn't,
 /// else the first. Returns that thread's index, or None if the signal is
 /// dropped: unblocked, and ignored (explicitly or by default) or, for pid
-/// 1, fatal by default (Linux spares a namespace's init).
+/// 1, fatal by default (`kills`).
 pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     let tasks = TASKS.get();
     let list = &mut tasks.threads;
@@ -349,7 +347,7 @@ pub(super) fn send(pid: u32, sig: u32, tid: Option<u32>) -> Option<usize> {
     // is unblocked (sigtimedwait takes it so).
     let handler = list[first].process.get().actions.get(sig).handler;
     let blocked = list[first].sigmask & bit(sig) != 0;
-    if !blocked && (handler == SIG_IGN || handler == SIG_DFL && (!fatal(sig) || pid == 1)) {
+    if !blocked && (handler == SIG_IGN || handler == SIG_DFL && !kills(pid, sig)) {
         return None;
     }
     let open = |t: &Thread| live(t) && t.sigmask & bit(sig) == 0;

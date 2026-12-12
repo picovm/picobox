@@ -176,7 +176,8 @@ else to one that doesn't, and
 stops a futex wait or a sleep as for SIGCHLD; with no handler, a signal
 whose default is to end the process ends it when one of its threads next
 runs, with that signal as its wait status (SIGKILL always does), but pid
-1, which Linux spares as a namespace's init. A signal the process ignores
+1, which Linux spares as a namespace's init (`signal::kills`; a fault
+ends it too, as any process with no handler for it). A signal the process ignores
 is dropped when sent, but not one it blocks, whose handler may change
 before it is unblocked. `rt_sigtimedwait` takes a waiting signal of its
 set, or waits for one (EAGAIN at its timeout). A write with no reader left
