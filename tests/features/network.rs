@@ -120,6 +120,34 @@ print(select.select(xs + fds[1:], [], [], 0)[0] == [xs[8], fds[1]])",
     assert!(waits < 400, "{waits} WAITs");
 }
 
+/// A recvmsg takes all a host stream has, up to its iovecs, as a read
+/// does, past the 64 KiB a call to the VMM carries: an edge-triggered
+/// reader takes a short read as the socket drained.
+#[test]
+fn a_recvmsg_takes_all_there_is() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    // 100,000 bytes on one connection, then a byte on another once they
+    // are sent (the host's first window may hold back the last of them).
+    let script = format!(
+        "import socket
+a = socket.create_connection(('127.0.0.1', {port}))
+b = socket.create_connection(('127.0.0.1', {port}))
+b.recv(1)
+print(a.recvmsg_into([bytearray(100), bytearray(200000)])[0] > 65536)",
+        port = server.local_addr().unwrap().port()
+    );
+    let serving = thread::spawn(move || {
+        let (mut a, _) = server.accept().unwrap();
+        a.write_all(&[b'x'; 100_000]).unwrap();
+        let (mut b, _) = server.accept().unwrap();
+        b.write_all(b"x").unwrap();
+        (a, b)
+    });
+    let got = vm(image(&reference("python")), &["python3", "-c", &script]);
+    assert_eq!(got, Outcome { output: "True\n".into(), exit: Exit::Code(0) });
+    drop(serving.join().unwrap());
+}
+
 /// The network: fetching from a server on the host with busybox's wget
 /// and Python's urllib (the server answers late, so the guest waits for
 /// its socket; the guest reaches wherever the host does); DNS

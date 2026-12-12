@@ -137,8 +137,16 @@ impl Outbound {
     /// A receive (see `socket::recv`): a datagram and its sender, or a
     /// stream's bytes, all there are, up to `out`, as Linux's:
     /// edge-triggered readers (tokio) take a short read as drained, so the
-    /// VMM's per-call limit mustn't cut it short.
-    pub fn recv(&mut self, out: &mut [u8], nonblock: bool, peek: bool) -> Result<Received> {
+    /// VMM's per-call limit mustn't cut it short. With `more`, bytes went
+    /// to this receive already (`socket::recvmsg`'s next part): what there
+    /// is now, and an error kept for the next.
+    pub fn recv(
+        &mut self,
+        out: &mut [u8],
+        nonblock: bool,
+        peek: bool,
+        more: bool,
+    ) -> Result<Received> {
         let Some(id) = self.channel else {
             // A stream never connected; a datagram socket waits for one sent to it.
             return Err(if self.stream { ENOTCONN } else { would_block(nonblock) });
@@ -168,12 +176,12 @@ impl Outbound {
                     self.hangup();
                     return Err(would_block(nonblock));
                 }
-                (Err(EAGAIN), _) if got == 0 => {
+                (Err(EAGAIN), _) if got == 0 && !more => {
                     awaits(id, POLLIN);
                     return Err(would_block(nonblock));
                 }
                 (Err(EAGAIN), _) => break,
-                (Err(e), _) if got == 0 => return Err(e),
+                (Err(e), _) if got == 0 && !more => return Err(e),
                 // An error after bytes: the bytes now and the error on the
                 // next receive or send, as Linux gives them.
                 (Err(e), _) => {

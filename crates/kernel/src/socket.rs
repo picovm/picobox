@@ -356,7 +356,7 @@ pub fn recv(socket: &SocketRef, out: &mut [u8], nonblock: bool, peek: bool) -> R
             let (n, passed) = stream.recv(out, nonblock, peek, passcred)?;
             Ok(Received { len: n as u64, from, passed })
         }
-        State::Host(host) => host.recv(out, nonblock, peek),
+        State::Host(host) => host.recv(out, nonblock, peek, false),
         _ => Err(ENOTCONN),
     }
 }
@@ -643,8 +643,23 @@ pub fn recvmsg(fd: u64, msg: u64, flags: u64) -> Result<u64> {
     let room = bufs.iter().map(|b| b.len()).sum::<usize>();
     let mut buf = alloc::vec![0; room.min(HYPERCALL_BUF_SIZE)];
     let peek = flags as u32 & MSG_PEEK != 0;
-    let Received { len: n, from, passed } = recv(&socket, &mut buf, nonblock, peek)?;
-    let mut rest = &buf[..n as usize];
+    let Received { len, from, passed } = recv(&socket, &mut buf, nonblock, peek)?;
+    let mut full = len as usize == buf.len();
+    buf.truncate(len as usize);
+    // A host stream may hold more than the buffer took: more while each
+    // part comes full, all a read would take (an edge-triggered reader takes
+    // a short one as the socket drained). A datagram, at most MAX_RECV,
+    // never fills a part with room left.
+    while full && buf.len() < room && !peek {
+        let State::Host(host) = &mut socket.borrow_mut().state else { break };
+        let at = buf.len();
+        buf.resize(room.min(at + HYPERCALL_BUF_SIZE), 0);
+        let more = host.recv(&mut buf[at..], true, false, true)?.len as usize;
+        full = at + more == buf.len();
+        buf.truncate(at + more);
+    }
+    let n = buf.len() as u64;
+    let mut rest = &buf[..];
     for b in bufs {
         let k = rest.len().min(b.len());
         b[..k].copy_from_slice(&rest[..k]);

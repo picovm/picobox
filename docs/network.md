@@ -67,7 +67,9 @@ head), so a read of a busy connection is a VM exit, as each read of a
 host socket was before channels (the measurements). A stream's receive
 takes all there is up to its buffer, a RECV per 64 KiB while each came
 full, as Linux's does (tokio takes a short read as the socket drained
-and waits for an edge; uv's downloads timed out so). Each arrival is
+and waits for an edge; uv's downloads timed out so), and a recvmsg's
+too, through its 64 KiB bounce buffer for the iovecs a part at a time
+while each part came full. Each arrival is
 a new edge for EPOLLET, as on Linux, read dry or not (mio registers
 every socket `EPOLLIN|EPOLLOUT|EPOLLET`): a poll can't see more bytes
 come to a socket readable already, so the VMM watches each host socket
