@@ -410,7 +410,8 @@ pub fn openat(dirfd: u64, path: u64, flags: u64, mode: u64) -> Result<u64> {
 }
 
 /// The file at `path`, or with O_CREAT, if missing, a new empty one
-/// (EEXIST if it was there with O_EXCL), where it is a dangling symlink at
+/// (EEXIST if it was there with O_EXCL; EISDIR for a directory, as
+/// Linux's), where it is a dangling symlink at
 /// its target (Django's FileSystemStorage saves through one, retrying for
 /// as long as it gets EEXIST: django-16493), but with O_EXCL, whose name
 /// is the link's.
@@ -423,7 +424,8 @@ fn find_or_create(dirfd: u64, path: &[u8], flags: u32, mode: u32) -> Result<Inod
         return Err(EISDIR);
     }
     let mode = S_IFREG | mode & 0o7777 & !files().umask;
-    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match w.found {
+    fs::walk_at(dirfd, path, flags & (O_EXCL | O_NOFOLLOW) == 0, |w| match &w.found {
+        Some(found) if flags & O_EXCL == 0 && found.is_dir() => Err(EISDIR),
         Some(_) if flags & O_EXCL == 0 => w.inode().ok_or(ENOENT),
         _ => fs::create(&w, mode, Kind::File(Pages::Frames(Vec::new()))),
     })

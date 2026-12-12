@@ -385,7 +385,8 @@ timevals (bullseye's apt sets each fetched file's time so:
 `programs.md`). `open` with `O_CREAT` through a
 dangling symlink makes the file at its target, followed from the link's
 directory; with `O_EXCL` too, the link's name is taken (`EEXIST`). With
-`O_CREAT`, a trailing slash is `EISDIR`, as Linux's.
+`O_CREAT`, a trailing slash, or a directory there, is `EISDIR`, as
+Linux's.
 
 An inode keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory
