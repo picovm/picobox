@@ -11,7 +11,7 @@
 use crate::fd::{self, install_backing};
 use crate::file::{Backing, OpenFileRef};
 use crate::wait::{self, Key, would_block};
-use crate::{Result, Unchecked, process};
+use crate::{Result, Unchecked, task};
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -439,7 +439,7 @@ pub fn write(tx: &PipeRef, bytes: &[u8], files: Vec<OpenFileRef>, nonblock: bool
     if let Shape::MessageStream(messages) | Shape::Packets(messages) = &mut pipe.shape
         && n > 0
     {
-        messages.push_back(Message { len: n, files, cred: process::ucred() });
+        messages.push_back(Message { len: n, files, cred: task::ucred() });
     }
     pipe.writes += 1;
     wait::wake(pipe.read_side(), wait::Wake::Sync);

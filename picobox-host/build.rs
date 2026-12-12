@@ -77,7 +77,7 @@ fn main() {
     for (env, path) in [
         ("HANDLE_SYSCALL", "picobox_kernel::handle_syscall"),
         ("MONOTONIC_NS", "picobox_kernel::time::CLOCK"),
-        ("TASKS", "picobox_kernel::process::TASKS"),
+        ("TASKS", "picobox_kernel::task::TASKS"),
         ("RESCHEDULE", "picobox_kernel::sched::reschedule"),
         ("EXCEPTION_STUBS", "picobox_kernel::arch::exception_stubs"),
         ("TRY_ALLOC", "picobox_kernel::frame::try_alloc"),

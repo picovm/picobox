@@ -10,7 +10,7 @@
 
 use crate::file::{Backing, OpenFile, OpenFileRef, open_file};
 use crate::fs::{self, VnodeRef};
-use crate::process::{self, files};
+use crate::task::{self, files};
 use crate::wait::{self, BLOCK, Key};
 use crate::{Result, Unchecked, user};
 use alloc::vec::Vec;
@@ -331,7 +331,7 @@ impl Drop for Fd {
         let Some(ino) = self.file.borrow().vnode().map(|vnode| vnode.borrow().ino) else {
             return;
         };
-        let pid = process::process().pid;
+        let pid = task::process().pid;
         let run = run_of(locks, ino);
         if locks.extract_if(run, |l| l.pid == pid).count() > 0 {
             wait::wake(Key::Object(ino), wait::Wake::Sync);
@@ -365,7 +365,7 @@ fn record_lock(f: &OpenFile, cmd: u32, arg: u64) -> Result<u64> {
     if cmd != F_GETLK && wrong_mode {
         return Err(EBADF);
     }
-    let (pid, ino) = (process::process().pid, f.vnode().map(|vnode| vnode.borrow().ino));
+    let (pid, ino) = (task::process().pid, f.vnode().map(|vnode| vnode.borrow().ino));
     let base = match (asked.l_whence as u32, &f.backing) {
         (SEEK_SET, _) => 0,
         (SEEK_CUR, Backing::File { pos, .. } | Backing::Dir { pos, .. }) => *pos,

@@ -3,7 +3,7 @@
 
 use crate::arch::Regs;
 use crate::fs::{self, Body, Program, Vnode, VnodeRef};
-use crate::{Result, frame, mm, process, user};
+use crate::{Result, frame, mm, task, user};
 use alloc::rc::Rc;
 use alloc::{vec, vec::Vec};
 use linux_raw_sys::auxvec::*;
@@ -33,9 +33,9 @@ pub fn execve(regs: &mut Regs, path: u64, argv: u64, envp: u64) -> Result<u64> {
     // Where the program couldn't be placed, the process is killed by it
     // (SIGSEGV), as Linux's.
     let Some((entry, sp)) = exec(user::path(path)?, argv, envp)? else {
-        return process::end_process(SIGSEGV);
+        return task::end_process(SIGSEGV);
     };
-    process::begin_new_exec();
+    task::begin_new_exec();
     *regs = Regs::new(entry, sp);
     Ok(0)
 }
@@ -84,7 +84,7 @@ pub fn exec(path: &[u8], mut argv: Vec<Vec<u8>>, envp: Vec<Vec<u8>>) -> Result<O
 
     let argv = Rc::new(argv);
     // From the old space, before it goes (`path` is in it).
-    process::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
+    task::set_comm(path.rsplit(|&b| b == b'/').next().unwrap());
     mm::new_space(Rc::new(program), argv.clone());
     exec_ids(&elf.vnode.borrow());
     let program = load_elf(&elf, base);
@@ -105,7 +105,7 @@ fn exec_ids(vnode: &Vnode) {
     if perm.mode & (S_ISGID | S_IXGRP) == (S_ISGID | S_IXGRP) {
         missing!("set-group-ID exec (not taken)");
     }
-    let cred = &mut process::process().cred;
+    let cred = &mut task::process().cred;
     if perm.mode & S_ISUID != 0 {
         cred.euid = perm.uid;
     }
@@ -313,7 +313,7 @@ fn build_stack(
     let strings: usize = argv.iter().chain(envp).map(|s| s.len() + 1).sum();
     let mut str_at = execfn_at - strings as u64;
     // The ids as exec's set-user-ID step left them.
-    let cred = process::process().cred;
+    let cred = task::process().cred;
     let auxv = [
         (AT_PHDR, elf.phdr),
         (AT_PHENT, size_of::<elf64_phdr>() as u64),

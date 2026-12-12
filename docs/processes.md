@@ -5,7 +5,7 @@ starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
-## Processes and threads (`process.rs`, `wait.rs`, `sched.rs`, `arch.rs`)
+## Processes and threads (`task.rs`, `wait.rs`, `sched.rs`, `arch.rs`)
 
 One vCPU and cooperative scheduling: a thread runs until a syscall blocks
 or it exits. A blocking syscall (a read of an empty pipe, `wait4`, `poll`
@@ -264,7 +264,7 @@ succeeds, there being no tracer (an anti-debugging check asks so);
 tracing another process is `EPERM`, logged as missing (Wine's server
 reads and writes a child's memory so).
 
-Whom a process acts as (`process.rs`'s `Cred`): its user and group ids, each
+Whom a process acts as (`task.rs`'s `Cred`): its user and group ids, each
 real, effective, and saved, held by the process (Linux keeps them per
 thread, but glibc and musl change every thread's at once) and copied by
 `fork`; root at first. There are no supplementary groups: `getgroups`
@@ -284,7 +284,7 @@ only. Nothing else reads them but `getuid` and the like, a socketpair's
 credentials (`process::ucred`), and no permission is checked against them: files'
 modes count only for execute (`faccessat`, `execve`).
 
-Signals (`signal.rs`, which sees the threads, as `process.rs`, `wait.rs` and `sched.rs` do) go
+Signals (`signal.rs`, which sees the threads, as `task.rs`, `wait.rs` and `sched.rs` do) go
 as far as programs have needed. `rt_sigaction` records a process's
 handlers (shared by its threads, copied by `fork`, reset by `exec` but
 for ignored ones, as is the alternate signal stack), with their

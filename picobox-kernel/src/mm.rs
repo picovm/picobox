@@ -95,7 +95,7 @@ pub type MmRef = Rc<Unchecked<Mm>>;
 
 /// The running process's space.
 pub(crate) fn mm() -> &'static mut Mm {
-    crate::process::mm_slot().as_ref().unwrap().get()
+    crate::task::mm_slot().as_ref().unwrap().get()
 }
 
 impl Drop for Mm {
@@ -132,7 +132,7 @@ pub fn new_space(exe: Rc<crate::fs::Program>, argv: Rc<Vec<Vec<u8>>>) {
     let pml4 = paging::new_page_table();
     let new = Mm { pml4, exe, argv, vmas: vec![stack], start_brk: 0, brk: 0 };
     paging::activate(new.pml4);
-    *crate::process::mm_slot() = Some(Rc::new(Unchecked::new(new)));
+    *crate::task::mm_slot() = Some(Rc::new(Unchecked::new(new)));
 }
 
 // The VMA list's changes, on the space the syscall holds, so none takes

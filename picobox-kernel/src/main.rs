@@ -41,12 +41,12 @@ mod net;
 mod paging;
 mod pipe;
 mod poll;
-mod process;
 mod pseudo;
 mod pty;
 mod sched;
 mod signal;
 mod socket;
+mod task;
 mod time;
 mod user;
 mod wait;
@@ -126,7 +126,7 @@ extern "C" fn kmain() -> ! {
     hypercall::CALLS.logging.set(boot.console != 0);
     fs::init(meta);
     net::init(control);
-    process::init(fd::init());
+    task::init(fd::init());
     pseudo::init_proc(&meta);
 
     // Our init, pid 1, with no arguments: what to run is CONTROL's.
@@ -170,27 +170,27 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_mincore => mm::mincore(a0, a1, a2),
         __NR_msync => Ok(0), // nothing to persist
 
-        // Processes: process.rs, exec.rs, sched.rs, signal.rs
-        __NR_clone => process::clone(regs, a0 & process::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
-        __NR_clone3 => process::clone3(regs, a0, a1),
-        __NR_fork => process::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
-        __NR_vfork => process::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
+        // Processes: task.rs, exec.rs, sched.rs, signal.rs
+        __NR_clone => task::clone(regs, a0 & task::CLONE_LEGACY_FLAGS, a1, a2, a3, a4),
+        __NR_clone3 => task::clone3(regs, a0, a1),
+        __NR_fork => task::clone(regs, SIGCHLD as u64, 0, 0, 0, 0),
+        __NR_vfork => task::clone(regs, (CLONE_VM | CLONE_VFORK | SIGCHLD) as u64, 0, 0, 0, 0),
         __NR_execve => exec::execve(regs, a0, a1, a2),
-        __NR_exit => process::exit(a0),
-        __NR_exit_group => process::end_process(process::exited_with(a0)), // every thread
-        __NR_wait4 => process::wait4(a0, a1, a2, a3),
-        __NR_waitid => process::waitid(a0, a1, a2, a3, a4),
-        __NR_set_tid_address => process::set_tid_address(a0),
-        __NR_getpid => Ok(process::process().pid as u64),
-        __NR_gettid => Ok(process::current().tid as u64),
-        __NR_getppid => Ok(process::process().ppid as u64),
-        __NR_getpgid => process::getpgid(a0),
-        __NR_getpgrp => process::getpgid(0),
+        __NR_exit => task::exit(a0),
+        __NR_exit_group => task::end_process(task::exited_with(a0)), // every thread
+        __NR_wait4 => task::wait4(a0, a1, a2, a3),
+        __NR_waitid => task::waitid(a0, a1, a2, a3, a4),
+        __NR_set_tid_address => task::set_tid_address(a0),
+        __NR_getpid => Ok(task::process().pid as u64),
+        __NR_gettid => Ok(task::current().tid as u64),
+        __NR_getppid => Ok(task::process().ppid as u64),
+        __NR_getpgid => task::getpgid(a0),
+        __NR_getpgrp => task::getpgid(0),
         // One session is kept (see setsid): its group stands in.
-        __NR_getsid => process::getpgid(a0),
-        __NR_setpgid => process::setpgid(a0, a1),
-        __NR_setsid => process::setsid(),
-        __NR_arch_prctl => process::arch_prctl(&mut process::current().context, a0, a1),
+        __NR_getsid => task::getpgid(a0),
+        __NR_setpgid => task::setpgid(a0, a1),
+        __NR_setsid => task::setsid(),
+        __NR_arch_prctl => task::arch_prctl(&mut task::current().context, a0, a1),
         // PTRACE_TRACEME succeeds, as there is no tracer: anti-debugging
         // checks read its failure as a debugger. Tracing another process
         // isn't supported.
@@ -200,27 +200,27 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_set_robust_list => Err(missing!(ENOSYS, "set_robust_list")), // glibc copes
         // A process's limits and usage, and its settings (root has every
         // capability already).
-        __NR_prlimit64 => process::prlimit64(a1, a2, a3),
-        __NR_getrlimit => process::prlimit64(a0, 0, a1),
-        __NR_getrusage => process::getrusage(a1),
-        __NR_prctl => process::prctl(a0, a1),
-        __NR_capget => process::capget(a0, a1),
+        __NR_prlimit64 => task::prlimit64(a1, a2, a3),
+        __NR_getrlimit => task::prlimit64(a0, 0, a1),
+        __NR_getrusage => task::getrusage(a1),
+        __NR_prctl => task::prctl(a0, a1),
+        __NR_capget => task::capget(a0, a1),
         __NR_capset => Ok(0),
-        __NR_getuid => Ok(process::process().cred.ruid as u64),
-        __NR_geteuid => Ok(process::process().cred.euid as u64),
-        __NR_getgid => Ok(process::process().cred.rgid as u64),
-        __NR_getegid => Ok(process::process().cred.egid as u64),
-        __NR_getresuid => process::getresid(process::IdKind::User, [a0, a1, a2]),
-        __NR_getresgid => process::getresid(process::IdKind::Group, [a0, a1, a2]),
-        __NR_setuid => process::setid(process::IdKind::User, a0),
-        __NR_setgid => process::setid(process::IdKind::Group, a0),
-        __NR_setresuid => process::setresid(process::IdKind::User, [a0, a1, a2]),
-        __NR_setresgid => process::setresid(process::IdKind::Group, [a0, a1, a2]),
+        __NR_getuid => Ok(task::process().cred.ruid as u64),
+        __NR_geteuid => Ok(task::process().cred.euid as u64),
+        __NR_getgid => Ok(task::process().cred.rgid as u64),
+        __NR_getegid => Ok(task::process().cred.egid as u64),
+        __NR_getresuid => task::getresid(task::IdKind::User, [a0, a1, a2]),
+        __NR_getresgid => task::getresid(task::IdKind::Group, [a0, a1, a2]),
+        __NR_setuid => task::setid(task::IdKind::User, a0),
+        __NR_setgid => task::setid(task::IdKind::Group, a0),
+        __NR_setresuid => task::setresid(task::IdKind::User, [a0, a1, a2]),
+        __NR_setresgid => task::setresid(task::IdKind::Group, [a0, a1, a2]),
         // No supplementary groups: getgroups gives none, and root's
         // setgroups keeps none (apt checks only that it is in no group but
         // its own).
         __NR_getgroups => Ok(0),
-        __NR_setgroups if process::process().cred.euid == 0 => {
+        __NR_setgroups if task::process().cred.euid == 0 => {
             missing!("supplementary groups (not kept)");
             Ok(0)
         }
@@ -229,8 +229,8 @@ fn syscall(regs: &mut Regs) -> Result<u64> {
         __NR_sched_yield => sched::sched_yield(),
         __NR_clock_nanosleep => sched::clock_nanosleep(a0, a1, a2),
         __NR_nanosleep => sched::clock_nanosleep(CLOCK_MONOTONIC as u64, 0, a0),
-        __NR_setitimer => time::setitimer(process::process().pid, a0, a1, a2),
-        __NR_alarm => time::alarm(process::process().pid, a0),
+        __NR_setitimer => time::setitimer(task::process().pid, a0, a1, a2),
+        __NR_alarm => time::alarm(task::process().pid, a0),
         // The one CPU. Every process has nice 0, which getpriority gives as
         // 20 - nice, and setting it changes nothing (CPU time isn't
         // counted).
@@ -431,7 +431,7 @@ extern "C" fn handle_exception(regs: &mut Regs) {
         if !regs.in_user_mode() {
             frame::out_of_memory();
         }
-        log!("out of memory: pid {} killed", process::process().pid);
+        log!("out of memory: pid {} killed", task::process().pid);
     }
     let absorbed = matches!(paged, Some(Err(_))) && user::absorb(cr2);
     if paged == Some(Ok(())) || absorbed {

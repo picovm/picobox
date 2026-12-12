@@ -3,7 +3,7 @@
 //! `unpark`), the waiters' hashed lists, and futexes. The scheduler
 //! (sched.rs) runs the threads a wake makes runnable.
 
-use crate::process::{TASKS, Thread, current, process};
+use crate::task::{TASKS, Thread, current, process};
 use crate::time::{self, GOLDEN};
 use crate::{OneCpu, Result, Unchecked, mm, net, sched, user};
 use alloc::collections::VecDeque;

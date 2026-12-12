@@ -9,9 +9,9 @@
 //! - Running a handler: its frame on the program's stack, and the return.
 
 use crate::arch::{Context, Regs};
-use crate::process::{ChildExit, find};
-use crate::process::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::sched::reschedule;
+use crate::task::{ChildExit, find};
+use crate::task::{State, TASKS, Thread, child_info, current, end_process, process, processes};
 use crate::wait::{Key, Wake, end_for_signal, interrupt, wait_on, wait_until, wake};
 use crate::{Result, time, user};
 use alloc::vec::Vec;
@@ -60,7 +60,7 @@ pub(crate) struct ProcessSignals {
     /// Who sent each (`Sender`).
     pub(crate) from: [Sender; 64] = [0; 64],
     /// Who sent each of those pending on one of its threads alone: kept
-    /// here, not in `Thread`, which must stay small (process.rs), so two
+    /// here, not in `Thread`, which must stay small (task.rs), so two
     /// threads with one signal pending from two senders show the last.
     pub(crate) thread_from: [Sender; 64] = [0; 64],
     pub(crate) child_exit: ChildExit,

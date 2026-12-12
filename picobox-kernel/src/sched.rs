@@ -16,7 +16,7 @@
 //! - The one CPU.
 
 use crate::arch::Regs;
-use crate::process::{State, TASKS, Thread, current, processes};
+use crate::task::{State, TASKS, Thread, current, processes};
 use crate::time;
 use crate::wait::{self, BLOCK, wait_until};
 use crate::{OneCpu, Result, Unchecked, hypercall, net, paging, signal, user};
@@ -28,7 +28,7 @@ use linux_raw_sys::general::*;
 
 // ## Where threads are
 
-/// The scheduler's own state; the threads themselves are `process::TASKS`'s.
+/// The scheduler's own state; the threads themselves are `task::TASKS`'s.
 /// Its scalars are `Cell`s and its lists `Unchecked`s of their own, so no
 /// `&mut Sched` exists to be held across a call that takes it again.
 struct Sched {

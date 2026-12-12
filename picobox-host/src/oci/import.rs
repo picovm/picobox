@@ -56,7 +56,7 @@ Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tI
 eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
 eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 ", 0o444),
-    // The kernel's ceiling on tids, Linux's PID_MAX_LIMIT (process.rs's
+    // The kernel's ceiling on tids, Linux's PID_MAX_LIMIT (task.rs's
     // `PID_MAX`): Trinity checks its children's pids against it.
     ("proc/sys/kernel/pid_max", b"4194304\n", 0o444),
     // The file systems the mount table names, and docker's usual overlay

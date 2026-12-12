@@ -17,7 +17,7 @@
 use crate::pipe::copy_front;
 use crate::socket::Received;
 use crate::wait::{self, BLOCK, Key, would_block};
-use crate::{OneCpu, Result, Unchecked, hypercall, process};
+use crate::{OneCpu, Result, Unchecked, hypercall, task};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -544,7 +544,7 @@ pub struct Await {
 /// its next EDGE): what its thread waits on if it blocks (`poll_host`), and
 /// so its key (`wait::enlist`).
 pub fn await_channel(channel: Channel, events: u32) {
-    process::current().waits.awaits.push(Await { channel, events });
+    task::current().waits.awaits.push(Await { channel, events });
 }
 
 /// Ask the VMM once what `channels` (a poll's, a channel maybe more than

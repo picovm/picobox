@@ -153,7 +153,7 @@ pub fn socket(domain: u64, type_and_flags: u64, protocol: u64) -> Result<u64> {
         (AF_NETLINK, SOCK_RAW | SOCK_DGRAM) if protocol as u32 == NETLINK_ROUTE => {
             let pipe = Pipe::packets();
             let ends = PipeEnds::open(Some(&pipe), Some(&pipe));
-            State::Connected { ends, peer: Addr::Netlink, cred: crate::process::ucred() }
+            State::Connected { ends, peer: Addr::Netlink, cred: crate::task::ucred() }
         }
         // Raw sockets, other internet protocols, netlink, other families.
         _ => {
@@ -242,7 +242,7 @@ pub fn listen(fd: u64, backlog: u64) -> Result<u64> {
         Some(Addr::Inet(at)) => net::listen(at.port())?,
         _ => None,
     };
-    let cred = crate::process::ucred();
+    let cred = crate::task::ucred();
     s.state = State::Listening { queue: VecDeque::new(), connections: 0, backlog, host, cred };
     Ok(0)
 }
@@ -452,7 +452,7 @@ pub fn getsockopt(fd: u64, level: u64, name: u64, val: u64, len: u64) -> Result<
         // caller's own.
         (SOL_SOCKET, SO_PEERCRED) => ucred_bytes(match &s.state {
             State::Connected { cred, .. } => *cred,
-            _ => crate::process::ucred(),
+            _ => crate::task::ucred(),
         }),
         (SOL_SOCKET, SO_TYPE) => int(s.ty),
         (SOL_SOCKET, SO_SNDBUF) => int(set.unwrap_or(pipe::CAPACITY as u32)),
@@ -867,7 +867,7 @@ fn connect_inside(
     let (to_server, to_client) = (pipe(), pipe());
     let server_ends = PipeEnds::open(Some(&to_server), Some(&to_client));
     let client_address = s.local.clone().unwrap_or(Addr::Unnamed);
-    let client = crate::process::ucred();
+    let client = crate::task::ucred();
     let server_state = State::Connected { ends: server_ends, peer: client_address, cred: client };
     let mut server = Socket::new(s.ty, s.family, server_state, crate::fs::new_ino());
     server.local = l.local.clone();
@@ -886,7 +886,7 @@ fn pair(ty: u32) -> [Socket; 2] {
     let (a, b) = (pipe(), pipe());
     [(&a, &b), (&b, &a)].map(|(rx, tx)| {
         let ends = PipeEnds::open(Some(rx), Some(tx));
-        let state = State::Connected { ends, peer: Addr::Unnamed, cred: crate::process::ucred() };
+        let state = State::Connected { ends, peer: Addr::Unnamed, cred: crate::task::ucred() };
         Socket::new(ty, AF_UNIX, state, crate::fs::new_ino())
     })
 }

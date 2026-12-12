@@ -8,7 +8,7 @@ use crate::file::{Backing, OpenFileRef, as_vnode, is_borrowable};
 use crate::fs::{self, Body, Dir, Vnode, VnodeRef, new_vnode};
 use crate::mm::{self, Map};
 use crate::time::{GOLDEN, xorshift};
-use crate::{OneCpu, Result, fd, frame, process, time, user};
+use crate::{OneCpu, Result, fd, frame, task, time, user};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::{cell::Cell, mem::offset_of};
@@ -143,7 +143,7 @@ pub fn proc_which(ino: u64) -> Option<usize> {
 fn proc_entries(which: usize) -> Dir {
     if which == 0 {
         let pid_name = |pid| alloc::format!("{pid}").into_bytes().into();
-        let pids = process::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
+        let pids = task::processes().map(|p| (pid_name(p.pid), pid_dir(p.pid)));
         // Their texts made only when looked up: ps lists /proc often.
         let unmade = |name: &[u8]| (name.into(), new_vnode(S_IFREG | 0o444, Body::EMPTY_FILE));
         return Dir::of(pids.chain([unmade(b"meminfo"), unmade(b"uptime")]));
@@ -157,14 +157,14 @@ fn proc_entries(which: usize) -> Dir {
 /// process's file.
 pub fn lookup_proc(which: usize, name: &[u8]) -> Result<VnodeRef> {
     match (which, name) {
-        (1, _) => pid_file(process::process().pid, name),
+        (1, _) => pid_file(task::process().pid, name),
         (_, b"meminfo") => meminfo(),
         (_, b"uptime") => uptime(),
         _ => {
             let pid = core::str::from_utf8(name).ok().and_then(|n| n.parse().ok());
             // A process's number as Linux writes it: "+1" and "01" aren't.
             let named = |&pid: &u32| name == alloc::format!("{pid}").as_bytes();
-            let pid = pid.filter(named).filter(|&pid| process::find(pid).is_some());
+            let pid = pid.filter(named).filter(|&pid| task::find(pid).is_some());
             Ok(pid_dir(pid.ok_or(ENOENT)?))
         }
     }
@@ -188,7 +188,7 @@ pub fn proc_child(dir: &VnodeRef, name: &[u8], link: bool) -> Result<VnodeRef> {
         }
         _ => {
             let tid = text.and_then(|n| n.parse().ok());
-            if !process::threads_of(process::process().pid).any(|t| Some(t.tid) == tid) {
+            if !task::threads_of(task::process().pid).any(|t| Some(t.tid) == tid) {
                 return Err(ENOENT);
             }
             Ok(new_vnode(S_IFDIR | 0o555, Body::Dir(Dir::default())))
@@ -212,7 +212,7 @@ pub fn listing(n: &Vnode) -> Option<Dir> {
 pub fn proc_stat(file: ProcNode, st: &mut stat) {
     (st.st_size, st.st_blocks) = (0, 0);
     if let ProcNode::Task = file {
-        st.st_nlink = 2 + process::threads_of(process::process().pid).count() as u64;
+        st.st_nlink = 2 + task::threads_of(task::process().pid).count() as u64;
     }
 }
 
@@ -274,12 +274,12 @@ fn pid_dir(pid: u32) -> VnodeRef {
 /// /proc/<pid>'s `name`, made from the process as it is now: maps, fd,
 /// and task only the running process's.
 fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
-    let p = process::find(pid).ok_or(ENOENT)?;
+    let p = task::find(pid).ok_or(ENOENT)?;
     let space = match &p.state {
-        process::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
+        task::State::Live { mm: Some(mm), .. } => Some(&*mm.get()),
         _ => None, // a zombie's
     };
-    let mine = pid == process::process().pid;
+    let mine = pid == task::process().pid;
     let (mode, body) = match name {
         b"exe" => {
             let exe = space.map(|s| fs::program_path(&s.exe)).unwrap_or_default();
@@ -295,18 +295,18 @@ fn pid_file(pid: u32, name: &[u8]) -> Result<VnodeRef> {
 
 /// /proc/<pid>'s cmdline, comm, stat, or status (`name`), of process `p`,
 /// whose space is `space` (none for a zombie), as a file of its text.
-fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<VnodeRef> {
+fn pid_text(p: &task::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result<VnodeRef> {
     let pid = p.pid;
     // Its first thread's name (once that has exited, another's, where
     // Linux keeps the first's; none once all have).
-    let first = process::threads_of(pid).find(|t| t.tid == pid);
-    let thread = first.or_else(|| process::threads_of(pid).next());
+    let first = task::threads_of(pid).find(|t| t.tid == pid);
+    let thread = first.or_else(|| task::threads_of(pid).next());
     let comm = thread.map(|t| t.comm).unwrap_or_default();
     let comm = comm.split(|&b| b == 0).next().unwrap();
     let comm = core::str::from_utf8(comm).unwrap_or("?");
     // A zombie, or else sleeping (ps's own too: no task asks).
-    let state = if matches!(p.state, process::State::Zombie(_)) { 'Z' } else { 'S' };
-    let (ppid, pgid, threads) = (p.ppid, p.pgid, process::threads_of(pid).count());
+    let state = if matches!(p.state, task::State::Zombie(_)) { 'Z' } else { 'S' };
+    let (ppid, pgid, threads) = (p.ppid, p.pgid, task::threads_of(pid).count());
     let argv = space.map_or(&[][..], |s| &s.argv[..]);
     let text = match name {
         // Each argument ended by a NUL.
@@ -322,7 +322,7 @@ fn pid_text(p: &process::Process, space: Option<&mm::Mm>, name: &[u8]) -> Result
             "Name:\t{comm}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\n\
              Uid:\t{0}\t{0}\t{0}\t{0}\nGid:\t{1}\t{1}\t{1}\t{1}\nThreads:\t{threads}\n\
              CapBnd:\t{2:016x}\n",
-            p.cred.euid, p.cred.egid, process::CAPABILITIES
+            p.cred.euid, p.cred.egid, task::CAPABILITIES
         )
         .into_bytes(),
         _ => return Err(ENOENT),

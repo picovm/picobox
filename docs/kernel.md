@@ -19,7 +19,7 @@ the boundary: see `vmm.md`), which keeps it simple. Its files, in
 | `mm.rs` | a process's address space: VMAs, `mmap`, page faults, `brk` | `memory.md` |
 | `user.rs` | the kernel's access to the program's memory (Linux's uaccess): what syscalls read and write at the addresses it passes, in place, a copy's fault at a bad address absorbed into the syscall's EFAULT | here |
 | **Processes** | depends on memory and the machine, and on files for exec, a process's fds | |
-| `process.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
+| `task.rs` | threads and processes: clone, exec's part, exit, wait, ids of process and group, limits, usage, `prctl`, `arch_prctl`; whom a process acts as, its user and group ids | `processes.md` |
 | `wait.rs` | where a thread is in its wait (`Run`, which only it reads or writes: whether a thread can run, a wait begun, ended, switched to, ended for a signal or by an exit), what it waits on (`Key`, `Waits`), blocking and waking (`BLOCK`, `would_block`, `wait_on`, `wait_until`, `wake`, `unpark`), the waiters' hashed lists, futexes | `processes.md` |
 | `sched.rs` | the run queue (`make_runnable`), the scheduler and switching, sleeps, a due alarm's SIGALRM; the one CPU (`sched_getaffinity`, `sched_getparam`, `getcpu`); virtual time advanced when every thread waits | `processes.md`, `time.md` |
 | `time.rs` | the clocks (virtual time since boot and the boot time; `clock_gettime`, `gettimeofday`, `time`; rdtsc's reading, `tsc`), `xorshift` and `GOLDEN` (the random generator's and the scheduler's hash's too), timeouts and deadlines read from the program, and the interval timers (`setitimer`, `alarm`: each process's alarm by pid, its caller passing the pid) | `time.md`, `processes.md` |
@@ -57,7 +57,7 @@ hands a syscall to `main.rs`'s `handle_syscall` and an exception to its
 `handle_exception`, which gives a page fault to `mm::page_fault` and a
 program's fault to `signal::fault`, reads the faulting instruction
 through `user.rs`, and answers rdtsc from the clocks. Threads
-and processes (`TASKS`) are touched only in `process.rs`, `wait.rs`,
+and processes (`TASKS`) are touched only in `task.rs`, `wait.rs`,
 `sched.rs`, and `signal.rs`, the scheduler's (`SCHED`) only in `sched.rs`,
 the waits' (`WAIT`) only in `wait.rs`;
 the rest go through their functions.
@@ -137,7 +137,7 @@ field: boot makes its vnode and holds it for good, so its slot in
 
 | State | File | Holds | Reset |
 |---|---|---|---|
-| Threads and processes (`TASKS`) | `process.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`wait::Waits`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
+| Threads and processes (`TASKS`) | `task.rs` | each thread's registers, FPU, signals (`signal::ThreadSignals`), and what its syscall waits on (`wait::Waits`: `awaits`, `keys`); each process's ids, handlers, pending signals and last child's exit (`signal::ProcessSignals`), space, and fds (`fd::Files`, with the fd limit); the running thread | pid 1 at boot; a thread's waits at each try of its syscall; at exec, the handlers, the other threads, the FPU, the alternate stack; at exit, the threads, a zombie until waited for |
 | The scheduler (`SCHED`) | `sched.rs` | the run queue (`Sched.queue`), an `Unchecked` of its own, and as `Cell`s the soonest deadline, a thread's giving way, and the syscalls since the last POLL | boot; the syscalls' count at each POLL (`poll_blocked`, at a reschedule once 1,000 syscalls passed since the last, asks the VMM, timeout 0, for the host channels blocked threads await, and makes no POLL when nothing is awaited) |
 | The waits (`WAIT`) | `wait.rs` | the waiters' lists, each an `Unchecked` of its own (a walk of them queues those it wakes, `sched::make_runnable`), and as `Cell`s the wakes' count and the last wait's number | boot |
 | Address spaces (`Mm`, a process's `MmRef`) | `mm.rs` | VMAs and page tables | replaced at exec; freed by the last process or thread holding it |

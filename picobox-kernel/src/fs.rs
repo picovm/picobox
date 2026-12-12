@@ -1174,7 +1174,7 @@ pub fn create(w: &WalkEnd, mode: u32, body: Body) -> Result<VnodeRef> {
     // (and so is a directory made in it), as Linux's: Postfix's delivery
     // creates a mailbox as its recipient, then checks it is theirs.
     let dir = w.dir();
-    let (cred, of_dir) = (crate::process::ucred(), dir.borrow().perm());
+    let (cred, of_dir) = (crate::task::ucred(), dir.borrow().perm());
     let inherit = of_dir.mode & S_ISGID != 0;
     let gid = if inherit { of_dir.gid } else { cred.gid };
     let sgid = if inherit && mode & S_IFMT == S_IFDIR { S_ISGID } else { 0 };
