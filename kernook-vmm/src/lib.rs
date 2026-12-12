@@ -17,6 +17,117 @@ mod arch;
 pub use arch::Cpu;
 pub use kvm_bindings::kvm_regs;
 
+// ## Policy
+//
+// This section validates the guest's bytes and never acts on them: a
+// request becomes a `Call` (`request_len`, `parse`), and RELEASE's pages
+// runs within RAM (`runs`), before anything uses them. A security review
+// reads this section; the fuzzer's `parse` target drives its `parse`.
+
+/// A guest's request, parsed, its fields in range: each a thing the VMM
+/// does. The calls a `Host` responds to (`Host::respond`) are those but output,
+/// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
+/// `Dial` a connect, or a datagram socket (of `protocol`: UDP's 0, or a
+/// ping socket's ICMP), to the sockaddr `at` of `family`; a `DialAgain`
+/// a dialed stream's connect asked again (`at`
+/// only to connect(2), on a socket `Dial` made, an internet one, which the
+/// host checks); a `Listen` a TCP listener at the sockaddr_in `at`, on
+/// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
+/// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
+/// listener's: the channel its accepted connection takes), `peek`
+/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s),
+/// and the frames `freed` since the last give-back (the host's policy's); a
+/// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
+pub enum Call<'a> {
+    Output { channel: u32, bytes: &'a [u8] },
+    Release(&'a [u8]),
+    Exit(Exit),
+    Stdin(usize),
+    Dial { channel: u32, datagram: bool, protocol: i32, family: i32, at: &'a [u8] },
+    DialAgain { channel: u32, at: &'a [u8] },
+    Listen { channel: u32, at: &'a [u8] },
+    Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
+    Recv { channel: u32, most: usize, peek: i32 },
+    Wait { timeout: u64, freed: u32, listed: &'a [[u8; 8]] },
+    Hangup { channel: u32, how: u32 },
+}
+
+/// `request` as a `Call`. The kernel is ours, but a program may have taken
+/// it over: a request the kernel never makes (an op it doesn't know, a
+/// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
+/// timeout, or no pairs or one cut short, a DIAL of no internet family: the VMM makes only internet
+/// sockets, and the kernel checks a program's address first; a listen
+/// beyond 127.0.0.1) ends the
+/// VM, with an error, before any of it is used; fuzz/ holds it to that.
+pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
+    let Request { op, channel, arg, flags } = read_head(request);
+    let data = &request[REQUEST_HEAD..];
+    let most = arg as usize;
+    let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
+    let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
+    let ping = flags == DIAL_PING;
+    let datagram = flags == DIAL_DATAGRAM || ping;
+    // A listen is on the host's loopback only: nothing beyond it reaches in.
+    let loopback = family == Some(libc::AF_INET) && data.get(4..8) == Some(&[127, 0, 0, 1]);
+    let call = match (op, channel) {
+        (SEND, STDOUT | STDERR | LOG) => Some(Call::Output { channel, bytes: data }),
+        (RELEASE, _) => Some(Call::Release(data)),
+        (EXIT, _) if flags == EXIT_PANIC => Some(Call::Exit(Exit::KernelPanic)),
+        (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
+        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
+        (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
+        (DIAL, _) if flags == DIAL_LISTEN => loopback.then_some(Call::Listen { channel, at: data }),
+        (DIAL, _) => internet.map(|family| {
+            // A ping socket is its family's ICMP; another the type's own
+            // (TCP, UDP), the host's 0: nothing raw.
+            let icmp =
+                if family == libc::AF_INET { libc::IPPROTO_ICMP } else { libc::IPPROTO_ICMPV6 };
+            let protocol = if ping { icmp } else { 0 };
+            Call::Dial { channel, datagram, protocol, family, at: data }
+        }),
+        (SEND, _) => {
+            data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
+        }
+        (RECV, _) if most <= MAX_RECV => {
+            Some(Call::Recv { channel, most, peek: flags as i32 & libc::MSG_PEEK })
+        }
+        (WAIT, _) => data.split_first_chunk().and_then(|(timeout, listed)| {
+            let (listed @ [_, ..], []) = listed.as_chunks() else { return None };
+            Some(Call::Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, listed })
+        }),
+        (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
+        _ => None,
+    };
+    let (len, never) = (data.len(), "a request the kernel never makes");
+    call.ok_or_else(|| {
+        format!("{never}: op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes")
+    })
+}
+
+/// The request's length, from the hypercall's port write `port`: as the
+/// kernel writes it, 4 bytes, a head and at most the buffer. Any other
+/// write (a taken-over kernel's) ends the VM, with an error.
+fn request_len(port: &[u8]) -> Result<usize, String> {
+    let len = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
+    let len = len.ok().filter(|len| (REQUEST_HEAD..=HYPERCALL_BUF_SIZE).contains(len));
+    len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
+}
+
+/// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
+/// count, each on its own; it frees none of the image's, never written) in
+/// runs of adjacent ones.
+fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
+    let mut pages: Vec<u64> = pages.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
+    // Each page on its own, before runs: a run's end, summed, could wrap
+    // past 2^64 and pass the bound.
+    pages.retain(|&page| page % HUGE_PAGE_SIZE == 0 && page < ram && ram - page >= HUGE_PAGE_SIZE);
+    pages.sort_unstable();
+    let runs = pages.chunk_by(|a, b| b - a == HUGE_PAGE_SIZE);
+    runs.map(|run| run[0]..run[run.len() - 1] + HUGE_PAGE_SIZE).collect()
+}
+
+// ## The host and the run loop
+
 /// What the guest asks of the host while it runs: all of the boundary
 /// after boot. (A journal records a run by wrapping one, and a replay
 /// responds in its place.)
@@ -44,11 +155,6 @@ pub enum Then {
     Stop,
 }
 
-/// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
-const RFLAGS_RF: u64 = 1 << 16;
-/// The debug exception's vector.
-const DEBUG_VECTOR: u8 = 1;
-
 /// How a run stopped: the guest ended, or the host stopped it after a
 /// response (`run` goes on from there, and `save` reads it for a branch or
 /// snapshot).
@@ -71,6 +177,165 @@ pub enum Exit {
     Code(u8),
     KernelPanic,
 }
+
+/// A VM: its memory (RAM, then the image) and one vCPU. With no devices
+/// or interrupts, this and its memory are all of its state.
+pub struct Vm {
+    // Dropped in this order: the vCPU and the VM before the memory they map.
+    vcpu: VcpuFd,
+    #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
+    kvm: VmFd,
+    memory: Mmap,
+    /// RAM's size: where the image starts.
+    ram: u64,
+}
+
+impl Vm {
+    /// A fresh VM about to start `kernel` (a flat binary) on the file
+    /// system of `image` (kernook-image format, which the VMM doesn't
+    /// read), handing it `boot`, the boot block as abi encodes it (what to
+    /// run, and RAM's size, which the VM takes from it). Neither is checked
+    /// here: the host checks both fit (`host::boot`).
+    pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
+        let ram = read_head::<Boot>(boot).ram;
+        let mut memory = Mmap::memory(ram as usize, image)?;
+        let mem = memory.as_mut_slice();
+        mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
+        mem[BOOT_ADDR as usize..][..boot.len()].copy_from_slice(boot);
+
+        let vm = kvm_vm(&memory, ram)?;
+        let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
+        Ok(Vm { vcpu, kvm: vm, memory, ram })
+    }
+
+    /// The guest's memory (RAM, then the image), as this process has it:
+    /// the host reads the kernel's words in it (a trace's, a profile's)
+    /// and measures what it holds of it.
+    pub fn guest_memory(&self) -> &[u8] {
+        &self.memory
+    }
+
+    /// Run until the program exits, the kernel panics, `host` stops the VM,
+    /// a probe is hit, or a signal comes, asking `host` for what the guest
+    /// needs.
+    pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
+        loop {
+            let exit = match self.vcpu.run() {
+                Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
+                exit => exit?,
+            };
+            match exit {
+                VcpuExit::IoOut(HYPERCALL_PORT, port) => {
+                    if let Some(exit) = hypercall(&mut self.memory, self.ram, host, port)? {
+                        return Ok(exit);
+                    }
+                }
+                VcpuExit::Debug(debug) if debug.dr6 & 0xf != 0 => {
+                    // A probe's: its instruction runs on resuming (RF).
+                    let mut regs = self.vcpu.get_regs()?;
+                    regs.rflags |= RFLAGS_RF;
+                    self.vcpu.set_regs(&regs)?;
+                    return Ok(Ran::Probe(debug.pc));
+                }
+                VcpuExit::Debug(_) => {
+                    // With probes armed KVM sends every #DB here, a program's
+                    // trap flag's too: it is the guest's, so back to it.
+                    let mut events = self.vcpu.get_vcpu_events()?;
+                    events.exception.injected = 1;
+                    events.exception.nr = DEBUG_VECTOR;
+                    events.exception.has_error_code = 0;
+                    self.vcpu.set_vcpu_events(&events)?;
+                }
+                exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
+            }
+        }
+    }
+}
+
+/// The guest's hypercall, `port` its port write (the request's length),
+/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end. A
+/// function of the memory alone, so fuzz/ drives one with no KVM.
+pub fn hypercall(
+    memory: &mut Mmap,
+    ram: u64,
+    host: &mut dyn Host,
+    port: &[u8],
+) -> Result<Option<Ran>, Box<dyn Error>> {
+    let len = request_len(port)?;
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
+    let request = &buf[..len];
+    // Output, and pages given back: all taken, nothing from outside.
+    let taken = match parse(request)? {
+        Call::Output { channel, bytes } => host.output(channel, bytes).map(|_| bytes.len())?,
+        Call::Release(pages) => {
+            let pages = pages.to_vec(); // they are in guest RAM
+            release(&pages, memory, ram);
+            pages.len()
+        }
+        Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
+        _ => {
+            let request = request.to_vec();
+            let (_, then) = host.respond(parse(&request)?, buf)?;
+            return Ok((then == Then::Stop).then_some(Ran::Paused));
+        }
+    };
+    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..];
+    write_response(buf, taken as i64, 0);
+    Ok(None)
+}
+
+/// Give the host back the guest's free 2 MiB pages, lazily: the host takes
+/// them when it is short of memory, and until then the guest's next use
+/// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
+/// only: giving back part of one splits it into 4 KiB pages, which the next
+/// use pays for in EPT faults.
+fn release(pages: &[u8], memory: &Mmap, ram: u64) {
+    for run in runs(pages, ram) {
+        let addr = unsafe { memory.ptr.add(run.start as usize) };
+        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
+    }
+}
+
+// ## Lifecycle: save, snapshot, resume
+
+impl Vm {
+    /// The state of this stopped VM's vCPU, read here, where its KVM VM
+    /// was made.
+    pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
+        arch::save(&mut self.vcpu)
+    }
+
+    /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
+    /// process, whose guest memory is the host's copy-on-write copy of
+    /// ours, a VM to `resume` there (KVM keeps a VM to the process that
+    /// made it) or keep as a snapshot. Its host sockets close here: their
+    /// connections stay the original's.
+    pub fn snapshot(self, cpu: Cpu) -> State {
+        State { memory: self.memory, ram: self.ram, cpu }
+    }
+}
+
+/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
+/// vCPU's state; not its host sockets: in
+/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
+/// process holding one forks to `resume` it, so that it stays for the
+/// next; the host writes one out and reads it back as a checkpoint.
+pub struct State {
+    pub memory: Mmap,
+    pub ram: u64,
+    pub cpu: Cpu,
+}
+
+impl State {
+    /// A VM again, in a KVM VM of its own.
+    pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
+        let vm = kvm_vm(&self.memory, self.ram)?;
+        let vcpu = arch::restore(&vm, &self.cpu)?;
+        Ok(Vm { vcpu, kvm: vm, memory: self.memory, ram: self.ram })
+    }
+}
+
+// ## Memory
 
 /// Page-aligned host memory from `mmap`, unmapped on drop. Untouched pages
 /// cost nothing, so guest RAM can be generous.
@@ -168,58 +433,35 @@ impl Drop for Mmap {
     }
 }
 
-/// A VM: its memory (RAM, then the image) and one vCPU. With no devices
-/// or interrupts, this and its memory are all of its state.
-pub struct Vm {
-    // Dropped in this order: the vCPU and the VM before the memory they map.
-    vcpu: VcpuFd,
-    #[expect(dead_code, reason = "kept open: the vCPU belongs to it")]
-    kvm: VmFd,
-    memory: Mmap,
-    /// RAM's size: where the image starts.
-    ram: u64,
+/// A KVM VM with `memory`: its first `ram` bytes, RAM, one memory slot,
+/// and the image another, read-only, so that a guest write to it is an
+/// exit (`run`'s unexpected one, `MmioWrite`) where the host would make a
+/// private copy (a slot's cost grows with its size on 6.8, not on 7.0:
+/// `docs/vmm.md`).
+fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
+    let vm = Kvm::new()?.create_vm()?;
+    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.len as u64)];
+    for (slot, flags, range) in slots {
+        let region = kvm_userspace_memory_region {
+            slot,
+            flags,
+            guest_phys_addr: range.start,
+            memory_size: range.end - range.start,
+            userspace_addr: memory.ptr as u64 + range.start,
+        };
+        unsafe { vm.set_user_memory_region(region) }?;
+    }
+    Ok(vm)
 }
 
+// ## Debug hooks, the host's alone (the profiler's): no guest call reaches them
+
+/// RFLAGS' resume flag: the instruction at rip runs without its breakpoint.
+const RFLAGS_RF: u64 = 1 << 16;
+/// The debug exception's vector.
+const DEBUG_VECTOR: u8 = 1;
+
 impl Vm {
-    /// A fresh VM about to start `kernel` (a flat binary) on the file
-    /// system of `image` (kernook-image format, which the VMM doesn't
-    /// read), handing it `boot`, the boot block as abi encodes it (what to
-    /// run, and RAM's size, which the VM takes from it). Neither is checked
-    /// here: the host checks both fit (`host::boot`).
-    pub fn new(kernel: &[u8], image: &Image, boot: &[u8]) -> Result<Self, Box<dyn Error>> {
-        let ram = read_head::<Boot>(boot).ram;
-        let mut memory = Mmap::memory(ram as usize, image)?;
-        let mem = memory.as_mut_slice();
-        mem[KERNEL_ADDR as usize..][..kernel.len()].copy_from_slice(kernel);
-        mem[BOOT_ADDR as usize..][..boot.len()].copy_from_slice(boot);
-
-        let vm = kvm_vm(&memory, ram)?;
-        let vcpu = arch::create_vcpu(&vm, memory.as_mut_slice())?;
-        Ok(Vm { vcpu, kvm: vm, memory, ram })
-    }
-
-    /// The guest's memory (RAM, then the image), as this process has it:
-    /// the host reads the kernel's words in it (a trace's, a profile's)
-    /// and measures what it holds of it.
-    pub fn guest_memory(&self) -> &[u8] {
-        &self.memory
-    }
-
-    /// The state of this stopped VM's vCPU, read here, where its KVM VM
-    /// was made.
-    pub fn save(&mut self) -> Result<Cpu, Box<dyn Error>> {
-        arch::save(&mut self.vcpu)
-    }
-
-    /// This VM in `state` (`save`'s), its KVM VM let go: in a forked
-    /// process, whose guest memory is the host's copy-on-write copy of
-    /// ours, a VM to `resume` there (KVM keeps a VM to the process that
-    /// made it) or keep as a snapshot. Its host sockets close here: their
-    /// connections stay the original's.
-    pub fn snapshot(self, cpu: Cpu) -> State {
-        State { memory: self.memory, ram: self.ram, cpu }
-    }
-
     /// Let any signal reach KVM_RUN, which then ends with `Ran::Signal`
     /// (KVM_RUN's own mask empty, whatever the thread's): a thread that
     /// blocks a signal (the profiler's SIGPROF) sees it only there, never
@@ -253,229 +495,6 @@ impl Vm {
     pub fn regs(&self) -> io::Result<kvm_regs> {
         Ok(self.vcpu.get_regs()?)
     }
-
-    /// Run until the program exits, the kernel panics, `host` stops the VM,
-    /// a probe is hit, or a signal comes, asking `host` for what the guest
-    /// needs.
-    pub fn run(&mut self, host: &mut dyn Host) -> Result<Ran, Box<dyn Error>> {
-        loop {
-            let exit = match self.vcpu.run() {
-                Err(e) if e.errno() == libc::EINTR => return Ok(Ran::Signal),
-                exit => exit?,
-            };
-            match exit {
-                VcpuExit::IoOut(HYPERCALL_PORT, port) => {
-                    if let Some(exit) = hypercall(&mut self.memory, self.ram, host, port)? {
-                        return Ok(exit);
-                    }
-                }
-                VcpuExit::Debug(debug) if debug.dr6 & 0xf != 0 => {
-                    // A probe's: its instruction runs on resuming (RF).
-                    let mut regs = self.vcpu.get_regs()?;
-                    regs.rflags |= RFLAGS_RF;
-                    self.vcpu.set_regs(&regs)?;
-                    return Ok(Ran::Probe(debug.pc));
-                }
-                VcpuExit::Debug(_) => {
-                    // With probes armed KVM sends every #DB here, a program's
-                    // trap flag's too: it is the guest's, so back to it.
-                    let mut events = self.vcpu.get_vcpu_events()?;
-                    events.exception.injected = 1;
-                    events.exception.nr = DEBUG_VECTOR;
-                    events.exception.has_error_code = 0;
-                    self.vcpu.set_vcpu_events(&events)?;
-                }
-                exit => return Err(format!("unexpected VM exit: {exit:?}").into()),
-            }
-        }
-    }
-}
-
-/// The guest's hypercall, `port` its port write (the request's length),
-/// on its `memory` (`ram` of it RAM): responded to (None), or the VM's end. A
-/// function of the memory alone, so fuzz/ drives one with no KVM.
-pub fn hypercall(
-    memory: &mut Mmap,
-    ram: u64,
-    host: &mut dyn Host,
-    port: &[u8],
-) -> Result<Option<Ran>, Box<dyn Error>> {
-    let len = request_len(port)?;
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..][..HYPERCALL_BUF_SIZE];
-    let request = &buf[..len];
-    // Output, and pages given back: all taken, nothing from outside.
-    let taken = match parse(request)? {
-        Call::Output { channel, bytes } => host.output(channel, bytes).map(|_| bytes.len())?,
-        Call::Release(pages) => {
-            let pages = pages.to_vec(); // they are in guest RAM
-            release(&pages, memory, ram);
-            pages.len()
-        }
-        Call::Exit(exit) => return Ok(Some(Ran::Exited(exit))),
-        _ => {
-            let request = request.to_vec();
-            let (_, then) = host.respond(parse(&request)?, buf)?;
-            return Ok((then == Then::Stop).then_some(Ran::Paused));
-        }
-    };
-    let buf = &mut memory.as_mut_slice()[HYPERCALL_BUF_ADDR as usize..];
-    write_response(buf, taken as i64, 0);
-    Ok(None)
-}
-
-/// A guest's request, parsed, its fields in range: each a thing the VMM
-/// does. The calls a `Host` responds to (`Host::respond`) are those but output,
-/// RELEASE, and EXIT. `Stdin` is a RECV of stdin, at most its most; a
-/// `Dial` a connect, or a datagram socket (of `protocol`: UDP's 0, or a
-/// ping socket's ICMP), to the sockaddr `at` of `family`; a `DialAgain`
-/// a dialed stream's connect asked again (`at`
-/// only to connect(2), on a socket `Dial` made, an internet one, which the
-/// host checks); a `Listen` a TCP listener at the sockaddr_in `at`, on
-/// the host's 127.0.0.1, whose RECVs accept; a `Send` `bytes`, a datagram's to the
-/// sockaddr `to` (a stream's empty); a `Recv` at most `most` (a
-/// listener's: the channel its accepted connection takes), `peek`
-/// MSG_PEEK or 0; a `Wait` the channels `listed`, each a channel and its events (u32s),
-/// and the frames `freed` since the last give-back (the host's policy's); a
-/// `Hangup` Linux's SHUT_* or HANGUP_CLOSE.
-pub enum Call<'a> {
-    Output { channel: u32, bytes: &'a [u8] },
-    Release(&'a [u8]),
-    Exit(Exit),
-    Stdin(usize),
-    Dial { channel: u32, datagram: bool, protocol: i32, family: i32, at: &'a [u8] },
-    DialAgain { channel: u32, at: &'a [u8] },
-    Listen { channel: u32, at: &'a [u8] },
-    Send { channel: u32, to: &'a [u8], bytes: &'a [u8] },
-    Recv { channel: u32, most: usize, peek: i32 },
-    Wait { timeout: u64, freed: u32, listed: &'a [[u8; 8]] },
-    Hangup { channel: u32, how: u32 },
-}
-
-/// `request` as a `Call`. The kernel is ours, but a program may have taken
-/// it over: a request the kernel never makes (an op it doesn't know, a
-/// SEND's sockaddr past its data, a RECV past the response, a WAIT with no
-/// timeout, or no pairs or one cut short, a DIAL of no internet family: the VMM makes only internet
-/// sockets, and the kernel checks a program's address first; a listen
-/// beyond 127.0.0.1) ends the
-/// VM, with an error, before any of it is used; fuzz/ holds it to that.
-pub fn parse(request: &[u8]) -> Result<Call<'_>, String> {
-    let Request { op, channel, arg, flags } = read_head(request);
-    let data = &request[REQUEST_HEAD..];
-    let most = arg as usize;
-    let family = data.first_chunk().map(|f| u16::from_le_bytes(*f) as i32);
-    let internet = family.filter(|&f| f == libc::AF_INET || f == libc::AF_INET6);
-    let ping = flags == DIAL_PING;
-    let datagram = flags == DIAL_DATAGRAM || ping;
-    // A listen is on the host's loopback only: nothing beyond it reaches in.
-    let loopback = family == Some(libc::AF_INET) && data.get(4..8) == Some(&[127, 0, 0, 1]);
-    let call = match (op, channel) {
-        (SEND, STDOUT | STDERR | LOG) => Some(Call::Output { channel, bytes: data }),
-        (RELEASE, _) => Some(Call::Release(data)),
-        (EXIT, _) if flags == EXIT_PANIC => Some(Call::Exit(Exit::KernelPanic)),
-        (EXIT, _) => Some(Call::Exit(Exit::Code(flags as u8))),
-        (RECV, STDIN) if most <= MAX_RECV => Some(Call::Stdin(most)),
-        (DIAL, _) if flags == DIAL_AGAIN => Some(Call::DialAgain { channel, at: data }),
-        (DIAL, _) if flags == DIAL_LISTEN => loopback.then_some(Call::Listen { channel, at: data }),
-        (DIAL, _) => internet.map(|family| {
-            // A ping socket is its family's ICMP; another the type's own
-            // (TCP, UDP), the host's 0: nothing raw.
-            let icmp =
-                if family == libc::AF_INET { libc::IPPROTO_ICMP } else { libc::IPPROTO_ICMPV6 };
-            let protocol = if ping { icmp } else { 0 };
-            Call::Dial { channel, datagram, protocol, family, at: data }
-        }),
-        (SEND, _) => {
-            data.split_at_checked(most).map(|(to, bytes)| Call::Send { channel, to, bytes })
-        }
-        (RECV, _) if most <= MAX_RECV => {
-            Some(Call::Recv { channel, most, peek: flags as i32 & libc::MSG_PEEK })
-        }
-        (WAIT, _) => data.split_first_chunk().and_then(|(timeout, listed)| {
-            let (listed @ [_, ..], []) = listed.as_chunks() else { return None };
-            Some(Call::Wait { timeout: u64::from_le_bytes(*timeout), freed: arg, listed })
-        }),
-        (HANGUP, _) => Some(Call::Hangup { channel, how: flags }),
-        _ => None,
-    };
-    let (len, never) = (data.len(), "a request the kernel never makes");
-    call.ok_or_else(|| {
-        format!("{never}: op {op}, channel {channel}, arg {arg}, flags {flags}, {len} bytes")
-    })
-}
-
-/// The request's length, from the hypercall's port write `port`: as the
-/// kernel writes it, 4 bytes, a head and at most the buffer. Any other
-/// write (a taken-over kernel's) ends the VM, with an error.
-fn request_len(port: &[u8]) -> Result<usize, String> {
-    let len = port.try_into().map(|bytes| u32::from_le_bytes(bytes) as usize);
-    let len = len.ok().filter(|len| (REQUEST_HEAD..=HYPERCALL_BUF_SIZE).contains(len));
-    len.ok_or_else(|| format!("a hypercall write the kernel never makes: {port:?}"))
-}
-
-/// A stopped VM without a KVM VM: its memory (RAM, then the image), the
-/// vCPU's state; not its host sockets: in
-/// the VM `resume` makes, a call on a channel dialed before is ECONNRESET. A
-/// process holding one forks to `resume` it, so that it stays for the
-/// next; the host writes one out and reads it back as a checkpoint.
-pub struct State {
-    pub memory: Mmap,
-    pub ram: u64,
-    pub cpu: Cpu,
-}
-
-impl State {
-    /// A VM again, in a KVM VM of its own.
-    pub fn resume(self) -> Result<Vm, Box<dyn Error>> {
-        let vm = kvm_vm(&self.memory, self.ram)?;
-        let vcpu = arch::restore(&vm, &self.cpu)?;
-        Ok(Vm { vcpu, kvm: vm, memory: self.memory, ram: self.ram })
-    }
-}
-
-/// Give the host back the guest's free 2 MiB pages, lazily: the host takes
-/// them when it is short of memory, and until then the guest's next use
-/// costs no fault-in. So the guest zeroes a frame it reuses. Whole pages
-/// only: giving back part of one splits it into 4 KiB pages, which the next
-/// use pays for in EPT faults.
-fn release(pages: &[u8], memory: &Mmap, ram: u64) {
-    for run in runs(pages, ram) {
-        let addr = unsafe { memory.ptr.add(run.start as usize) };
-        unsafe { libc::madvise(addr.cast(), (run.end - run.start) as usize, libc::MADV_FREE) };
-    }
-}
-
-/// The guest's 2 MiB `pages` (from the guest: only aligned ones in its RAM
-/// count, each on its own; it frees none of the image's, never written) in
-/// runs of adjacent ones.
-fn runs(pages: &[u8], ram: u64) -> Vec<std::ops::Range<u64>> {
-    let mut pages: Vec<u64> = pages.as_chunks::<8>().0.iter().map(|f| read_head(f)).collect();
-    // Each page on its own, before runs: a run's end, summed, could wrap
-    // past 2^64 and pass the bound.
-    pages.retain(|&page| page % HUGE_PAGE_SIZE == 0 && page < ram && ram - page >= HUGE_PAGE_SIZE);
-    pages.sort_unstable();
-    let runs = pages.chunk_by(|a, b| b - a == HUGE_PAGE_SIZE);
-    runs.map(|run| run[0]..run[run.len() - 1] + HUGE_PAGE_SIZE).collect()
-}
-
-/// A KVM VM with `memory`: its first `ram` bytes, RAM, one memory slot,
-/// and the image another, read-only, so that a guest write to it is an
-/// exit (`run`'s unexpected one, `MmioWrite`) where the host would make a
-/// private copy (a slot's cost grows with its size on 6.8, not on 7.0:
-/// `docs/vmm.md`).
-fn kvm_vm(memory: &Mmap, ram: u64) -> Result<VmFd, Box<dyn Error>> {
-    let vm = Kvm::new()?.create_vm()?;
-    let slots = [(0, 0, 0..ram), (1, KVM_MEM_READONLY, ram..memory.len as u64)];
-    for (slot, flags, range) in slots {
-        let region = kvm_userspace_memory_region {
-            slot,
-            flags,
-            guest_phys_addr: range.start,
-            memory_size: range.end - range.start,
-            userspace_addr: memory.ptr as u64 + range.start,
-        };
-        unsafe { vm.set_user_memory_region(region) }?;
-    }
-    Ok(vm)
 }
 
 #[cfg(test)]
