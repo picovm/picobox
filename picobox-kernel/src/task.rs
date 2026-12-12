@@ -16,7 +16,7 @@
 use crate::arch::{Context, Regs};
 use crate::pty::Pty;
 use crate::sched;
-use crate::signal::{self, AltStack, ProcessSignals, ThreadSignals};
+use crate::signal::{self, ProcessSignals, ThreadSignals};
 use crate::wait::{self, BLOCK, Key, Run, Waits, Wake, futex_key, futex_wake, unpark};
 use crate::{Result, Unchecked, fd, hypercall, mm, paging, time, user};
 use alloc::rc::{Rc, Weak};
@@ -263,13 +263,11 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     } else {
         let p = me.process.get();
         let State::Live { mm, files } = &p.state else { unreachable!() };
-        let actions =
-            if clear { signal::after_exec(&p.signals.actions) } else { p.signals.actions };
         let child = Process {
             pid: tid,
             ppid: if has(CLONE_PARENT) { p.ppid } else { p.pid },
             pgid: p.pgid,
-            signals: ProcessSignals { actions, ..Default::default() },
+            signals: signal::for_new_process(&p.signals, clear),
             state: State::Live { mm: forked.or_else(|| mm.clone()), files: files.clone() },
             cred: p.cred,
             tty: p.tty.clone(),
@@ -291,12 +289,8 @@ pub fn clone(regs: &Regs, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64
     }
     t.clear_child_tid = if has(CLONE_CHILD_CLEARTID) { ctid } else { 0 };
     t.set_child_tid = if has(CLONE_CHILD_SETTID) { ctid } else { 0 };
-    t.signals.mask = me.signals.mask;
-    // The alternate stack is the parent's, but a thread's (a new stack in
-    // the same memory) is its own to set, as Linux's.
-    if !has(CLONE_VM) || has(CLONE_VFORK) {
-        t.signals.altstack = me.signals.altstack.clone();
-    }
+    let own_stack = has(CLONE_VM) && !has(CLONE_VFORK);
+    t.signals = signal::for_new_thread(&me.signals, own_stack);
     if has(CLONE_VFORK) {
         wait::park(me, Key::Vfork(tid));
     }
@@ -408,10 +402,8 @@ pub fn begin_new_exec() {
     // It goes on as the first thread, its tid the pid, as Linux's de_thread
     // gives it (a thread other than the first may exec).
     t.tid = p.pid;
-    p.signals.actions = signal::after_exec(&p.signals.actions);
-    t.signals.saved_mask = None;
-    // The old program's alternate stack and tid word are gone with it.
-    t.signals.altstack = AltStack::default();
+    signal::reset_for_exec(&mut p.signals, &mut t.signals);
+    // The old program's tid word is gone with it.
     t.clear_child_tid = 0;
     t.context = Context::default();
     t.context.restore_fpu_and_bases();

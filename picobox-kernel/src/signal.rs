@@ -167,9 +167,32 @@ pub fn unmask() {
 }
 
 /// A process's handlers after exec: the default, but for ignored signals.
-pub(crate) fn after_exec(actions: &SigActions) -> SigActions {
+fn after_exec(actions: &SigActions) -> SigActions {
     let reset = |a: Action| if a.handler == SIG_IGN { a } else { Action { .. } };
     SigActions(actions.0.map(reset))
+}
+
+/// A new process's: its parent's handlers, or those exec would leave
+/// (`clear`: clone3's CLONE_CLEAR_SIGHAND, glibc's posix_spawn); none pending.
+pub(crate) fn for_new_process(parent: &ProcessSignals, clear: bool) -> ProcessSignals {
+    let actions = if clear { after_exec(&parent.actions) } else { parent.actions };
+    ProcessSignals { actions, ..Default::default() }
+}
+
+/// A new thread's: its maker's mask, and its alternate stack but for a
+/// thread in the same memory (`own_stack`), whose stack is a new one there,
+/// its own to set, as Linux's.
+pub(crate) fn for_new_thread(maker: &ThreadSignals, own_stack: bool) -> ThreadSignals {
+    let altstack = if own_stack { AltStack::default() } else { maker.altstack.clone() };
+    ThreadSignals { mask: maker.mask, altstack, .. }
+}
+
+/// Exec's: the process's handlers reset but the ignored; the thread's
+/// mask before a wait and its alternate stack go with the old program.
+pub(crate) fn reset_for_exec(p: &mut ProcessSignals, t: &mut ThreadSignals) {
+    p.actions = after_exec(&p.actions);
+    t.saved_mask = None;
+    t.altstack = AltStack::default();
 }
 
 const fn bit(sig: u32) -> u64 {

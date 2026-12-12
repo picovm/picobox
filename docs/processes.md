@@ -199,7 +199,7 @@ any of its threads; `clone` with `CLONE_VM | CLONE_THREAD` creates a thread.
 `clone3` is `clone` with its arguments in a struct (glibc's
 `pthread_create` and `posix_spawn` call it first), its stack a range,
 and one flag more: `CLONE_CLEAR_SIGHAND`, posix_spawn's, gives the child
-the handlers exec would leave (`signal::after_exec`); its `set_tid`,
+the handlers exec would leave (`signal::for_new_process`); its `set_tid`,
 `CLONE_INTO_CGROUP`, and a struct but of glibc's size (88 bytes: Linux
 takes an older one too) are `EINVAL`, logged as missing, and so are a
 namespace (`CLONE_NEW*`) and a pidfd (`CLONE_PIDFD`); `CLONE_CLEAR_SIGHAND`
