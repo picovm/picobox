@@ -17,6 +17,7 @@ The words this document uses:
 - **2 MiB page**: 2 MiB of RAM on a 2 MiB boundary, the host's unit: one transparent huge page backs it (but RAM's first and last), and `HUGE_PAGES`' `allocated` counts its frames allocated so give-back can return it whole once none is. The guest never maps one; the kernel's own window and direct map are 1 GiB pages.
 - **extent**: a range of consecutive pages: a checkpoint's, in its file as guest address, page count and bytes; an unchanged image file's ([files.md](files.md)'s L1).
 - **run**: a VM's, from boot to its end, and nothing else.
+- **give-back** (`give_back`): free 2 MiB pages returned to the host while the guest runs on, also called reclamation.
 
 ## Physical memory (`frame.rs`, `heap.rs`)
 

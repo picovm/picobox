@@ -10,6 +10,10 @@ whole tree lives in the VM's memory, it is copied along when the
 environment branches. Pipes, sockets' readiness, and polling are
 described here too.
 
+As two layers, the image is the lower (read in place) and RAM the upper
+(each directory's delta and the files copied up); in the code, "layer"
+means an OCI layer only, one of an image's merged into its metadata.
+
 ## Files (`fs.rs`, `pseudo.rs`, `file.rs`, `fd.rs`, `pipe.rs`)
 
 ### The tree
