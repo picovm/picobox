@@ -55,15 +55,17 @@ tests' and the benchmarks' reference, reads no layout: it pulls each image from
 its registry by digest (`runtimes::pull`). An image built locally goes
 into the store with no import of ours: `docker save --platform
 linux/amd64 <image>` writes it as a layout of its own (a tar, its one
-manifest the image's, its layers gzip), which `store::adopt` takes in, its
-blobs moved into the store's and its manifest named as a pull names it
-(the kernel benchmarks' images, the benchmark harness's `from_docker`, and
-the Harbor environment's builds, `nook load`); not unpacked straight into the
-store's `oci/`, which takes only blobs from it. Its manifest is checked
-where it is read, as a pull's is (`store::digest`): one without layers, a
-config, or a descriptor's digest (a `docker save` whose `manifests[0]` is
-an index, as containerd's image store writes) fails `nook run` with a
-message. Other registries, and logins to
+manifest the image's; its layers gzip, or tars, `rootfs.diff.tar`, for
+an image docker built, which conversion reads as they are), which
+`store::load` (`nook load <image>`, on its stdin, as `docker load`)
+reads as a stream, its blobs written into the store's as they come and
+its manifest named as a pull names it, once all it names is here (the
+kernel benchmarks' images, the benchmarks' `from_docker`, and the
+Harbor environment's builds); nothing is unpacked on the way. Its
+manifest is checked where it is read, as a pull's is (`store::digest`):
+one without layers, a config, or a descriptor's digest (a `docker save`
+whose `manifests[0]` is an index, as containerd's image store writes)
+fails `nook load` with a message. Other registries, and logins to
 them, wait until a benchmark needs them.
 
 Docker Hub limits anonymous pulls (429s in a SWE-bench run); a login
@@ -115,7 +117,7 @@ yet converted (trials of a new image) convert each layer once.
 Once an image's layers are converted, `store::layers` merges them into
 its metadata (`kernook_image::write_meta`, `merge.rs`), cached beside the
 layers by the manifest's digest (and `LAYER`), so every way an image
-comes in (a pull, an adopted layout, a build loaded by `nook load`) gets
+comes in (a pull, a build loaded by `nook load`) gets
 its metadata before its first run; the importer's tests check the metadata
 against the merge. A cached metadata file points into its layers' files, so it
 holds as long as converting a layer again gives the same bytes (it does:
@@ -203,4 +205,4 @@ pulled (or loaded) again.
 ## Design notes
 
 The store, leaner (old versions' files deleted, `docker save` loaded
-as a stream): an earlier design.
+as a stream; both built): an earlier design.

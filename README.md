@@ -58,14 +58,11 @@ and process list; [`docs/programs.md`](docs/programs.md) has the Wine entry.
 ![Notepad++ under Wine on Kernook](docs/images/wine-notepad.png)
 
 To use it yourself: on the dev machine, build the image
-(a Wine image), load it (the layout under
-`~`: `nook load` moves its blobs into the store, on the same filesystem),
-and start it
+(a Wine image), load it, and start it
 
 ```sh
 docker build -t localhost/kernook/wine-gui wine-gui
-mkdir ~/wine-gui && docker save --platform linux/amd64 localhost/kernook/wine-gui | tar -x -C ~/wine-gui
-nook load ~/wine-gui localhost/kernook/wine-gui && rm -r ~/wine-gui
+docker save --platform linux/amd64 localhost/kernook/wine-gui | nook load localhost/kernook/wine-gui
 id=$(nook run -d --addr 127.0.6.80 localhost/kernook/wine-gui)   # nook stop $id ends it
 password=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 8)   # the host's randomness
 echo -n $password | nook exec -i $id sh -c 'cat > /root/vnc-password'
@@ -196,7 +193,7 @@ numbers, in the measurements.
 | `nook journal [-v] <file>` | Read a journal without running it: its inputs (commands, downloads) at their positions; `-v`, every response. |
 | `nook journal --flatten <file>` | Write a journal to stdout whole, its parents' responses in it (a branch's file points at its parent's), to move it alone. |
 | `nook pull <image>` | Fetch an image (or refresh a tag) and print its digest; from Docker Hub with the login in `~/.docker/config.json`, if any (`docs/images.md`). |
-| `nook load <layout> <image>` | Take an OCI layout (`docker save`'s, unpacked) into the store as `<image>`: its blobs move in. |
+| `nook load <image>` | Take what `docker save --platform linux/amd64` writes, on stdin, into the store as `<image>`, as `docker load` does. |
 | `nook --version` | Print the commit it was built from (the benchmark harness checks it against the tree's before measuring). |
 | `nook rmi <image>` | Remove an image's name, as `docker rmi` does; once no name is left, the image: the blobs and our layers of them that no other image there has. |
 

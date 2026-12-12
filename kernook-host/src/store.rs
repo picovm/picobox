@@ -103,22 +103,35 @@ fn edit_names(
     write_aside(&data.join("oci/names"), |f| Ok(f.write_all(text.as_bytes())?))
 }
 
-/// Take in the image another tool wrote as an OCI layout of its own at
-/// `layout` (`nook load`'s, or the benchmarks' from `docker save`, whose one
-/// manifest it is):
-/// its blobs move into the store's and its manifest is named `reference`,
-/// as a pull names it, under the names' lock (so an eviction at once
-/// can't take a blob moved in before it is named).
-pub fn adopt(data: &Path, layout: &Path, reference: &str) -> Result<(), Box<dyn Error>> {
+/// `nook load`: the image `docker save --platform linux/amd64` writes to
+/// `save` (an OCI layout as a tar, its one manifest the image's), its
+/// blobs written into the store's as they come, and its manifest named
+/// `reference`, as a pull names it, once all it names is here (an eviction
+/// at once, `untag`'s or `gc`'s, may have taken a blob before it was
+/// named: then it fails, to be loaded again).
+pub fn load(data: &Path, save: impl Read, reference: &str) -> Result<(), Box<dyn Error>> {
     let reference = qualified(reference)?;
-    let index: Value = serde_json::from_slice(&fs::read(layout.join("index.json"))?)?;
+    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
+    let mut index = None;
+    for entry in tar::Archive::new(save).entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
+        if path == "index.json" {
+            index = Some(serde_json::from_reader::<_, Value>(&mut entry)?);
+        } else if let Some(name) = path.strip_prefix("blobs/sha256/")
+            && entry.header().entry_type().is_file()
+        {
+            let digest = format!("sha256:{name}");
+            let to = blob(data, sha256_hex(&digest)?);
+            write_aside(&to, |f| Ok(io::copy(&mut entry, f).map(drop)?))?;
+        }
+    }
+    let index = index.ok_or("no index.json: not what docker save writes")?;
     let digest = index["manifests"][0]["digest"].as_str().ok_or("a manifest without a digest")?;
     let hex = sha256_hex(digest)?;
-    fs::create_dir_all(data.join("oci/blobs/sha256"))?;
     let _lock = lock_names(data)?;
-    for entry in fs::read_dir(layout.join("blobs/sha256"))? {
-        let entry = entry?;
-        fs::rename(entry.path(), data.join("oci/blobs/sha256").join(entry.file_name()))?;
+    if !complete(data, hex)? {
+        return Err(format!("{reference}: a blob it names is gone: load it again").into());
     }
     edit_names(data, |manifests| name(manifests, &reference, hex))
 }
@@ -714,23 +727,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Another tool's layout is named as a pull names it, its blobs in the
-    /// store's.
-    #[test]
-    fn an_adopted_layout_is_named_and_its_blobs_moved_in() {
-        let tmp = std::env::temp_dir().join(format!("nook-adopt-{}", process::id()));
-        let (data, layout) = (tmp.join("data"), tmp.join("layout"));
-        fs::create_dir_all(layout.join("blobs/sha256")).unwrap();
-        let hex = format!("{:064x}", 7);
-        fs::write(layout.join("blobs/sha256").join(&hex), "manifest").unwrap();
-        let index = json!({"manifests": [{ "digest": format!("sha256:{hex}"), "size": 8 }]});
-        fs::write(layout.join("index.json"), index.to_string()).unwrap();
-        adopt(&data, &layout, "localhost/built/one").unwrap();
-        assert_eq!(resolve(&data, "localhost/built/one").unwrap(), Some(hex.clone()));
-        assert_eq!(fs::read(blob(&data, &hex)).unwrap(), b"manifest");
-        fs::remove_dir_all(&tmp).unwrap();
-    }
-
     /// Pulls at once each name their image, and none is lost
     /// (it is changed under a lock).
     #[test]
@@ -1001,7 +997,7 @@ mod tests {
             include_str!("../../kernook-image/src/merge.rs"),
             include_str!("import.rs"),
         ];
-        assert_eq!((LAYER, digest(&layer).as_str()), (14, "dd7cb7a9677c33e3"));
-        assert_eq!((META, digest(&meta).as_str()), (30, "3d531e2519d55ff3"));
+        assert_eq!((LAYER, digest(&layer).as_str()), (14, "539620f5dea50772"));
+        assert_eq!((META, digest(&meta).as_str()), (30, "143abd7c5bbaa003"));
     }
 }

@@ -8,7 +8,7 @@ use kernook_image::{
 };
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufWriter};
+use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
 /// A second in ns, the format's times' unit (tar's are seconds).
@@ -70,12 +70,17 @@ eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 /// a manifest's descriptor's): decompressed as read, file contents straight
 /// to `out`.
 pub fn layer(blob: &Path, media_type: &str, out: &mut File) -> Result<(), Box<dyn Error>> {
-    // OCI's and Docker's names for the same thing.
-    if !media_type.ends_with("tar+gzip") && !media_type.ends_with("tar.gzip") {
-        return Err(format!("unsupported layer type {media_type}").into());
-    }
+    let file = File::open(blob)?;
+    // OCI's and Docker's names for each (docker's own builds' layers, as
+    // `docker save` writes them, are tars: `rootfs.diff.tar`).
+    let layer: Box<dyn Read> = match media_type {
+        gzip if gzip.ends_with("tar+gzip") || gzip.ends_with("tar.gzip") => {
+            Box::new(flate2::read::GzDecoder::new(file))
+        }
+        tar if tar.ends_with(".tar") => Box::new(BufReader::new(file)),
+        _ => return Err(format!("unsupported layer type {media_type}").into()),
+    };
     let mut tree = Builder::new(BufWriter::new(out))?;
-    let layer = flate2::read::GzDecoder::new(File::open(blob)?);
     for entry in tar::Archive::new(layer).entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_str().ok_or("non-UTF-8 path")?.to_owned();
@@ -204,10 +209,14 @@ mod tests {
         std::env::temp_dir().join(format!("nook-import-{name}-{}", std::process::id()))
     }
 
-    fn tar_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
+    fn plain_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
         let mut t = tar::Builder::new(Vec::new());
         build(&mut t);
-        let tar = t.into_inner().unwrap();
+        t.into_inner().unwrap()
+    }
+
+    fn tar_layer(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
+        let tar = plain_layer(build);
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
@@ -855,6 +864,40 @@ mod tests {
             assert_eq!(own.names(dir), bare.names(dir), "{dir:?}");
         }
         assert_eq!(own.inode(own.lookup(&["dev", "null"]).at).off, 0x103);
+    }
+
+    /// What `docker save` writes of an image docker built (an OCI layout
+    /// as a tar, its layers tars: `rootfs.diff.tar`), loaded from the
+    /// stream as `nook load` reads it: named, and converted on first use.
+    #[test]
+    fn a_docker_save_stream_loads() {
+        let dir = scratch("load");
+        let _ = fs::remove_dir_all(&dir);
+        let diff_tar = "application/vnd.docker.image.rootfs.diff.tar";
+        let mut save = tar::Builder::new(Vec::new());
+        save.append_dir("blobs/sha256", ".").unwrap();
+        let mut blob = |n: usize, bytes: &[u8]| {
+            let hex = format!("{n:064x}");
+            let mut h = header(tar::EntryType::Regular, bytes.len(), 0o644);
+            save.append_data(&mut h, format!("blobs/sha256/{hex}"), bytes).unwrap();
+            hex
+        };
+        let layer = descriptor(diff_tar, &blob(1, &plain_layer(|t| file(t, "a", b"x"))));
+        let config = descriptor("application/vnd.oci.image.config.v1+json", &blob(2, b"{}"));
+        let manifest = format!(r#"{{"schemaVersion":2,"config":{config},"layers":[{layer}]}}"#);
+        let manifest =
+            descriptor("application/vnd.oci.image.manifest.v1+json", &blob(3, manifest.as_bytes()));
+        let index = format!(r#"{{"schemaVersion":2,"manifests":[{manifest}]}}"#);
+        let mut h = header(tar::EntryType::Regular, index.len(), 0o644);
+        save.append_data(&mut h, "index.json", index.as_bytes()).unwrap();
+        let save = save.into_inner().unwrap();
+        crate::store::load(&dir, &save[..], "localhost/built/one").unwrap();
+        let hex = crate::store::resolve(&dir, "localhost/built/one").unwrap().unwrap();
+        assert_eq!(hex, format!("{:064x}", 3));
+        let mut files = crate::store::layers(&dir, &hex).unwrap();
+        let meta = files.pop().unwrap();
+        assert_eq!(View(files, meta).data(&["a"]), b"x");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
