@@ -259,7 +259,7 @@ carry on without them. Without `--log` the kernel doesn't send it at all.
   one writes a page; writes live in the VM's memory, so fork covers
   files too.
 - **Cooperative scheduling and virtual time.** Threads switch only at
-  syscalls (and TSC reads, which trap), which are deterministic points; time advances as the program
+  syscalls, which are deterministic points; time advances as the program
   reads it and jumps when everything waits.
 
 `docs/design.md` has the ideas and how they compare, and lists a document

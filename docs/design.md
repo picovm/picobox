@@ -29,7 +29,7 @@ images, mini-swe-agent's `docker run -d` and `docker exec`.
 Linux-compatible kernel written for this (about 4,900 lines of Rust code),
 behind a VMM (under 600) whose whole interface to the guest is one
 register. Inside, a run is deterministic: one vCPU, threads switching
-only at syscalls (and TSC reads), virtual time, seeded randomness. Everything the run
+only at syscalls, virtual time, seeded randomness. Everything the run
 takes in from outside (stdin, network answers) crosses that register,
 so a journal of it replays the run exactly. A live environment can be
 forked: the whole VM, copy-on-write, in about 3 ms.
@@ -125,8 +125,7 @@ interception.
 ### Determinism by construction
 
 - **One vCPU, switching only at syscalls.** A thread runs until it
-  blocks or exits; the next runnable one goes, round robin. (A TSC
-  read, which traps, counts as a syscall toward a thread's slice.) Data races
+  blocks or exits; the next runnable one goes, round robin. Data races
   resolve the same way every run, and so does the order threads print.
 - **No hidden sources.** `rdtsc` traps and reads virtual time; CPUID
   describes a fixed x86-64-v3 CPU, not the host's, so programs that pick

@@ -313,11 +313,6 @@ extern "C" fn handle_exception(frame: &mut TrapFrame) {
             let ns = crate::time::tsc();
             (frame.rax, frame.rdx) = (ns & 0xffff_ffff, ns >> 32);
             frame.rip += len;
-            // Counted as a syscall toward the slice: a thread reading the TSC
-            // while it waits on another lets that one run (qemu's emulated
-            // CPU, waiting for the timer thread's interrupts).
-            crate::proc::reschedule(frame);
-            crate::signal::deliver(frame);
             return;
         }
     }

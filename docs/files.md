@@ -126,9 +126,8 @@ way), but a write lock on a file open only to read, or a read lock on
 one open only to write, is `EBADF`, as on Linux (SQLite, closing a
 read-only connection, deletes the WAL when it gets the lock), `statfs`
 describes a tmpfs, `fallocate` is unsupported (callers fall back), and
-`utimensat` (and `utimes`, with timevals: bullseye's apt) sets the
-modification time and fails on a missing file (busybox's `touch` creates
-one then).
+`utimensat` sets the modification time and fails on a missing file
+(busybox's `touch` creates one then).
 
 A node keeps one time, in nanoseconds (stat's atime and ctime say the
 same): set when it is made, written, or truncated, or for a directory

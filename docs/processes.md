@@ -1,7 +1,7 @@
 # Processes and threads
 
-One vCPU, and threads switch only at syscalls (and TSC reads, which trap
-and count as one): this is where determinism starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
+One vCPU, and threads switch only at syscalls: this is where determinism
+starts. A syscall that must wait doesn't wait in the kernel: it rewinds to
 the `syscall` instruction and is retried when something has happened, so
 the kernel needs no threads of its own and one stack.
 
@@ -60,11 +60,7 @@ thread never getting to run. And a thread that doesn't block lets the
 others run after 1,000 syscalls (`SLICE`), as Linux would preempt it:
 tox's output readers loop on `select` of a pipe at its end, which returns
 at once, and its main thread waited forever to see the command exit
-(SWE-bench's sphinx tasks run their tests through tox). An `rdtsc` (it
-traps: `arch/trap.rs`) counts toward the slice as a syscall does: qemu's
-emulated CPU reads the TSC while it waits for the timer thread's
-interrupt, and never let it run (Terminal-Bench's qemu-startup: the
-emulated Linux panicked, "IO-APIC + timer doesn't work").
+(SWE-bench's sphinx tasks run their tests through tox).
 
 `fork` creates a process with a copy of the memory; `vfork` and
 `posix_spawn` (`CLONE_VM`) one sharing it, as in Linux, so the child's
